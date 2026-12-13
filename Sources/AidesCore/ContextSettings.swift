@@ -63,6 +63,8 @@ public struct TurnSelection: Codable, Sendable {
     public var documents: [UUID] = []
     public var approved: [UUID] = []
     public var lookup = false
+    public var approvePreference: Bool?
+    public var preferenceRevision: Int?
     public var modelID: UUID?
     public var connectionID: UUID?
     public var credentialRevision: Int?
@@ -82,4 +84,29 @@ public struct TurnOption: Codable, Sendable, Identifiable {
         self.preview = preview
         self.eligible = eligible
     }
+}
+
+public struct OptionsRequest: Codable, Sendable {
+    public let id: UUID
+    public let area: UUID?
+    public let project: UUID?
+    public init(_ chat: Chat) {
+        id = chat.id
+        area = chat.areaID
+        project = chat.projectID
+    }
+}
+
+public struct ContextOptions: Codable, Sendable {
+    public let revision: Int
+    public let items: [TurnOption]
+    public init(revision: Int, items: [TurnOption]) {
+        self.revision = revision
+        self.items = items
+    }
+}
+
+public struct ContextEvidence: Codable, Sendable {
+    public let text: String
+    public init(_ text: String) { self.text = text }
 }

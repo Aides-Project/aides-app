@@ -21,6 +21,9 @@ struct ChatView: View {
     private let chatWidth: CGFloat = 736
     private let headerHeight: CGFloat = 45
 
+    @ViewState private var showContext = false
+    @ViewState private var remember: Message?
+    @ViewState private var reference: Message?
     @ViewState private var showsFilesMenu = false
     @ViewState private var isPickingFiles = false
     @ViewState private var showsArchive = false
@@ -78,6 +81,13 @@ struct ChatView: View {
                 composerArea
             }
         }
+        .sheet(item: $remember) { message in
+            MemorySettingsView(workspace: workspace, initial: .chat(chat.id), message: message)
+                .frame(width: 490, height: 460)
+        }
+        .sheet(isPresented: $showContext, onDismiss: { reference = nil }) {
+            if let selectedModel { ChatContextPicker(workspace: workspace, chat: chat, model: selectedModel, reference: reference) }
+        }
         .sheet(isPresented: $showsArchive) {
             ArchiveChatSheet(workspace: workspace, chat: chat)
         }
@@ -95,6 +105,7 @@ struct ChatView: View {
             Spacer(minLength: 4)
             Menu {
                 if chat.archivedAt == nil {
+                    Button(L10n.text("Skills and references")) { showContext = true }.disabled(selectedModel == nil)
                     Button(L10n.text("Archive chat")) { showsArchive = true }
                 }
                 Button(L10n.text("Reply preferences…")) { showsPreference = true }
@@ -130,8 +141,21 @@ struct ChatView: View {
                 VStack(alignment: .leading, spacing: 0) {
                     LazyVStack(alignment: .leading, spacing: 44) {
                         ForEach(messages) { message in
-                            ChatMessageView(message: message, isPreview: hasPreview && message.id == preview?.id)
-                                .id(message.id)
+                            VStack(alignment: .leading, spacing: 4) {
+                                let streaming = hasPreview && message.id == preview?.id
+                                ChatMessageView(message: message, isPreview: streaming)
+                                    .contextMenu {
+                                        if !streaming && message.role != .system {
+                                            Button(L10n.text("Remember…")) { remember = message }
+                                            if selectedModel?.kind.isLocal == true && chat.archivedAt == nil {
+                                                Button(L10n.text("Reference one message")) { reference = message; showContext = true }
+                                            }
+                                        }
+                                    }
+                                if message.role == .assistant && !streaming {
+                                    UsedContext(workspace: workspace, messageID: message.id)
+                                }
+                            }.id(message.id)
                         }
                         if isWaiting {
                             ThinkingIndicator()
@@ -258,6 +282,12 @@ struct ChatView: View {
 
     private var composer: some View {
         ChatComposerCard {
+            if workspace.turnSelections[chat.id] != nil {
+                HStack {
+                    Button(L10n.text("Context for next message")) { showContext = true }
+                    Button(L10n.text("Clear")) { workspace.turnSelections[chat.id] = nil }
+                }.font(.caption)
+            }
             if !draftAttachments.isEmpty {
                 draftAttachmentList
             }
@@ -404,6 +434,13 @@ struct ChatView: View {
         .accessibilityLabel(L10n.text("Add images or files"))
         .disabled(workspace.isWorking || isPickingFiles)
         .popover(isPresented: $showsFilesMenu, arrowEdge: .bottom) {
+            Button {
+                showsFilesMenu = false
+                showContext = true
+            } label: {
+                Label(L10n.text("Skills and references"), systemImage: "books.vertical")
+            }
+            .disabled(selectedModel == nil).padding(10)
             Button {
                 showsFilesMenu = false
                 Task { await pickFiles() }

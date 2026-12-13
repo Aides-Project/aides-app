@@ -106,14 +106,43 @@ extension ServerState {
 
 func registerTurnRoutes(_ api: RoutesBuilder, service: AidesService) {
     let registry = ComponentRegistry(workspace: service.host.directory)
-    api.get("context", "options", ":id") { request in
+    api.post("context", "options") { request in
         let device = try await service.authenticatedDevice(request)
         let state = await service.store.snapshot()
         try state.requirePairedDevice(device)
-        let target = try id(request)
-        guard let chat = state.app.chats.first(where: { $0.id == target }) else { throw Abort(.notFound) }
-        let catalog = try TurnCatalog(state: state, scope: state.resolve(chat), registry: registry, browsing: true)
-        return try json(catalog.options())
+        let draft = try decode(OptionsRequest.self, request)
+        let chat = state.app.chats.first(where: { $0.id == draft.id }) ??
+            Chat(title: "", role: .task, projectID: draft.project, areaID: draft.area, id: draft.id)
+        let scope = try state.resolve(chat)
+        let catalog = try TurnCatalog(state: state, scope: scope, registry: registry, browsing: true)
+        return try json(ContextOptions(revision: scope.revision, items: catalog.options()))
+    }
+    api.get("context", "source", ":id", ":key") { request in
+        let device = try await service.authenticatedDevice(request)
+        let state = await service.store.snapshot()
+        try state.requirePairedDevice(device)
+        let task = try id(request)
+        guard let key = request.parameters.get("key"), let source = state.context.traces[task]?.sources.first(where: { $0.id == key }),
+              let pin = state.context.requests[task],
+              let chat = state.app.chats.first(where: { $0.id == pin.scope.chatID }),
+              let scope = try? state.resolve(chat), scope.path == pin.scope.path else { throw Abort(.notFound) }
+        let location = source.location
+        let catalog = try TurnCatalog(state: state, scope: scope, registry: registry, browsing: true)
+        if let note = catalog.notes.first(where: { $0.id == location.id && $0.version == location.version }) {
+            return try json(ContextEvidence(note.value))
+        }
+        if let method = catalog.skills.first(where: { $0.binding.id == location.id && $0.binding.version == location.version }) {
+            let bytes = try registry.read(method.package, path: method.entry.entry)
+            return try json(ContextEvidence(String(decoding: bytes, as: UTF8.self)))
+        }
+        if let doc = catalog.resources.first(where: { $0.document.id == location.id }),
+           let hit = try registry.passages(doc.document).first(where: { $0.location == location }) {
+            return try json(ContextEvidence(hit.text))
+        }
+        if let message = chat.messages.first(where: { $0.id == location.id }) {
+            return try json(ContextEvidence(message.text))
+        }
+        throw Abort(.notFound, reason: "This source is no longer available.")
     }
     api.get("context", "trace", ":id") { request in
         let device = try await service.authenticatedDevice(request)

@@ -234,7 +234,7 @@ struct WorkspaceView: View {
                 name: area.name,
                 projects: workspace.state.projects.filter { $0.areaID == area.id },
                 legacyProjects: workspace.state.projects.filter { $0.areaID == nil },
-                openSettings: { navigation.show(.areaSettings) },
+                workspace: workspace, openSettings: { navigation.show(.areaSettings) },
                 newProject: { creationSheet = .project(area.id) },
                 adoptProject: { projectID in Task { await workspace.adoptProject(projectID, into: area.id) } }
             )

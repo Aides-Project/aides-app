@@ -1,3 +1,4 @@
+import AidesCore
 import Foundation
 import Testing
 @testable import AidesDesktop
@@ -194,4 +195,12 @@ struct WorkspaceTransitionTests {
             )
         }
     }
+}
+
+@MainActor @Test func contextPanesRequireConnectionAndTurnApprovalStartsEmpty() {
+    #expect(SettingsPane.memory.requiresConnection)
+    #expect(SettingsPane.components.requiresConnection)
+    let selection = TurnSelection(revision: 4)
+    #expect(selection.approved.isEmpty && selection.documents.isEmpty)
+    #expect(!selection.lookup && selection.approvePreference != true)
 }

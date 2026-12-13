@@ -177,7 +177,7 @@ struct ChatSidebarRow: View {
 }
 
 enum SidebarRowActions {
-    case project(enabled: Bool, newChat: () -> Void)
+    case project(enabled: Bool, settings: () -> Void, newChat: () -> Void)
     case archive(enabled: Bool, action: () -> Void)
 }
 
@@ -213,8 +213,8 @@ struct SidebarListRow<Content: View>: View {
             if let rowActions, isHovering || focusedControl != nil {
                 HStack(spacing: 3) {
                     switch rowActions {
-                    case let .project(enabled, newChat):
-                        rowButton("folder.badge.gearshape", title: "Project Settings", enabled: false, action: {})
+                    case let .project(enabled, settings, newChat):
+                        rowButton("folder.badge.gearshape", title: "Project Settings", enabled: enabled, action: settings)
                         rowButton("ellipsis", title: "More actions", enabled: false, action: {})
                         rowButton(newChatSymbol, title: "New Chat", enabled: enabled, action: newChat)
                             .focused($focusedControl, equals: .action)

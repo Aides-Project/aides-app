@@ -1,0 +1,178 @@
+import AidesCore
+import SwiftUI
+
+struct ChatContextPicker: View {
+    let workspace: Workspace
+    let chat: Chat
+    let model: ModelProfile
+    var reference: Message?
+    @Environment(\.dismiss) private var dismiss
+    @ViewState private var options: ContextOptions?
+    @ViewState private var selection = TurnSelection(revision: 0)
+    @ViewState private var error: String?
+    @ViewState private var fromChat: UUID?
+    @ViewState private var preference = ""
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            Text(L10n.text("Context for next message")).font(.headline)
+            Text(model.name + " · " + model.kind.rawValue).foregroundStyle(.secondary)
+            if let error { Text(error).foregroundStyle(.orange) }
+            if let options {
+                Form {
+                    if !model.kind.isLocal {
+                        Section(L10n.text("Cloud approval")) {
+                            Text(L10n.text("Only selected sources may be sent with this message. Expand a source to review it."))
+                            Toggle(L10n.text("Allow up to 3 additional lookup requests"), isOn: $selection.lookup)
+                            if !preference.isEmpty {
+                                Toggle(preference, isOn: Binding(get: { selection.approvePreference == true },
+                                                                 set: { selection.approvePreference = $0 }))
+                            }
+                        }
+                    }
+                    Section(L10n.text("Skills and references")) {
+                        ForEach(options.items) { item in
+                            VStack(alignment: .leading) {
+                                if model.kind.isLocal && (item.kind == .memory || item.kind == .instruction) {
+                                    Text(item.label.isEmpty ? L10n.text("Memory") : item.label)
+                                } else {
+                                    Toggle(item.label.isEmpty ? L10n.text("Memory") : item.label, isOn: chosen(item))
+                                        .disabled(!model.kind.isLocal && !item.eligible)
+                                }
+                                if !model.kind.isLocal && selection.approved.contains(item.id) &&
+                                    (item.kind == .reference || item.kind == .skill) {
+                                    Toggle(item.kind == .skill ? L10n.text("Use this skill") : L10n.text("Include in full"),
+                                        isOn: Binding(get: {
+                                            selection.skill == item.id || selection.documents.contains(item.id)
+                                        }, set: { on in
+                                            if item.kind == .skill { selection.skill = on ? item.id : nil }
+                                            else {
+                                                selection.documents.removeAll { $0 == item.id }
+                                                if on { selection.documents.append(item.id) }
+                                            }
+                                        }))
+                                }
+                                if !item.eligible && !model.kind.isLocal { Text(L10n.text("Local only")).font(.caption) }
+                                DisclosureGroup(L10n.text("Review content")) {
+                                    Text(item.preview).textSelection(.enabled).font(.callout)
+                                }
+                            }
+                        }
+                        if options.items.isEmpty { Text(L10n.text("No additional sources available.")) }
+                    }
+                    if model.kind.isLocal {
+                        Section(L10n.text("Reference one message")) {
+                            Picker(L10n.text("Chat"), selection: $fromChat) {
+                                Text(L10n.text("None")).tag(UUID?.none)
+                                ForEach(workspace.state.chats) { Text(chatTitle($0)).tag(Optional($0.id)) }
+                            }.onChange(of: fromChat) { old, _ in if old != nil { selection.reference = nil } }
+                            if let source = workspace.state.chats.first(where: { $0.id == fromChat }) {
+                                Picker(L10n.text("Message"), selection: $selection.reference) {
+                                    Text(L10n.text("None")).tag(UUID?.none)
+                                    ForEach(source.messages.filter { $0.role != .system }) {
+                                        Text(String($0.text.prefix(60))).tag(Optional($0.id))
+                                    }
+                                }
+                                if let message = source.messages.first(where: { $0.id == selection.reference }) {
+                                    Text(message.text).textSelection(.enabled)
+                                    Text(L10n.text("The reply will be saved in the current chat. Access is limited to this turn."))
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                }.formStyle(.grouped)
+            } else { Spacer() }
+            HStack {
+                Button(L10n.text("Clear")) { workspace.turnSelections[chat.id] = nil; dismiss() }
+                Spacer()
+                Button(L10n.text("Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(L10n.text("Use once")) {
+                    workspace.turnSelections[chat.id] = selection
+                    dismiss()
+                }.disabled(options == nil).buttonStyle(.desktopFlatProminent)
+            }
+        }
+        .padding().frame(width: 500, height: 490)
+        .task {
+            do {
+                let payload: ContextOptions = try await workspace.authenticated().post(["context","options"], body: OptionsRequest(chat))
+                let connection = workspace.state.cloudConnection(for: model)
+                if let old = workspace.turnSelections[chat.id], old.revision == payload.revision, old.modelID == model.id,
+                   old.connectionID == connection?.id, old.credentialRevision == connection?.credentialRevision,
+                   old.preferenceRevision == workspace.state.settings.preferenceRevision { selection = old }
+                selection.modelID = model.id
+                selection.revision = payload.revision
+                selection.connectionID = connection?.id
+                selection.credentialRevision = connection?.credentialRevision
+                selection.preferenceRevision = workspace.state.settings.preferenceRevision
+                preference = workspace.state.settings.preference
+                if let reference { selection.reference = reference.id }
+                fromChat = workspace.state.chats.first { source in source.messages.contains { $0.id == selection.reference } }?.id
+                options = payload
+            } catch { self.error = L10n.error(error.localizedDescription) }
+        }
+    }
+
+    private func chosen(_ item: TurnOption) -> Binding<Bool> {
+        Binding(get: {
+            if !model.kind.isLocal { return selection.approved.contains(item.id) }
+            switch item.kind {
+            case .skill: return selection.skill == item.id
+            case .reference: return selection.documents.contains(item.id)
+            default: return selection.approved.contains(item.id)
+            }
+        }, set: { on in
+            if item.kind == .skill && model.kind.isLocal {
+                let old = selection.skill
+                selection.approved.removeAll { $0 == old }
+                selection.skill = on ? item.id : nil
+            }
+            if !on && selection.skill == item.id { selection.skill = nil }
+            selection.approved.removeAll { $0 == item.id }
+            selection.documents.removeAll { $0 == item.id }
+            if on {
+                selection.approved.append(item.id)
+                if item.kind == .reference && model.kind.isLocal { selection.documents.append(item.id) }
+            }
+        })
+    }
+}
+
+struct UsedContext: View {
+    let workspace: Workspace
+    let messageID: UUID
+    @ViewState private var trace: ContextTrace?
+    @ViewState private var evidence: String?
+
+    var body: some View {
+        Group {
+            if let trace, !trace.sources.isEmpty || !trace.omissions.isEmpty || trace.calls > 1 {
+                DisclosureGroup(L10n.text("Context used")) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(trace.sources) { source in
+                            Button("[\(source.id)] " + source.label) {
+                                Task {
+                                    do {
+                                        let result: ContextEvidence = try await workspace.authenticated()
+                                            .get(["context","source",messageID.uuidString,source.id])
+                                        evidence = result.text
+                                    } catch { evidence = L10n.text("This source is no longer available.") }
+                                }
+                            }.buttonStyle(.link)
+                        }
+                        ForEach(Array(trace.omissions.enumerated()), id: \.offset) { Text(L10n.lookup($0.element)) }
+                        if let evidence {
+                            Text(evidence).textSelection(.enabled)
+                            Button(L10n.text("Close")) { self.evidence = nil }
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }.font(.callout).foregroundStyle(.secondary)
+            } else { Color.clear.frame(height: 0) }
+        }
+        .task(id: messageID) {
+            guard !workspace.isPreview else { return }
+            trace = try? await workspace.authenticated().get(["context","trace",messageID.uuidString])
+        }
+    }
+}

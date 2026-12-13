@@ -16,6 +16,7 @@ struct AreaSettingsView: View {
     let workspace: Workspace
     let area: Area
 
+    @ViewState private var contextSheet = false
     @ViewState private var form: Fields
 
     init(workspace: Workspace, area: Area) {
@@ -45,17 +46,12 @@ struct AreaSettingsView: View {
             }
 
             Section(L10n.text("Components")) {
-                Label(L10n.text("Connectors"), systemImage: "point.3.connected.trianglepath.dotted")
-                Label(L10n.text("Skills"), systemImage: "sparkles")
-                Label(L10n.text("Views"), systemImage: "rectangle.on.rectangle")
-                Text(L10n.text("No components added"))
-                    .desktopUIFont(.callout)
-                    .foregroundStyle(.secondary)
-                Button(L10n.text("Add Components")) {}
-                    .disabled(true)
+                Button(L10n.text("Add Components")) { contextSheet = true }
+                Text(L10n.text("Manage bindings, memory and standing instructions.")).foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
+        .sheet(isPresented: $contextSheet) { ContextSettingsSheet(workspace: workspace, area: area.id) }
         .onChange(of: Fields(area)) { previous, updated in
             if form == previous { form = updated }
         }

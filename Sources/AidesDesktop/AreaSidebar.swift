@@ -5,6 +5,7 @@ struct ChatSidebarArea {
     let name: String
     let projects: [Project]
     let legacyProjects: [Project]
+    let workspace: Workspace
     let openSettings: () -> Void
     let newProject: () -> Void
     let adoptProject: (UUID) -> Void
@@ -39,7 +40,7 @@ struct AreaSidebar: View {
             }
             ForEach(area.projects) { project in
                 ProjectSidebarRow(
-                    project: project,
+                    workspace: area.workspace, project: project,
                     chats: chatsByProject[project.id, default: []],
                     selection: selection,
                     canEdit: canEdit,
@@ -53,6 +54,7 @@ struct AreaSidebar: View {
 }
 
 private struct ProjectSidebarRow: View {
+    let workspace: Workspace
     let project: Project
     let chats: [Chat]
     let selection: UUID?
@@ -62,11 +64,12 @@ private struct ProjectSidebarRow: View {
     let openChat: (UUID) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ViewState private var showsSettings = false
     @ViewState private var isExpanded = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            SidebarListRow(rowActions: .project(enabled: canEdit, newChat: newChat),
+            SidebarListRow(rowActions: .project(enabled: canEdit, settings: { showsSettings = true }, newChat: newChat),
                            labelHelp: project.name, action: toggleExpanded) {
                 Label {
                     Text(project.name)
@@ -76,6 +79,7 @@ private struct ProjectSidebarRow: View {
                         .accessibilityHidden(true)
                 }
             }
+            .sheet(isPresented: $showsSettings) { ContextSettingsSheet(workspace: workspace, area: project.areaID, project: project.id) }
             .accessibilityValue(isExpanded ? L10n.text("Expanded") : L10n.text("Collapsed"))
 
             if isExpanded {

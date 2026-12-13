@@ -10,6 +10,8 @@ final class Workspace {
     let deviceName = Host.current().localizedName ?? "Mac"
     var newInvite: String?
     let isPreview: Bool
+    let previewHost: URL?
+    var turnSelections: [UUID: TurnSelection] = [:]
     var cloudError: String?
     var error: String?
     var connectionError: String?
@@ -37,8 +39,15 @@ final class Workspace {
     @ObservationIgnored private var chatGPTStatusTask: Task<Void, Never>?
 
     init(preview: Bool = false) {
-        isPreview = preview
-        if preview {
+        #if DEBUG
+        let fixture = Bundle.main.bundleURL.deletingLastPathComponent().appending(path: "data")
+        previewHost = preview && CloudPreviewData.isPreview &&
+            Bundle.main.object(forInfoDictionaryKey: "AidesContextPreview") as? Bool == true ? fixture : nil
+        #else
+        previewHost = nil
+        #endif
+        isPreview = preview && previewHost == nil
+        if isPreview {
             state = CloudPreviewData.initialState()
             do {
                 try AreaPreviewStore()?.restore(into: &state)
@@ -59,6 +68,15 @@ final class Workspace {
     }
 
     func retryConnection() async {
+        if let previewHost {
+            do {
+                let descriptor = try LocalImport.read(previewHost.appending(path: "preview.json"), limit: 2048)
+                let fixture = try JSONDecoder().decode(PreviewHost.self, from: descriptor)
+                let endpoint = try ServerEndpoint("http://127.0.0.1:\(fixture.port)")
+                try await connect(endpoint, credential: fixture.credential)
+            } catch { connectionError = error.localizedDescription }
+            return
+        }
         await connectionOperation {
             try await loadConnection()
             let rolledBackLocal = connection.transition?.step == .checkingRemote
@@ -349,6 +367,7 @@ final class Workspace {
     }
 
     private func disconnect() {
+        turnSelections.removeAll()
         chatGPTStatusTask?.cancel()
         chatGPTStatusTask = nil
         cloudError = nil
@@ -711,9 +730,13 @@ final class Workspace {
                 ["threads", chatID.uuidString, attachments.isEmpty ? "messages" : "attachment-messages"],
                 MessageRequest(
                     text: message, modelID: modelID, approveCloud: approveCloud,
+                    selection: turnSelections[chatID],
+                    cloudPreferenceRevision: approveCloud && turnSelections[chatID]?.approvePreference == true
+                        ? turnSelections[chatID]?.preferenceRevision : nil,
                     attachments: attachments.isEmpty ? nil : attachments
                 )
             )
+            turnSelections[chatID] = nil
             sent = true
         }
         return sent
@@ -841,6 +864,8 @@ private struct MessageRequest: Encodable {
     let text: String
     let modelID: UUID
     let approveCloud: Bool
+    let selection: TurnSelection?
+    let cloudPreferenceRevision: Int?
     let attachments: [ChatFileAttachment]?
 }
 private struct ReplyPreferenceRequest: Encodable { let preference: String }
@@ -897,3 +922,5 @@ private struct CloudSignInStatus: Decodable {
 }
 
 private struct CloudSignInForm: Encodable { let replace: Bool }
+
+private struct PreviewHost: Decodable { let port: Int; let credential: AccountCredential }

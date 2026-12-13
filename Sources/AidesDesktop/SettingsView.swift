@@ -69,7 +69,7 @@ struct SettingsOverlay: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityAddTraits(pane == category ? .isSelected : [])
-                        .disabled(workspace.isPreview ? !category.supportsPreview : category.requiresConnection && !connectionIsReady)
+                        .disabled(workspace.previewHost != nil && (category == .devices || category == .models) || (workspace.isPreview ? !category.supportsPreview : category.requiresConnection && !connectionIsReady))
                     }
                 }
                 .padding(.horizontal, 8)
@@ -91,6 +91,8 @@ struct SettingsOverlay: View {
         case .models:
             ModelSettingsView(workspace: workspace, cloudDialog: $cloudDialog,
                               showsLocalCatalog: $showsLocalCatalog, localModels: localModels)
+        case .components: ComponentSettings(workspace: workspace)
+        case .memory: MemorySettingsView(workspace: workspace)
         case .devices: ServerDeviceSettingsView(workspace: workspace)
         case .appearance: AppearanceSettingsView()
         case .archivedChats: ArchivedChatSettings(workspace: workspace)
@@ -103,6 +105,8 @@ enum SettingsPane: String, CaseIterable {
     case models = "Models"
     case devices = "Server & Devices"
     case appearance = "Appearance"
+    case components = "Components"
+    case memory = "Memory & Instructions"
     case archivedChats = "Archived Chats"
     case application = "Application"
 
@@ -111,6 +115,8 @@ enum SettingsPane: String, CaseIterable {
     var icon: String {
         switch self {
         case .models: "cpu"
+        case .components: "square.stack.3d.up"
+        case .memory: "brain"
         case .devices: "desktopcomputer"
         case .appearance: "paintbrush"
         case .archivedChats: "archivebox"
@@ -119,7 +125,7 @@ enum SettingsPane: String, CaseIterable {
     }
 
     var supportsPreview: Bool { self != .devices }
-    var requiresConnection: Bool { self == .models || self == .archivedChats }
+    var requiresConnection: Bool { self == .models || self == .archivedChats || self == .components || self == .memory }
 }
 
 private struct ArchivedChatSettings: View {
