@@ -2,7 +2,7 @@ import AidesCore
 import Foundation
 
 extension CloudConnectionMethod {
-    var executionProvider: ModelProvider {
+    package var executionProvider: ModelProvider {
         switch self {
         case .openAIKey: .openAI
         case .chatGPTSubscription: .chatGPT

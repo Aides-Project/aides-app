@@ -1,0 +1,97 @@
+import AidesCore
+import AidesExecution
+import Foundation
+
+struct ModelGateway: Sendable {
+    let host: Host
+    let store: StateStore<ServerState>
+    let chatGPT: ChatGPTConnection
+    let localModels: LocalModelLibrary
+    let client: ModelClient
+
+    func invoke(_ policy: DispatchPolicy, onText: @escaping @Sendable (String) async -> Void = { _ in }) async throws -> CallResult {
+        let snapshot = await store.snapshot()
+        try policy.validate(snapshot)
+        let plan = policy.plan
+        if let pass = policy.refinement, plan.purpose == .extraction {
+            return try await perform(policy, model: pass.profile, input: pass.input, purpose: .extraction)
+        }
+        let model = policy.model
+        if !model.kind.isLocal {
+            let text = try plan.input.reviewableText()
+            do { try CloudBoundary.validate(text) } catch { throw ApprovalExpired(error) }
+            if let reviewer = policy.claim.reviewModelID {
+                guard let profile = snapshot.app.models.first(where: { $0.id == reviewer && $0.supportsLocalReview })
+                else { throw StorageError("The configured local review model is unavailable.") }
+                let input = LocalReview.context("Send approved material for \(plan.purpose) with \(model.kind.rawValue)", data: text)
+                let review = try await perform(policy, model: profile, input: input, purpose: .review)
+                try await account(review, owner: policy.claim.owner)
+                try policy.validate(await store.snapshot())
+                do { try LocalReview.validateDecision(review.output.text) } catch { throw ApprovalExpired(error) }
+            }
+        }
+        return try await perform(policy, model: model, input: plan.input, purpose: plan.purpose, onText: onText)
+    }
+
+    private func perform(_ policy: DispatchPolicy, model: ModelProfile, input: ModelContext,
+                         purpose: ContextPurpose, onText: @escaping @Sendable (String) async -> Void = { _ in }) async throws -> CallResult {
+        let id = UUID()
+        let guarded = client.checkingDispatch {
+            // Runs after credential refresh, review, provider encoding, MLX loading and template fitting.
+            try policy.validate(await store.snapshot())
+            try await store.update { state in
+                try policy.validate(state, verifyFiles: false)
+                try state.reserveCall(id, for: policy.claim, purpose: purpose, modelID: model.id,
+                                      reviewing: purpose == .review ? policy.plan.purpose : nil)
+                state.context.calls[id]?.dispatchedAt = .now
+            }
+        }
+        let output: ModelOutput
+        if model.kind == .mlx {
+            output = try await localModels.withModel(model) { location in
+                let request = ModelRequest(provider: .mlx, endpoint: location.directory, model: location.modelID,
+                    context: input, maxOutputTokens: purpose.outputLimit, localModel: location,
+                    requiresCompleteOutput: purpose != .reply)
+                return try await guarded.generateStreaming(request, onText: onText)
+            }
+        } else {
+            let request = try await request(for: policy, input: input, purpose: purpose)
+            if purpose == .reply {
+                output = try await guarded.generateStreaming(request, onText: onText)
+            } else {
+                output = try await guarded.generate(request)
+            }
+        }
+        return CallResult(id: id, output: output)
+    }
+
+    private func request(for policy: DispatchPolicy, input: ModelContext, purpose: ContextPurpose) async throws -> ModelRequest {
+        let model = policy.model
+        let current = await store.snapshot()
+        try policy.validate(current, verifyFiles: false)
+        if model.kind == .mock {
+            return ModelRequest(provider: .stub, endpoint: URL(fileURLWithPath: "/"), model: model.model,
+                                context: input, maxOutputTokens: purpose.outputLimit, requiresCompleteOutput: purpose != .reply)
+        }
+        guard let connection = current.app.cloudConnection(for: model),
+              connection.method.kind == model.kind else { throw ModelExecutionError.invalidConfiguration }
+        let method = connection.method
+        let endpoint = method == .chatGPTSubscription ? model.endpoint : method.endpoint
+        guard let url = URL(string: endpoint) else { throw ModelExecutionError.invalidConfiguration }
+        let key: String
+        if method == .chatGPTSubscription {
+            key = try await chatGPT.accessToken(for: connection.id)
+        } else {
+            key = try host.apiKey(for: current.cloudCredentialIDs?[connection.id] ?? model.id)
+        }
+        try Task.checkCancellation()
+        return ModelRequest(provider: method.executionProvider, endpoint: url, model: model.model, apiKey: key,
+            context: input, maxOutputTokens: purpose.outputLimit, cloudMethod: method, requiresCompleteOutput: purpose != .reply)
+    }
+
+    func account(_ result: CallResult, owner: AttemptToken) async throws {
+        try await store.update { state in
+            if state.receive(result, for: owner) { state.revise() }
+        }
+    }
+}

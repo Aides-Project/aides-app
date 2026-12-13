@@ -98,3 +98,42 @@ struct ReplyLifecycleTests {
         #expect(after.context.traces[id]?.inputTokens == 10)
     }
 }
+
+extension ReplyLifecycleTests {
+    @Test func gatewayChargesAfterPreflightAndRejectsStaleTitle() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (service, model, id) = try await fixture(root)
+        let first = try await service.store.claimQueuedReply()
+        let claim = try #require(first)
+        let state = await service.store.snapshot()
+        let registry = ComponentRegistry(workspace: root)
+        let gateway = ModelGateway(host: service.host, store: service.store, chatGPT: service.chatGPT,
+                                   localModels: service.localModels, client: ModelClient())
+        let input = try ChatContextPreparation.prepare(work: claim.work, model: model, snapshot: state)
+        let pin = try #require(state.context.requests[id])
+        var turn = try TurnSession(pin, state: state, work: claim.work, model: model, registry: registry, base: input)
+        let rejected = ContextPlan(purpose: .lookup, input: input, trace: .init())
+        await #expect(throws: ApprovalExpired.self) {
+            try await gateway.invoke(.init(claim: claim, model: model, plan: rejected, registry: registry))
+        }
+        let rejectedState = await service.store.snapshot()
+        #expect(rejectedState.context.calls.isEmpty && (rejectedState.context.requests[id]?.lookupCount ?? 0) == 0)
+        let plan = try turn.plan(.reply, model: model)
+        let answer = try await gateway.invoke(.init(claim: claim, model: model, plan: plan, registry: registry))
+        try await service.store.update { state in
+            try state.completeReply(claim, model: model, result: answer, trace: plan.trace)
+        }
+        let title = ContextPlan(purpose: .title, input: ChatTitleGeneration.context(for: state.app.chats[0].messages[0]),
+                                trace: .init())
+        let policy = DispatchPolicy(claim: claim, model: model, plan: title, registry: registry)
+        let result = try await gateway.invoke(policy)
+        var current = await service.store.snapshot()
+        try policy.validate(current)
+        #expect(current.context.calls[result.id]?.purpose == .title)
+        #expect(current.context.calls[answer.id]?.receivedAt != nil)
+        current.context.requests[id]?.attemptID = UUID()
+        #expect(throws: ObsoleteAttempt.self) { try policy.validate(current) }
+        #expect(current.app.chats[0].title == "Chat")
+    }
+}

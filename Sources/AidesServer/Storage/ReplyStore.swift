@@ -73,10 +73,12 @@ extension ServerState {
 
     /// Only run inside the state store after the provider has encoded the HTTP
     /// request or MLX has fitted the template. An uncertain handoff costs one slot.
-    mutating func reserveCall(_ id: UUID, for claim: ClaimedReply, purpose: ContextPurpose, modelID: UUID) throws {
+    mutating func reserveCall(_ id: UUID, for claim: ClaimedReply, purpose: ContextPurpose, modelID: UUID,
+                              reviewing: ContextPurpose? = nil) throws {
         try Task.checkCancellation()
         guard context.calls[id] == nil else { throw ObsoleteAttempt() }
-        let status: WorkStatus = purpose == .title || purpose == .extraction ? .completed : .running
+        let operation = reviewing ?? purpose
+        let status: WorkStatus = operation == .title || operation == .extraction ? .completed : .running
         _ = try claim.index(in: self, status: status)
         if purpose == .lookup {
             guard var pin = context.requests[claim.work.id], (0..<3).contains(pin.lookupCount ?? 0),
