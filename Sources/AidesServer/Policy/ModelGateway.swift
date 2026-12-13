@@ -83,7 +83,7 @@ struct ModelGateway: Sendable {
         if method == .chatGPTSubscription {
             key = try await chatGPT.accessToken(for: connection.id)
         } else {
-            key = try host.apiKey(for: current.cloudCredentialIDs?[connection.id] ?? model.id)
+            key = try host.apiKey(for: current.keyFiles(for: connection).id(for: model))
         }
         try Task.checkCancellation()
         return ModelRequest(provider: method.executionProvider, endpoint: url, model: model.model, apiKey: key,

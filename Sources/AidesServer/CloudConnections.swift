@@ -37,7 +37,7 @@ extension AidesService {
                 guard current?.id == existing?.id, current?.credentialRevision == existing?.credentialRevision else {
                     throw Abort(.conflict, reason: "The connection changed. Refresh the list and try again.")
                 }
-                let retired = state.keyFiles(for: id)
+                let retired = current.map { state.keyFiles(for: $0).all } ?? []
                 var updated = current ?? CloudConnection(id: id, method: method)
                 state.app.replaceCatalog(catalog, connection: updated)
                 updated.modelCount = catalog.count
@@ -62,19 +62,20 @@ extension AidesService {
         try before.requirePairedDevice(deviceID)
         guard let connection = before.app.cloudConnections?.first(where: { $0.id == id }) else { throw Abort(.notFound) }
         let method = connection.method
+        let keys = before.keyFiles(for: connection)
         let refreshed: [CloudModel]?
         if method == .chatGPTSubscription {
             _ = try await chatGPT.validateConnection(id)
             refreshed = nil
-        } else if let keyID = before.cloudCredentialIDs?[id] {
+        } else if let keyID = keys.shared {
             refreshed = try await discover(method, key: host.apiKey(for: keyID))
         } else {
             // Complete validation of retained per-model credentials without
             // discarding legacy selections or consolidating separate keys.
-            let legacy = before.app.models.filter { $0.connectionID == id && $0.hasCredential }
+            let legacy = keys.legacy.filter(\.hasCredential)
             guard !legacy.isEmpty else { throw Abort(.conflict, reason: "Replace the missing key before enabling this connection.") }
             for model in legacy {
-                let models = try await discover(method, key: host.apiKey(for: model.id))
+                let models = try await discover(method, key: host.apiKey(for: keys.id(for: model)))
                 guard models.contains(where: { $0.id == model.model }) else {
                     throw Abort(.conflict, reason: "Replace the key to refresh this connection’s available models.")
                 }
@@ -104,8 +105,8 @@ extension AidesService {
         }
         let (app, retired) = try await store.update { state in
             try state.requirePairedDevice(deviceID)
-            guard state.app.cloudConnections?.contains(where: { $0.id == id }) == true else { throw Abort(.notFound) }
-            let retired = state.keyFiles(for: id)
+            guard let connection = state.app.cloudConnections?.first(where: { $0.id == id }) else { throw Abort(.notFound) }
+            let retired = state.keyFiles(for: connection).all
             state.app.cloudConnections?.removeAll { $0.id == id }
             state.app.models.removeAll { $0.connectionID == id }
             state.cloudCredentialIDs?.removeValue(forKey: id)
@@ -160,9 +161,8 @@ extension AppState {
 }
 
 extension ServerState {
-    fileprivate func keyFiles(for connection: UUID) -> [UUID] {
-        if let key = cloudCredentialIDs?[connection] { return [key] }
-        return app.models.filter { $0.connectionID == connection && $0.kind.needsAPIKey }.map(\.id)
+    func keyFiles(for connection: CloudConnection) -> CloudKeyFiles {
+        CloudKeyFiles(connection, ids: cloudCredentialIDs, models: app.models)
     }
 }
 

@@ -221,6 +221,38 @@ import Vapor
         }
     }
 
+    @Test func enablingALegacyConnectionValidatesEachModelsOwnKey() async throws {
+        try await fixture(catalog: { _, key in
+            [CloudModel(id: key == "first-key" ? "alpha" : "beta", name: "Fixture")]
+        }) { service, device in
+            let connection = CloudConnection(method: .openAIKey, modelCount: 2)
+            let models = ["alpha", "beta"].map {
+                ModelProfile(name: $0, kind: .openAI, endpoint: connection.method.endpoint, model: $0,
+                             hasCredential: true, connectionID: connection.id)
+            }
+            try await service.store.update { state in
+                state.app.cloudConnections = [connection]
+                state.app.models = models
+                state.revise()
+            }
+            try service.host.saveAPIKey("first-key", for: models[0].id)
+            await #expect(throws: StorageError.self) {
+                try await service.enableCloudConnection(connection.id, deviceID: device)
+            }
+            let before = await service.store.snapshot()
+            #expect(before.app.chatModels.isEmpty)
+            try service.host.saveAPIKey("second-key", for: models[1].id)
+            let enabled = try await service.enableCloudConnection(connection.id, deviceID: device)
+            #expect(enabled.chatModels.map(\.id) == models.map(\.id))
+            let current = await service.store.snapshot()
+            #expect(current.cloudCredentialIDs?[connection.id] == nil)
+            _ = try await service.removeCloudConnection(connection.id, deviceID: device)
+            for model in models {
+                #expect(throws: StorageError.self) { try service.host.apiKey(for: model.id) }
+            }
+        }
+    }
+
     @Test func migrationKeepsOldHistoryPinnedIDsAndPerModelCredentials() async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: "aides-migration-\(UUID())")
         defer { try? FileManager.default.removeItem(at: directory) }
