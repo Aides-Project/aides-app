@@ -33,7 +33,8 @@ resources.
 
 Choose a model next to Send. Aides remembers the selection for that
 conversation. Local models can read attached text files and immediate folder listings.
-Choose a local model with image input to attach pictures. The app sends those snapshots only to the selected
+Attach one image to a vision model, or review locally recognized text for a text model.
+Small PDFs need a text layer. Import larger material through a library. The app sends those snapshots only to the selected
 local model. It keeps attachment names in the conversation history.
 In **Local Models → Runtime settings**, choose the context window for each
 model. The default is 64K or the model's lower supported maximum. Models load
@@ -48,6 +49,13 @@ enabled connection's models appear in the conversation model menu. A cloud
 conversation can replay recent completed turns previously sent to that same
 model and connection. Local attachments remain local, and Aides keeps the model
 and billing route you selected.
+
+## Context and components
+
+Open **Settings → Components** to review installed packages. In **Area Settings →
+Add Components**, enable Documents, import the library folder and enable Review
+a specification. Use **Settings → Memory & Instructions** to inspect or correct
+stored information. See the [context walkthrough](context.md) for an isolated test.
 
 ## Add another Mac
 

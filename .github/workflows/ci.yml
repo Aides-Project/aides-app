@@ -39,6 +39,7 @@ jobs:
           install -m 0755 "$binary" "$smoke_dir/AidesServer"
           codesign --force --sign - "$smoke_dir/AidesServer"
           python3 -u scripts/test-server.py "$smoke_dir/AidesServer"
+          python3 -u scripts/test-context.py "$smoke_dir/AidesServer"
 
   arm64-dmg:
     name: Apple Silicon build and DMG
