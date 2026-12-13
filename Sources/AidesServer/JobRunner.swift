@@ -142,9 +142,20 @@ actor JobRunner {
     private func generate(
         _ work: WorkItem, model: ModelProfile, snapshot: ServerState
     ) async throws -> ModelOutput {
-        let context = try ChatContextPreparation.prepare(
+        var context = try ChatContextPreparation.prepare(
             work: work, model: model, snapshot: snapshot, attachmentState: await store.snapshot()
         )
+        while true {
+            do {
+                return try await deliver(work, model: model, snapshot: snapshot, context: context)
+            } catch MLXRuntimeError.contextExceeded {
+                guard let smaller = context.discardingOldestOptionalContent() else { throw MLXRuntimeError.contextExceeded }
+                context = smaller
+            }
+        }
+    }
+
+    private func deliver(_ work: WorkItem, model: ModelProfile, snapshot: ServerState, context: ModelContext) async throws -> ModelOutput {
         let (request, activeModel) = try await prepareRequest(
             for: work, model: model, snapshot: snapshot, context: context, purpose: .reply
         )
@@ -171,7 +182,7 @@ actor JobRunner {
     ) async throws -> (ModelRequest, ModelProfile) {
         let dispatchState: ServerState
         if model.kind.isLocal {
-            dispatchState = snapshot
+            dispatchState = await store.snapshot()
         } else {
             let reviewedText = try context.reviewableText()
             try CloudBoundary.validate(reviewedText)
@@ -228,6 +239,17 @@ actor JobRunner {
         }
 
         try Task.checkCancellation()
+        let latest = await store.snapshot()
+        try latest.validateRequest(work, model: activeModel)
+        guard latest.app.tasks.contains(where: { $0.id == work.id && purpose.canDispatch($0.status) }),
+              latest.app.models.contains(where: { $0.id == model.id && $0.kind == model.kind &&
+                  $0.model == model.model && $0.endpoint == model.endpoint && $0.connectionID == model.connectionID &&
+                  $0.contextLength == model.contextLength && latest.app.canUse($0, interactively: true) }) else {
+            throw StorageError("The task or model changed before dispatch.")
+        }
+        if !model.kind.isLocal {
+            try Self.checkCloudDispatch(work, purpose: purpose, reviewedState: snapshot, current: latest)
+        }
         let request = ModelRequest(
             provider: provider, endpoint: endpoint, model: activeModel.model, apiKey: key,
             context: context, maxOutputTokens: purpose.outputLimit, cloudMethod: connection?.method,

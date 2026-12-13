@@ -124,7 +124,7 @@ public enum ChatAttachmentError: LocalizedError {
         case .invalid: "Choose a regular file or a specific folder outside protected locations."
         case .text: "Choose a UTF-8 text file no larger than 32 KiB."
         case .image: "Choose a supported image under 32 MiB."
-        case .imageCount: "Attach up to three images per message."
+        case .imageCount: "Attach only one image per message."
         case .totalSize: "Keep the combined text and folder attachments under 64 KiB."
         }
     }

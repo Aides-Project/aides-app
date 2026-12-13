@@ -115,7 +115,7 @@ public struct ModelRequest: Sendable {
 
         if let context {
             guard legacyMessages.isEmpty, legacySystem == nil, context.currentMessage.role == .user,
-                  context.attachments.isEmpty || provider.isLocal,
+                  (context.attachments.isEmpty && !context.localOnly) || provider.isLocal,
                   messages.allSatisfy({ $0.images?.isEmpty != false && ($0.localOnly != true || provider.isLocal) }) else {
                 throw ModelExecutionError.invalidConfiguration
             }

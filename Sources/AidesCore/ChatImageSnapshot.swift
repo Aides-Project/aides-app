@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 enum ChatImageSnapshot {
     static let maximumSourceBytes = 32 * 1_024 * 1_024
     static let maximumImageBytes = 256 * 1_024
-    static let maximumImageCount = 3
+    static let maximumImageCount = 1
     private static let longestSide = 1_280
     private static let formats: [UTType] = [.jpeg, .png, .heic, .tiff, .gif, .webP]
 

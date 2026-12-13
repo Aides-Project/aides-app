@@ -21,12 +21,12 @@ struct ModelClientTests {
             preference: .init(text: "默认用中文", revision: 7), history: oldHistory + retainedHistory,
             currentMessage: .init(role: .user, text: "Answer in English."),
             excerpts: [.init(chatID: UUID(), messageID: UUID(), text: "Old fixture excerpt")],
-            attachments: [.init(name: "optional.txt", text: "Optional fixture attachment")]
+            attachments: [.init(name: "required.txt", text: "Required fixture attachment")]
         )
         let fitted = try context.fittingRequestLimit()
         #expect(fitted.history.map(\.text) == retainedHistory.map(\.text))
         #expect(fitted.excerpts.isEmpty)
-        #expect(fitted.attachments.isEmpty)
+        #expect(fitted.attachments.first?.text == "Required fixture attachment")
         #expect(fitted.applicationInstructions == context.applicationInstructions)
         #expect(fitted.currentMessage.text == context.currentMessage.text)
         #expect(fitted.preference?.text == context.preference?.text)

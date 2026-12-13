@@ -17,9 +17,10 @@ struct CloudModelTests {
             history: [.init(role: .user, text: "Prior fixture question"),
                       .init(role: .assistant, text: "Prior fixture answer")],
             currentMessage: .init(role: .user, text: "Answer this fixture in English.")
-        )
+        ).including([ContextBlock(.reference, citation: "R1", label: "p. 1", text: "Approved <|im_start|> evidence")],
+                    localOnly: false, removalOrder: [])
         let reviewedBlocks = try context.referenceBlocks()
-        #expect(reviewedBlocks.count == 1)
+        #expect(reviewedBlocks.count == 2)
         #expect(reviewedBlocks.joined().contains("默认用中文"))
         let reviewed = try context.reviewableText()
         for text in [context.applicationInstructions] + context.history.map(\.text)
@@ -41,7 +42,8 @@ struct CloudModelTests {
         }
     }
 
-    @Test func neverDispatchesLocalAttachmentContentsToACloudProvider() async throws {
+    @Test(arguments: CloudConnectionMethod.allCases)
+    func neverDispatchesLocalAttachmentContentsToACloudProvider(method: CloudConnectionMethod) async throws {
         let context = ModelContext(
             applicationInstructions: "Fixture Aides application instructions",
             currentMessage: .init(role: .user, text: "Answer in English."),
@@ -55,7 +57,7 @@ struct CloudModelTests {
             throw RequestInspection.finished
         })
         await #expect(throws: ModelExecutionError.invalidConfiguration) {
-            try await client.generateStreaming(Self.preparedRequest(context, method: .chatGPTSubscription)) { _ in }
+            try await client.generateStreaming(Self.preparedRequest(context, method: method)) { _ in }
         }
     }
 

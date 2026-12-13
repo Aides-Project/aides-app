@@ -166,7 +166,7 @@ public actor MLXRuntime {
         let model = try await container(for: local)
         return try await model.perform { context in
             try Task.checkCancellation()
-            var selectedContext = request.context
+            let selectedContext = request.context
             var messages = try Self.chatMessages(for: request, context: selectedContext)
             let templateOptions: [String: any Sendable]? = request.requiresCompleteOutput
                 ? ["enable_thinking": false] : nil
@@ -180,18 +180,14 @@ public actor MLXRuntime {
             // Include the actual template and any vision tokens in every budget check.
             while input.text.tokens.size > local.contextLength - replyAllowance {
                 try Task.checkCancellation()
-                if let selected = selectedContext {
-                    guard let trimmed = selected.discardingOldestOptionalContent() else { break }
-                    selectedContext = trimmed
-                    messages = try Self.chatMessages(for: request, context: trimmed)
-                } else {
-                    guard historyCount > 0 else { break }
+                // A prepared plan is immutable. Only the server may reselect context.
+                guard selectedContext == nil else { throw MLXRuntimeError.contextExceeded }
+                guard historyCount > 0 else { break }
+                messages.remove(at: firstHistoryIndex)
+                historyCount -= 1
+                while historyCount > 0 && request.messages[initialHistoryCount - historyCount].role == .assistant {
                     messages.remove(at: firstHistoryIndex)
                     historyCount -= 1
-                    while historyCount > 0 && request.messages[initialHistoryCount - historyCount].role == .assistant {
-                        messages.remove(at: firstHistoryIndex)
-                        historyCount -= 1
-                    }
                 }
                 input = try await context.processor.prepare(input: UserInput(chat: messages, additionalContext: templateOptions))
             }

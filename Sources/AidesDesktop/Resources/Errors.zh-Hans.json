@@ -1,7 +1,7 @@
 {
   "Choose a local model with image input to send pictures.": "请选择支持图像输入的本地模型发送图片。",
   "Choose a supported image under 32 MiB.": "请选择小于 32 MiB 的受支持图片。",
-  "Attach up to three images per message.": "每条消息最多可附加三张图片。",
+  "Attach only one image per message.": "每条消息只能附加一张图片。",
   "Attach up to five items per message.": "每条消息最多可附加五项。",
   "Keep the combined text and folder attachments under 64 KiB.": "文本文件和文件夹附件合计须小于 64 KiB。",
   "Only interrupted replies in active chats can be retried.": "只有活跃对话中被中断的回复才可以重试。",

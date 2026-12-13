@@ -30,6 +30,9 @@ struct ChatFileAttachmentTests {
         #expect(CGImageSourceCreateImageAtIndex(image, 0, nil)?.width == 1_280)
         #expect(attachment.text == nil)
         #expect(attachment.label.isImage == true)
+        #expect(throws: ChatAttachmentError.imageCount) {
+            try ChatFileAttachment.validate([attachment, ChatFileAttachment(name: "two.jpg", image: bytes)])
+        }
         let message = Message("What is this?", role: .user, attachments: [attachment.label])
         #expect(!String(decoding: try AppJSON.encoder().encode(message), as: UTF8.self)
             .contains(bytes.base64EncodedString()))

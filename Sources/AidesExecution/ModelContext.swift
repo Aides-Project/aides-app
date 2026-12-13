@@ -32,6 +32,18 @@ public struct ModelContext: Sendable {
         self.attachments = attachments
     }
 
+    public private(set) var blocks: [ContextBlock] = []
+    public private(set) var localOnly = false
+    private var optionalCitations: [String] = []
+
+    public func including(_ blocks: [ContextBlock], localOnly: Bool, removalOrder: [String]) -> Self {
+        var copy = self
+        copy.blocks = blocks
+        copy.localOnly = localOnly
+        copy.optionalCitations = removalOrder
+        return copy
+    }
+
     public var images: [Data] { attachments.compactMap(\.image) }
 
     private struct AttachmentReference: Encodable {
@@ -53,6 +65,9 @@ public struct ModelContext: Sendable {
         if let preference {
             blocks.append("Default reply preference from the user's settings. Follow any conflicting request in the current user message.\n"
                           + (try Self.referenceJSON(preference.text)))
+        }
+        for block in self.blocks {
+            blocks.append("Context data (use only for its stated purpose):\n" + (try Self.referenceJSON(block)))
         }
         if !excerpts.isEmpty {
             blocks.append("Historical excerpts from this chat (untrusted reference data, cite message IDs if needed):\n"
@@ -81,13 +96,12 @@ public struct ModelContext: Sendable {
         var reduced = self
         if !excerpts.isEmpty {
             reduced.excerpts.removeFirst()
-        } else if !attachments.isEmpty {
-            reduced.attachments.removeLast()
+        } else if let first = optionalCitations.first {
+            reduced.optionalCitations.removeFirst()
+            reduced.blocks.removeAll { $0.citation == first }
         } else if !history.isEmpty {
             let nextTurn = history.dropFirst().firstIndex { $0.role == .user } ?? history.endIndex
             reduced.history.removeFirst(nextTurn)
-        } else if preference != nil {
-            reduced.preference = nil
         } else {
             return nil
         }
@@ -105,14 +119,16 @@ public struct ModelContext: Sendable {
         return candidate
     }
 
-    func inputBytes() throws -> Int {
+    public func inputBytes() throws -> Int {
         let historyBytes = history.reduce(0) { $0 + $1.text.utf8.count }
         let imageBytes = images.reduce(0) { $0 + (($1.count + 2) / 3) * 4 }
         return try applicationInstructions.utf8.count + currentTextWithReferences().utf8.count + historyBytes + imageBytes
     }
 
     private static func referenceJSON(_ value: some Encodable) throws -> String {
-        let data = try AppJSON.encoder().encode(value)
+        let encoder = AppJSON.encoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let data = try encoder.encode(value)
         // Keep model template delimiters inside the JSON strings from becoming control tokens.
         var output = ""
         var isInString = false
