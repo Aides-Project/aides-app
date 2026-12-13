@@ -114,10 +114,11 @@ extension ServerState {
             return false
         }
         if !local {
-            guard task.approvedCloud, task.modelID == request.modelID,
+            guard let prior, let connection = request.connectionID,
+                  task.approvedCloud, task.modelID == request.modelID,
                   task.cloudCredentialRevision == request.credentialRevision,
-                  prior?.connectionID == request.connectionID else { return false }
-            if let basis = prior?.basis {
+                  prior.connectionID == connection else { return false }
+            if let basis = prior.basis {
                 guard basis.approvedCloud, basis.target == request.basis?.target,
                       basis.method == request.basis?.method else { return false }
             }

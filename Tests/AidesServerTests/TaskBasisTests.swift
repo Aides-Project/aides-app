@@ -31,6 +31,7 @@ private struct TurnFixture {
         var request = ContextRequest(scope: try state.resolve(chat), deviceID: owner.id, taskID: task.id,
             origin: message.id, modelID: model.id, connectionID: nil, credentialRevision: nil,
             preferenceRevision: 0, cutoff: state.app.revision)
+        request.attemptID = UUID()
         if !legacy { try request.freeze(work: task, model: model, in: state) }
         state.context.requests[task.id] = request
         state.revise()

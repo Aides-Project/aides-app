@@ -12,7 +12,7 @@ struct LocalRefinement: Sendable {
     let text: String
 
     init?(_ task: UUID, state: ServerState) {
-        guard let pin = state.context.requests[task], let turn = state.context.summaries[task],
+        guard let pin = state.context.requests[task], pin.attemptID != nil, let turn = state.context.summaries[task],
               pin.taskID == task, pin.origin == turn.user, turn.chatID == pin.scope.chatID,
               turn.reply == task, state.replyMessages[task] == turn.user, state.context.forgotten[turn.user] == nil,
               state.context.traces[task]?.restricted != true,

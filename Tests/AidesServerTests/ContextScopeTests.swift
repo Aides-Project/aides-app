@@ -109,6 +109,7 @@ extension ContextScopeTests {
         state.replyMessages[item.id] = message.id
         state.context.requests[item.id] = ContextRequest(scope: try state.resolve(chat), deviceID: device.id, taskID: item.id,
             origin: message.id, modelID: model.id, connectionID: nil, credentialRevision: nil, preferenceRevision: 0, cutoff: 0)
+        state.context.requests[item.id]?.attemptID = UUID()
         state.indexCompletedTurn(item)
         #expect(LocalRefinement(item.id, state: state) == nil)
         state.refinementModelID = model.id

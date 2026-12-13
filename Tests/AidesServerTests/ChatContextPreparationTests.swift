@@ -163,3 +163,56 @@ extension ChatContextPreparationTests {
         #expect(history.search("unrelated").isEmpty)
     }
 }
+
+extension ChatContextPreparationTests {
+    @Test func pinnedCloudReplayKeepsOnlySixProvenCompletePairsBeforeTheCutoff() throws {
+        var state = ServerState()
+        state.workspaceID = UUID()
+        let device = PairedDevice(name: "Fixture")
+        state.app.devices = [device]
+        let connection = CloudConnection(method: .openAIKey, isEnabled: true, credentialRevision: 7)
+        let model = ModelProfile(name: "Fixture", kind: .openAI, endpoint: "", model: "fixture",
+                                 hasCredential: true, connectionID: connection.id)
+        var chat = Chat(title: "Fixture", role: .task)
+        state.app.models = [model]
+        state.app.cloudConnections = [connection]
+        let scope = try state.resolve(chat)
+        for index in 0..<12 {
+            let message = Message("U\(index)", role: .user)
+            var task = reply(for: message, in: chat, model: model)
+            task.status = .completed
+            task.approvedCloud = true
+            task.cloudCredentialRevision = 7
+            chat.messages += [message, Message("A\(index)", role: .assistant, id: task.id)]
+            state.replyMessages[task.id] = message.id
+            state.app.tasks.append(task)
+            if index != 11 {
+                state.context.requests[task.id] = ContextRequest(scope: scope, deviceID: device.id, taskID: task.id,
+                    origin: message.id, modelID: model.id, connectionID: index == 10 ? UUID() : connection.id,
+                    credentialRevision: 7, preferenceRevision: 0, cutoff: index)
+            }
+            var trace = ContextTrace()
+            trace.completedAtRevision = index == 9 ? 101 : index + 1
+            trace.restricted = index == 8
+            state.context.traces[task.id] = trace
+        }
+        let message = Message("Current", role: .user)
+        chat.messages.append(message)
+        var task = reply(for: message, in: chat, model: model)
+        task.status = .running
+        task.approvedCloud = true
+        task.cloudCredentialRevision = 7
+        state.replyMessages[task.id] = message.id
+        state.app.tasks.append(task)
+        state.app.chats = [chat]
+        var pin = ContextRequest(scope: scope, deviceID: device.id, taskID: task.id,
+            origin: message.id, modelID: model.id, connectionID: connection.id,
+            credentialRevision: 7, preferenceRevision: 0, cutoff: 100)
+        try pin.freeze(work: task, model: model, in: state)
+        state.context.requests[task.id] = pin
+        let input = try ChatContextPreparation.prepare(work: task, model: model, snapshot: state)
+        let expected = (2...7).flatMap { ["U\($0)", "A\($0)"] }
+        #expect(input.history.map(\.text) == expected)
+        #expect(input.currentMessage.text == "Current")
+    }
+}
