@@ -702,8 +702,13 @@ final class Workspace {
         }
     }
 
+    private var chatRoutes: ChatRoutes { ChatRoutes(syncAvailable: syncCursor != nil) }
+
     func createChat(_ title: String, areaID: UUID?, projectID: UUID?, id: UUID) async -> UUID? {
-        if state.chats.contains(where: { $0.id == id }) { return id }
+        let request = ChatRequest(id: id, title: title, projectID: projectID, areaID: areaID)
+        if let existing = state.chats.first(where: { $0.id == id }) {
+            return request.matches(existing) ? id : nil
+        }
         var created: UUID?
         await perform {
             if isPreview {
@@ -713,22 +718,10 @@ final class Workspace {
                 created = id
                 return
             }
-            let isHome = areaID == nil && projectID == nil
-            let known = Set(state.chats.map(\.id))
-            let response: AppState = try await authenticated().post(
-                [isHome ? "threads" : "chats"], body: ChatRequest(id: id, title: title, projectID: projectID, areaID: areaID)
-            )
-            apply(response)
-            if response.chats.contains(where: { $0.id == id }) {
-                created = id
-            } else if isHome {
-                let matches = response.chats.filter {
-                    $0.title == title && $0.projectID == nil && $0.areaID == nil && !known.contains($0.id)
-                }
-                if matches.count == 1 { created = matches.first?.id }
-            }
-            if created == nil {
-                throw ServerError.response(status: 409, message: "Could not identify the new chat. Open it from the chat list to continue.")
+            created = try await chatRoutes.create(request, known: Set(state.chats.map(\.id))) { route in
+                let response: AppState = try await authenticated().post(route, body: request)
+                apply(response)
+                return response.chats
             }
         }
         return created
@@ -744,7 +737,7 @@ final class Workspace {
 
     func selectModel(_ modelID: UUID, in chatID: UUID) async {
         await perform {
-            try await update(["threads", chatID.uuidString, "model"], ChatModelSelection(modelID: modelID))
+            try await update(chatRoutes.path(.model, in: chatID), ChatModelSelection(modelID: modelID))
         }
     }
 
@@ -764,7 +757,7 @@ final class Workspace {
                 return
             }
             try await update(
-                ["threads", chatID.uuidString, attachments.isEmpty ? "messages" : "attachment-messages"],
+                chatRoutes.path(attachments.isEmpty ? .messages : .attachments, in: chatID),
                 MessageRequest(
                     text: message, modelID: modelID, approveCloud: approveCloud,
                     selection: turnSelections[chatID],
@@ -791,7 +784,7 @@ final class Workspace {
                 archived = true
                 return
             }
-            try await update(["threads", id.uuidString, "archive"], ArchiveRequest(report: report))
+            try await update(chatRoutes.path(.archive, in: id), ArchiveRequest(report: report))
             archived = true
         }
         return archived
@@ -887,14 +880,6 @@ private struct ProjectCreationRequest: Encodable {
     let areaID: UUID
 }
 private struct ProjectAdoptionRequest: Encodable { let areaID: UUID }
-private struct ChatRequest: Encodable {
-    let id: UUID
-    let title: String
-    let role = "task"
-    let projectID: UUID?
-    let areaID: UUID?
-    let automaticallyTitle = true
-}
 private struct ArchiveRequest: Encodable { let report: String? }
 private struct ChatGPTAction: Encodable {}
 private struct ChatGPTSignIn: Decodable { let url: URL }

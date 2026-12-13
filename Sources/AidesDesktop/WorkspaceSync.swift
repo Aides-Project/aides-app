@@ -102,8 +102,10 @@ struct WorkspaceSync {
     private static func apply(_ patch: ReplyPatch, to state: inout AppState) throws {
         guard let index = state.chats.firstIndex(where: { $0.id == patch.chatID }) else { throw Repair.bootstrap }
         if let task = patch.task {
-            guard task.chatID == patch.chatID, task.isChatReply else { throw Repair.bootstrap }
+            guard task.isReply(in: patch.chatID, to: patch.originMessageID) else { throw Repair.bootstrap }
             if let taskIndex = state.tasks.firstIndex(where: { $0.id == task.id }) {
+                guard state.tasks[taskIndex].isReply(in: patch.chatID, to: patch.originMessageID)
+                else { throw Repair.bootstrap }
                 state.tasks[taskIndex] = task
             } else {
                 state.tasks.append(task)
@@ -149,14 +151,19 @@ struct ReplyDrafts {
 
     mutating func discardStopped(in state: AppState) {
         candidates.removeAll { draft in
-            state.tasks.contains { $0.id == draft.id && ($0.status.isTerminal || $0.status == .waiting) }
+            state.tasks.contains {
+                $0.id == draft.id && (!$0.isReply(in: draft.chatID, to: draft.originMessageID) ||
+                    $0.status.isTerminal || $0.status == .waiting)
+            }
         }
     }
 
     func preview(for chat: UUID, in state: AppState, progress: [UUID: TaskProgress]?) -> ReplyPreview? {
         candidates.first { draft in
             guard draft.chatID == chat,
-                  state.tasks.contains(where: { $0.id == draft.id && $0.chatID == chat && $0.status == .running })
+                  state.tasks.contains(where: {
+                      $0.id == draft.id && $0.status == .running && $0.isReply(in: chat, to: draft.originMessageID)
+                  })
             else { return false }
             guard let progress else { return true }
             guard let owner = progress[draft.id], let attemptID = owner.attemptID else { return false }

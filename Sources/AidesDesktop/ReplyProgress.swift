@@ -1,6 +1,16 @@
 import AidesCore
 import Foundation
 
+extension RunSummary {
+    // Older servers may supply the origin only in a progress row or draft.
+    func isReply(in chatID: UUID, to origin: UUID? = nil) -> Bool {
+        isChatReply && self.chatID == chatID &&
+            (origin == nil || inputMessageID == nil || inputMessageID == origin)
+    }
+
+    var isPendingReply: Bool { isChatReply && (status == .running || status == .queued) }
+}
+
 /// A resumed reply can belong to an earlier message in the same chat.
 struct ChatReplyRows {
     private(set) var byOrigin: [UUID: RunSummary] = [:]
@@ -8,10 +18,12 @@ struct ChatReplyRows {
     private(set) var hasDetachedPending = false
 
     init(chat: Chat, tasks: [RunSummary], origins: [UUID: UUID]?) {
-        for task in tasks where task.chatID == chat.id && task.isChatReply {
-            if let origin = origins?[task.id] {
+        for task in tasks where task.chatID == chat.id {
+            let origin = origins?[task.id] ?? (origins == nil && task.status != .completed ? task.inputMessageID : nil)
+            guard task.isReply(in: chat.id, to: origin) else { continue }
+            if let origin {
                 byOrigin[origin] = task
-            } else if task.status == .running || task.status == .queued {
+            } else if task.isPendingReply {
                 hasDetachedPending = true
             } else if origins == nil && (task.status == .waiting || task.status == .failed) {
                 legacyErrors.append(task)
@@ -58,8 +70,8 @@ struct ReplyHistory {
     var after: Int { events.last?.sequence ?? 0 }
 
     mutating func append(_ page: TaskProgressPage, for task: RunSummary, origin: UUID) throws {
-        guard let summary = page.summary, summary.taskID == task.id, summary.chatID == task.chatID,
-              summary.originMessageID == origin else { throw ServerError.invalidResponse }
+        guard let summary = page.summary, summary.taskID == task.id, summary.originMessageID == origin,
+              task.isReply(in: summary.chatID, to: origin) else { throw ServerError.invalidResponse }
         if page.reset {
             events = [summary]
             truncated = true

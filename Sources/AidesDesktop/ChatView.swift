@@ -45,7 +45,7 @@ struct ChatView: View {
 
     private var pendingReply: RunSummary? {
         workspace.state.tasks.first {
-            $0.chatID == chat.id && $0.isChatReply && [.queued, .running].contains($0.status)
+            $0.chatID == chat.id && $0.isPendingReply
         }
     }
 

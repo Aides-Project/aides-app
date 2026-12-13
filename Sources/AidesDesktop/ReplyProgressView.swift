@@ -20,7 +20,7 @@ struct ReplyProgressView: View {
     var body: some View {
         let latest = workspace.taskProgress?[task.id]
         let current = latest?.status == task.status ? latest : nil
-        let active = task.status == .running || task.status == .queued
+        let active = task.isPendingReply
         let sequence = expanded ? current?.sequence ?? 0 : nil
 
         VStack(alignment: .leading, spacing: 6) {

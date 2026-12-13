@@ -1,0 +1,51 @@
+import AidesCore
+import Foundation
+
+struct ChatRequest: Encodable {
+    let id: UUID
+    let title: String
+    let role = "task"
+    let projectID: UUID?
+    let areaID: UUID?
+    let automaticallyTitle = true
+
+    func matches(_ chat: Chat) -> Bool {
+        chat.role == .task && chat.projectID == projectID && chat.areaID == areaID && chat.archivedAt == nil
+    }
+}
+
+/// Sync-capable servers support /chats. Older servers and sync-disabled
+/// servers share /threads. Scoped creation needs a server that supports Areas.
+/// Select the route before every POST: even a failed response may follow a write.
+enum ChatRoutes: String {
+    case threads, chats
+
+    init(syncAvailable: Bool) { self = syncAvailable ? .chats : .threads }
+
+    enum Action: String {
+        case model, messages, archive
+        case attachments = "attachment-messages"
+    }
+
+    func path(_ action: Action, in id: UUID) -> [String] {
+        [rawValue, id.uuidString, action.rawValue]
+    }
+
+    @MainActor
+    func create(_ request: ChatRequest, known: Set<UUID>,
+                post: ([String]) async throws -> [Chat]) async throws -> UUID {
+        let legacyHome = self == .threads && request.projectID == nil && request.areaID == nil
+        let route: Self = legacyHome ? .threads : .chats
+        let chats = try await post([route.rawValue])
+        if let created = chats.first(where: { $0.id == request.id }) {
+            if request.matches(created) { return created.id }
+        } else if legacyHome {
+            // A pre-Area server assigns its own ID. Never guess between concurrent creations.
+            let matches = chats.filter {
+                !known.contains($0.id) && $0.title == request.title && request.matches($0)
+            }
+            if matches.count == 1, let match = matches.first { return match.id }
+        }
+        throw ServerError.response(status: 409, message: "Could not identify the new chat. Open it from the chat list to continue.")
+    }
+}

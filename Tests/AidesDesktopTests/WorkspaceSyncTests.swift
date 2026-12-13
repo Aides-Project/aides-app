@@ -46,6 +46,25 @@ struct WorkspaceSyncTests {
         return SyncPage(cursor: cursor(position), revision: 0, hasMore: false, reset: reset, commits: [commit])
     }
 
+    @Test func oldServerBaselineAndDeltasMergeIntoOneTurn() throws {
+        let http = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().appending(path: "Fixtures/RunsV1/http")
+        let baseline = try AppJSON.decoder().decode(SyncBootstrap.self,
+            from: Data(contentsOf: http.appending(path: "baseline.json")))
+        let page = try AppJSON.decoder().decode(SyncPage.self,
+            from: Data(contentsOf: http.appending(path: "changes.json")))
+        let merged = try WorkspaceSync(baseline).merging(page, into: baseline.state)
+        let state = try #require(merged.state)
+        let task = try #require(state.tasks.first)
+        let chat = try #require(state.chats.first { $0.id == task.chatID })
+        #expect(task.isChatReply && task.inputMessageID == nil && task.status == .completed)
+        #expect(chat.messages.map(\.text) == ["Hello fixture", "模拟回复 · Hello fixture"])
+        #expect(merged.sync.progress[task.id]?.originMessageID == chat.messages.first?.id)
+        #expect(merged.sync.origins[task.id] == nil) // No expanded step row for a direct answer.
+        #expect(chat.messages.last?.id == task.id)
+        #expect(try merged.sync.merging(page, into: state).state == nil)
+    }
+
     @Test func orderedPageAppliesFinalAtOriginOnceAndNeverRewindsPOST() throws {
         let before = baseline
         var finished = task
@@ -114,6 +133,71 @@ struct WorkspaceSyncTests {
         var stopped = current.state
         stopped.tasks[0].status = .cancelled
         #expect(drafts.preview(for: chat.id, in: stopped, progress: nil) == nil)
+    }
+
+    @Test func summaryOriginMustMatchPatchesDraftsAndRowsWhenPresent() throws {
+        var reply = RunSummary(title: "Reply", chatID: chat.id, id: task.id, inputMessageID: origin.id)
+        reply.status = .running
+        var state = baseline.state
+        state.tasks = [reply]
+        let rows = ChatReplyRows(chat: chat, tasks: [reply], origins: [reply.id: later.id])
+        #expect(rows.byOrigin.isEmpty)
+        var drafts = ReplyDrafts()
+        drafts.receive(ReplyPreview(id: reply.id, attemptID: UUID(), chatID: chat.id,
+                                    originMessageID: later.id, text: "wrong origin"))
+        #expect(drafts.preview(for: chat.id, in: state, progress: nil) == nil)
+        drafts.receive(ReplyPreview(id: reply.id, attemptID: UUID(), chatID: chat.id,
+                                    originMessageID: origin.id, text: "right origin"))
+        #expect(drafts.preview(for: chat.id, in: state, progress: nil)?.text == "right origin")
+
+        for incoming in [reply, task] {
+            let patch = ReplyPatch(task: incoming, chatID: chat.id, originMessageID: later.id)
+            let commit = SyncCommit(position: 1, previousRevision: 0, revision: 1, events: [],
+                                    patches: [patch], invalidate: false)
+            let changes = SyncPage(cursor: cursor(1), revision: 1, hasMore: false, reset: false, commits: [commit])
+            #expect(throws: WorkspaceSync.Repair.bootstrap) {
+                try WorkspaceSync(baseline).merging(changes, into: state)
+            }
+        }
+    }
+
+    @Test func legacyNonReplyCannotOccupySendOrProduceDraftRowsAndPatches() throws {
+        let payload = """
+        {"id":"\(task.id)","threadID":"\(chat.id)","kind":"conversation","title":"Former worker",
+         "instruction":"synthetic","parentID":"\(UUID())","approvedCloud":false,
+         "status":"running","createdAt":0,"updatedAt":1}
+        """
+        let old = try JSONDecoder().decode(RunSummary.self, from: Data(payload.utf8))
+        #expect(!old.isPendingReply)
+        #expect(task.isPendingReply)
+        var state = baseline.state
+        state.tasks = [old]
+        let rows = ChatReplyRows(chat: chat, tasks: state.tasks, origins: [old.id: origin.id])
+        #expect(rows.byOrigin.isEmpty && !rows.hasDetachedPending)
+        var drafts = ReplyDrafts()
+        drafts.receive(ReplyPreview(id: old.id, attemptID: UUID(), chatID: chat.id,
+                                    originMessageID: origin.id, text: "discard"))
+        #expect(drafts.preview(for: chat.id, in: state, progress: nil) == nil)
+
+        let patch = ReplyPatch(task: old, chatID: chat.id, originMessageID: origin.id)
+        let commit = SyncCommit(position: 1, previousRevision: 0, revision: 1, events: [],
+                                patches: [patch], invalidate: false)
+        let page = SyncPage(cursor: cursor(1), revision: 1, hasMore: false, reset: false, commits: [commit])
+        #expect(throws: WorkspaceSync.Repair.bootstrap) {
+            try WorkspaceSync(baseline).merging(page, into: baseline.state)
+        }
+    }
+
+    @Test func legacyReplyWithoutAnOriginRetainsItsErrorAndAllowsANewMessage() {
+        for status in [WorkStatus.waiting, .failed] {
+            var stopped = task
+            stopped.status = status
+            stopped.error = "Historical error"
+            #expect(!stopped.isPendingReply)
+            let rows = ChatReplyRows(chat: chat, tasks: [stopped], origins: nil)
+            #expect(rows.byOrigin.isEmpty && !rows.hasDetachedPending)
+            #expect(rows.legacyErrors.first?.error == stopped.error)
+        }
     }
 
     @Test func bootstrap404AloneEnablesLegacyPath() async throws {
