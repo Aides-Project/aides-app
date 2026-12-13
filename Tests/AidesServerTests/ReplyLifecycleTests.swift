@@ -142,3 +142,104 @@ extension ReplyLifecycleTests {
         #expect(current.app.chats[0].title == "Chat")
     }
 }
+
+extension ReplyLifecycleTests {
+    @Test func journalFailureRollsBackCheckpointCursorAndBusinessMutation() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (service, _, id) = try await fixture(root)
+        let store = service.store
+        let device = try #require(await store.snapshot().app.devices.first?.id)
+        let active = try #require(try await store.claimQueuedReply())
+        let before = try await service.bootstrap(deviceID: device)
+        let step = UUID()
+        try await store.auxiliary { _, tx in
+            try tx.write("""
+                CREATE TRIGGER reject_journal BEFORE INSERT ON sync_v1_log
+                BEGIN SELECT RAISE(ABORT, 'test rollback'); END
+                """)
+        }
+        await #expect(throws: StorageError.self) {
+            try await store.recordProgress(active, stepID: step, expectedStep: 0, phase: .verified,
+                                           checkpoint: .init(claim: active, step: 1))
+        }
+        await #expect(throws: StorageError.self) { try await service.cancelTask(id) }
+        let after = try await service.bootstrap(deviceID: device)
+        #expect(after.cursor == before.cursor && after.progress == before.progress)
+        #expect(after.state.tasks.first?.status == .running && before.state.revision == after.state.revision)
+        let disk = try StateStore<ServerState>.readExisting(directory: root)
+        #expect(disk?.app.tasks.first?.status == .running)
+        let checkpoint = try await store.inspect { _, tx in try TaskLedger(tx).checkpoint(active) }
+        #expect(checkpoint == nil)
+        try await store.auxiliary { _, tx in try tx.write("DROP TRIGGER reject_journal") }
+        let event = try await store.recordProgress(active, stepID: step, expectedStep: 0, phase: .verified,
+                                                    checkpoint: .init(claim: active, step: 1))
+        let duplicate = try await store.recordProgress(active, stepID: step, expectedStep: 0, phase: .verified)
+        #expect(event.sequence == duplicate.sequence && event.sequence == 3)
+        await #expect(throws: ObsoleteAttempt.self) {
+            try await store.recordProgress(active, stepID: UUID(), expectedStep: 0, phase: .verified)
+        }
+        let page = try await service.changes(after: before.cursor, deviceID: device, timeout: .zero)
+        #expect(page.commits.count == 1 && page.cursor.position == before.cursor.position + 1)
+        // Abandon the original actor without reading its notifications.
+        let recovered = try await AidesService(host: service.host)
+        let replay = try await recovered.changes(after: before.cursor, deviceID: device, timeout: .zero)
+        #expect(replay.commits.flatMap(\.events).map(\.phase) == [.verified, .waiting])
+        #expect(replay.cursor.generation == before.cursor.generation)
+        let saved = try await recovered.store.inspect { _, tx in try TaskLedger(tx).checkpoint(active) }
+        #expect(saved?.step == 1)
+        _ = try await recovered.cancelTask(id)
+        let removed = try await recovered.store.inspect { _, tx in try TaskLedger(tx).checkpoint(active) }
+        #expect(removed == nil)
+        await #expect(throws: ObsoleteAttempt.self) {
+            try await recovered.store.recordProgress(active, stepID: UUID(), expectedStep: 1, phase: .gap)
+        }
+    }
+
+    @Test func pagingRetentionRebuildAndUpgradePreserveTheWorkspace() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (service, _, taskID) = try await fixture(root)
+        let store = service.store
+        let owner = try #require(await store.snapshot().app.devices.first?.id)
+        let active = try #require(try await store.claimQueuedReply())
+        let base = try await service.bootstrap(deviceID: owner)
+        for step in 0..<102 {
+            _ = try await store.recordProgress(active, stepID: UUID(), expectedStep: step, phase: .verified,
+                                                checkpoint: .init(claim: active, step: step + 1))
+        }
+        let first = try await service.changes(after: base.cursor, deviceID: owner, timeout: .zero)
+        #expect(first.commits.count == 100 && first.hasMore)
+        let last = try await service.changes(after: first.cursor, deviceID: owner, timeout: .zero)
+        #expect(last.commits.count == 2 && !last.hasMore)
+        try await store.auxiliary { _, tx in
+            let ledger = TaskLedger(tx)
+            var head = try ledger.head()
+            try ledger.compact(&head, keeping: 2)
+        }
+        let expired = try await service.changes(after: base.cursor, deviceID: owner, timeout: .zero)
+        let gap = try await service.taskProgress(taskID, after: 0, deviceID: owner)
+        #expect(expired.reset && gap.reset && gap.summary?.sequence == 104)
+        let saved = try await store.inspect { _, tx in try TaskLedger(tx).checkpoint(active) }
+        #expect(saved?.step == 102)
+        _ = try await service.cancelTask(taskID)
+        try await store.auxiliary { _, tx in
+            for table in ["head", "events", "summary", "checkpoint", "log"] {
+                try tx.write("DROP TABLE sync_v1_\(table)")
+            }
+        }
+        let disk = try StateStore<ServerState>.readExisting(directory: root)
+        #expect(disk?.app.chats.first?.messages.first?.id == active.origin)
+        let count = try await store.inspect { _, tx in try tx.number("SELECT count(*) FROM sqlite_master WHERE name LIKE 'sync_v1_%'") }
+        #expect(count == 0)
+        let once = try await AidesService(host: service.host)
+        let twice = try await AidesService(host: service.host)
+        let upgraded = try await twice.bootstrap(deviceID: owner)
+        let original = try await once.bootstrap(deviceID: owner)
+        #expect(original.cursor == upgraded.cursor && upgraded.cursor.generation != base.cursor.generation)
+        #expect(upgraded.state.tasks.first?.status == .cancelled && upgraded.state.tasks.first?.id == taskID)
+        #expect(upgraded.state.chats.first?.messages.first?.text == "Question")
+        let reset = try await twice.changes(after: last.cursor, deviceID: owner, timeout: .zero)
+        #expect(reset.reset)
+    }
+}

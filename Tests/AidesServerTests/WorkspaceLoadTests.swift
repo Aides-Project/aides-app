@@ -1,5 +1,6 @@
 @testable import AidesCore
 @testable import AidesServer
+import AidesExecution
 import Foundation
 import Testing
 
@@ -85,5 +86,177 @@ struct WorkspaceLoadTests {
               "oldRowsEncoded=\(traffic.previousPrivateBytesEncoded) newRowsEncoded=\(traffic.nextPrivateBytesEncoded) " +
               "privateWritten=\(traffic.privateBytesWritten) draft=\(draft.count)")
         return Sample(traffic: traffic, events: events.count, draft: draft.count)
+    }
+}
+
+extension WorkspaceLoadTests {
+    private struct Fixture {
+        let state: ServerState
+        let device: UUID
+        let model: ModelProfile
+        let claim: ClaimedReply
+        let search = UUID()
+        let verify = UUID()
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+    }
+
+    private struct Cost {
+        let page: SyncPage
+        let bytes: Int
+        let writes: StoreWriteTraffic
+    }
+
+    private struct Profile {
+        let bootstrap: Int
+        let empty: Cost
+        let search: Cost
+        let verify: Cost
+        let reserve: Cost
+        let account: Cost
+        let complete: Cost
+    }
+
+    @Test func durableProgressCostDoesNotScaleWithChatOrSummaryHistory() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let service = try await AidesService(host: Host(environment: ["AIDES_DATA_DIR": root.path]))
+        let device = try await service.pair(code: service.host.createInvite(), name: "Fixture").deviceID
+        let model = ModelProfile(name: "Local", kind: .mock, endpoint: "", model: "fixture")
+        let chat = Chat(title: "Fixture", role: .task)
+        try await service.store.update { state in
+            state.app.models = [model]
+            state.app.chats = [chat]
+        }
+        let input = NewMessage(text: String(repeating: "x", count: 64), modelID: model.id, approveCloud: false,
+            cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil, toolkitResourceID: nil,
+            toolkitMailAccountID: nil, selection: nil)
+        _ = try await service.message(in: chat.id, input: input, deviceID: device)
+        let claimed = try await service.store.claimQueuedReply()
+        let fixture = Fixture(state: await service.store.snapshot(), device: device, model: model, claim: try #require(claimed))
+
+        // Reuse every public identity and timestamp. Only the history and the log generation differ.
+        let small = try await profile(fixture, messages: 100)
+        let large = try await profile(fixture, messages: 10_000)
+        #expect(large.bootstrap > small.bootstrap * 50)
+        for (a, b) in [(small.empty, large.empty), (small.search, large.search), (small.verify, large.verify)] {
+            #expect(a.bytes == b.bytes)
+            #expect(a.writes == b.writes)
+            #expect(a.page.commits.flatMap(\.events) == b.page.commits.flatMap(\.events))
+        }
+        for (a, b) in [(small.reserve, large.reserve), (small.account, large.account), (small.complete, large.complete)] {
+            #expect(a.writes.snapshotBytes > 0)
+            #expect(b.writes.snapshotBytes > a.writes.snapshotBytes * 50)
+            #expect(b.writes.previousPrivateBytesEncoded > a.writes.previousPrivateBytesEncoded * 50)
+            #expect(b.writes.nextPrivateBytesEncoded > a.writes.nextPrivateBytesEncoded * 50)
+        }
+    }
+
+    private func profile(_ fixture: Fixture, messages count: Int) async throws -> Profile {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let service = try await AidesService(host: Host(environment: ["AIDES_DATA_DIR": root.path]))
+        let store = service.store
+        let claim = fixture.claim
+        let device = fixture.device
+        try await store.update { state in
+            state = fixture.state
+            var history: [Message] = []
+            let text = String(repeating: "x", count: 64)
+            for _ in 0..<(count / 2 - 1) {
+                let user = Message(text, role: .user)
+                let reply = Message(text, role: .assistant)
+                history += [user, reply]
+                state.context.summaries[reply.id] = TurnSummary(chatID: claim.chatID, user: user.id,
+                    reply: reply.id, excerpt: "private-summary", revision: 1)
+            }
+            history.append(Message(text, role: .user))
+            state.app.chats[0].messages.insert(contentsOf: history, at: 0)
+            state.revise()
+        }
+        await store.beginMeasuringWrites()
+        let baseline = try await service.bootstrap(deviceID: device)
+        let snapshot = try AppJSON.encoder().encode(baseline)
+        #expect(snapshot.range(of: Data("private-summary".utf8)) == nil)
+        #expect(baseline.state.chats.first?.messages.count == count)
+        #expect(baseline.progress.map(\.attemptID) == [claim.owner.attemptID])
+        #expect(await store.measuredWrites == StoreWriteTraffic())
+        print("workspace-load messages=\(count) bootstrap=\(snapshot.count)")
+
+        // Capture the full encoded page and all writes up through its authorized re-read.
+        func sample(_ label: String, after cursor: SyncCursor, action: () async throws -> Void) async throws -> Cost {
+            await store.beginMeasuringWrites()
+            try await action()
+            let page = try await service.changes(after: cursor, deviceID: device, timeout: .zero)
+            let body = try AppJSON.encoder().encode(page)
+            let measured = await store.measuredWrites
+            let writes = try #require(measured)
+            #expect(!page.reset && !page.hasMore)
+            #expect(page.commits.allSatisfy { !$0.invalidate })
+            #expect(body.range(of: Data("private-summary".utf8)) == nil)
+            #expect(body.range(of: Data("\"threads\"".utf8)) == nil)
+            #expect(body.count < 4_096)
+            print("workspace-load messages=\(count) stage=\(label) response=\(body.count) auxiliary=\(writes.auxiliaryBytes) " +
+                  "main=\(writes.snapshotBytes) old=\(writes.previousPrivateBytesEncoded) " +
+                  "new=\(writes.nextPrivateBytesEncoded) privateWritten=\(writes.privateBytesWritten)")
+            return Cost(page: page, bytes: body.count, writes: writes)
+        }
+
+        let empty = try await sample("empty", after: baseline.cursor) {}
+        #expect(empty.writes == StoreWriteTraffic())
+        #expect(empty.page.commits.isEmpty && empty.page.cursor == baseline.cursor)
+        let search = try await sample("progress", after: empty.page.cursor) {
+            _ = try await store.recordProgress(claim, stepID: fixture.search, expectedStep: 0,
+                                               phase: .searching, now: fixture.now)
+        }
+        let verify = try await sample("checkpoint", after: search.page.cursor) {
+            _ = try await store.recordProgress(claim, stepID: fixture.verify, expectedStep: 1, phase: .verified,
+                verified: 1, missing: 1, checkpoint: TaskCheckpoint(claim: claim, step: 2), now: fixture.now)
+        }
+        for cost in [search, verify] {
+            #expect(cost.page.revision == baseline.state.revision)
+            #expect(cost.page.commits.count == 1)
+            let commit = try #require(cost.page.commits.first)
+            #expect(commit.events.count == 1 && commit.patches.isEmpty && commit.metrics == nil)
+            #expect(cost.writes.auxiliaryBytes > 0)
+            #expect(cost.writes.snapshotBytes == 0 && cost.writes.privateBytesWritten == 0)
+            #expect(cost.writes.previousPrivateBytesEncoded == 0 && cost.writes.nextPrivateBytesEncoded == 0)
+        }
+        #expect(verify.writes.auxiliaryBytes > search.writes.auxiliaryBytes)
+        #expect(await store.snapshot().app.revision == baseline.state.revision)
+
+        let lookup = CallResult(id: UUID(), output: .init(text: "private-result", inputTokens: 10, outputTokens: 2))
+        let reserve = try await sample("reserve", after: verify.page.cursor) {
+            try await store.update { state in
+                try state.reserveCall(lookup.id, for: claim, purpose: .lookup, modelID: fixture.model.id)
+                state.context.calls[lookup.id]?.dispatchedAt = .now
+            }
+        }
+        #expect(reserve.page.commits.isEmpty)
+        let account = try await sample("account", after: reserve.page.cursor) {
+            try await store.update { state in
+                if state.receive(lookup, for: claim.owner) { state.revise() }
+            }
+        }
+        #expect(account.page.commits.first?.metrics?.requests == 1)
+        let answer = CallResult(id: UUID(), output: .init(text: String(repeating: "y", count: 64),
+                                                         inputTokens: 20, outputTokens: 16))
+        try await store.update { state in
+            try state.reserveCall(answer.id, for: claim, purpose: .reply, modelID: fixture.model.id)
+            state.context.calls[answer.id]?.dispatchedAt = .now
+        }
+        let complete = try await sample("complete", after: account.page.cursor) {
+            try await store.update { state in
+                try state.completeReply(claim, model: fixture.model, result: answer, trace: .init())
+            }
+        }
+        #expect(complete.page.commits.count == 1)
+        let terminal = try #require(complete.page.commits.first)
+        #expect(terminal.events.map(\.status) == [.completed])
+        #expect(terminal.metrics?.requests == 2)
+        #expect(terminal.patches.compactMap { $0.message?.id } == [claim.work.id])
+        #expect(terminal.patches.first?.originMessageID == claim.origin)
+        #expect(await store.snapshot().app.chats[0].messages.count == count + 1)
+        return Profile(bootstrap: snapshot.count, empty: empty, search: search, verify: verify,
+                       reserve: reserve, account: account, complete: complete)
     }
 }
