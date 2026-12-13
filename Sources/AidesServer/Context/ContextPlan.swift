@@ -1,0 +1,50 @@
+import AidesCore
+import AidesExecution
+import Foundation
+
+struct ResolvedScope: Codable, Equatable, Sendable {
+    let workspaceID: UUID
+    let areaID: UUID?
+    let projectID: UUID?
+    let chatID: UUID
+    let revision: Int
+
+    var path: [ContextScope] {
+        [.global, areaID.map(ContextScope.area), projectID.map(ContextScope.project), .chat(chatID)].compactMap { $0 }
+    }
+}
+
+struct ContextRequest: Codable, Sendable {
+    let scope: ResolvedScope
+    let deviceID: UUID
+    let taskID: UUID
+    let origin: UUID
+    let modelID: UUID
+    let connectionID: UUID?
+    let credentialRevision: Int?
+    let preferenceRevision: Int
+    let cutoff: Int
+    var attemptID = UUID()
+}
+
+struct ContextItem: Sendable {
+    let kind: ContextKind
+    let source: SourceLocation
+    let scope: ContextScope
+    let label: String
+    let text: String
+    var required = false
+    var score = 1
+    var localOnly = true
+    var expires: Date?
+}
+
+protocol ContextSource: Sendable {
+    func items(in scope: ResolvedScope, purpose: ContextPurpose, budget: Int) throws -> [ContextItem]
+}
+
+struct ContextPlan: Sendable {
+    let purpose: ContextPurpose
+    let input: ModelContext
+    let trace: ContextTrace
+}

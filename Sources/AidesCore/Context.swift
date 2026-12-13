@@ -1,0 +1,73 @@
+import Foundation
+
+public enum ContextKind: String, Codable, CaseIterable, Sendable {
+    case instruction, input, skill, history, memory, reference, progress
+}
+
+public enum ContextPurpose: String, Codable, Sendable {
+    case reply, lookup, title, summary, extraction, review
+
+    public var allowed: Set<ContextKind> {
+        switch self {
+        case .reply: Set(ContextKind.allCases)
+        case .lookup: [.instruction, .input, .progress, .reference, .skill]
+        case .title, .review: [.instruction, .input]
+        case .summary, .extraction: [.instruction, .history]
+        }
+    }
+}
+
+/// Global is relative to a single host database. Home never grants a scope.
+public enum ContextScope: Hashable, Codable, Sendable {
+    case global, area(UUID), project(UUID), chat(UUID)
+}
+
+public struct SourceLocation: Codable, Hashable, Sendable {
+    public let id: UUID
+    public let version: Int
+    public let position: String
+    public init(_ id: UUID, version: Int = 1, position: String = "") {
+        self.id = id
+        self.version = version
+        self.position = position
+    }
+}
+
+/// Only these fields may be serialized as an additional model block.
+public struct ContextBlock: Codable, Sendable, Equatable {
+    public let kind: ContextKind
+    public let citation: String
+    public let label: String
+    public let text: String
+
+    public init(_ kind: ContextKind, citation: String, label: String, text: String) {
+        self.kind = kind
+        self.citation = citation
+        self.label = label
+        self.text = text
+    }
+}
+
+public struct ContextCitation: Codable, Identifiable, Sendable {
+    public let id: String
+    public let kind: ContextKind
+    public let location: SourceLocation
+    public let label: String
+    public init(id: String, kind: ContextKind, location: SourceLocation, label: String) {
+        self.id = id
+        self.kind = kind
+        self.location = location
+        self.label = label
+    }
+}
+
+public struct ContextTrace: Codable, Sendable {
+    public var sources: [ContextCitation] = []
+    public var omissions: [String] = []
+    public var calls = 0
+    public var inputTokens = 0
+    public var estimatedBytes = 0
+    public var restricted = false
+    public var approved = false
+    public init() {}
+}
