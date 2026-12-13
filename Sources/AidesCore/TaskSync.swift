@@ -83,15 +83,18 @@ public struct SyncBootstrap: Codable, Sendable {
     public let state: AppState
     public let cursor: SyncCursor
     public let progress: [TaskProgress]
+    public let archivedProgress: [UUID: UUID]?
 
     public init(
         state: AppState,
         cursor: SyncCursor,
-        progress: [TaskProgress]
+        progress: [TaskProgress],
+        archivedProgress: [UUID: UUID]? = nil
     ) {
         self.state = state
         self.cursor = cursor
         self.progress = progress
+        self.archivedProgress = archivedProgress
     }
 }
 

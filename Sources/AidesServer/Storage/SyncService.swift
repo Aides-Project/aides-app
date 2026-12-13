@@ -13,7 +13,19 @@ extension AidesService {
                       let item = try ledger.summary(task.id)?.display, state.visible(item) else { return nil }
                 return item
             }
-            return SyncBootstrap(state: state.chatState, cursor: cursor, progress: active)
+            var archived: [UUID: UUID] = [:]
+            let visible = Set(state.app.tasks.filter { state.isReply($0) && $0.status.isTerminal }.map(\.id))
+            if !visible.isEmpty {
+                for bytes in try tx.rows("SELECT payload FROM sync_v1_summary") {
+                    let item = try ledger.decoder.decode(TaskSummary.self, from: bytes).display
+                    if visible.contains(item.taskID), item.workspaceID == cursor.workspaceID,
+                       item.status != .completed || item.sequence > 3 {
+                        archived[item.taskID] = state.replyMessages[item.taskID]
+                    }
+                }
+            }
+            return SyncBootstrap(state: state.chatState, cursor: cursor, progress: active,
+                                 archivedProgress: archived.isEmpty ? nil : archived)
         }
     }
 
