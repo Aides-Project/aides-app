@@ -345,6 +345,9 @@ extension WorkspaceLoadTests {
             computerObservation: nil, attachments: nil, toolkitResourceID: nil, toolkitMailAccountID: nil, selection: nil)
         _ = try await service.message(in: chatID, input: input, deviceID: device)
         let claim = try #require(try await store.claimQueuedReply())
+        let claimed = await store.snapshot()
+        #expect(claimed.context.transitions?.indices == [size / 2])
+        #expect(claimed.context.transitions?.revision == claimed.app.revision)
         // Check the actual SQLite payloads independently of the encoder and API projection.
         let (main, privateSize, leaked) = try await store.inspect { _, tx in
             let main = try tx.rows("SELECT payload FROM state WHERE id=1").first

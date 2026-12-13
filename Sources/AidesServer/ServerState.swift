@@ -55,7 +55,7 @@ struct ServerState: Codable, Sendable {
 
     mutating func recoverChatQueue() {
         for index in runs.indices where runs[index].status == .running {
-            runs[index].status = .waiting
+            transitionRun(at: index, to: .waiting)
             runs[index].error = "The server stopped during this reply. Try again to continue."
             runs[index].updatedAt = .now
         }
@@ -91,11 +91,21 @@ struct ServerState: Codable, Sendable {
         var running: [UUID] = []
         for index in runs.indices where affected.contains(runs[index].id) && !runs[index].status.isTerminal {
             if runs[index].status == .running { running.append(runs[index].id) }
-            runs[index].status = .cancelled
+            transitionRun(at: index, to: .cancelled)
             runs[index].updatedAt = .now
             runs[index].error = "The device that attached these files was revoked."
         }
         return running
+    }
+
+    /// Runs are append-only. Capture changes to existing slots for this commit
+    /// only. New slots are derived from the two counts in TaskLedger.
+    mutating func transitionRun(at index: Int, to status: WorkStatus) {
+        guard runs[index].status != status else { return }
+        runs[index].status = status
+        let revision = app.revision + 1
+        if context.transitions?.revision != revision { context.transitions = (revision, []) }
+        context.transitions?.indices.insert(index)
     }
 
     mutating func revise() {

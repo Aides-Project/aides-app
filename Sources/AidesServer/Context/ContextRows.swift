@@ -24,6 +24,7 @@ struct ContextRows: Sendable {
     var finalCoverage: (task: UUID, verified: Int, missing: Int)?
     var checkpointFailure: UUID?
     var replyRevision: Int?
+    var transitions: (revision: Int, indices: Set<Int>)?
     var titleChange: (revision: Int, chatID: UUID, origin: UUID)?
     var requests: [UUID: ContextRequest] = [:]
     var calls: [UUID: ModelCallRecord] = [:]

@@ -59,7 +59,7 @@ extension AidesService {
                 throw Abort(.conflict, reason: "Context or authorization changed. Review your selection and send a new message.")
             }
             state.context.replyRevision = state.app.revision + 1
-            state.runs[index].status = .queued
+            state.transitionRun(at: index, to: .queued)
             state.runs[index].error = nil
             state.runs[index].updatedAt = .now
             state.revise()

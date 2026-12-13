@@ -163,8 +163,22 @@ struct TaskLedger {
         var entry = JournalEntry(position: base.position + 1, previousRevision: base.revision, revision: revision)
         entry.invalidate = state.context.replyRevision != revision
         if previous.app.metrics.requests != state.app.metrics.requests { entry.metrics = state.app.metrics }
-        let oldTasks = Dictionary(previous.runs.map { ($0.id, $0.status) }, uniquingKeysWith: { first, _ in first })
-        for task in state.runs where oldTasks[task.id] != task.status {
+        // A progress-only transaction never reaches this path. Ordinary business
+        // writes inspect only changed slots plus the newly accepted suffix.
+        let changes = state.context.transitions
+        let slots = changes?.revision == revision ? changes?.indices.sorted() ?? [] : []
+        let firstNew = previous.runs.count
+        guard firstNew <= state.runs.count else { throw StorageError("Run order changed.") }
+        for index in slots.filter({ $0 < firstNew }) + Array(firstNew..<state.runs.count) {
+            let task = state.runs[index]
+            if index < firstNew {
+                guard task.id == previous.runs[index].id else { throw StorageError("Run identity changed.") }
+                guard task.status != previous.runs[index].status else { continue }
+            } else if task.status.isTerminal {
+                // Importing completed history creates no fictitious progress.
+                entry.invalidate = true
+                continue
+            }
             let prior = try summary(task.id)
             guard let event = state.transition(task, previous: prior?.display, workspace: workspace),
                   let chat = state.app.chats.first(where: { $0.id == event.chatID }) else {

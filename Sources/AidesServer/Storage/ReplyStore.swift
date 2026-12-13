@@ -64,7 +64,7 @@ extension ServerState {
             if legacyAttempts == nil { legacyAttempts = [:] }
             legacyAttempts?[owner.taskID] = owner.attemptID
         }
-        runs[index].status = .running
+        transitionRun(at: index, to: .running)
         runs[index].updatedAt = .now
         runs[index].error = nil
         context.replyRevision = app.revision + 1
@@ -130,7 +130,7 @@ extension ServerState {
               !app.chats[chat].messages.contains(where: { $0.id == id }),
               context.calls[result.id]?.purpose == .reply, context.calls[result.id]?.modelID == model.id,
               receive(result, for: claim.owner) else { throw ObsoleteAttempt() }
-        runs[index].status = .completed
+        transitionRun(at: index, to: .completed)
         runs[index].updatedAt = .now
         app.chats[chat].messages.insert(Message(result.output.text, role: .assistant, id: id), at: message + 1)
         var saved = trace
@@ -148,7 +148,7 @@ extension ServerState {
     mutating func stopReply(_ claim: ClaimedReply, status: WorkStatus, reason: String, needsApproval: Bool = false) throws {
         guard status == .failed || status == .waiting else { throw ObsoleteAttempt() }
         let index = try claim.index(in: self)
-        runs[index].status = status
+        transitionRun(at: index, to: status)
         runs[index].updatedAt = .now
         runs[index].error = reason
         if needsApproval { context.requests[claim.work.id]?.needsNewApproval = true }
@@ -162,7 +162,7 @@ extension ServerState {
         let reply = runs[index]
         if reply.status == .cancelled { return false }
         guard !reply.status.isTerminal else { throw Abort(.conflict, reason: "The reply has already finished.") }
-        runs[index].status = .cancelled
+        transitionRun(at: index, to: .cancelled)
         runs[index].approvedCloud = false
         runs[index].updatedAt = .now
         discardChatAttachments(for: id)

@@ -20,7 +20,7 @@ enum LocalModelMigration {
             let task = state.runs[index]
             guard !task.status.isTerminal,
                   task.modelID.map(ids.contains) == true else { continue }
-            state.runs[index].status = .waiting
+            state.transitionRun(at: index, to: .waiting)
             state.runs[index].error = required
         }
         if let index = state.app.models.firstIndex(where: {
