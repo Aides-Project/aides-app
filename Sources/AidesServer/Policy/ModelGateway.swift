@@ -41,6 +41,7 @@ struct ModelGateway: Sendable {
             try policy.validate(await store.snapshot())
             try await store.update { state in
                 try policy.validate(state, verifyFiles: false)
+                try policy.checkDeadline()
                 try state.reserveCall(id, for: policy.claim, purpose: purpose, modelID: model.id,
                                       reviewing: purpose == .review ? policy.plan.purpose : nil)
                 state.context.calls[id]?.dispatchedAt = .now

@@ -2,7 +2,8 @@ import AidesCore
 import AidesExecution
 import Foundation
 
-private struct LookupTimedOut: Error {}
+struct LookupTimedOut: Error {}
+private struct ChangedDuringVerification: Error {}
 
 /// No mutable state is reused between claims, including retries of the same task.
 actor ReplyAttempt {
@@ -10,13 +11,19 @@ actor ReplyAttempt {
     private let gateway: ModelGateway
     private let notifications: ReplyNotifications
     private let registry: ComponentRegistry
+    private let clock: LookupClock
+    private let useLoop: Bool
     private let started = ContinuousClock.now
     private var firstText: Int?
     private var inputTokens = 0
     private var lookups = 0
     private var streamID: UUID?
 
-    init(_ claim: ClaimedReply, gateway: ModelGateway, notifications: ReplyNotifications, registry: ComponentRegistry) {
+    init(_ claim: ClaimedReply, gateway: ModelGateway, notifications: ReplyNotifications, registry: ComponentRegistry,
+         clock: LookupClock = LookupClock(),
+         useLoop: Bool = ProcessInfo.processInfo.environment["AIDES_DISABLE_AGENT_LOOP"] != "1") {
+        self.clock = clock
+        self.useLoop = useLoop
         self.claim = claim
         self.gateway = gateway
         self.notifications = notifications
@@ -31,7 +38,8 @@ actor ReplyAttempt {
             let state = await gateway.store.snapshot()
             guard let model = state.app.models.first(where: { $0.id == claim.work.modelID }),
                   state.app.canUse(model, interactively: true) else { throw ModelExecutionError.unavailable }
-            try claim.validate(in: state, model: model)
+            do { try claim.validate(in: state, model: model) }
+            catch let error as StorageError { throw ApprovalExpired(error) }
             let plan = try await prepare(model, state: state)
             try await reply(model, plan: plan)
             outcome = .completed
@@ -54,32 +62,75 @@ actor ReplyAttempt {
             return ContextPlan(purpose: .reply, input: base, trace: .init())
         }
         let latestState: @Sendable () async -> ServerState = { [store = gateway.store] in await store.snapshot() }
+        let checkpoint = try await gateway.store.inspect { [claim] state, tx in
+            _ = try claim.index(in: state)
+            return try TaskLedger(tx).checkpoint(claim)
+        }
+        let enabled = (useLoop && pin.basis != nil) || checkpoint != nil
+        var decision = ReadOnlyLoop()
         var turn: TurnSession
         do {
-            turn = try await TurnSession(pin, latest: latestState, work: claim.work, model: model, registry: registry, base: base)
+            turn = try await TurnSession(pin, latest: latestState, work: claim.work, model: model,
+                                         registry: registry, base: base, recovering: checkpoint != nil, now: clock.now)
+            if let checkpoint {
+                guard let evidence = checkpoint.evidence, let prior = checkpoint.decision,
+                      let consumed = checkpoint.accounted, consumed <= state.consumedLookups(for: pin.taskID),
+                      checkpoint.device == pin.deviceID, pin.basis != nil else { throw CheckpointError() }
+                try await turn.restore(evidence, latest: latestState)
+                decision = prior
+            }
         } catch let error as StorageError { throw ApprovalExpired(error) }
-        while turn.needsLookup {
+
+        var step = 0
+        while true {
             try Task.checkCancellation()
+            let spent = await gateway.store.snapshot().consumedLookups(for: pin.taskID)
+            guard case let .lookup(until) = decision.next(eligible: turn.needsLookup, consumed: spent,
+                reads: turn.reads, now: clock.now(), deadline: turn.deadline) else { break }
             let plan = try turn.plan(.lookup, model: model)
-            let policy = DispatchPolicy(claim: claim, model: model, plan: plan, registry: registry)
+            var policy = DispatchPolicy(claim: claim, model: model, plan: plan, registry: registry)
+            policy.lookupDeadline = until
+            policy.clock = clock
+            let phase: TaskPhase
+            var reason: ProgressReason?
             do {
-                let result = try await lookup(policy, deadline: min(turn.deadline, .now + .seconds(12)))
+                let result = try await lookup(policy, deadline: until)
                 try await gateway.account(result, owner: claim.owner)
                 inputTokens += result.output.inputTokens ?? 0
                 lookups += 1
-                let latest = await gateway.store.snapshot()
-                try policy.validate(latest)
-                if try await !turn.consume(result.output.text, latest: latestState) { break }
-            } catch let error where error is LookupFailure || error is LookupTimedOut {
-                let latest = await gateway.store.snapshot()
-                try policy.validate(latest)
-                try await turn.fallback(latest: latestState)
-                if error is LookupTimedOut {
-                    lookups = latest.context.calls.values.filter {
-                        $0.attemptID == claim.owner.attemptID && $0.purpose == .lookup && $0.dispatchedAt != nil
-                    }.count
+                try policy.validate(await latestState())
+                guard clock.now() < until else { throw LookupTimedOut() }
+                if !enabled {
+                    if try await !turn.consume(result.output.text, latest: latestState) { decision.finish() }
+                    continue
                 }
-                break
+                let facts = try await turn.evaluate(result.output.text, latest: latestState)
+                phase = decision.observe(facts)
+                if facts.missing > 0 { reason = .insufficientEvidence }
+            } catch let error where error is LookupFailure || error is LookupTimedOut {
+                let latest = await latestState()
+                try policy.validate(latest)
+                guard decision.beginFallback() else { break }
+                do { try await turn.fallback(latest: latestState) }
+                catch let error as StorageError { throw ApprovalExpired(error) }
+                lookups = latest.context.calls.values.filter {
+                    $0.attemptID == claim.owner.attemptID && $0.purpose == .lookup && $0.dispatchedAt != nil
+                }.count
+                phase = turn.missingCount > 0 ? .gap : .ready
+                reason = error is LookupTimedOut ? .limit : .invalidLookup
+            } catch let error as StorageError {
+                throw ApprovalExpired(error)
+            }
+            if enabled {
+                let consumed = await gateway.store.snapshot().consumedLookups(for: pin.taskID)
+                if !turn.needsLookup || consumed >= 3 || turn.reads >= 6 { decision.finish() }
+                var saved = TaskCheckpoint(claim: claim, step: step + 1)
+                saved.evidence = try turn.evidence()
+                saved.decision = decision
+                saved.accounted = consumed
+                saved.device = pin.deviceID
+                try await record(saved, turn: turn, phase: phase, reason: reason)
+                step += 1
             }
         }
         var final = try turn.plan(.reply, model: model)
@@ -88,12 +139,46 @@ actor ReplyAttempt {
         return final
     }
 
+    private func record(_ saved: TaskCheckpoint, turn: TurnSession, phase: TaskPhase, reason: ProgressReason?) async throws {
+        let stepID = UUID()
+        // File validation happens outside SQLite. A concurrent edit triggers
+        // dependency revalidation, never a blanket grant from a revision number.
+        while true {
+            try Task.checkCancellation()
+            let snapshot = await gateway.store.snapshot()
+            do {
+                let access = try TurnAccess(turn.request, state: snapshot, registry: registry, local: turn.local,
+                                            validating: turn.consulted)
+                try access.validate(turn.consulted, verifyFiles: true)
+            } catch is CancellationError { throw CancellationError() }
+            catch { throw ApprovalExpired(error) }
+            do {
+                _ = try await gateway.store.recordProgress(claim, stepID: stepID, expectedStep: saved.step - 1,
+                    phase: phase, verified: turn.verifiedCount, missing: turn.missingCount,
+                    reason: reason, checkpoint: saved) { state in
+                        guard state.app.revision == snapshot.app.revision else { throw ChangedDuringVerification() }
+                    }
+                return
+            } catch is ChangedDuringVerification {
+                if clock.now() >= turn.deadline { throw StorageError("The workspace changed. Retry this task.") }
+            }
+        }
+    }
+
     private func lookup(_ policy: DispatchPolicy, deadline: ContinuousClock.Instant) async throws -> CallResult {
         let gateway = self.gateway
+        let clock = self.clock
         return try await withThrowingTaskGroup(of: CallResult.self) { group in
-            group.addTask { try await gateway.invoke(policy) }
             group.addTask {
-                try await Task.sleep(until: deadline, clock: .continuous)
+                let result = try await gateway.invoke(policy)
+                if Task.isCancelled {
+                    try? await gateway.account(result, owner: policy.claim.owner)
+                    throw CancellationError()
+                }
+                return result
+            }
+            group.addTask {
+                try await clock.sleep(deadline)
                 throw LookupTimedOut()
             }
             defer { group.cancelAll() }
@@ -124,10 +209,12 @@ actor ReplyAttempt {
             trace.firstTextMilliseconds = firstText ?? elapsedMilliseconds
             trace.calls = lookups + 1
             let saved = trace
+            let coverage = plan.coverage
             do {
                 try policy.validate(await gateway.store.snapshot())
                 try await gateway.store.update { state in
                     try policy.validate(state, verifyFiles: false)
+                    state.context.finalCoverage = (policy.claim.work.id, coverage.verified, coverage.missing)
                     try state.completeReply(policy.claim, model: model, result: result, trace: saved)
                 }
             } catch {
@@ -166,10 +253,14 @@ actor ReplyAttempt {
             message = (error as? ApprovalExpired)?.errorDescription ?? (error as? StorageError)?.errorDescription ??
                 "The task could not complete. Check the connection and retry."
         }
-        let requiresApproval = error is ApprovalExpired
+        let requiresApproval = error is ApprovalExpired || error is CheckpointError
+        let invalid = error is CheckpointError
         do {
             try await gateway.store.update { state in
-                try state.stopReply(self.claim, status: status, reason: message, needsApproval: requiresApproval)
+                if invalid { state.context.checkpointFailure = self.claim.work.id }
+                try state.stopReply(self.claim, status: status,
+                                    reason: invalid ? "Saved progress is invalid. Review and resend." : message,
+                                    needsApproval: requiresApproval)
             }
             return status
         } catch { return .cancelled }

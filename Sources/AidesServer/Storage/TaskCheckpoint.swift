@@ -10,6 +10,10 @@ struct TaskCheckpoint: Codable, Sendable {
     let attempt: UUID
     let step: Int
     let model: UUID?
+    var evidence: VerifiedEvidence?
+    var decision: ReadOnlyLoop?
+    var accounted: Int?
+    var device: UUID?
 
     init(claim: ClaimedReply, step: Int) {
         format = 1

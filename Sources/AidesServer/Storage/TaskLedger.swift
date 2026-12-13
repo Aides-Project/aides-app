@@ -212,10 +212,12 @@ extension ServerState: WorkspaceLedger {
         case .cancelled: phase = .cancelled; reason = .stopped
         default: return nil
         }
+        let final = phase == .completed && context.finalCoverage?.task == task.id ? context.finalCoverage : nil
+        if let final, final.missing > 0 { reason = .insufficientEvidence }
         return TaskProgress(workspaceID: workspace, taskID: task.id, chatID: chat, originMessageID: origin,
                             attemptID: task.status == .queued ? nil : attemptID(for: task.id),
                             sequence: (previous?.sequence ?? 0) + 1, status: task.status, phase: phase,
-                            verified: previous?.verified ?? 0, missing: previous?.missing ?? 0,
+                            verified: final?.verified ?? previous?.verified ?? 0, missing: final?.missing ?? previous?.missing ?? 0,
                             reason: reason, date: task.updatedAt)
     }
 }

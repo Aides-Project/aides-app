@@ -60,6 +60,15 @@ struct ContextPlan: Sendable {
     private(set) var input: ModelContext
     var trace: ContextTrace
     private(set) var dependencies: PlanDependencies
+    var verifiedIDs = Set<UUID>()
+    var unresolved = 0
+
+    /// Recompute from the actual fitted input, including every MLX template retry.
+    var coverage: (verified: Int, missing: Int) {
+        let sent = Set(trace.sources.map { $0.location.id }).union(input.history.compactMap { $0.sourceMessageID })
+        let retained = verifiedIDs.intersection(sent).count
+        return (retained, unresolved + verifiedIDs.count - retained)
+    }
 
     init(purpose: ContextPurpose, input: ModelContext, trace: ContextTrace,
          dependencies: PlanDependencies = PlanDependencies()) {

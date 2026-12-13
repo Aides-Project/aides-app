@@ -34,8 +34,9 @@ extension TurnSession {
                 }
             }
         }
-        if !lookup && calls > 0 && !candidates.contains(where: { $0.kind == .reference || $0.kind == .history || $0.kind == .memory }) {
-            let status = "No matching evidence found."
+        if !lookup && missingCount > 0 {
+            let status = verifiedCount == 0 ? "No matching evidence found." :
+                "Some requested evidence is missing. Separate supported observations from unresolved checks."
             if !trace.omissions.contains(status) { trace.omissions.append(status) }
             candidates.append(.init(kind: .progress, source: .init(request.taskID), scope: .chat(request.scope.chatID),
                                     label: "Lookup status", text: status, required: true, localOnly: local))
@@ -63,12 +64,18 @@ extension TurnSession {
         var optional = [(String, Int)]()
         for item in selected {
             let key = "R\(blocks.count + 1)"
-            if item.kind != .progress || item.source.id != request.taskID {
+            if item.kind == .progress && item.source.id == request.taskID {
+                // Both the planning catalog and a derived missing-evidence signal
+                // inherit the full transitive read set. Neither grants access.
+                dependencies.blocks[key] = consulted
+            } else {
                 dependencies.blocks[key] = try (derived[item.source] ?? []).union([dependency(of: item)])
             }
             if item.kind == .instruction, item.expires == nil { dependencies.standing.insert(key) }
             blocks.append(ContextBlock(item.kind, citation: key, label: item.label, text: item.text))
-            trace.sources.append(.init(id: key, kind: item.kind, location: item.source, label: item.label))
+            if item.kind != .progress || item.source.id != request.taskID {
+                trace.sources.append(.init(id: key, kind: item.kind, location: item.source, label: item.label))
+            }
             if !item.required { optional.append((key, item.score)) }
         }
         let input = ModelContext(applicationInstructions: lookup ? Lookup.rules : base.applicationInstructions,
@@ -83,6 +90,11 @@ extension TurnSession {
         if fitted.history.count < input.history.count { trace.omissions.append("Older turns trimmed to fit.") }
         guard lookup || dependencies.keepsReference(in: fitted) else { throw ModelExecutionError.inputLimit }
         try dependencies.fit(fitted, trace: &trace)
-        return ContextPlan(purpose: purpose, input: fitted, trace: trace, dependencies: dependencies)
+        var plan = ContextPlan(purpose: purpose, input: fitted, trace: trace, dependencies: dependencies)
+        if !lookup {
+            plan.verifiedIDs = verifiedIDs
+            plan.unresolved = missingCount
+        }
+        return plan
     }
 }

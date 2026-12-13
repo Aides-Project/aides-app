@@ -30,6 +30,12 @@ struct DispatchPolicy: Sendable {
     let plan: ContextPlan
     let registry: ComponentRegistry
     var refinement: LocalRefinement?
+    var lookupDeadline: ContinuousClock.Instant?
+    var clock = LookupClock()
+
+    func checkDeadline() throws {
+        if let lookupDeadline, clock.now() >= lookupDeadline { throw LookupTimedOut() }
+    }
 
     var status: WorkStatus {
         plan.purpose == .title || plan.purpose == .extraction ? .completed : .running
