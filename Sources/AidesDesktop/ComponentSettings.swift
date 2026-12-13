@@ -66,10 +66,15 @@ struct ComponentSettings: View {
                 Button(L10n.text("Import")) { stage(item) }
                 Button(L10n.text("Cancel"), role: .cancel) {}
         } message: { item in
-            Text(item.name + " · " + String(item.batch.files.count) + " " + L10n.text("files") + " · " +
-                 ByteCountFormatter.string(fromByteCount: Int64(item.batch.bytes), countStyle: .file) + "\n" +
-                 L10n.text("Excluded links, unsupported or oversized items") + " · " + String(item.batch.skipped))
+            Text(importSummary(item))
         }
+    }
+
+    private func importSummary(_ item: ImportConfirmation) -> String {
+        let size = ByteCountFormatter.string(fromByteCount: Int64(item.batch.bytes), countStyle: .file)
+        let files = L10n.text("files")
+        let excluded = L10n.text("Excluded links, unsupported or oversized items")
+        return "\(item.name) · \(item.batch.files.count) \(files) · \(size)\n\(excluded) · \(item.batch.skipped)"
     }
 
     private func affected(_ package: ComponentManifest) -> [UUID] {
