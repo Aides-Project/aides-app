@@ -465,3 +465,28 @@ extension LookupTests {
         #expect(!recovered.needsLookup && recovered.reads == 6)
     }
 }
+
+extension LookupTests {
+    @Test func templateTrimDropsCitationsAndCoverageWithoutForgettingConsultedEvidence() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fixture = try LookupFixture(root)
+        var turn = try await fixture.session()
+        _ = try turn.plan(.lookup, model: fixture.model)
+        let batch = #"{"requests":[{"op":"search_resources","handle":"r1","query":"Offline"}]}"#
+        let seen = try await turn.evaluate(batch, latest: fixedState(fixture.state))
+        #expect(seen.verified == 1)
+        var final = try turn.plan(.reply, model: fixture.model)
+        #expect(final.coverage.verified == 1 && final.coverage.missing == 0)
+        let reduced = try final.trimOptional()
+        #expect(reduced && final.coverage.verified == 0 && final.coverage.missing == 1)
+        #expect(final.trace.sources.isEmpty && final.trace.restricted)
+        let text = try final.input.reviewableText()
+        #expect(!text.contains("Offline evidence") && text.components(separatedBy: "Review the fixture").count == 2)
+        var revoked = fixture.state
+        revoked.documents = []
+        #expect(throws: StorageError.self) {
+            try final.dependencies.validate(fixture.pin, state: revoked, registry: fixture.registry)
+        }
+    }
+}

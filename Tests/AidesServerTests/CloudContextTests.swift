@@ -8,7 +8,7 @@ import Synchronization
 @Suite struct CloudContextTests {
     private actor Responses {
         var bodies = [String]()
-        func receive(_ request: URLRequest, retry: Bool) throws -> HTTPPayload {
+        func receive(_ request: URLRequest, mode: String) throws -> HTTPPayload {
             let data = try #require(request.httpBody)
             let body = String(decoding: data, as: UTF8.self)
             bodies.append(body)
@@ -22,7 +22,9 @@ import Synchronization
                 "Final [R1]"
             ]
             let reply: String
-            if retry && bodies.count == 3 {
+            if mode == "noLookup" {
+                reply = "Direct"
+            } else if mode == "pausedRetry" && bodies.count == 3 {
                 // Only a newly advertised handle is valid after the interrupted claim.
                 let range = try #require(body.range(of: "r1-[0-9A-Fa-f]{8}", options: .regularExpression))
                 reply = replies[0].replacingOccurrences(of: "r1", with: String(body[range]))
@@ -37,7 +39,7 @@ import Synchronization
     @Test(.timeLimit(.minutes(1)), arguments: [
         "approved", "revoked", "cancelled", "changedKey", "lateCancellation", "unrelated",
         "unusedMissing", "requiredMissing", "replaced", "blockedDirectory", "deviceRevoked",
-        "finalRevocation", "uncertainDelivery", "pausedRetry"
+        "finalRevocation", "uncertainDelivery", "pausedRetry", "noLookup", "uncertainFinal"
     ])
     func checksActualPayloadOnEachDispatch(_ mode: String) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
@@ -89,7 +91,7 @@ import Synchronization
         consent.modelID = model.id
         consent.connectionID = id
         consent.credentialRevision = enabled.cloudConnection(for: model)?.credentialRevision
-        consent.lookup = true
+        consent.lookup = mode != "noLookup"
         let input = NewMessage(text: "Review the fixture", modelID: model.id, approveCloud: true, cloudPreferenceRevision: nil,
             computerObservation: nil, attachments: nil, toolkitResourceID: nil, toolkitMailAccountID: nil, selection: consent)
         let queued = try await service.message(in: chat.id, input: input, deviceID: device)
@@ -105,7 +107,7 @@ import Synchronization
         let paused = AsyncStream<CheckedContinuation<Void, Never>>.makeStream()
         defer { paused.continuation.finish() }
         let client = ModelClient(exchange: { request in
-            let payload = try await recorder.receive(request, retry: mode == "pausedRetry")
+            let payload = try await recorder.receive(request, mode: mode)
             switch mode {
             case "pausedRetry":
                 if await recorder.bodies.count == 2 {
@@ -116,6 +118,8 @@ import Synchronization
                 _ = try await service.revoke(device)
             case "uncertainDelivery":
                 throw ModelExecutionError.unavailable
+            case "uncertainFinal":
+                if await recorder.bodies.count == 3 { throw ModelExecutionError.unavailable }
             case "finalRevocation":
                 if await recorder.bodies.count == 3 {
                     try await service.store.update { state in
@@ -188,6 +192,40 @@ import Synchronization
             #expect(final.app.chats.first?.messages.map(\.text) == ["Review the fixture", "Final [R1]"])
             #expect(final.app.metrics.inputTokens == 303 && final.context.traces[work.id]?.inputTokens == 202)
             #expect(bodies.last?.contains("Offline evidence") == true)
+            return
+        }
+        if mode == "noLookup" {
+            #expect(calls.map(\.purpose) == [.reply])
+            #expect(bodies.count == 1 && !bodies[0].contains("Offline evidence") && !bodies[0].contains("Standard.md"))
+            #expect(final.app.chats[0].messages.map(\.text) == ["Review the fixture", "Direct"])
+            let page = try await service.taskProgress(work.id, after: 0, deviceID: device)
+            #expect(page.events.map(\.phase) == [.queued, .started, .completed])
+            return
+        }
+        if mode == "uncertainFinal" {
+            let before = try await service.taskProgress(work.id, after: 0, deviceID: device)
+            #expect(before.summary?.reason == .deliveryUnknown && before.summary?.status == .waiting)
+            #expect(bodies.count == 3 && final.app.chats[0].messages.count == 1)
+            #expect(calls.filter { $0.purpose == .reply && $0.receivedAt == nil }.count == 1)
+            let reopened = try await AidesService(host: host)
+            #expect(try await reopened.store.claimQueuedReply() == nil)
+            _ = try await reopened.resumeTask(work.id, after: before.summary?.sequence, deviceID: device)
+            let claim = try #require(try await reopened.store.claimQueuedReply())
+            let gateway = ModelGateway(host: host, store: reopened.store, chatGPT: reopened.chatGPT,
+                                       localModels: reopened.localModels, client: client)
+            let attempt = ReplyAttempt(claim, gateway: gateway, notifications: ReplyNotifications(),
+                                       registry: registry, useLoop: false)
+            #expect(await attempt.run() == .completed)
+            let completed = await reopened.store.snapshot()
+            #expect(completed.context.calls.count == 4)
+            #expect(completed.consumedLookups(for: work.id) == 2)
+            #expect(completed.app.metrics.requests == 3)
+            #expect(completed.app.chats[0].messages.map(\.text) == ["Review the fixture", "Final [R1]"])
+            let sent = await recorder.bodies
+            #expect(sent.count == 4 && sent.last?.contains("Offline evidence") == true)
+            #expect(sent.last?.contains("search_resources") == false)
+            let reopenedAgain = try await AidesService(host: host)
+            #expect(try await reopenedAgain.store.claimQueuedReply() == nil)
             return
         }
         #expect(calls.allSatisfy { $0.attemptID == final.context.requests[work.id]?.attemptID })
