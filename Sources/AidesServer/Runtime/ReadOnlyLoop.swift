@@ -1,0 +1,61 @@
+import AidesCore
+import Foundation
+
+/// Model requests are suggestions. Only server-observed changes count as evidence.
+struct BatchObservation: Sendable {
+    let answer: Bool
+    let duplicateOnly: Bool
+    let gained: Bool
+    let adjusted: Bool
+    let verified: Int
+    let missing: Int
+}
+
+struct LookupClock: Sendable {
+    var now: @Sendable () -> ContinuousClock.Instant = { .now }
+    var sleep: @Sendable (ContinuousClock.Instant) async throws -> Void = {
+        try await Task.sleep(until: $0, clock: .continuous)
+    }
+}
+
+/// Pure decision state. It carries *no* source text, clock, call allowance or handles.
+/// The authoritative budget comes from the current request and dispatch receipts.
+struct ReadOnlyLoop: Codable, Sendable {
+    enum Action: Equatable { case lookup(until: ContinuousClock.Instant), answer }
+    private(set) var misses = 0
+    private(set) var finished = false
+    private(set) var degraded = false
+    private(set) var verified = 0
+    private(set) var missing = 0
+
+    func next(eligible: Bool, consumed: Int, reads: Int, now: ContinuousClock.Instant,
+              deadline: ContinuousClock.Instant) -> Action {
+        guard eligible, !finished, (0..<3).contains(consumed), (0..<6).contains(reads),
+              now < deadline else { return .answer }
+        return .lookup(until: min(deadline, now + .seconds(12)))
+    }
+
+    mutating func observe(_ facts: BatchObservation) -> TaskPhase {
+        let hadGap = missing > 0
+        verified = facts.verified
+        missing = facts.missing
+        if facts.answer {
+            finished = true
+            return missing > 0 ? .gap : .ready
+        }
+        misses = facts.gained ? 0 : misses + 1
+        finished = facts.duplicateOnly || misses >= 2 || (hadGap && facts.gained && missing == 0)
+        if facts.adjusted { return .adjusted }
+        return missing > 0 || !facts.gained ? .gap : .verified
+    }
+
+    /// Only malformed output or an expired lookup may use the local fallback.
+    mutating func beginFallback() -> Bool {
+        guard !degraded && !finished else { return false }
+        finished = true
+        degraded = true
+        return true
+    }
+
+    mutating func finish() { finished = true }
+}
