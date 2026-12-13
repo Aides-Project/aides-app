@@ -29,6 +29,13 @@ struct ContextRequest: Codable, Sendable {
     var reviewModelID: UUID?
     var contextLength: Int?
     var attemptID = UUID()
+    var basisVersion: Int?
+    var basis: TaskBasis?
+
+    func accepts(_ current: ResolvedScope) -> Bool {
+        if basis == nil { return basisVersion == nil && scope == current }
+        return basisVersion == 1 && scope.workspaceID == current.workspaceID && scope.path == current.path
+    }
 }
 
 struct ContextItem: Sendable {
@@ -49,6 +56,6 @@ protocol ContextSource: Sendable {
 
 struct ContextPlan: Sendable {
     let purpose: ContextPurpose
-    let input: ModelContext
-    let trace: ContextTrace
+    var input: ModelContext
+    var trace: ContextTrace
 }

@@ -245,7 +245,7 @@ struct AidesService: Sendable {
             if let selection = input.selection {
                 try state.validateSelection(selection, chat: state.app.chats[index], model: model)
             }
-            state.context.requests[reply.id] = ContextRequest(
+            var request = ContextRequest(
                 scope: scope, deviceID: deviceID, taskID: reply.id, origin: message.id, modelID: model.id,
                 connectionID: state.app.cloudConnection(for: model)?.id,
                 credentialRevision: reply.cloudCredentialRevision, preferenceRevision: state.app.settings.preferenceRevision,
@@ -256,6 +256,8 @@ struct AidesService: Sendable {
                 state.pendingChatAttachments = (state.pendingChatAttachments ?? [:])
                 state.pendingChatAttachments?[reply.id] = PendingChatAttachments(deviceID: deviceID, files: attachments)
             }
+            try request.freeze(work: reply, model: model, in: state)
+            state.context.requests[reply.id] = request
         }
     }
 

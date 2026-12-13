@@ -1,0 +1,145 @@
+import AidesCore
+import Foundation
+
+/// Private, immutable upper bound. Fingerprints contain no document bytes,
+/// preview text or credentials. Only a later plan can make an item necessary.
+struct TaskBasis: Codable, Sendable {
+    struct Model: Codable, Equatable, Sendable {
+        let id: UUID
+        let provider: ProviderKind
+        let identifier: String
+        let endpoint: String
+        let connection: UUID?
+        let window: Int?
+
+        init(_ profile: ModelProfile) {
+            id = profile.id
+            provider = profile.kind
+            identifier = profile.model
+            endpoint = profile.endpoint
+            connection = profile.connectionID
+            window = profile.contextLength
+        }
+    }
+
+    struct Reference: Codable, Sendable {
+        let scope: ResolvedScope
+        let digest: String
+    }
+
+    let target: Model
+    let method: CloudConnectionMethod?
+    let reviewer: Model?
+    let refiner: Model?
+    let refinementEpoch: UUID?
+    let automaticEpochs: [UUID?]
+    let approvedCloud: Bool
+    let cloudPreferenceRevision: Int?
+    let selectionDigest: String
+    let originDigest: String
+    let attachmentDigest: String?
+    let reference: Reference?
+    let notes: [String: String]
+    let bindings: [String: String]
+    let packages: [String: String]
+    let documents: [String: String]
+
+    static func fingerprint(_ value: some Encodable) throws -> String {
+        let encoder = AppJSON.encoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return LocalImport.digest(try encoder.encode(value))
+    }
+
+    func allows(_ note: ContextNote) -> Bool {
+        guard let stamp = notes[note.id.uuidString], note.status == .confirmed,
+              (note.expires ?? .distantFuture) > .now else { return false }
+        return stamp == (try? Self.fingerprint(note))
+    }
+
+    func allows(_ binding: ComponentBinding, package: InstalledComponent) -> Bool {
+        guard binding.enabled, binding.component == package.manifest.id,
+              let stamp = bindings[binding.id.uuidString], let entry = packages[binding.component] else { return false }
+        return stamp == (try? Self.fingerprint(binding)) && entry == (try? Self.fingerprint(package))
+    }
+
+    func allows(_ doc: LibraryDocument) -> Bool {
+        guard let stamp = documents[doc.id.uuidString] else { return false }
+        return stamp == (try? Self.fingerprint(doc))
+    }
+
+    func allows(reference message: Message, in scope: ResolvedScope) -> Bool {
+        guard let reference, reference.scope.workspaceID == scope.workspaceID,
+              reference.scope.path == scope.path else { return false }
+        return reference.digest == (try? Self.fingerprint(message))
+    }
+}
+
+extension ContextRequest {
+    /// Called only inside message submission, after the server has resolved the
+    /// chat, device and model. No read of component or document files occurs.
+    mutating func freeze(work: WorkItem, model: ModelProfile, in state: ServerState) throws {
+        guard basis == nil, basisVersion == nil, work.id == taskID, work.modelID == model.id,
+              let chat = state.app.chats.first(where: { $0.id == scope.chatID }),
+              try state.resolve(chat) == scope, let message = chat.messages.first(where: { $0.id == origin }),
+              message.role == .user, message.text == work.instruction else {
+            throw StorageError("The original request could not be verified.")
+        }
+        let approved = Set(selection?.approved ?? [])
+        let local = model.kind.isLocal
+        var notes = [String: String]()
+        var bindings = [String: String]()
+        var packages = [String: String]()
+        var documents = [String: String]()
+        for note in state.context.notes.values where scope.path.contains(note.scope) &&
+            note.status == .confirmed && note.revision <= cutoff && (note.expires ?? .distantFuture) > .now &&
+            (local || (note.eligible && approved.contains(note.id))) {
+            notes[note.id.uuidString] = try TaskBasis.fingerprint(note)
+        }
+        for binding in state.bindings ?? [] where binding.enabled && binding.area == scope.areaID &&
+            (binding.projects.isEmpty || binding.projects.contains(where: { $0 == scope.projectID })) {
+            guard let package = state.installed?[binding.component] else { continue }
+            if packages[binding.component] == nil {
+                packages[binding.component] = try TaskBasis.fingerprint(package)
+            }
+            bindings[binding.id.uuidString] = try TaskBasis.fingerprint(binding)
+        }
+        let connectors = Set((state.bindings ?? []).filter {
+            $0.kind == .connector && bindings[$0.id.uuidString] != nil && (local || $0.eligible)
+        }.map(\.id))
+        for doc in state.documents ?? [] where connectors.contains(doc.binding) && (local || approved.contains(doc.id)) {
+            documents[doc.id.uuidString] = try TaskBasis.fingerprint(doc)
+        }
+        var reference: TaskBasis.Reference?
+        if let id = selection?.reference {
+            guard local, let source = state.app.chats.first(where: { $0.messages.contains { $0.id == id } }),
+                  let text = source.messages.first(where: { $0.id == id && $0.role != .system }),
+                  state.context.traces[id]?.restricted != true else { throw StorageError("Reference unavailable.") }
+            reference = .init(scope: try state.resolve(source), digest: try TaskBasis.fingerprint(text))
+        }
+        let reviewer = state.app.models.first { $0.id == reviewModelID }.map(TaskBasis.Model.init)
+        guard reviewer?.id == reviewModelID else { throw StorageError("The review model is unavailable.") }
+        let refiner = state.app.models.first { $0.id == state.refinementModelID }.map(TaskBasis.Model.init)
+        basisVersion = 1
+        basis = TaskBasis(target: .init(model), method: state.app.cloudConnection(for: model)?.method,
+            reviewer: reviewer, refiner: refiner, refinementEpoch: state.refinementEpoch,
+            automaticEpochs: scope.path.map { state.automaticEpochs?[$0] },
+            approvedCloud: work.approvedCloud, cloudPreferenceRevision: work.cloudPreferenceRevision,
+            selectionDigest: try TaskBasis.fingerprint(selection), originDigest: try TaskBasis.fingerprint(message),
+            attachmentDigest: try state.pendingChatAttachments?[taskID].map { try TaskBasis.fingerprint($0) },
+            reference: reference, notes: notes, bindings: bindings, packages: packages, documents: documents)
+    }
+
+    func validateFormat() throws {
+        switch (basisVersion, basis) {
+        case (nil, nil): return // The old format has no task-specific source ceiling.
+        case (1, let basis?):
+            guard basis.target.id == modelID, basis.reviewer?.id == reviewModelID,
+                  basis.target.window == contextLength, basis.automaticEpochs.count == scope.path.count,
+                  basis.selectionDigest == (try TaskBasis.fingerprint(selection)),
+                  (basis.reference != nil) == (selection?.reference != nil) else {
+                throw StorageError("Invalid context authorization record.")
+            }
+        default: throw StorageError("Unsupported or incomplete context authorization record.")
+        }
+    }
+}

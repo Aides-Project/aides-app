@@ -42,6 +42,8 @@ public struct ComponentBinding: Codable, Identifiable, Sendable {
     public var manual = false
     public var eligible = false
     public var version = 0
+    // The host always replaces this on save, even for a reused client ID.
+    package var generation: UUID?
     public var projects: [UUID] = []
     public init(area: UUID, component: String, kind: EntryKind, entry: String) {
         id = UUID()
@@ -57,6 +59,7 @@ public struct LibraryDocument: Codable, Identifiable, Sendable {
     public let binding: UUID
     public let name: String
     public let digest: String
+    package var generation: UUID? = UUID()
     public let version: Int
     public init(id: UUID = UUID(), binding: UUID, name: String, digest: String, version: Int) {
         self.id = id

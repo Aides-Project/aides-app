@@ -14,6 +14,7 @@ public struct ContextNote: Codable, Identifiable, Sendable {
     public var automatic = false
     public var eligible = false
     public var version = 0
+    package var generation: UUID? = UUID()
     public var revision = 0
     public var updated = Date()
     public var expires: Date?

@@ -4,7 +4,8 @@ import Foundation
 struct ChatHistory {
     let recent: [Message]
     let earlier: [Message]
-    let inheritsRestrictions: Bool
+    let restrictedIDs: Set<UUID>
+    var inheritsRestrictions: Bool { !restrictedIDs.isEmpty }
 
     init(_ state: ServerState, chat: Chat, before index: Int, work: WorkItem, local: Bool) {
         let request = state.context.requests[work.id]
@@ -24,20 +25,22 @@ struct ChatHistory {
             let next = i + 1 < index ? messages[i + 1] : nil
             if let task = byUser[user.id] {
                 guard task.status == .completed, let next, next.role == .assistant, next.id == task.id else { continue }
-                let prior = state.context.requests[task.id]
-                if let trace = state.context.traces[task.id], trace.restricted {
-                    guard local, let request, trace.localReplayRevision == request.scope.revision,
-                          prior?.scope == request.scope else { continue }
-                    restricted.insert(task.id)
+                guard user.attachments?.isEmpty != false, user.text == task.instruction else { continue }
+                if let request {
+                    guard state.canReplay(task, for: request, local: local) else { continue }
+                } else {
+                    // Pre-context pending work cannot acquire restricted history.
+                    guard state.context.traces[task.id]?.restricted != true,
+                          local || (task.approvedCloud && task.modelID == work.modelID &&
+                              task.cloudCredentialRevision == work.cloudCredentialRevision &&
+                              state.context.requests[task.id]?.connectionID == nil) else { continue }
                 }
-                if let request, let end = state.context.traces[task.id]?.completedAtRevision, end > request.cutoff { continue }
-                if !local {
-                    guard task.approvedCloud, task.modelID == work.modelID,
-                          task.cloudCredentialRevision == work.cloudCredentialRevision,
-                          prior?.connectionID == request?.connectionID else { continue }
+                if state.context.traces[task.id]?.restricted == true {
+                    restricted.insert(task.id)
+                    restricted.insert(user.id)
                 }
                 turns.append([user, next])
-            } else if local && !knownOrigins.contains(user.id) {
+            } else if local && !knownOrigins.contains(user.id) && user.attachments?.isEmpty != false {
                 // Older imports have no work IDs. Never use these for cloud replay.
                 if let next, next.role == .assistant, !taskIDs.contains(next.id) {
                     turns.append([user, next])
@@ -53,7 +56,7 @@ struct ChatHistory {
             count += 1
             cost += size
         }
-        inheritsRestrictions = !restricted.isEmpty
+        restrictedIDs = restricted
         recent = turns.suffix(count).flatMap { $0 }
         earlier = local ? legacy + turns.dropLast(count).flatMap { $0 } : []
     }
@@ -74,6 +77,7 @@ struct StandingRequirement: ContextSource {
     let revision: Int
     let text: String
     let eligible: Bool
+    var expires: Date?
     func items(in resolved: ResolvedScope, purpose: ContextPurpose, budget: Int) throws -> [ContextItem] {
         guard purpose == .reply, resolved.path.contains(scope) else { return [] }
         let label: String
@@ -83,7 +87,7 @@ struct StandingRequirement: ContextSource {
         default: return []
         }
         return [.init(kind: .instruction, source: .init(id, version: revision), scope: scope,
-                      label: label, text: text, required: true, localOnly: !eligible)]
+                      label: label, text: text, required: true, localOnly: !eligible, expires: expires)]
     }
 }
 
@@ -96,6 +100,39 @@ struct TurnSummary: Codable, Sendable {
 }
 
 extension ServerState {
+    /// Consult the *completed* turn's dependencies. A local standing default
+    /// cannot make an exchange replayable in the cloud or after replacement.
+    func canReplay(_ task: WorkItem, for request: ContextRequest, local: Bool) -> Bool {
+        guard task.chatID == request.scope.chatID, task.status == .completed else { return false }
+        let prior = context.requests[task.id]
+        let trace = context.traces[task.id]
+        if let prior {
+            guard prior.scope.workspaceID == request.scope.workspaceID,
+                  prior.scope.path == request.scope.path, prior.origin == replyMessages[task.id],
+                  let end = trace?.completedAtRevision, end <= request.cutoff else { return false }
+        } else if let end = trace?.completedAtRevision, end > request.cutoff {
+            return false
+        }
+        if !local {
+            guard task.approvedCloud, task.modelID == request.modelID,
+                  task.cloudCredentialRevision == request.credentialRevision,
+                  prior?.connectionID == request.connectionID else { return false }
+            if let basis = prior?.basis {
+                guard basis.approvedCloud, basis.target == request.basis?.target,
+                      basis.method == request.basis?.method else { return false }
+            }
+        }
+        guard let trace, trace.restricted else { return true }
+        guard local, let prior, trace.localReplayRevision == prior.scope.revision else { return false }
+        guard let previous = prior.basis, let current = request.basis else { return prior.scope == request.scope }
+        return !trace.sources.isEmpty && trace.sources.allSatisfy { source in
+            guard source.kind == .instruction, let note = context.notes[source.location.id],
+                  note.type == .instruction, note.expires == nil, note.version == source.location.version,
+                  request.scope.path.contains(note.scope) else { return false }
+            return previous.allows(note) && current.allows(note)
+        }
+    }
+
     mutating func indexCompletedTurn(_ work: WorkItem) {
         guard let chatID = work.chatID, let id = replyMessages[work.id],
               (context.traces[work.id]?.restricted != true || context.traces[work.id]?.localReplayRevision != nil),

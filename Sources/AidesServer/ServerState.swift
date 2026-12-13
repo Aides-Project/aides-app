@@ -15,6 +15,8 @@ struct ServerState: Codable, Sendable {
     var bindings: [ComponentBinding]?
     var documents: [LibraryDocument]?
     var refinementModelID: UUID?
+    var refinementEpoch: UUID?
+    var automaticEpochs: [ContextScope: UUID]?
     var disabledMemory: Set<ContextScope>?
     var contextRevision: Int?
     @PrivateRows var context = ContextRows()

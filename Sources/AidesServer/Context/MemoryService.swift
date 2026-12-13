@@ -36,10 +36,15 @@ extension ServerState {
                     throw Abort(.badRequest, reason: "Select an installed local model.")
                 }
             }
+            if refinementModelID != id { refinementEpoch = UUID() }
             refinementModelID = id
         case .automatic(let scope, let enabled):
             try validateScope(scope)
             var disabled = disabledMemory ?? []
+            if disabled.contains(scope) == enabled {
+                if automaticEpochs == nil { automaticEpochs = [:] }
+                automaticEpochs?[scope] = UUID()
+            }
             if enabled { disabled.remove(scope) } else { disabled.insert(scope) }
             disabledMemory = disabled
         case .forget(let id):
@@ -80,6 +85,7 @@ extension ServerState {
                 guard prior.source == record.source, prior.type == record.type else { throw Abort(.forbidden) }
             }
             record.automatic = false
+            record.generation = UUID()
             record.updated = .now
             record.version = (prior?.version ?? 0) + 1
             record.revision = app.revision
@@ -105,10 +111,16 @@ extension ServerState {
                    options: .regularExpression) == nil
     }
 
+    func automaticAllowed(for request: ContextRequest) -> Bool {
+        guard request.scope.path.allSatisfy({ disabledMemory?.contains($0) != true }) else { return false }
+        guard let basis = request.basis else { return request.scope.revision == contextRevision }
+        return basis.automaticEpochs == request.scope.path.map { automaticEpochs?[$0] }
+    }
+
     mutating func maintainMemory(_ work: WorkItem) {
         guard let turn = context.summaries[work.id], context.forgotten[turn.user] == nil,
               let request = context.requests[work.id], context.notes[work.id] == nil,
-              request.scope.path.allSatisfy({ disabledMemory?.contains($0) != true }),
+              automaticAllowed(for: request),
               let message = app.chats.first(where: { $0.id == turn.chatID })?.messages.first(where: { $0.id == turn.user }),
               Self.safeNote(message.text) else { return }
         let candidate = message.text.range(of: #"(?i)^(记住|请记住|remember\b|以后这个项目)"#, options: .regularExpression) != nil
@@ -137,7 +149,7 @@ struct NoteSource: ContextSource {
                 (note.expires ?? .distantFuture) > .now {
                 if note.type == .instruction {
                     result += try StandingRequirement(scope: level, id: note.id, revision: note.version,
-                        text: note.value, eligible: note.eligible).items(in: scope, purpose: purpose, budget: budget)
+                        text: note.value, eligible: note.eligible, expires: note.expires).items(in: scope, purpose: purpose, budget: budget)
                     continue
                 }
                 if let source = note.source, excluded.contains(source) && note.automatic { continue }

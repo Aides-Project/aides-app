@@ -1,0 +1,209 @@
+import AidesCore
+import Foundation
+import Testing
+@testable import AidesServer
+
+private struct TurnFixture {
+    let owner = PairedDevice(name: "Fixture")
+    let model = ModelProfile(name: "Fixture", kind: .mlx, endpoint: "", model: "local", downloadAvailable: true)
+    let coding = Area(name: "Coding", icon: .book, sortOrder: 0)
+    let learning = Area(name: "Learning", icon: .book, sortOrder: 1)
+    var state = ServerState()
+
+    init() {
+        state.workspaceID = UUID()
+        state.contextRevision = 0
+        state.app.devices = [owner]
+        state.app.models = [model]
+        state.app.areas = [coding, learning]
+        state.app.chats = [Chat(title: "Fixture", role: .task, areaID: coding.id)]
+    }
+
+    @discardableResult
+    mutating func add(_ text: String, legacy: Bool = false) throws -> WorkItem {
+        let message = Message(text, role: .user)
+        state.app.chats[0].messages.append(message)
+        let chat = state.app.chats[0]
+        var task = WorkItem(title: "Reply", instruction: text, chatID: chat.id, modelID: model.id, kind: .chat)
+        task.status = .running
+        state.app.tasks.append(task)
+        state.replyMessages[task.id] = message.id
+        var request = ContextRequest(scope: try state.resolve(chat), deviceID: owner.id, taskID: task.id,
+            origin: message.id, modelID: model.id, connectionID: nil, credentialRevision: nil,
+            preferenceRevision: 0, cutoff: state.app.revision)
+        if !legacy { try request.freeze(work: task, model: model, in: state) }
+        state.context.requests[task.id] = request
+        state.revise()
+        return task
+    }
+
+    mutating func complete(_ task: WorkItem, standing: ContextNote? = nil) throws {
+        let index = try #require(state.app.tasks.firstIndex { $0.id == task.id })
+        state.app.tasks[index].status = .completed
+        state.app.chats[0].messages.append(Message("Offline plan", role: .assistant, id: task.id))
+        var trace = ContextTrace()
+        trace.completedAtRevision = state.app.revision + 1
+        if let note = standing {
+            trace.restricted = true
+            trace.localReplayRevision = state.context.requests[task.id]?.scope.revision
+            trace.sources = [.init(id: "R1", kind: .instruction, location: .init(note.id, version: note.version), label: "Default")]
+        }
+        state.context.traces[task.id] = trace
+        state.indexCompletedTurn(task)
+        state.revise()
+    }
+}
+
+extension ContextScopeTests {
+    @Test func legacyRequestsStayConservativeAndDamagedNewRowsCannotDowngrade() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var fixture = TurnFixture()
+        let legacy = try fixture.add("old", legacy: true)
+        let task = try fixture.add("new")
+        try fixture.state.validateRequest(legacy, model: fixture.model)
+        let rows = try fixture.state.workspaceRows()
+        let key = "request:" + task.id.uuidString
+        let row = try #require(rows[key])
+        let object = try JSONSerialization.jsonObject(with: row)
+        var payload = try #require(object as? [String: Any])
+        #expect(payload["basisVersion"] as? Int == 1)
+        let snapshot = String(decoding: try AppJSON.encoder().encode(fixture.state.chatState), as: UTF8.self)
+        #expect(!snapshot.contains("basisVersion") && !snapshot.contains("originDigest"))
+        var invalid = ServerState()
+        payload["basisVersion"] = 99
+        let unsupported = try JSONSerialization.data(withJSONObject: payload)
+        #expect(throws: StorageError.self) { try invalid.restoreRows([key: unsupported]) }
+        payload["basisVersion"] = 1
+        payload.removeValue(forKey: "basis")
+        let incomplete = try JSONSerialization.data(withJSONObject: payload)
+        #expect(throws: StorageError.self) { try invalid.restoreRows([key: incomplete]) }
+
+        _ = try StateStore(directory: root, defaultState: fixture.state)
+        let restored = try StateStore<ServerState>.readExisting(directory: root)
+        var reopened = try #require(restored)
+        try reopened.editContext(0, device: fixture.owner.id)
+        #expect(throws: StorageError.self) { try reopened.validateRequest(legacy, model: fixture.model) }
+        try reopened.validateRequest(task, model: fixture.model)
+        reopened.workspaceID = UUID()
+        #expect(throws: StorageError.self) { try reopened.validateRequest(task, model: fixture.model) }
+
+        let damaged = root.appending(path: "damaged")
+        fixture.state.context.requests[task.id]?.basis = nil
+        _ = try StateStore(directory: damaged, defaultState: fixture.state)
+        for _ in 0..<2 {
+            #expect(throws: StorageError.self) { _ = try StateStore(directory: damaged, defaultState: ServerState()) }
+        }
+    }
+
+    @Test func projectAdoptionAndChangedSelectionCannotExpandAnAcceptedTask() throws {
+        var f = TurnFixture()
+        let project = Project(name: "Legacy")
+        f.state.app.projects = [project]
+        f.state.app.chats = [Chat(title: "Legacy", role: .task, projectID: project.id)]
+        let task = try f.add("Check the project")
+        var changed = f.state
+        changed.context.requests[task.id]?.selection = TurnSelection(revision: 0)
+        #expect(throws: StorageError.self) { try changed.validateRequest(task, model: f.model) }
+        f.state.app.projects[0].areaID = f.coding.id
+        #expect(throws: StorageError.self) { try f.state.validateRequest(task, model: f.model) }
+    }
+
+    @Test func lateLocalRefinementRechecksSwitchesSourceDeviceAndAttempt() throws {
+        var f = TurnFixture()
+        try f.state.editMemory(.init(0, .refinement(f.model.id)), device: f.owner.id)
+        let task = try f.add("Keep offline support.")
+        try f.complete(task)
+        let pass = try #require(LocalRefinement(task.id, state: f.state))
+        let answer = #"{"decision":"Keep offline support."}"#
+        var unrelated = f.state
+        try unrelated.editMemory(.init(1, .automatic(.area(f.learning.id), false)), device: f.owner.id)
+        pass.apply(answer, to: &unrelated)
+        #expect(unrelated.memorySettings.notes.count == 1)
+        for change in ["switch", "automatic", "device", "forgotten", "attempt", "model", "message"] {
+            var current = f.state
+            switch change {
+            case "switch":
+                try current.editMemory(.init(1, .refinement(nil)), device: f.owner.id)
+                try current.editMemory(.init(2, .refinement(f.model.id)), device: f.owner.id)
+            case "automatic":
+                try current.editMemory(.init(1, .automatic(.area(f.coding.id), false)), device: f.owner.id)
+                try current.editMemory(.init(2, .automatic(.area(f.coding.id), true)), device: f.owner.id)
+            case "device": current.app.devices.removeAll()
+            case "forgotten": current.context.forgotten[pass.turn.user] = true
+            case "attempt": current.context.requests[task.id]?.attemptID = UUID()
+            case "model": current.app.models[0].contextLength = 2048
+            default: current.app.chats[0].messages.removeFirst()
+            }
+            pass.apply(answer, to: &current)
+            #expect(current.memorySettings.notes.isEmpty)
+        }
+    }
+}
+
+extension ChatContextPreparationTests {
+    @Test func standingInstructionsSurviveUnrelatedEditsButNotRemovalAndRecreation() throws {
+        var f = TurnFixture()
+        let rule = ContextNote(scope: .area(f.coding.id), type: .instruction, value: "Keep answers short")
+        try f.state.editMemory(.init(0, .save(rule)), device: f.owner.id)
+        let standing = try #require(f.state.context.notes[rule.id])
+        let first = try f.add("Draft a plan")
+        try f.complete(first, standing: standing)
+        try f.state.editMemory(.init(1, .save(.init(scope: .area(f.learning.id), value: "Other"))), device: f.owner.id)
+        let next = try f.add("What was the plan?")
+        f.state.app.chats[0].messages.append(Message("Future", role: .user))
+        let context = try ChatContextPreparation.prepare(work: next, model: f.model, snapshot: f.state)
+        #expect(context.history.map(\.text) == ["Draft a plan", "Offline plan"])
+        let pin = try #require(f.state.context.requests[next.id])
+        #expect(!f.state.canReplay(f.state.app.tasks[0], for: pin, local: false))
+        var expired = f.state
+        expired.context.notes[rule.id]?.expires = .distantPast
+        #expect(try ChatContextPreparation.prepare(work: next, model: f.model, snapshot: expired).history.isEmpty)
+        try f.state.editMemory(.init(2, .forget(rule.id)), device: f.owner.id)
+        try f.state.editMemory(.init(3, .save(rule)), device: f.owner.id)
+        let recreated = try #require(f.state.context.notes[rule.id])
+        #expect(recreated.id == standing.id && recreated.version == standing.version)
+        #expect(recreated.generation != standing.generation)
+        #expect(pin.basis?.allows(recreated) == false)
+        #expect(try ChatContextPreparation.prepare(work: next, model: f.model, snapshot: f.state).history.isEmpty)
+    }
+}
+
+extension ComponentTests {
+    @Test func recreatedOrReenabledSourcesCannotReviveOldAuthority() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let registry = ComponentRegistry(workspace: root)
+        var f = TurnFixture()
+        let package = try LocalImport(at: Self.library)
+        try registry.install(package, state: &f.state)
+        let proposal = ComponentBinding(area: f.coding.id, component: "library", kind: .connector, entry: "documents")
+        try f.state.bind(proposal)
+        let installed = try #require(f.state.installed?["library"])
+        let original = try #require(f.state.bindings?.first)
+        let doc = LibraryDocument(binding: original.id, name: "Private.md", digest: "digest", version: 1)
+        f.state.documents = [doc] // No file exists. Freezing the directory must not try to open it.
+        let task = try f.add("Check")
+        let basis = try #require(f.state.context.requests[task.id]?.basis)
+        #expect(basis.allows(original, package: installed))
+        #expect(basis.allows(doc))
+        #expect(!basis.allows(LibraryDocument(id: doc.id, binding: doc.binding, name: doc.name, digest: doc.digest, version: doc.version)))
+        #expect(!basis.allows(LibraryDocument(binding: doc.binding, name: "Added.md", digest: "new", version: 1)))
+        var off = original
+        off.enabled = false
+        try f.state.bind(off)
+        var enabled = try #require(f.state.bindings?.first)
+        enabled.enabled = true
+        try f.state.bind(enabled)
+        let rebound = try #require(f.state.bindings?.first)
+        #expect(!basis.allows(rebound, package: installed))
+        f.state.bindings = []
+        try f.state.bind(proposal)
+        let recreated = try #require(f.state.bindings?.first)
+        #expect(original.version == recreated.version && original.id == recreated.id)
+        #expect(!basis.allows(recreated, package: installed))
+        try registry.install(package, state: &f.state)
+        let updated = try #require(f.state.installed?["library"])
+        #expect(!basis.allows(original, package: updated))
+    }
+}

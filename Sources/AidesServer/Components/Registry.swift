@@ -7,6 +7,7 @@ struct InstalledComponent: Codable, Sendable {
     let manifest: ComponentManifest
     let source: String
     let hashes: [String: String]
+    var generation: UUID? = UUID()
 }
 
 struct ComponentRegistry: Sendable {
@@ -135,6 +136,7 @@ extension ServerState {
         }
         var binding = proposal
         binding.version = (existing?.version ?? 0) + 1
+        binding.generation = UUID()
         if binding.kind == .skill && (entry.description ?? "").isEmpty { binding.manual = true }
         all.removeAll { $0.id == binding.id }
         bindings = all + [binding]
@@ -159,6 +161,7 @@ extension ComponentRegistry {
                 for i in (state.bindings ?? []).indices {
                     guard let binding = state.bindings?[i], invalid.contains(binding.component), binding.enabled else { continue }
                     state.bindings?[i].enabled = false
+                    state.bindings?[i].version += 1
                     state.contextRevision = (state.contextRevision ?? 0) + 1
                 }
             }
