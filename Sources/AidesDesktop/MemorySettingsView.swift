@@ -50,7 +50,8 @@ struct MemorySettingsView: View {
                     Section {
                         ForEach(settings.notes.filter { $0.scope == scope }) { note in
                             VStack(alignment: .leading, spacing: 6) {
-                                Text(note.type == .instruction ? L10n.text("Standing instructions") : note.topic)
+                                Text(note.type == .instruction ? L10n.text("Standing instructions") :
+                                         note.automatic && note.topic == "latest" ? L10n.text("Latest chat goal") : note.topic)
                                     .font(.caption).foregroundStyle(.secondary)
                                 Text(note.value).textSelection(.enabled)
                                 HStack {

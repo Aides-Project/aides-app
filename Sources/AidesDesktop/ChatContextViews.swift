@@ -36,9 +36,9 @@ struct ChatContextPicker: View {
                         ForEach(options.items) { item in
                             VStack(alignment: .leading) {
                                 if model.kind.isLocal && (item.kind == .memory || item.kind == .instruction) {
-                                    Text(item.label.isEmpty ? L10n.text("Memory") : item.label)
+                                    Text(item.displayTitle)
                                 } else {
-                                    Toggle(item.label.isEmpty ? L10n.text("Memory") : item.label, isOn: chosen(item))
+                                    Toggle(item.displayTitle, isOn: chosen(item))
                                         .disabled(!model.kind.isLocal && (!item.eligible ||
                                             (previews[item.id] == nil && !selection.approved.contains(item.id))))
                                 }
@@ -57,7 +57,18 @@ struct ChatContextPicker: View {
                                 }
                                 if !item.eligible && !model.kind.isLocal { Text(L10n.text("Local only")).font(.caption) }
                                 if !item.preview.isEmpty { Text(item.preview).font(.caption).foregroundStyle(.secondary) }
-                                DisclosureGroup(L10n.text("Review content"), isExpanded: disclosure(item)) {
+                                Button {
+                                    togglePreview(item)
+                                } label: {
+                                    Label(expanded.contains(item.id) ? L10n.text("Hide content") : L10n.text("Review content"),
+                                          systemImage: expanded.contains(item.id) ? "chevron.down" : "chevron.right")
+                                        .font(.callout)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .contentShape(.rect)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("preview-" + item.id.uuidString)
+                                if expanded.contains(item.id) {
                                     if let text = previews[item.id] {
                                         Text(text).textSelection(.enabled).font(.callout)
                                     } else { ProgressView() }
@@ -120,22 +131,21 @@ struct ChatContextPicker: View {
         }
     }
 
-    private func disclosure(_ item: TurnOption) -> Binding<Bool> {
-        Binding(get: { expanded.contains(item.id) }, set: { open in
-            if !open { expanded.remove(item.id); return }
-            expanded.insert(item.id)
-            guard previews[item.id] == nil else { return }
-            Task {
-                do {
-                    let result: ContextEvidence = try await workspace.authenticated().post(
-                        ["context", "preview", item.id.uuidString, String(selection.revision)], body: OptionsRequest(chat))
-                    previews[item.id] = result.text
-                } catch {
-                    expanded.remove(item.id)
-                    self.error = L10n.error(error.localizedDescription)
-                }
+    private func togglePreview(_ item: TurnOption) {
+        if expanded.remove(item.id) != nil { return }
+        expanded.insert(item.id)
+        guard previews[item.id] == nil else { return }
+        Task {
+            do {
+                let result: ContextEvidence = try await workspace.authenticated().post(
+                    ["context", "preview", item.id.uuidString, String(selection.revision)], body: OptionsRequest(chat))
+                previews[item.id] = result.text
+                error = nil
+            } catch {
+                expanded.remove(item.id)
+                self.error = L10n.error(error.localizedDescription)
             }
-        })
+        }
     }
 
     private func chosen(_ item: TurnOption) -> Binding<Bool> {
@@ -199,5 +209,13 @@ struct UsedContext: View {
             guard !workspace.isPreview else { return }
             trace = try? await workspace.authenticated().get(["context","trace",messageID.uuidString])
         }
+    }
+}
+
+extension TurnOption {
+    var displayTitle: String {
+        if kind == .instruction { return L10n.text("Standing instructions") }
+        if kind == .memory && label == "latest" { return L10n.text("Latest chat goal") }
+        return label.isEmpty ? L10n.text("Memory") : label
     }
 }

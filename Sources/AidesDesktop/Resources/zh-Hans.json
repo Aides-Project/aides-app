@@ -1,4 +1,6 @@
 {
+  "Hide content": "收起内容",
+  "Latest chat goal": "最近的对话目标",
   "Import large PDFs through a library.": "请通过资料库导入较大的 PDF。",
   "Unreadable or oversized PDF.": "无法读取 PDF，或文件过大。",
   "Choose text files, small PDFs, or folders. You can review recognized image text before attaching it.": "请选择文本文件、小型 PDF 或文件夹。选择图片后可先检查识别文字。",

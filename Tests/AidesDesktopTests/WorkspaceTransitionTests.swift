@@ -198,6 +198,8 @@ struct WorkspaceTransitionTests {
 }
 
 @MainActor @Test func contextPanesRequireConnectionAndTurnApprovalStartsEmpty() {
+    #expect(TurnOption(UUID(), .instruction, "defaults", "", eligible: false).displayTitle != "defaults")
+    #expect(TurnOption(UUID(), .memory, "latest", "", eligible: false).displayTitle != "latest")
     #expect(SettingsPane.memory.requiresConnection)
     #expect(SettingsPane.components.requiresConnection)
     let selection = TurnSelection(revision: 4)
