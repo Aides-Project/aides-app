@@ -102,7 +102,7 @@ extension ServerState {
               context.summaries[work.id] == nil,
               app.tasks.contains(where: { $0.id == work.id && $0.status == .completed }),
               let message = app.chats.first(where: { $0.id == chatID })?.messages.first(where: { $0.id == id }),
-              (try? CloudBoundary.validate(message.text)) != nil else { return }
+              Self.safeNote(message.text), context.forgotten[id] == nil else { return }
         context.summaries[work.id] = TurnSummary(chatID: chatID, user: id, reply: work.id,
             excerpt: String(message.text.prefix(320)), revision: app.revision + 1)
     }

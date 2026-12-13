@@ -90,7 +90,7 @@ extension ServerState {
         }
     }
 
-    private static func safeNote(_ text: String) -> Bool {
+    static func safeNote(_ text: String) -> Bool {
         (try? CloudBoundary.validate(text)) != nil &&
         text.range(of: #"(?i)(password|secret|token|api[_ -]?key|密码|密钥)\s*[:=：]|bearer\s+\S+|[A-Za-z0-9_\-]{40,}"#,
                    options: .regularExpression) == nil
@@ -139,7 +139,18 @@ struct NoteSource: ContextSource {
                     score: score, localOnly: !note.eligible, expires: note.expires))
             }
         }
-        return result
+        let constraints = result.filter { $0.kind == .instruction }
+        let ranked = result.filter { $0.kind == .memory }.sorted {
+            if $0.score != $1.score { return $0.score > $1.score }
+            return (scope.path.firstIndex(of: $0.scope) ?? 0) > (scope.path.firstIndex(of: $1.scope) ?? 0)
+        }
+        var remaining = budget
+        return constraints + ranked.filter { item in
+            let units = max(1, item.text.utf8.count / 2)
+            guard units <= remaining else { return false }
+            remaining -= units
+            return true
+        }.prefix(16)
     }
 }
 

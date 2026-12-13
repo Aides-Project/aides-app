@@ -13,6 +13,7 @@ struct TurnSession: Sendable {
     var omissions = [String]()
     private var loaded = Set<UUID>()
     private var cache = [UUID: [Passage]]()
+    private var supplements = [String: (TurnCatalog.Skill, String)]()
     private var handles = [String: Passage]()
     private var historyHandles = [String: Message]()
     private var operations = Set<Data>()
@@ -93,7 +94,7 @@ struct TurnSession: Sendable {
 
     var needsLookup: Bool {
         guard local || selection?.lookup == true, calls + (request.lookupCount ?? 0) < 3, reads < 6, .now < deadline else { return false }
-        let hasSources = !catalog.resources.isEmpty || catalog.skills.contains { !$0.binding.manual && !loaded.contains($0.binding.id) }
+        let hasSources = !supplements.isEmpty || !catalog.resources.isEmpty || catalog.skills.contains { !$0.binding.manual && !loaded.contains($0.binding.id) }
         let recalls = question.range(of: "上次|之前|回顾|earlier|last time|previous|recall|remember", options: [.regularExpression, .caseInsensitive]) != nil
         let short = question.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)).lowercased()
         guard !["hi","hello","hey","你好","嗨","谢谢","thanks","thank you"].contains(short) else { return false }
@@ -129,6 +130,7 @@ struct TurnSession: Sendable {
                 ops += ["query_records(handle,filter:{operation:rows/count/sum/group,field,equals?})"]
             }
         }
+        if !supplements.isEmpty { ops.append("read_resource(supplement handle)") }
         if !history.earlier.isEmpty { ops += ["search_history(query)", "read_history(handle)"] }
         if !catalog.notes.isEmpty { ops.append("search_memory(query)") }
         let evidence = items.filter { ($0.kind == .reference || $0.kind == .skill) && $0.source.id != selection?.reference }.prefix(6)
@@ -152,6 +154,15 @@ struct TurnSession: Sendable {
         let data = try catalog.registry.read(skill.package, path: skill.entry.entry)
         guard data.count <= 32_768 else { throw StorageError("Skill exceeds the reading limit.") }
         loaded.insert(skill.binding.id)
+        // The approved cloud preview covers SKILL.md only. Supplements stay local.
+        if local {
+            let prefix = "skills/" + skill.entry.id + "/references/"
+            for path in skill.package.hashes.keys.sorted().filter({ $0.hasPrefix(prefix) && $0.hasSuffix(".md") }).prefix(6) {
+                let key = "a" + String(supplements.count + 1)
+                supplements[key] = (skill, path)
+                directory.append(key + " supplement · " + (path as NSString).lastPathComponent)
+            }
+        }
         add(.skill, .init(skill.binding.id, version: skill.binding.version), skill.entry.name,
             String(decoding: data, as: UTF8.self), required: required, score: 50)
     }
@@ -174,7 +185,13 @@ struct TurnSession: Sendable {
     }
 
     mutating func consume(_ output: String) throws -> Bool {
-        let batch = try Lookup.parse(output)
+        var updated = self
+        let changed = try updated.runBatch(Lookup.parse(output))
+        self = updated
+        return changed
+    }
+
+    private mutating func runBatch(_ batch: [Lookup]) throws -> Bool {
         guard !batch.isEmpty, reads + batch.count <= 6, calls <= 3, .now < deadline else { return false }
         let before = items.count + directory.count + handles.count + historyHandles.count
         let encoder = JSONEncoder()
@@ -211,6 +228,7 @@ struct TurnSession: Sendable {
                     let search = LibrarySearch(query, in: try parts(doc), index: catalog.registry.indexURL(doc.document))
                     if search.degraded { omissions.append("Search used a limited fallback.") }
                     for hit in search.hits {
+                        if handles.values.contains(hit) { continue }
                         let h = "p\(handles.count + 1)"
                         handles[h] = hit
                         results.append(h + " " + hit.location.position + " " + String(hit.text.prefix(100)))
@@ -218,10 +236,19 @@ struct TurnSession: Sendable {
                     }
                 }
             case .read_resource:
-                guard let hit = handles[handle] else { throw invalid }
-                addPassage(hit)
+                if let (method, path) = supplements[handle] {
+                    let data = try catalog.registry.read(method.package, path: path)
+                    guard data.count <= 16_384 else { throw invalid }
+                    let name = (path as NSString).lastPathComponent
+                    add(.reference, .init(method.binding.id, version: method.binding.version, position: name),
+                        method.entry.name + " · " + name, String(decoding: data, as: UTF8.self))
+                } else {
+                    guard let hit = handles[handle] else { throw invalid }
+                    addPassage(hit)
+                }
             case .search_history:
                 for message in history.search(query) {
+                    if historyHandles.values.contains(where: { $0.id == message.id }) { continue }
                     let h = "h\(historyHandles.count + 1)"
                     historyHandles[h] = message
                     results.append(h + " " + String(message.text.prefix(100)))
@@ -236,7 +263,11 @@ struct TurnSession: Sendable {
             }
             results.append(op.op.rawValue + " completed")
         }
-        return items.count + directory.count + handles.count + historyHandles.count > before
+        let changed = items.count + directory.count + handles.count + historyHandles.count > before
+        if !changed && !results.isEmpty && handles.isEmpty && historyHandles.isEmpty && loaded.isEmpty {
+            omissions.append("No matching evidence found.")
+        }
+        return changed
     }
 
     mutating func fallback() throws {

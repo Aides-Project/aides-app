@@ -1,4 +1,5 @@
 {
+  "No matching evidence found.": "没有找到匹配的证据。",
   "Older turns trimmed to fit.": "已按容量裁剪较早的问答。",
   "Import or update component…": "导入或更新组件…",
   "Choose a folder on the host Mac. Only declarative files are supported.": "在托管 Mac 上选择文件夹，仅支持声明式文件。",

@@ -150,7 +150,7 @@ struct UsedContext: View {
             if let trace, !trace.sources.isEmpty || !trace.omissions.isEmpty || trace.calls > 1 {
                 DisclosureGroup(L10n.text("Context used")) {
                     VStack(alignment: .leading, spacing: 6) {
-                        ForEach(trace.sources) { source in
+                        ForEach(trace.sources.filter { $0.kind != .progress }) { source in
                             Button("[\(source.id)] " + source.label) {
                                 Task {
                                     do {

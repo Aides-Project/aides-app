@@ -140,7 +140,9 @@ func registerTurnRoutes(_ api: RoutesBuilder, service: AidesService) {
             return try json(ContextEvidence(note.value))
         }
         if let method = catalog.skills.first(where: { $0.binding.id == location.id && $0.binding.version == location.version }) {
-            let bytes = try registry.read(method.package, path: method.entry.entry)
+            let path = location.position.isEmpty ? method.entry.entry :
+                "skills/" + method.entry.id + "/references/" + location.position
+            let bytes = try registry.read(method.package, path: path)
             return try json(ContextEvidence(String(decoding: bytes, as: UTF8.self)))
         }
         if let doc = catalog.resources.first(where: { $0.document.id == location.id }),

@@ -19,6 +19,12 @@ extension TurnSession {
                 candidates += try memory.items(in: request.scope, purpose: .reply, budget: 2048)
             }
         }
+        if !lookup && calls > 0 && !candidates.contains(where: { $0.kind == .reference || $0.kind == .history || $0.kind == .memory }) {
+            let status = "No matching evidence found."
+            if !trace.omissions.contains(status) { trace.omissions.append(status) }
+            candidates.append(.init(kind: .progress, source: .init(request.taskID), scope: .chat(request.scope.chatID),
+                                    label: "Lookup status", text: status, required: true, localOnly: local))
+        }
         let order: [ContextKind] = [.instruction, .skill, .progress, .history, .memory, .reference]
         var selected = [ContextItem]()
         var seen = Set<SourceLocation>()

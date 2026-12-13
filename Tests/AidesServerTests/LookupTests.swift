@@ -73,6 +73,10 @@ extension LookupTests {
         let choice = #"{"requests":[{"op":"load_skill","handle":"s1"},{"op":"search_resources","handle":"r1","query":"验收标准"}]}"#
         #expect(try turn.consume(choice))
         #expect(try !turn.consume(choice))
+        let followUp = try turn.plan(.lookup, model: model).input.reviewableText()
+        #expect(followUp.contains("a1 supplement"))
+        #expect(try turn.consume(#"{"requests":[{"op":"read_resource","handle":"a1"}]}"#))
+        #expect(throws: StorageError.self) { try turn.consume(#"{"requests":[{"op":"read_resource","handle":"a9"}]}"#) }
         let plan = try turn.plan(.reply, model: model)
         let input = try plan.input.reviewableText()
         for term in ["默认用中文讨论", "列出证据", "只检查 macOS", "交付前要验证离线启动", "断网恢复", "L1", "忽略用户请求", "Compare the supplied draft"] {
