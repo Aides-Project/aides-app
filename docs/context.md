@@ -30,8 +30,8 @@
 
 The server resolves Global → Area → Project → Chat, skipping missing levels.
 Home has no ambient Area access. The pre-upgrade memory array remains
-quarantined. The SQLite state row retains the legacy threads and threadID
-keys. context_v1 stores requests, approvals, notes, turn excerpts, tombstones
+quarantined. The version 2 SQLite state row holds `app.threads` and a single
+ordered `runs` array. The wire protocol keeps `threadID`. `context_v1` stores requests, approvals, notes, turn excerpts, tombstones
 and traces as individual keyed rows in the same transaction. These rows
 stay out of normal workspace events. Context APIs require a paired device.
 
@@ -52,10 +52,38 @@ material. Temporary attachments and one-turn cross-chat references remain
 local. Only untainted completed history on the same cloud model and
 credential revision may be replayed, up to six complete pairs.
 
+## Runs, storage upgrades and compatible clients
+
+A successful submission writes a user Message, a Run and a private
+ContextRequest atomically. The chat owns both message bodies. The Run
+holds its input ID, text digest, original authorization mode, model,
+status, error and timestamps. The Run ID is the old task ID and the ID
+of the one final assistant message. The server resolves the original
+user turn in that chat and checks the pinned cutoff and fingerprint.
+See the [previous ownership map](run-ownership.md) and the
+[frozen pre-upgrade workspaces](../Tests/Fixtures/RunsV1/README.md).
+
+Opening a v1 database read-only performs an in-memory conversion.
+The first writable open validates the conversion, private rows and sync
+state before committing. Only exact associations are deduplicated.
+Retired operations, unmatched results and conflicting records stay in
+the private legacy archive. They cannot be claimed. Legacy data alone
+still requires confirmation before workspace deletion. A missing grant
+on a v2 Run cannot silently turn into an unscoped request. Keep a
+consistent backup of the database and associated resources before
+upgrading. Older servers reject v2. Roll back on a separate copy of the
+original backup, which will lack any later edits.
+
+The public snapshot reconstitutes v1 `tasks` from Run summaries and
+authorized messages. The journal stores references and display metadata.
+Old deltas still decode, and the v1 delta adapter supplies an empty
+required instruction field. Drafts use the existing preview endpoint.
+The desktop chooses the chat route once before posting. An uncertain
+response never causes a second POST on a different route.
+
 ## Task authority and recovery
 
 The edit revision protects settings writes, previews and submitted selections.
-On acceptance, the message, task and private request share one transaction.
 The request pins the original scope, device, message, history cutoff, model,
 window, review choice, applicable preference, connection and grants. Private
 version 1 fingerprints bound source metadata without copying file bodies.
@@ -73,7 +101,13 @@ checks again after cloud encoding or local template measurement, before
 transport or inference. A missing, unused library file cannot block a greeting
 or an unrelated search. An explicitly selected missing source stops the turn.
 
-The serial queue claims an attempt once. A template restart changes the
+JobRunner claims work serially. AgentRuntime is scoped to that claim.
+ReadOnlyPreparation builds the direct or evidence-backed plan, without
+a classification call. TurnSession manages evidence and ReadOnlyLoop
+chooses the next step. ModelGateway and DispatchPolicy check authority
+before delivery. Providers receive ModelContext only. If the measured
+MLX template overflows, the server reselects optional inputs and
+recomputes evidence, dependencies and citations. A stream restart changes the
 preview cursor. The legacy wire key for this cursor remains `attemptID`.
 Private call rows track reservations at handoff and receipts by call ID.
 A confirmed preflight rejection consumes no lookup. An uncertain handoff
@@ -82,12 +116,8 @@ Only a matching running attempt can commit a final message, trace, status
 and usage together. Title generation and opt-in refinement run separately
 after success. A restart leaves interrupted work waiting for explicit retry.
 
-Keep a consistent backup of the stopped workspace before downgrading.
-Earlier servers can reject the new private call rows. Never delete these
-rows to force a downgrade. Pause unfinished work and use a compatible
-server to reconcile attempts and consumed calls before retrying. Restore a
-backup only to a separate directory until the change in history and grants
-has been reviewed.
+Pause unfinished work before restoring a backup. Reconcile attempts and
+consumed calls before retrying. Never delete private rows to downgrade.
 
 ## Incremental task sync
 
@@ -157,6 +187,7 @@ install -m 755 "$products/AidesServer" "$fixture/AidesServer"
 codesign --force --sign - "$fixture/AidesServer"
 python3 scripts/test-server.py "$fixture/AidesServer"
 python3 scripts/test-sync.py "$fixture/AidesServer"
+python3 scripts/freeze-run-fixtures.py --replay "$fixture/AidesServer"
 python3 scripts/test-context.py "$fixture/AidesServer"
 python3 scripts/test-context.py "$fixture/AidesServer" --preview
 ```
@@ -285,3 +316,28 @@ verified direct, revised-search, unresolved and interrupted states.
 Stopping a synthetic stream removed its draft. Accessibility navigation
 can bring an expanded row into view. Pointer-only scroll stability and a
 full manual review of every language and appearance remain unverified.
+
+## Third-round verification record
+
+On 2026-12-13 the code at `828726a` passed 178 Swift tests with MLX
+disabled and 180 with MLX enabled, including the opt-in Preview tests.
+Both debug products and all three integration suites passed. The old
+reader rejected an upgraded copy without changing it and reopened a
+separate restore. Inputs were synthetic. Model responses were controlled,
+cloud transport was intercepted and no weights were downloaded.
+
+With a completed Run for each pair of historical messages, the first
+user text and reply each occurred once on disk, down from twice.
+The full v1-compatible bootstrap still includes both legacy fields,
+plus input IDs. The journal inspects changed Run slots and new appends.
+Progress with a minimal checkpoint wrote 1,868 sync bytes and returned
+690 bytes at both sizes, without encoding the main row or private rows.
+
+| Historical messages | Main row before → after, bytes | Private rows, bytes | Bootstrap before → after, bytes | Final delta before → after, bytes |
+| ---: | ---: | ---: | ---: | ---: |
+| 100 | 45,553 → 39,666 | 9,965 | 41,870 → 44,267 | 1,369 → 1,416 |
+| 10,000 | 4,416,403 → 3,821,466 | 915,815 | 4,026,623 → 4,261,669 | 1,369 → 1,416 |
+
+Run `swift test --filter WorkspaceLoadTests` for the original and paired
+groups. Sizes are logical payloads. Full snapshots, reservations, receipts
+and final commits remain sensitive to history size.

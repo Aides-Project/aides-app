@@ -73,6 +73,7 @@ git archive a9990cd2358b9c438b0b366516efa4d8a7081388 | tar -x -C "$old"
     codesign --force --sign - "$old/AidesServer"
 )
 python3 scripts/freeze-run-fixtures.py --replay "$old/AidesServer"
+python3 scripts/freeze-run-fixtures.py --rollback "$fixture/AidesServer" "$old/AidesServer"
 ```
 
 To recreate the scenario for comparison, use the original reader and a new
