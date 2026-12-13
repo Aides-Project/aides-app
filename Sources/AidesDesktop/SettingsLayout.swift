@@ -56,34 +56,3 @@ struct SettingsActions<Actions: View>: View {
         .frame(maxWidth: .infinity, alignment: alignment == .trailing ? .trailing : .leading)
     }
 }
-
-struct SettingsFormSheet<Fields: View, Actions: View>: View {
-    let title: String
-    var idealWidth: CGFloat = 510
-    @ViewBuilder var fields: () -> Fields
-    @ViewBuilder var actions: () -> Actions
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            PageHeading(title)
-                .padding(.horizontal, 22)
-                .padding(.top, 20)
-                .padding(.bottom, 12)
-            Divider()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    fields()
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .textFieldStyle(.roundedBorder)
-                .padding(.horizontal, 22)
-                .padding(.vertical, 14)
-            }
-            Divider()
-            SettingsActions(alignment: .trailing, actions: actions)
-                .padding(.horizontal, 22)
-                .padding(.vertical, 13)
-        }
-        .frame(minWidth: 310, idealWidth: idealWidth, maxWidth: idealWidth, minHeight: 250, idealHeight: 410, maxHeight: 560)
-    }
-}

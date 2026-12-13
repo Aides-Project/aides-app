@@ -69,10 +69,6 @@ extension View {
     ) -> some View {
         modifier(DesktopUIFontModifier(style: style, weight: weight, design: design, monospacedDigit: monospacedDigit))
     }
-
-    func desktopCodeFont() -> some View {
-        modifier(DesktopCodeFontModifier())
-    }
 }
 
 private struct DesktopUIFontModifier: ViewModifier {
@@ -86,13 +82,5 @@ private struct DesktopUIFontModifier: ViewModifier {
     func body(content: Content) -> some View {
         let font = typography.uiFont(style, weight: weight, design: design)
         content.font(monospacedDigit ? font.monospacedDigit() : font)
-    }
-}
-
-private struct DesktopCodeFontModifier: ViewModifier {
-    @Environment(\.desktopTypography) private var typography
-
-    func body(content: Content) -> some View {
-        content.font(.system(size: typography.codeSize, design: .monospaced))
     }
 }

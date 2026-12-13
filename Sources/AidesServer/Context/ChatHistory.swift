@@ -5,7 +5,6 @@ struct ChatHistory {
     let recent: [Message]
     let earlier: [Message]
     let restrictedIDs: Set<UUID>
-    var inheritsRestrictions: Bool { !restrictedIDs.isEmpty }
 
     init(_ state: ServerState, chat: Chat, before index: Int, work: Run, local: Bool) {
         let request = state.context.requests[work.id]
