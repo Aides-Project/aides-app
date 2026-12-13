@@ -30,11 +30,25 @@ public enum AppJSON {
     }
 }
 
+/// Opt-in test instrumentation. Counts logical JSON payload bytes submitted to
+/// SQLite, excluding keys, indexes, pages and journal overhead.
+struct StoreWriteTraffic: Sendable, Equatable {
+    var commits = 0
+    var snapshotBytes = 0
+    var previousPrivateBytesEncoded = 0
+    var nextPrivateBytesEncoded = 0
+    var privateBytesWritten = 0
+    var privateRowsChanged = 0
+}
+
 public actor StateStore<State: Codable & Sendable> {
     public typealias Validate = @Sendable (inout State) throws -> Void
 
     private let url: URL
     private var state: State
+    private(set) var measuredWrites: StoreWriteTraffic?
+
+    func beginMeasuringWrites() { measuredWrites = StoreWriteTraffic() }
 
     public init(directory: URL, defaultState: @autoclosure () -> State) throws {
         try FileManager.default.createDirectory(
@@ -55,8 +69,9 @@ public actor StateStore<State: Codable & Sendable> {
                     return try Self.restore(AppJSON.decoder().decode(State.self, from: payload), on: database)
                 }
                 let initial = defaultState()
-                try Self.save(initial, on: database)
-                try Self.writeRows(initial, previous: nil, on: database)
+                _ = try Self.save(initial, on: database)
+                var ignored: StoreWriteTraffic?
+                try Self.writeRows(initial, previous: nil, on: database, traffic: &ignored)
                 return initial
             }
         }
@@ -87,18 +102,22 @@ public actor StateStore<State: Codable & Sendable> {
     public func update<Result: Sendable>(_ change: @Sendable (inout State) throws -> Result) throws -> Result {
         var updated = state
         let result = try change(&updated)
+        var traffic = measuredWrites
         try Self.withDatabase(at: url) { database in
             try Self.execute("PRAGMA synchronous=FULL", on: database)
             try Self.transaction(database) {
-                try Self.save(updated, on: database)
-                try Self.writeRows(updated, previous: state, on: database)
+                let bytes = try Self.save(updated, on: database)
+                traffic?.snapshotBytes += bytes
+                try Self.writeRows(updated, previous: state, on: database, traffic: &traffic)
             }
         }
+        traffic?.commits += 1
+        measuredWrites = traffic
         state = updated
         return result
     }
 
-    private static func save(_ state: State, on database: OpaquePointer) throws {
+    private static func save(_ state: State, on database: OpaquePointer) throws -> Int {
         let payload = try AppJSON.encoder().encode(state)
         try statement(
             "INSERT INTO state VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload", on: database
@@ -110,6 +129,7 @@ public actor StateStore<State: Codable & Sendable> {
                 sqlite3_clear_bindings(query)
             }
         }
+        return payload.count
     }
 
     private static func readPayload(on database: OpaquePointer) throws -> Data? {

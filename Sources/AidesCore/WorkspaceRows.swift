@@ -35,15 +35,22 @@ extension StateStore {
         return restored
     }
 
-    static func writeRows(_ current: State, previous: State?, on db: OpaquePointer) throws {
+    static func writeRows(
+        _ current: State, previous: State?, on db: OpaquePointer, traffic: inout StoreWriteTraffic?
+    ) throws {
         guard let extended = current as? any WorkspaceRows else { return }
         let old = try (previous as? any WorkspaceRows)?.workspaceRows() ?? [:]
         let rows = try extended.workspaceRows()
+        if traffic != nil {
+            traffic?.previousPrivateBytesEncoded += old.values.reduce(0) { $0 + $1.count }
+            traffic?.nextPrivateBytesEncoded += rows.values.reduce(0) { $0 + $1.count }
+        }
         try statement("DELETE FROM context_v1 WHERE key=?", on: db) { query in
             for key in old.keys where rows[key] == nil {
                 guard sqlite3_bind_text(query, 1, key, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self)) == SQLITE_OK,
                       sqlite3_step(query) == SQLITE_DONE else { throw failure(db) }
                 sqlite3_reset(query)
+                traffic?.privateRowsChanged += 1
             }
         }
         try statement("INSERT OR REPLACE INTO context_v1 VALUES (?,?)", on: db) { query in
@@ -55,6 +62,8 @@ extension StateStore {
                     sqlite3_reset(query)
                     sqlite3_clear_bindings(query)
                 }
+                traffic?.privateRowsChanged += 1
+                traffic?.privateBytesWritten += data.count
             }
         }
     }
