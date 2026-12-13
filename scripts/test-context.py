@@ -30,6 +30,34 @@ def stage(server, folder):
     return token
 
 
+def interrupted_reply(server, client, peer, coding, preview):
+    paused = fixtures["add_model"](client, "Pause fixture", "mock", "context-pause-fixture")
+    chat = uid()
+    client.post("/chats", {"id": chat, "title": "Stop and retry", "role": "task", "areaID": coding})
+    task = client.post(f"/threads/{chat}/messages", {"modelID": paused, "text": "Hello"})["tasks"][-1]["id"]
+    draft = peer.request("GET", "/reply-preview", timeout=15)["preview"]
+    require(draft["id"] == task and draft["threadID"] == chat and draft["text"] == "Pending fixture draft",
+            "Peer did not receive the first stream")
+    server.stop()
+    server.start()
+    fixtures["wait_for_task"](peer, task, "waiting")
+    require(not peer.request("GET", "/reply-preview?after=" + draft["attemptID"]).get("preview"),
+            "A draft survived restart")
+    if not preview:
+        peer.post(f"/tasks/{task}/resume", {})
+        second = client.request("GET", "/reply-preview", timeout=15)["preview"]
+        require(second["id"] == task and second["attemptID"] != draft["attemptID"] and
+                second["originMessageID"] == draft["originMessageID"], "Retry reused an attempt or replaced the origin")
+        client.post(f"/tasks/{task}/cancel", {})
+        client.post(f"/tasks/{task}/cancel", {})
+        require(not peer.request("GET", "/reply-preview?after=" + second["attemptID"]).get("preview"),
+                "Cancelled draft remained visible")
+        fixtures["wait_for_task"](peer, task, "cancelled")
+        thread = fixtures["find"](peer.state()["threads"], id=chat)
+        require(len(thread["messages"]) == 1, "Retry duplicated a user message or persisted a partial draft")
+        print("PASS paired streaming preview, waiting after restart, retry, cancellation and stale cursor")
+
+
 def exercise(server, root, preview):
     anonymous = server.start()
     owner = anonymous.post("/pair", {"code": server.invite(), "name": "Context Preview"})
@@ -119,6 +147,7 @@ def exercise(server, root, preview):
     require("OTHER-AREA-83" in ask(course, question)[1], "Learning used the wrong resource")
     edit("bind", {**bindings[0], "enabled": False})
     client.request("GET", path, status=404)
+    peer.post(preview_path, {"id": review}, status=409)
     require("断网恢复" not in ask(review, question)[1], "Revocation did not take effect")
     latest = peer.request("GET", "/context/components")
     binding = next(x for x in latest["bindings"] if x["id"] == bindings[0]["id"])
@@ -128,6 +157,7 @@ def exercise(server, root, preview):
     require(len(peer.request("GET", "/context/components")["packages"]) == 1, "Package registration lost")
     require(len(peer.request("GET", "/context/components")["documents"]) == 2, "Library lost")
     print("PASS isolated paired context, lookup, evidence, revocation, restart")
+    interrupted_reply(server, client, peer, coding, preview)
     if preview:
         ask(review, question, draft)
         (server.data / "preview.json").write_text(json.dumps({"port": server.port, "credential": owner}))

@@ -72,6 +72,17 @@ public struct ModelClient: Sendable {
     ) async throws -> ModelOutput {
         try Task.checkCancellation()
         try request.validate()
+        #if DEBUG
+        // A controllable stream for the isolated stop/restart walkthrough. No wall-clock race.
+        if request.provider == .stub, request.model == "context-pause-fixture" {
+            try await beforeDispatch()
+            await onText("Pending fixture draft")
+            let pause = AsyncStream<Void>.makeStream()
+            defer { pause.continuation.finish() }
+            for await _ in pause.stream { try Task.checkCancellation() }
+            throw CancellationError()
+        }
+        #endif
         switch request.provider {
         case .mlx:
             return try await generateLocal(request, onText: onText)
