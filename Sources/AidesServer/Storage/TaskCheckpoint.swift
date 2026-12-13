@@ -31,10 +31,11 @@ struct CheckpointError: Error {}
 
 extension TaskLedger {
     func checkpoint(_ claim: ClaimedReply) throws -> TaskCheckpoint? {
-        let step = try summary(claim.work.id)?.checkpointStep
+        let record = try summary(claim.work.id)
+        let step = record?.checkpointStep
         let bytes = try tx.rows("SELECT payload FROM sync_v1_checkpoint WHERE task=?", [.id(claim.work.id)]).first
         if step == nil && bytes == nil { return nil }
-        guard let step, let bytes, bytes.count <= 65_536,
+        guard let step, let bytes, bytes.count <= 65_536, record?.checkpointDigest == LocalImport.digest(bytes),
               let checkpoint = try? decoder.decode(TaskCheckpoint.self, from: bytes) else { throw CheckpointError() }
         try checkpoint.validate(claim, step: step)
         return checkpoint
@@ -61,7 +62,9 @@ extension StateStore where State == ServerState {
                   pin.reviewModelID == state.app.settings.reviewModelID,
                   (!model.kind.isLocal && task.cloudPreferenceRevision == nil) ||
                     pin.preferenceRevision == state.app.settings.preferenceRevision,
-                  state.app.canUse(model, interactively: true) else { throw ObsoleteAttempt() }
+                  state.app.canUse(model, interactively: true) else {
+                throw ApprovalExpired(StorageError("Task authorization changed. Review the selected sources and resend."))
+            }
             try state.requirePairedDevice(pin.deviceID)
             try check(state)
             let ledger = TaskLedger(tx)

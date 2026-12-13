@@ -12,8 +12,30 @@ extension AidesService {
         return app
     }
 
-    func resumeTask(_ id: UUID) async throws -> AppState {
-        try await change { state in
+    func resumeTask(_ id: UUID, after sequence: Int? = nil, deviceID: UUID? = nil) async throws -> AppState {
+        try await store.checkedUpdate(check: { state, tx in
+            if let deviceID { try state.requirePairedDevice(deviceID) }
+            let ledger = TaskLedger(tx)
+            let summary = try ledger.summary(id)
+            // Legacy callers may retry the initial wait. An unversioned request
+            // can never acknowledge a *subsequent* interruption of this task.
+            if let sequence {
+                guard let current = summary?.display, current.status == .waiting, current.sequence == sequence,
+                      current.workspaceID == state.workspaceID, current.originMessageID == state.replyMessages[id] else {
+                    throw Abort(.conflict, reason: "The reply changed. Refresh its progress before continuing.")
+                }
+            } else if (summary?.waits ?? 0) > 1 {
+                throw Abort(.conflict, reason: "Refresh this reply in a client that supports versioned retry.")
+            }
+            if let summary, let attempt = summary.display.attemptID,
+               let work = state.app.tasks.first(where: { $0.id == id }) {
+                let owner = AttemptToken(workspaceID: summary.display.workspaceID, taskID: id, attemptID: attempt)
+                let claim = ClaimedReply(owner: owner, work: work, chatID: summary.display.chatID,
+                                         origin: summary.display.originMessageID, reviewModelID: state.app.settings.reviewModelID)
+                do { _ = try ledger.checkpoint(claim) }
+                catch { throw Abort(.conflict, reason: "Saved progress is invalid. Review and send a new message.") }
+            }
+        }) { state in
             guard let index = state.app.tasks.firstIndex(where: { $0.id == id && state.isReply($0) }) else {
                 throw Abort(.notFound)
             }
@@ -40,6 +62,8 @@ extension AidesService {
             state.app.tasks[index].status = .queued
             state.app.tasks[index].error = nil
             state.app.tasks[index].updatedAt = .now
+            state.revise()
+            return state.chatState
         }
     }
 

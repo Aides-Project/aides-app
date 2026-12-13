@@ -243,3 +243,45 @@ extension ReplyLifecycleTests {
         #expect(reset.reset)
     }
 }
+
+extension ReplyLifecycleTests {
+    @Test func twoPairedRetriesCannotAcknowledgeTheNextInterruption() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (service, _, id) = try await fixture(root)
+        let owner = try #require(await service.store.snapshot().app.devices.first?.id)
+        let peer = try await service.pair(code: service.host.createInvite(), name: "Peer").deviceID
+        let claim = try #require(try await service.store.claimQueuedReply())
+        _ = try await service.store.recordProgress(claim, stepID: UUID(), expectedStep: 0, phase: .verified,
+                                                    checkpoint: .init(claim: claim, step: 1))
+        let server = try await AidesService(host: service.host)
+        let waiting = try await server.taskProgress(id, after: 0, deviceID: owner)
+        let version = try #require(waiting.summary?.sequence)
+        let successes = await withTaskGroup(of: Bool.self, returning: Int.self) { group in
+            for device in [owner, peer] {
+                group.addTask { (try? await server.resumeTask(id, after: version, deviceID: device)) != nil }
+            }
+            var count = 0
+            for await success in group where success { count += 1 }
+            return count
+        }
+        #expect(successes == 1)
+        let next = try #require(try await server.store.claimQueuedReply())
+        #expect(next.owner != claim.owner)
+        await #expect(throws: ObsoleteAttempt.self) {
+            try await server.store.recordProgress(claim, stepID: UUID(), expectedStep: 1, phase: .ready)
+        }
+        try await server.store.update { state in try state.stopReply(next, status: .waiting, reason: "Interrupt") }
+        await #expect(throws: (any Error).self) { try await server.resumeTask(id, after: version, deviceID: peer) }
+        await #expect(throws: (any Error).self) { try await server.resumeTask(id) }
+        let again = try await server.taskProgress(id, after: version, deviceID: owner)
+        #expect(again.events.map(\.phase) == [.resumed, .started, .waiting])
+        try await server.store.auxiliary { _, tx in
+            try tx.write("UPDATE sync_v1_checkpoint SET payload=? WHERE task=?", [.blob(Data("{}".utf8)), .id(id)])
+        }
+        await #expect(throws: (any Error).self) {
+            try await server.resumeTask(id, after: again.summary?.sequence, deviceID: peer)
+        }
+        #expect(await server.store.snapshot().app.tasks.first?.status == .waiting)
+    }
+}

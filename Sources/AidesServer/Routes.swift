@@ -84,8 +84,11 @@ func configureRoutes(_ app: Application, service: AidesService) {
         return try await json(service.cancelTask(id(request)))
     }
     api.post("tasks", ":id", "resume") { request in
-        _ = try await service.authenticatedDevice(request)
-        return try await json(service.resumeTask(id(request)))
+        let device = try await service.authenticatedDevice(request)
+        let raw = request.query[String.self, at: "after"]
+        let sequence = raw.flatMap(Int.init)
+        guard raw == nil || sequence != nil else { throw Abort(.badRequest) }
+        return try await json(service.resumeTask(id(request), after: sequence, deviceID: device))
     }
     api.post("tasks", ":id", "model") { request in
         _ = try await service.authenticatedDevice(request)

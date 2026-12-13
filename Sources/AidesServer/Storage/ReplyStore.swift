@@ -72,6 +72,13 @@ extension ServerState {
                      reviewModelID: app.settings.reviewModelID)
     }
 
+    func consumedLookups(for task: UUID) -> Int {
+        let dispatched = context.calls.values.lazy.filter {
+            $0.taskID == task && $0.purpose == .lookup && $0.dispatchedAt != nil
+        }.count
+        return max(context.requests[task]?.lookupCount ?? 0, dispatched)
+    }
+
     /// Only run inside the state store after the provider has encoded the HTTP
     /// request or MLX has fitted the template. An uncertain handoff costs one slot.
     mutating func reserveCall(_ id: UUID, for claim: ClaimedReply, purpose: ContextPurpose, modelID: UUID,
@@ -82,10 +89,11 @@ extension ServerState {
         let status: WorkStatus = operation == .title || operation == .extraction ? .completed : .running
         _ = try claim.index(in: self, status: status)
         if purpose == .lookup {
-            guard var pin = context.requests[claim.work.id], (0..<3).contains(pin.lookupCount ?? 0),
+            let spent = consumedLookups(for: claim.work.id)
+            guard var pin = context.requests[claim.work.id], (0..<3).contains(spent),
                   pin.selection?.lookup == true || app.models.contains(where: { $0.id == modelID && $0.kind.isLocal })
             else { throw StorageError("Lookup permission expired or the three-call limit was reached.") }
-            pin.lookupCount = (pin.lookupCount ?? 0) + 1
+            pin.lookupCount = spent + 1
             context.requests[claim.work.id] = pin
         }
         context.calls[id] = .init(owner: claim.owner, purpose: purpose, modelID: modelID)

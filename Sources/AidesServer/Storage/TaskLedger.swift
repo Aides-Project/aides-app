@@ -26,6 +26,8 @@ struct TaskSummary: Codable {
     let display: TaskProgress
     let step: Int
     let checkpointStep: Int?
+    var waits: Int?
+    var checkpointDigest: String?
 }
 
 struct TaskLedger {
@@ -79,7 +81,18 @@ struct TaskLedger {
         try tx.write("INSERT INTO sync_v1_events VALUES (?,?,?,?,?)",
                      [.id(event.taskID), .number(Int64(event.sequence)), .number(entry.position), .text(key),
                       .blob(try encoder.encode(event))])
-        let summary = TaskSummary(display: event, step: step, checkpointStep: checkpointStep)
+        let old = try summary(event.taskID)
+        var summary = TaskSummary(display: event, step: step, checkpointStep: checkpointStep)
+        summary.waits = (old?.waits ?? 0) + (event.status == .waiting ? 1 : 0)
+        if checkpointStep != nil {
+            if event.stepID != nil, checkpointStep == step {
+                guard let data = try tx.rows("SELECT payload FROM sync_v1_checkpoint WHERE task=?", [.id(event.taskID)]).first
+                else { throw CheckpointError() }
+                summary.checkpointDigest = LocalImport.digest(data)
+            } else {
+                summary.checkpointDigest = old?.checkpointDigest
+            }
+        }
         try tx.write("INSERT OR REPLACE INTO sync_v1_summary VALUES (?,?)",
                      [.id(event.taskID), .blob(try encoder.encode(summary))])
         if event.status.isTerminal {
@@ -124,7 +137,9 @@ struct TaskLedger {
             let old = try summary(task.id)
             if old?.display.status == task.status && old?.display.attemptID == state.attemptID(for: task.id) { continue }
             guard let event = state.transition(task, previous: old?.display, workspace: workspace) else { continue }
-            let summary = TaskSummary(display: event, step: old?.step ?? 0, checkpointStep: old?.checkpointStep)
+            let summary = TaskSummary(display: event, step: old?.step ?? 0, checkpointStep: old?.checkpointStep,
+                                      waits: old?.waits ?? (event.status == .waiting ? 1 : 0),
+                                      checkpointDigest: old?.checkpointDigest)
             try tx.write("INSERT OR REPLACE INTO sync_v1_summary VALUES (?,?)",
                          [.id(task.id), .blob(try encoder.encode(summary))])
         }
@@ -185,7 +200,8 @@ extension ServerState: WorkspaceLedger {
         case .running: phase = .started
         case .waiting:
             phase = .waiting
-            if context.requests[task.id]?.needsNewApproval == true { reason = .approvalChanged }
+            if context.checkpointFailure == task.id { reason = .invalidCheckpoint }
+            else if context.requests[task.id]?.needsNewApproval == true { reason = .approvalChanged }
             else if context.calls.values.contains(where: {
                 $0.taskID == task.id && $0.attemptID == attemptID(for: task.id) &&
                     $0.dispatchedAt != nil && $0.receivedAt == nil
