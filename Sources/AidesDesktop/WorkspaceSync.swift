@@ -17,12 +17,15 @@ struct WorkspaceSync {
 
     private(set) var cursor: SyncCursor
     private(set) var progress: [UUID: TaskProgress]
+    private(set) var origins: [UUID: UUID]
 
     init(_ bootstrap: SyncBootstrap) {
         cursor = bootstrap.cursor
         progress = [:]
+        origins = bootstrap.archivedProgress ?? [:]
         for item in bootstrap.progress where item.workspaceID == cursor.workspaceID {
             progress[item.taskID] = item
+            origins[item.taskID] = item.originMessageID
         }
     }
 
@@ -83,6 +86,12 @@ struct WorkspaceSync {
             if previous.status == .running && item.attemptID != previous.attemptID { throw Repair.bootstrap }
         }
         progress[item.taskID] = item
+        if item.status == .completed && item.sequence <= 3 && item.verified == 0 && item.missing == 0 {
+            // A direct queued → started → completed reply has no steps to inspect.
+            origins[item.taskID] = nil
+        } else if origins[item.taskID] == nil {
+            origins[item.taskID] = item.originMessageID
+        }
     }
 
     private static func apply(_ patch: ReplyPatch, to state: inout AppState) throws {

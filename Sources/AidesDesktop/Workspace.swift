@@ -37,6 +37,7 @@ final class Workspace {
 
     private var drafts = ReplyDrafts()
     private(set) var taskProgress: [UUID: TaskProgress]?
+    private(set) var replyOrigins: [UUID: UUID]?
     // The transcript subscribes to changes in drafts and durable messages.
     // Only individual progress rows observe taskProgress on a pure step.
     private var draftOwners: [UUID: TaskProgress]?
@@ -407,6 +408,7 @@ final class Workspace {
         newInvite = nil
         drafts = ReplyDrafts()
         taskProgress = initial.sync?.progress
+        replyOrigins = initial.sync?.origins
         syncCursor = initial.sync?.cursor
         draftOwners = taskProgress?.filter { $0.value.status == .running }
         state = initial.state
@@ -422,6 +424,7 @@ final class Workspace {
         client = nil
         drafts = ReplyDrafts()
         taskProgress = nil
+        replyOrigins = nil
         syncCursor = nil
         draftOwners = nil
         deviceID = nil
@@ -441,6 +444,7 @@ final class Workspace {
                 apply(initial.state)
                 syncCursor = next
                 taskProgress = initial.sync?.progress
+                replyOrigins = initial.sync?.origins
                 draftOwners = taskProgress?.filter { $0.value.status == .running }
             } else {
                 // Restart the draft cursor as well on rollback or a new log.
@@ -454,6 +458,9 @@ final class Workspace {
             if let next = merge.state { apply(next) }
             syncCursor = merge.sync.cursor
             if !merge.events.isEmpty { taskProgress = merge.sync.progress }
+            if merge.events.contains(where: { $0.phase == .started || $0.status != .running }) {
+                replyOrigins = merge.sync.origins
+            }
             for item in merge.events where item.phase == .started || item.status != .running {
                 draftOwners?[item.taskID] = item.status == .running ? item : nil
             }
@@ -473,6 +480,19 @@ final class Workspace {
 
     func replyPreview(for chatID: UUID) -> ReplyPreview? {
         drafts.preview(for: chatID, in: state, progress: draftOwners)
+    }
+
+    func replySteps(for task: UUID, origin: UUID, after sequence: Int) async throws -> TaskProgressPage {
+        guard let syncCursor, replyOrigins?[task] == origin else { throw CancellationError() }
+        let page: TaskProgressPage = try await authenticated().get(["tasks", task.uuidString, "progress"],
+            query: [URLQueryItem(name: "after", value: String(sequence))])
+        guard self.syncCursor?.generation == syncCursor.generation,
+              replyOrigins?[task] == origin else { throw CancellationError() }
+        guard let summary = page.summary, summary.taskID == task,
+              summary.workspaceID == syncCursor.workspaceID, summary.originMessageID == origin else {
+            throw ServerError.invalidResponse
+        }
+        return page
     }
 
     private func apply(_ newState: AppState) {

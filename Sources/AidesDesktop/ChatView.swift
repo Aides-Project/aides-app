@@ -123,18 +123,12 @@ struct ChatView: View {
 
     private var timeline: some View {
         let preview = workspace.replyPreview(for: chat.id)
-        let hasPreview = preview.map { draft in
-            chat.messages.contains { $0.id == draft.originMessageID } &&
-                !chat.messages.contains { $0.id == draft.id }
-        } ?? false
-        let isWaiting = preview == nil && pendingReply != nil
-        let lastReply = workspace.state.tasks.last { $0.chatID == chat.id && $0.kind == .chat }
+        let messages = ChatReplyRows.inserting(preview, in: chat.messages)
+        let hasPreview = messages.count != chat.messages.count
+        let replies = ChatReplyRows(chat: chat, tasks: workspace.state.tasks, origins: workspace.replyOrigins)
+        let isWaiting = preview == nil && replies.hasDetachedPending
         let turns = ChatTimelineTurns(chat.messages)
         let hasTimeline = !turns.userMessages.isEmpty
-        var messages = chat.messages
-        if hasPreview, let preview {
-            messages.append(Message(preview.text, role: .assistant, id: preview.id))
-        }
 
         return ScrollViewReader { scroll in
             ScrollView {
@@ -152,6 +146,12 @@ struct ChatView: View {
                                             }
                                         }
                                     }
+                                if let task = replies.byOrigin[message.id] {
+                                    ReplyProgressView(workspace: workspace, task: task, origin: message.id,
+                                                      streaming: preview?.id == task.id, archived: chat.archivedAt != nil,
+                                                      canReview: selectedModel != nil, review: { showContext = true })
+                                        .id(task.id)
+                                }
                                 if message.role == .assistant && !streaming {
                                     UsedContext(workspace: workspace, messageID: message.id)
                                 }
@@ -160,8 +160,12 @@ struct ChatView: View {
                         if isWaiting {
                             ThinkingIndicator()
                         }
-                        if let task = lastReply, let error = task.error, [.waiting, .failed].contains(task.status) {
-                            replyError(task, error: error)
+                        ForEach(replies.legacyErrors) { task in
+                            if let error = task.error {
+                                Text(L10n.error(error)).foregroundStyle(.secondary)
+                                ReplyRecovery(workspace: workspace, task: task, event: nil,
+                                              archived: chat.archivedAt != nil, canReview: false, review: {})
+                            }
                         }
                     }
                     .scrollTargetLayout()
@@ -371,33 +375,6 @@ struct ChatView: View {
         }
     }
 
-    private func replyError(_ task: WorkItem, error: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(L10n.error(error)).foregroundStyle(.secondary)
-            if workspace.state.models.contains(where: { $0.id == task.modelID && $0.kind == .chatGPT }) {
-                Link(L10n.text("Manage ChatGPT plan usage"), destination: ChatGPTLinks.usage)
-            }
-            if task.status == .waiting, chat.archivedAt == nil {
-                if workspace.state.models.contains(where: { $0.id == task.modelID && $0.needsMLXReplacement }) {
-                    let models = workspace.state.models.filter(\.supportsLocalFiles)
-                    Menu(L10n.text("Choose MLX model")) {
-                        if models.isEmpty { Text(L10n.text("Download a local model in Settings first.")) }
-                        ForEach(models) { model in
-                            Button(model.name) {
-                                Task { await workspace.rebindReplyModel(task.id, to: model.id) }
-                            }
-                        }
-                    }
-                    .disabled(workspace.isWorking)
-                } else {
-                    Button(L10n.text("Retry reply")) { Task { await workspace.resume(task.id) } }
-                        .disabled(workspace.isWorking)
-                }
-            }
-        }
-        .desktopUIFont(.callout)
-    }
-
     private var sendButton: some View {
         let canAct = pendingReply == nil ? canSendDraft : !workspace.isWorking
         let title = pendingReply == nil ? L10n.text("Send") : L10n.text("Stop reply")
@@ -559,7 +536,7 @@ struct ChatComposerCard<Content: View>: View {
     }
 }
 
-private struct ThinkingIndicator: View {
+struct ThinkingIndicator: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
 

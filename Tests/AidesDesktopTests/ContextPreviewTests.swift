@@ -46,7 +46,7 @@ struct ContextPreviewTests {
         let chat = try #require(state.chats.first { $0.title == "验收核对" })
         let message = try #require(chat.messages.last { $0.role == .assistant })
         let options: ContextOptions = try await client.post(["context","options"], body: OptionsRequest(chat))
-        let doc = try #require(options.items.first { $0.kind == .reference })
+        let doc = try #require(options.items.first { $0.kind == .reference && $0.label == "验收标准.md" })
         let preview: ContextEvidence = try await client.post(["context","preview",doc.id.uuidString,
             String(options.revision)], body: OptionsRequest(chat))
         let trace: ContextTrace = try await client.get(["context","trace", message.id.uuidString])
@@ -62,6 +62,28 @@ struct ContextPreviewTests {
                 String(choices.revision)], body: OptionsRequest(approval))
             #expect(content.text.contains("OTHER-AREA-83") && !content.text.contains("断网恢复"))
             #expect(eligible.canChoose(local: false, preview: content.text, selection: selection))
+        }
+        let incremental = try #require(source.sync)
+        for title in ["直接回复", "改查重连记录", "缺少重连记录"] {
+            let example = try #require(state.chats.first { $0.title == title })
+            let origin = try #require(example.messages.first { $0.role == .user })
+            let reply = try #require(example.messages.first { $0.role == .assistant })
+            let rows = ChatReplyRows(chat: example, tasks: state.tasks, origins: sync.origins)
+            #expect(example.messages.count == 2)
+            if title == "直接回复" {
+                #expect(rows.byOrigin.isEmpty)
+                continue
+            }
+            let item = try #require(rows.byOrigin[origin.id])
+            #expect(item.id == reply.id && sync.progress[item.id] == nil)
+            let detail = try await incremental.progress(item.id, 0)
+            var steps = ReplyHistory()
+            try steps.append(detail, for: item, origin: origin.id)
+            #expect(steps.events.contains { $0.phase == .gap })
+            #expect(steps.events.contains { $0.phase == .adjusted })
+            let final = try #require(steps.events.last)
+            #expect(final.status == .completed)
+            #expect((final.missing == 0) == (title == "改查重连记录"))
         }
         let interrupted = try #require(state.chats.first { $0.title == "Stop and retry" })
         let work = try #require(state.tasks.first { $0.chatID == interrupted.id && $0.status == .waiting })
