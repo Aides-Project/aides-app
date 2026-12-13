@@ -97,18 +97,3 @@ private struct LegacyState: Codable, Sendable {
     #expect(tasks.first?["threadID"] as? String == chat.id.uuidString)
     #expect(tasks.first?["kind"] as? String == "conversation")
 }
-
-@Test func chatContextRetainsExcerptProvenanceAndCurrentMessage() throws {
-    var chat = Chat(title: "Offline chat", role: .task)
-    let decision = Message("服务器是 Mac Studio M5 Max", role: .user)
-    chat.messages = [decision] + (1...14).map { Message("Filler \($0)", role: .user) }
-    chat.messages.append(Message("我现在的服务器是哪台？", role: .user))
-    let excerpt = ContextBuilder.build(
-        for: chat, through: chat.messages.last?.id, question: "我现在的服务器是哪台？",
-        preference: "Use Chinese"
-    )
-    let selected = try #require(excerpt.excerpts.first { $0.messageID == decision.id })
-    #expect(selected.chatID == chat.id)
-    #expect(selected.text == decision.text)
-    #expect(excerpt.recentMessages.last?.text == "我现在的服务器是哪台？")
-}

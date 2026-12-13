@@ -12,48 +12,7 @@ public struct ChatHistoryExcerpt: Codable, Sendable {
     }
 }
 
-public struct ContextExcerpt: Sendable {
-    public let excerpts: [ChatHistoryExcerpt]
-    public let recentMessages: [Message]
-}
-
 public enum ContextBuilder {
-    public static func build(
-        for chat: Chat, through message: UUID?, question: String,
-        preference: String, characterBudget: Int = 12_000
-    ) -> ContextExcerpt {
-        let history = message.flatMap { id in
-            chat.messages.firstIndex(where: { $0.id == id })
-        }.map { Array(chat.messages.prefix($0 + 1)) } ?? chat.messages
-        let live = Array(history.suffix(10))
-        let terms = Set(words(question))
-        let earlier = history.dropLast(live.count)
-        let ranked = earlier.enumerated().filter { _, item in item.role == .user && score(terms, in: item.text, query: question) > 0 }.sorted { left, right in
-            let first = score(terms, in: left.element.text, query: question)
-            let second = score(terms, in: right.element.text, query: question)
-            if first == second { return left.offset > right.offset }
-            return first > second
-        }
-        let excerpts = ranked.prefix(8).sorted { $0.offset < $1.offset }.map { _, item in
-            ChatHistoryExcerpt(chatID: chat.id, messageID: item.id, text: String(item.text.prefix(350)))
-        }
-        let excerptCost = excerpts.reduce(0) { $0 + $1.text.count + 2 * 36 }
-        var remaining = max(characterBudget - preference.prefix(2_000).count - excerptCost, 2_000)
-        var retained: [Message] = []
-        for item in live.reversed() {
-            if item.id == message {
-                // The current request is required. Only older messages compete for the remaining budget.
-                retained.append(item)
-                remaining -= question.count
-                continue
-            }
-            guard item.text.count <= remaining else { break }
-            retained.append(item)
-            remaining -= item.text.count
-        }
-        return ContextExcerpt(excerpts: excerpts, recentMessages: Array(retained.reversed()))
-    }
-
     public static func score(_ query: String, in text: String) -> Int {
         let terms = Set(words(query).filter { $0.count > 1 || query.count == 1 })
         return score(terms, in: text, query: query)
