@@ -28,7 +28,7 @@ import Testing
         }
     }
 
-    @Test(arguments: ["approved", "revoked", "cancelled", "changedKey", "lateCancellation", "unusedMissing", "requiredMissing", "replaced"])
+    @Test(arguments: ["approved", "revoked", "cancelled", "changedKey", "lateCancellation", "unrelated", "unusedMissing", "requiredMissing", "replaced"])
     func checksActualPayloadOnEachDispatch(_ mode: String) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -95,6 +95,13 @@ import Testing
                 if await recorder.bodies.count == 2 {
                     try Data("Replacement".utf8).write(to: registry.file(doc.id))
                 }
+            case "unrelated":
+                if await recorder.bodies.count == 1 {
+                    try await service.store.update { state in
+                        let note = ContextNote(scope: .area(learning.id), value: "Lecture notes")
+                        try state.editMemory(.init(1, .save(note)), device: device)
+                    }
+                }
             case "revoked":
                 try await service.store.update { state in
                     try state.editContext(1, device: device)
@@ -122,7 +129,7 @@ import Testing
         await queue.value
         let final = await service.store.snapshot()
         let bodies = await recorder.bodies
-        if ["approved", "unusedMissing"].contains(mode) {
+        if ["approved", "unrelated", "unusedMissing"].contains(mode) {
             #expect(final.app.tasks.first?.status == .completed)
             #expect(!bodies.contains { $0.contains("Lecture notes") })
             #expect(bodies.count == 3)

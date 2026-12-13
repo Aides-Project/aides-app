@@ -183,7 +183,6 @@ actor JobRunner {
         )
         var final = ContextPlan(purpose: .reply, input: context, trace: ContextTrace())
         if let pinned = snapshot.context.requests[work.id] {
-            guard pinned.scope.revision == snapshot.contextRevision else { throw StorageError("Context changed.") }
             var session = try TurnSession(pinned, state: snapshot, work: work, model: model,
                                           registry: ComponentRegistry(workspace: host.directory), base: context)
             var tokens = 0
@@ -346,7 +345,6 @@ actor JobRunner {
         let latest = await store.snapshot()
         try latest.validateRequest(work, model: activeModel)
         if purpose != .title, let pinned = latest.context.requests[work.id] {
-            guard pinned.scope.revision == latest.contextRevision else { throw StorageError("Context changed.") }
             try dependencies.validate(pinned, state: latest, registry: ComponentRegistry(workspace: host.directory))
         }
         guard latest.context.requests[work.id]?.attemptID == snapshot.context.requests[work.id]?.attemptID,
