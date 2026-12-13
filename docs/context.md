@@ -52,6 +52,43 @@ material. Temporary attachments and one-turn cross-chat references remain
 local. Only untainted completed history on the same cloud model and
 credential revision may be replayed, up to six complete pairs.
 
+## Task authority and recovery
+
+The edit revision protects settings writes, previews and submitted selections.
+On acceptance, the message, task and private request share one transaction.
+The request pins the original scope, device, message, history cutoff, model,
+window, review choice, applicable preference, connection and grants. Private
+version 1 fingerprints bound source metadata without copying file bodies.
+A new grant cannot enlarge an older request. Recreating a binding with the same
+ID, replacing a component or enabling a previously disabled binding changes
+its generation. Legacy requests without a basis still require the original
+edit revision. Unreadable or inconsistent records fail closed.
+
+For each call, ContextPlan distinguishes catalog metadata from text reads,
+selected documents, one-turn references, memory and replayed messages.
+Lookup results retain the restrictions of their inputs even after optional
+blocks are trimmed. Only live, unchanged standing instructions permit
+restricted local replay. Each read checks current access. The dispatch gate
+checks again after cloud encoding or local template measurement, before
+transport or inference. A missing, unused library file cannot block a greeting
+or an unrelated search. An explicitly selected missing source stops the turn.
+
+The serial queue claims an attempt once. A template restart changes the
+preview cursor. The legacy wire key for this cursor remains `attemptID`.
+Private call rows track reservations at handoff and receipts by call ID.
+A confirmed preflight rejection consumes no lookup. An uncertain handoff
+still counts toward the task's three lookups across retries and restarts.
+Only a matching running attempt can commit a final message, trace, status
+and usage together. Title generation and opt-in refinement run separately
+after success. A restart leaves interrupted work waiting for explicit retry.
+
+Keep a consistent backup of the stopped workspace before downgrading.
+Earlier servers can reject the new private call rows. Never delete these
+rows to force a downgrade. Pause unfinished work and use a compatible
+server to reconcile attempts and consumed calls before retrying. Restore a
+backup only to a separate directory until the change in history and grants
+has been reviewed.
+
 ## Isolated verification
 
 Use an Apple silicon Mac or an Intel test host with the development toolchain.
@@ -89,12 +126,25 @@ and intercepted HTTP bodies directly. For a weights-free MLX build run
 `AIDES_ENABLE_MLX=1 swift test`. The separate scripts/test-mlx.py exercise
 requires preverified model weights.
 
+The preview fixture also creates **Coding → Stop and retry**. Retry the
+interrupted reply to start a controlled draft, then stop it. To exercise
+the desktop client programmatically against a newly opened fixture, run
+
+```sh
+AIDES_TEST_CONTEXT_PREVIEW="$AIDES_PREVIEW_DIR" swift test --filter ContextPreviewTests
+```
+
+This opt-in test uses the temporary loopback pairing and consumes that
+interrupted reply. Use a fresh fixture for the next run.
+
 ## Limits and follow-up
 
-- The first release uses one context configuration revision per workspace.
-  An unrelated settings edit can conservatively invalidate a pending turn.
-  More granular revisions, live approval changes during a turn, and richer
-  cross-chat selection and revocation controls remain open.
+- The legacy events endpoint still returns a full snapshot. Counter updates
+  still encode the main row and compare old and new private rows. Drafts
+  stay in memory and use a separate preview endpoint. Persistent event
+  replay, checkpoints and high-frequency progress are future work.
+- Live approval changes during a turn and richer cross-chat selection
+  and revocation controls remain open.
 - History uses complete exchanges and extractive turn summaries. A richer
   multi-turn state summary, structured preference keys, additional low-risk
   auto-save policies, and broad sensitivity detection need more work.
@@ -114,16 +164,29 @@ requires preverified model weights.
 
 ## Development verification record
 
-On 2026-12-13 the debug build passed 89 Swift tests without MLX and 91
-with MLX. The isolated server and context smoke scripts passed. All ten
-cloud connection methods were intercepted before network transmission.
-The OpenAI fixture also exercised the complete job loop, including cancellation,
-credential replacement and revocation after the initial request.
+On 2026-12-13, code at `e961cb8` passed 115 Swift tests without MLX
+and 117 with MLX, including the opt-in desktop preview client test in
+each configuration. Both debug products built. The isolated server and
+two-client context scripts passed. The deterministic Coding review made
+two lookup calls and one reply with 303 reported input tokens using an
+intercepted OpenAI transport. Editing Learning mid-turn or removing an
+unused file produced the same result. A greeting used one call.
 
-On the small Coding fixture the runner measured 12 ms to the first mock
-text from job start and the polling client observed completion at 384 ms.
-Five candidate blocks produced four distinct sources in the final request
-(2,099 estimated bytes). Two lookups preceded the final call. The greeting
-made one call. Two tiny FTS5 indexes took 12–15 ms each to build. The
-fixture supplies no token counter. These numbers exclude live model and
-network latency. Neither a live provider nor model weights were used.
+WorkspaceLoadTests measured these logical JSON bytes for 64-byte messages.
+SQLite pages, keys and WAL overhead are excluded. Each counter update
+rewrote one main row. The private row payloads were unchanged.
+
+| Messages | Full events response | Main row encoded and written | Old / new private rows encoded | Private bytes written | Preview |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 | 17,905 | 18,205 | 8,967 / 8,967 | 0 | 231 |
+| 10,000 | 1,715,758 | 1,716,055 | 914,817 / 914,817 | 0 | 231 |
+
+The same draft changed no snapshot revision and triggered no database
+write or private row encoding. Preview size still scales with the current
+draft's length. Full events size may vary slightly with process metrics.
+
+The tests used synthetic data and intercepted cloud transports. No cloud
+account or model weights were used. English and Simplified Chinese action
+labels, approval gating, previews, citation opening, stopping and retry
+were checked through code and client requests. The desktop window was
+unavailable to UI automation, so visual inspection remains outstanding.
