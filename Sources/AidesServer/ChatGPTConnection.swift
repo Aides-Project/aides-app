@@ -103,9 +103,7 @@ actor ChatGPTConnection {
             id: connectedProfile?.id ?? UUID(), clientID: client, subject: identity.subject, email: identity.email,
             tokens: tokens, expiresAt: .now.addingTimeInterval(TimeInterval(tokens.expiresIn))
         )
-        guard await store.snapshot().app.devices.contains(where: { $0.id == pending.deviceID }) else {
-            throw Abort(.unauthorized)
-        }
+        try await store.snapshot().requirePairedDevice(pending.deviceID)
         try save(profile)
         do {
             _ = try await publish(catalog, profile: profile, deviceID: pending.deviceID, credentialChanged: true)
@@ -163,7 +161,7 @@ actor ChatGPTConnection {
         attempt = nil
         let stored = try loadProfile()
         let state = try await store.update { state in
-            try AidesService.requireCloudDevice(deviceID, in: state)
+            try state.requirePairedDevice(deviceID)
             if let expectedID, state.app.cloudConnections?.contains(where: {
                 $0.id == expectedID && $0.method == .chatGPTSubscription
             }) != true { throw Abort(.notFound) }
@@ -214,7 +212,7 @@ actor ChatGPTConnection {
         _ catalog: [ChatGPTPlan.CatalogModel], profile: Profile, deviceID: UUID, credentialChanged: Bool = false
     ) async throws -> AppState {
         try await store.update { state in
-            guard state.app.devices.contains(where: { $0.id == deviceID }) else { throw Abort(.unauthorized) }
+            try state.requirePairedDevice(deviceID)
             var seen: Set<String> = []
             state.app.models.removeAll { $0.kind == .chatGPT }
             for model in catalog where seen.insert(model.slug).inserted {

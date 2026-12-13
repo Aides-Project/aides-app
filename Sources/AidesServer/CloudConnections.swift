@@ -19,6 +19,7 @@ extension AidesService {
             throw Abort(.badRequest, reason: "Enter the provider’s API key.")
         }
         let before = await store.snapshot()
+        try before.requirePairedDevice(deviceID)
         let existing = before.app.cloudConnections?.first { $0.method == method }
         guard (existing != nil) == (input.replace == true) else {
             throw Abort(.conflict, reason: "The connection changed. Refresh the list and try again.")
@@ -29,7 +30,7 @@ extension AidesService {
         try host.saveAPIKey(key, for: credentialID)
         do {
             let (app, retired) = try await store.update { state in
-                try Self.requireCloudDevice(deviceID, in: state)
+                try state.requirePairedDevice(deviceID)
                 var connections = state.app.cloudConnections ?? []
                 let index = connections.firstIndex { $0.method == method }
                 let current = index.map { connections[$0] }
@@ -58,6 +59,7 @@ extension AidesService {
 
     func enableCloudConnection(_ id: UUID, deviceID: UUID) async throws -> AppState {
         let before = await store.snapshot()
+        try before.requirePairedDevice(deviceID)
         guard let connection = before.app.cloudConnections?.first(where: { $0.id == id }) else { throw Abort(.notFound) }
         let method = connection.method
         let refreshed: [CloudModel]?
@@ -80,7 +82,7 @@ extension AidesService {
             refreshed = nil
         }
         return try await store.update { state in
-            try Self.requireCloudDevice(deviceID, in: state)
+            try state.requirePairedDevice(deviceID)
             guard let index = state.app.cloudConnections?.firstIndex(where: { $0.id == id }),
                   let current = state.app.cloudConnections?[index],
                   current.credentialRevision == connection.credentialRevision else {
@@ -101,7 +103,7 @@ extension AidesService {
             return try await chatGPT.disconnect(expectedID: id, deviceID: deviceID).state
         }
         let (app, retired) = try await store.update { state in
-            try Self.requireCloudDevice(deviceID, in: state)
+            try state.requirePairedDevice(deviceID)
             guard state.app.cloudConnections?.contains(where: { $0.id == id }) == true else { throw Abort(.notFound) }
             let retired = state.keyFiles(for: id)
             state.app.cloudConnections?.removeAll { $0.id == id }
@@ -130,10 +132,6 @@ extension AidesService {
         }
         guard !models.isEmpty else { throw Abort(.unprocessableEntity, reason: "No supported text models are available for this connection.") }
         return models
-    }
-
-    static func requireCloudDevice(_ id: UUID, in state: ServerState) throws {
-        guard state.app.devices.contains(where: { $0.id == id }) else { throw Abort(.unauthorized) }
     }
 }
 

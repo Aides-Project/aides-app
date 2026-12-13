@@ -94,6 +94,27 @@ import Vapor
         }
     }
 
+    @Test func unpairedDevicesCannotValidateSaveEnableOrRemoveCloudKeys() async throws {
+        try await fixture(catalog: { _, key in
+            if key != "initial" { Issue.record("Unpaired device reached catalog discovery.") }
+            return [CloudModel(id: "fixture", name: "Fixture")]
+        }) { service, device in
+            let saved = try await service.saveCloudKey(.init(apiKey: "initial", replace: false),
+                                                      method: .openAIKey, deviceID: device)
+            let id = try #require(saved.cloudConnections?.first?.id)
+            let unknown = UUID()
+            do {
+                _ = try await service.saveCloudKey(.init(apiKey: "replacement", replace: true),
+                                                   method: .openAIKey, deviceID: unknown)
+                Issue.record("Unpaired device replaced the key.")
+            } catch let error as Abort { #expect(error.status == .unauthorized) }
+            await #expect(throws: Abort.self) { try await service.enableCloudConnection(id, deviceID: unknown) }
+            await #expect(throws: Abort.self) { try await service.removeCloudConnection(id, deviceID: unknown) }
+            let after = await service.store.snapshot()
+            #expect(after.app.cloudConnections == saved.cloudConnections)
+        }
+    }
+
     @Test func failedEnableLeavesThePreviousConnectionActive() async throws {
         let outages = ProviderOutages()
         try await fixture(catalog: { method, key in
