@@ -14,6 +14,7 @@ struct ReplyEvents: Sendable {
     private var chatID: UUID?
     private var origin: UUID?
     private var stream: UUID?
+    private var generation = 0
     private var text = ""
 
     mutating func begin(_ owner: AttemptToken, chatID: UUID, origin: UUID) {
@@ -26,6 +27,7 @@ struct ReplyEvents: Sendable {
     mutating func openStream(_ owner: AttemptToken) -> UUID? {
         guard self.owner == owner else { return nil }
         text = ""
+        generation += 1
         stream = stream == nil ? owner.attemptID : UUID()
         return stream
     }
@@ -42,7 +44,8 @@ struct ReplyEvents: Sendable {
 
     var preview: ReplyPreview? {
         guard let owner, let chatID, let origin, let stream, !text.isEmpty else { return nil }
-        return .init(id: owner.taskID, attemptID: stream, chatID: chatID, originMessageID: origin, text: text)
+        return .init(id: owner.taskID, attemptID: stream, chatID: chatID, originMessageID: origin, text: text,
+                     ownerAttemptID: owner.attemptID, streamGeneration: generation)
     }
 }
 

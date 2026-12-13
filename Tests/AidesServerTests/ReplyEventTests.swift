@@ -30,6 +30,8 @@ struct ReplyEventTests {
         }
         #expect(events.preview?.text == "def")
         #expect(events.preview?.attemptID == second)
+        #expect(events.preview?.ownerAttemptID == owner.attemptID)
+        #expect(events.preview?.streamGeneration == 2)
         events.end(owner, status: .waiting)
         events.append("late", owner: owner, stream: second)
         #expect(events.preview == nil)

@@ -52,16 +52,21 @@ public struct Message: Codable, Identifiable, Sendable {
 
 public struct ReplyPreview: Codable, Identifiable, Sendable {
     public let id: UUID
+    public let ownerAttemptID: UUID?
+    public let streamGeneration: Int?
     public let attemptID: UUID
     public let chatID: UUID
     public let originMessageID: UUID
     public let text: String
 
     private enum CodingKeys: String, CodingKey {
-        case id, attemptID, chatID = "threadID", originMessageID, text
+        case id, attemptID, ownerAttemptID, streamGeneration, chatID = "threadID", originMessageID, text
     }
 
-    public init(id: UUID, attemptID: UUID, chatID: UUID, originMessageID: UUID, text: String) {
+    public init(id: UUID, attemptID: UUID, chatID: UUID, originMessageID: UUID, text: String,
+                ownerAttemptID: UUID? = nil, streamGeneration: Int? = nil) {
+        self.ownerAttemptID = ownerAttemptID
+        self.streamGeneration = streamGeneration
         self.id = id
         self.attemptID = attemptID
         self.chatID = chatID
@@ -207,9 +212,10 @@ public struct WorkItem: Codable, Identifiable, Sendable {
     public init(
         title: String, instruction: String? = nil, chatID: UUID? = nil, projectID: UUID? = nil,
         modelID: UUID? = nil, kind: WorkKind = .analysis, parentID: UUID? = nil,
-        scheduleID: UUID? = nil, approvedCloud: Bool = false, scheduledAt: Date? = nil, now: Date = .now
+        scheduleID: UUID? = nil, approvedCloud: Bool = false, scheduledAt: Date? = nil, now: Date = .now,
+        id: UUID = UUID()
     ) {
-        id = UUID()
+        self.id = id
         self.title = title
         self.instruction = instruction ?? title
         self.chatID = chatID
