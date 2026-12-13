@@ -47,11 +47,15 @@ struct AidesService: Sendable {
                 state.revise()
             }
         }
-        let beforeRetirement = await store.snapshot()
-        if beforeRetirement.app.chats.contains(where: { $0.role == .secretary }) ||
-            beforeRetirement.app.models.contains(where: { $0.kind == .mlx && $0.keepLoaded == true }) {
+        if await store.snapshot().app.chats.contains(where: { $0.role == .secretary }) {
             try await store.update { state in
                 state.retireSecretary()
+                state.revise()
+            }
+        }
+        if await store.snapshot().app.models.contains(where: { $0.kind == .mlx && $0.keepLoaded == true }) {
+            try await store.update { state in
+                state.retireMLXResidency()
                 state.revise()
             }
         }

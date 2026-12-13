@@ -73,6 +73,9 @@ struct ServerState: Codable, Sendable {
         for index in app.chats.indices where app.chats[index].role == .secretary {
             app.chats[index].retireSecretary()
         }
+    }
+
+    mutating func retireMLXResidency() {
         for index in app.models.indices where app.models[index].kind == .mlx && app.models[index].keepLoaded == true {
             app.models[index].keepLoaded = false
         }
