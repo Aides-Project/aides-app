@@ -2,12 +2,17 @@
 """Paired, synthetic context walkthrough. No account, downloaded weight or production workspace."""
 import argparse
 import base64
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
 import runpy
+import sqlite3
 import tempfile
+import threading
 import time
 import uuid
 
@@ -43,8 +48,15 @@ def interrupted_reply(server, client, peer, coding, preview):
     fixtures["wait_for_task"](peer, task, "waiting")
     require(not peer.request("GET", "/reply-preview?after=" + draft["attemptID"]).get("preview"),
             "A draft survived restart")
-    if not preview:
-        peer.post(f"/tasks/{task}/resume", {})
+    waiting = peer.request("GET", f"/tasks/{task}/progress?after=0")["summary"]
+    require(waiting["status"] == "waiting" and waiting["reason"] == "deliveryUnknown",
+            "The delivered request was not flagged before retry")
+    if preview:
+        stop = uid()
+        client.post("/chats", {"id": stop, "title": "随时停止", "role": "task", "areaID": coding})
+        client.post(f"/chats/{stop}/model", {"modelID": paused})
+    else:
+        peer.post(f'/tasks/{task}/resume?after={waiting["sequence"]}', {})
         second = client.request("GET", "/reply-preview", timeout=15)["preview"]
         require(second["id"] == task and second["attemptID"] != draft["attemptID"] and
                 second["originMessageID"] == draft["originMessageID"], "Retry reused an attempt or replaced the origin")
@@ -56,6 +68,131 @@ def interrupted_reply(server, client, peer, coding, preview):
         thread = fixtures["find"](peer.state()["threads"], id=chat)
         require(len(thread["messages"]) == 1, "Retry duplicated a user message or persisted a partial draft")
         print("PASS paired streaming preview, waiting after restart, retry, cancellation and stale cursor")
+
+
+def task_records(server, task):
+    url = (server.data / "aides.sqlite3").as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(url, uri=True)) as db:
+        db.execute("BEGIN")
+        rows = db.execute("SELECT key,payload FROM context_v1 WHERE key LIKE 'call:%'")
+        calls = {key: call for key, raw in rows if (call := json.loads(raw))["taskID"] == task}
+        checkpoint = db.execute("SELECT payload FROM sync_v1_checkpoint WHERE task=?", (task,)).fetchone()
+        return calls, checkpoint[0] if checkpoint else None
+
+
+def check_delivery(server, peer, task, chat, trace):
+    page = peer.request("GET", f"/tasks/{task}/progress?after=0")
+    events = page["events"]
+    thread = fixtures["find"](peer.state()["threads"], id=chat)
+    require([m["role"] for m in thread["messages"]] == ["user", "assistant"]
+            and thread["messages"][1]["id"] == task, "Lookup produced extra visible messages")
+    require(page["summary"] == events[-1] and events[-1]["status"] == "completed"
+            and all(e["originMessageID"] == thread["messages"][0]["id"] for e in events),
+            "Progress was not linked to the original message")
+    forbidden = ["验收标准", "report.md", "断网恢复", "重新连接", "OTHER-AREA-83", "SIBLING-47"]
+    require(not any(token in json.dumps(page, ensure_ascii=False) for token in forbidden),
+            "A private observation escaped into public progress")
+    records, checkpoint = task_records(server, task)
+    require(checkpoint is None, "A completed turn retained its private checkpoint")
+    calls = records.values()
+    require(len(calls) == trace["calls"] and all(c.get("receivedAt") and c.get("dispatchedAt") for c in calls)
+            and sorted(c["purpose"] for c in calls) == ["lookup"] * (len(calls) - 1) + ["reply"],
+            "Trace and independently recorded model deliveries disagree")
+    return events
+
+
+def check_comparison(server, peer, chat, result, catalog, binding, matched):
+    task, reply, trace = result
+    events = check_delivery(server, peer, task, chat, trace)
+    require(trace["calls"] in (3, 4), "Comparison did not use two to three bounded lookups")
+    gap = next((e for e in events if e["phase"] == "gap"), None)
+    require(gap and gap["verified"] >= 1 and gap["missing"] >= 1, "Missing the partial first batch")
+    adjusted = next((e for e in events if e["phase"] == "adjusted"), None)
+    require(adjusted and adjusted["sequence"] > gap["sequence"], "No change of search after the gap")
+    require((events[-1]["missing"] == 0) == matched, "Final coverage did not reflect the second search")
+    require(("重新连接" in reply) == matched and ("证据不足" in reply) != matched,
+            "The answer did not distinguish missing evidence from a successful lookup")
+    require("OTHER-AREA-83" not in reply + str(trace), "A same-named document from Learning escaped its Area")
+    documents = {d["name"]: d for d in catalog["documents"] if d["binding"] == binding}
+    sources = [s for s in trace["sources"] if s["kind"] == "reference"]
+    expected = {"验收标准.md": "断网恢复"}
+    if matched:
+        expected["report.md"] = "重新连接"
+    require(len(sources) == len(expected), "Unexpected evidence in the final input")
+    for filename, text in expected.items():
+        doc = documents[filename]
+        source = next((s for s in sources if s["location"]["id"] == doc["id"]), None)
+        require(source and source["location"]["version"] == doc["version"]
+                and source["location"]["position"].startswith("L1") and f'[{source["id"]}]' in reply,
+                "Wrong document, version, position or citation")
+        evidence = peer.request("GET", f'/context/source/{task}/{source["id"]}')["text"]
+        require(text in evidence and "OTHER-AREA-83" not in evidence, "Citation did not resolve to the supplied text")
+    print("PASS", "changed search" if matched else "unresolved gap", "calls", trace["calls"],
+          "references", len(sources), "phases", ",".join(e["phase"] for e in events))
+
+
+def interrupt_lookup(server, client, peer, project, prompt):
+    model = fixtures["add_model"](client, "Crash fixture", "mock", "loop-crash-fixture")
+    chat = uid()
+    client.post("/chats", {"id": chat, "title": "Interrupted lookup", "role": "task", "projectID": project})
+    task = client.post(f"/chats/{chat}/messages", {"text": prompt, "modelID": model})["tasks"][-1]["id"]
+
+    def second_in_flight():
+        calls, checkpoint = task_records(server, task)
+        if (len(calls) == 2 and all(c["purpose"] == "lookup" and c.get("dispatchedAt") for c in calls.values())
+                and sum("receivedAt" in c for c in calls.values()) == 1 and checkpoint):
+            return calls, checkpoint
+
+    records = fixtures["wait_for"](second_in_flight, "No second dispatched lookup after a checkpoint")
+    # Kill only the subprocess created by IsolatedServer. No graceful shutdown or reply from lookup #2.
+    server.process.kill()
+    server.process.wait(timeout=5)
+    server.start()
+    wait = peer.request("GET", f"/tasks/{task}/progress?after=0")["summary"]
+    require(wait["status"] == "waiting" and wait["reason"] == "deliveryUnknown"
+            and wait["verified"] >= 1 and wait["missing"] >= 1, "Lost coverage or unknown-delivery warning")
+    saved = json.dumps(json.loads(records[1]), ensure_ascii=False)
+    require(all(marker not in saved for marker in [prompt, "断网恢复", "重新连接", "report.md", "验收标准",
+                                                  '"r1"', '"r2"', '"s1"', '"p1"', "SIBLING-47", "OTHER-AREA-83"]),
+            "The checkpoint contains text or a temporary handle")
+    return task, chat, wait, records
+
+
+def race_resume(server, client, peer, task, chat, wait, records):
+    path = f'/api/v1/tasks/{task}/resume?after={wait["sequence"]}'
+    require(peer.request("GET", f"/tasks/{task}/progress?after=0")["summary"] == wait
+            and task_records(server, task) == records, "Restart or rollback altered an interrupted lookup")
+    barrier = threading.Barrier(2, timeout=5)
+
+    def resume(device):
+        with closing(http.client.HTTPConnection("127.0.0.1", device.port, timeout=8)) as connection:
+            connection.connect()
+            barrier.wait()
+            connection.request("POST", path, b"{}", headers={
+                "Authorization": "Bearer " + device.token, "Content-Type": "application/json",
+            })
+            with connection.getresponse() as response:
+                response.read()
+                return response.status
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        require(sorted(pool.map(resume, [client, peer])) == [200, 409], "Expected a single resume winner")
+    result = fixtures["wait_for_task"](client, task, "completed")
+    events = peer.request("GET", f'/tasks/{task}/progress?after={wait["sequence"]}')["events"]
+    phases = [e["phase"] for e in events]
+    owner = events[-1]["attemptID"]
+    require(phases.count("resumed") == phases.count("started") == phases.count("completed") == 1
+            and "adjusted" in phases and owner != wait["attemptID"], "The retry lost its owner or verified gap")
+    calls, checkpoint = task_records(server, task)
+    fresh = [record for key, record in calls.items() if key not in records[0]]
+    require(checkpoint is None and all(calls[key] == record for key, record in records[0].items())
+            and sorted(c["purpose"] for c in fresh) == ["lookup", "reply"]
+            and all(c["attemptID"] == owner and c.get("receivedAt") for c in fresh),
+            "More than one lookup remained or a stale call changed the new attempt")
+    messages = fixtures["find"](peer.state()["threads"], id=chat)["messages"]
+    require([m["id"] for m in messages] == [wait["originMessageID"], task] and "重新连接" in result["result"],
+            "Retry duplicated the question or lost the recovered evidence")
+    print("PASS interrupted lookup #2, durable checkpoint, two-client race, one remaining lookup, one reply")
 
 
 def exercise(server, root, preview):
@@ -115,8 +252,8 @@ def exercise(server, root, preview):
     require("交付前" not in json.dumps(peer.state(), ensure_ascii=False), "Private memory in state")
     peer.post("/context/memory", {"revision": 0, "change": {"forget": {"_0": uid()}}}, status=409)
 
-    def ask(chat, text, draft=None):
-        payload = {"modelID": model, "text": text}
+    def ask(chat, text, draft=None, *, target=model):
+        payload = {"modelID": target, "text": text}
         if draft:
             payload["attachments"] = [{"id": uid(), "kind": "file", "name": "draft.txt", "text": draft}]
         start = time.perf_counter()
@@ -157,6 +294,51 @@ def exercise(server, root, preview):
     require(len(peer.request("GET", "/context/components")["packages"]) == 1, "Package registration lost")
     require(len(peer.request("GET", "/context/components")["documents"]) == 2, "Library lost")
     print("PASS isolated paired context, lookup, evidence, revocation, restart")
+    # The same prompt and document names, with the record changed in just one Area.
+    loop = fixtures["add_model"](client, "Loop fixture · 模拟核对", "mock",
+                                 "loop-preview-fixture" if preview else "loop-fixture")
+    control, other_project = uid(), uid()
+    client.post("/areas", {"id": control, "name": "缺证对照", "icon": "book"})
+    client.post("/projects", {"id": other_project, "areaID": control, "name": "Project B"})
+    other = {**bindings[0], "id": uid(), "version": 0, "area": control}
+    edit("bind", other)
+    for connector, record in [(bindings[2], "OTHER-AREA-83 断网恢复 重新连接"),
+                              (bindings[0], "重新连接用时两秒"), (other, "离线启动用时三秒")]:
+        folder = root / connector["id"]
+        folder.mkdir()
+        if connector == other:
+            (folder / "验收标准.md").write_text("离线启动、断网恢复")
+        (folder / "report.md").write_text(record)
+        catalog = edit("importFiles", connector["id"], stage(server, folder))
+
+    direct = uid()
+    client.post("/chats", {"id": direct, "title": "直接回复", "role": "task", "projectID": project})
+    task, _, trace = ask(direct, "你好", target=loop)
+    phases = [e["phase"] for e in check_delivery(server, peer, task, direct, trace)]
+    require(trace["calls"] == 1 and phases == ["queued", "started", "completed"],
+            "Direct greeting showed unnecessary lookup activity")
+    print("PASS one direct reply and no planning or extra phases")
+    prompt = "对照规范和验收记录，检查断网恢复是否达标，列出还缺的证据"
+    for group, title, connector in [(project, "改查重连记录", bindings[0]), (other_project, "缺少重连记录", other)]:
+        chat = uid()
+        client.post("/chats", {"id": chat, "title": title, "role": "task", "projectID": group})
+        result = ask(chat, prompt, target=loop)
+        check_comparison(server, peer, chat, result, catalog, connector["id"], group == project)
+    if not preview:
+        pending = interrupt_lookup(server, client, peer, project, prompt)
+        server.stop()
+        server.environment["AIDES_DISABLE_AGENT_LOOP"] = "1"
+        server.start()
+        before = peer.state()["metrics"]["requests"]
+        task, reply, trace = ask(review, question, draft)
+        phases = [e["phase"] for e in peer.request("GET", f"/tasks/{task}/progress?after=0")["events"]]
+        require(trace["calls"] == 3 and "断网恢复" in reply and phases == ["queued", "started", "completed"]
+                and peer.state()["metrics"]["requests"] == before + 3, "Legacy bounded lookup fallback failed")
+        server.stop()
+        del server.environment["AIDES_DISABLE_AGENT_LOOP"]
+        server.start()
+        print("PASS loop disabled independently with bounded lookup, accounting and durable sync")
+        race_resume(server, client, peer, *pending)
     interrupted_reply(server, client, peer, coding, preview)
     if preview:
         ask(review, question, draft)

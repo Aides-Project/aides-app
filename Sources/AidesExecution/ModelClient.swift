@@ -48,6 +48,16 @@ public struct ModelClient: Sendable {
         try Task.checkCancellation()
         try request.validate()
         if request.provider == .stub { try await beforeDispatch() }
+        #if DEBUG
+        if request.provider == .stub, ["loop-fixture", "loop-preview-fixture", "loop-crash-fixture"].contains(request.model),
+           let context = request.context {
+            // Pace the interactive walkthrough only. Assertions use committed events, never a timer.
+            if request.model == "loop-preview-fixture", context.blocks.contains(where: { $0.kind == .progress }) {
+                try await Task.sleep(for: .milliseconds(1300))
+            }
+            return try await loopFixture(context, interrupt: request.model == "loop-crash-fixture")
+        }
+        #endif
         return switch request.provider {
         case .stub:
             stubResponse(request)
@@ -77,10 +87,7 @@ public struct ModelClient: Sendable {
         if request.provider == .stub, request.model == "context-pause-fixture" {
             try await beforeDispatch()
             await onText("Pending fixture draft")
-            let pause = AsyncStream<Void>.makeStream()
-            defer { pause.continuation.finish() }
-            for await _ in pause.stream { try Task.checkCancellation() }
-            throw CancellationError()
+            try await pauseFixture()
         }
         #endif
         switch request.provider {
@@ -133,4 +140,66 @@ public struct ModelClient: Sendable {
         return ModelOutput(text: text, inputTokens: nil, outputTokens: nil)
     }
 
+    #if DEBUG
+    private func pauseFixture() async throws -> Never {
+        let pause = AsyncStream<Void>.makeStream()
+        defer { pause.continuation.finish() }
+        for await _ in pause.stream { try Task.checkCancellation() }
+        throw CancellationError()
+    }
+
+    /// Synthetic provider for scripts/test-context.py. Real catalog discovery, search,
+    /// version checks and citation assembly must have happened outside this fixture.
+    private func loopFixture(_ context: ModelContext, interrupt: Bool) async throws -> ModelOutput {
+        let input = try context.reviewableText()
+        guard !input.contains("OTHER-AREA-83"), !input.contains("SIBLING-47") else {
+            throw ModelExecutionError.rejected
+        }
+        func output(_ text: String) -> ModelOutput {
+            ModelOutput(text: text, inputTokens: nil, outputTokens: nil)
+        }
+        if let catalog = context.blocks.first(where: { $0.kind == .progress && $0.label.hasPrefix("Lookup ") &&
+            $0.label.contains("/3") }) {
+            func handle(_ name: String) throws -> String {
+                guard let line = catalog.text.split(separator: "\n").first(where: { $0.hasSuffix(" " + name) }),
+                      let token = line.split(separator: " ").first, token.hasPrefix("r") else {
+                    throw ModelExecutionError.invalidConfiguration
+                }
+                return String(token)
+            }
+            let spec = try handle("验收标准.md")
+            let record = try handle("report.md")
+            // A restored attempt gets new handles and one remaining delivery.
+            let restored = interrupt && spec.contains("-") && record.contains("-")
+            if !restored && catalog.label.contains("1/3") {
+                return output("""
+                {"requests":[{"op":"search_resources","handle":"\(spec)","query":"断网恢复"},
+                {"op":"search_resources","handle":"\(record)","query":"断网恢复"}]}
+                """)
+            }
+            if restored || catalog.label.contains("2/3") {
+                // An unconditional second canned lookup would let a lost observation pass.
+                guard catalog.text.contains("search_resources \(spec): hit"),
+                      catalog.text.contains("search_resources \(record): noMatch"),
+                      catalog.text.contains("Missing evidence: \(record)"),
+                      catalog.text.contains("离线启动、断网恢复") else {
+                    throw ModelExecutionError.unexpectedResponse
+                }
+                if interrupt && !restored { try await pauseFixture() }
+                return output("""
+                {"requests":[{"op":"search_resources","handle":"\(record)","query":"重新连接"}]}
+                """)
+            }
+            return output(#"{"action":"answer"}"#)
+        }
+        let sources = context.blocks.filter { $0.kind == .reference }
+        guard let spec = sources.first(where: { $0.label.hasPrefix("验收标准.md") && $0.text.contains("断网恢复") })
+        else { return output("模拟回复 · " + context.currentMessage.text) }
+        let requirement = "模拟核对 · 规范要求验证断网恢复 [\(spec.citation)]。"
+        if let record = sources.first(where: { $0.label.hasPrefix("report.md") && $0.text.contains("重新连接") }) {
+            return output(requirement + "记录写明「\(record.text)」[\(record.citation)]。还需补充重连后的数据一致性检查。")
+        }
+        return output(requirement + "没有找到重连记录，证据不足。请补充重连日志后再核验。")
+    }
+    #endif
 }
