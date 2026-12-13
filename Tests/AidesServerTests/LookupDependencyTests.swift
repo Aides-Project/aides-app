@@ -34,7 +34,8 @@ private struct LookupFixture {
     var registry: ComponentRegistry { audit.registry }
 
     init(_ root: URL, question: String = "Review the fixture", required: Bool = false,
-         note: ContextNote? = nil, selected: Message? = nil) throws {
+         note: ContextNote? = nil, selected: Message? = nil,
+         file: String = "Standard.md", contents: String = "Offline evidence") throws {
         let registry = ComponentRegistry(workspace: root)
         audit = ReadAudit(registry)
         let owner = PairedDevice(name: "Fixture")
@@ -50,8 +51,8 @@ private struct LookupFixture {
         var method = ComponentBinding(area: area.id, component: "library", kind: .skill, entry: "review-spec")
         method.manual = true
         try state.bind(method)
-        let bytes = Data("Offline evidence".utf8)
-        first = LibraryDocument(binding: connector.id, name: "Standard.md", digest: LocalImport.digest(bytes), version: 1)
+        let bytes = Data(contents.utf8)
+        first = LibraryDocument(binding: connector.id, name: file, digest: LocalImport.digest(bytes), version: 1)
         missing = LibraryDocument(binding: connector.id, name: "Broken.md", digest: "missing", version: 1)
         try LocalImport.makeDirectory(registry.file(first.id).deletingLastPathComponent())
         try bytes.write(to: registry.file(first.id))
@@ -274,5 +275,193 @@ extension LookupTests {
         }
         await #expect(throws: StorageError.self) { try await turn.consume(batch, latest: latest) }
         #expect(f.audit.opened == [f.first.id])
+    }
+}
+
+private extension LookupFixture {
+    func retry(from evidence: VerifiedEvidence, consumed: Int, current: ServerState? = nil) async throws -> TurnSession {
+        var active = current ?? state
+        var newPin = pin
+        newPin.attemptID = UUID()
+        newPin.lookupCount = consumed
+        active.context.requests[work.id] = newPin
+        let input = try ChatContextPreparation.prepare(work: work, model: model, snapshot: active)
+        var turn = try await TurnSession(newPin, latest: fixedState(active), work: work, model: model,
+                                         registry: registry, base: input, reader: audit, recovering: true)
+        try await turn.restore(evidence, latest: fixedState(active))
+        return turn
+    }
+}
+
+extension LookupTests {
+    @Test func aGapChangesTheNextPlanAndDuplicateParametersDoNotReopenTheSource() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let f = try LookupFixture(root)
+        var turn = try await f.session()
+        let latest = fixedState(f.state)
+        _ = try turn.plan(.lookup, model: f.model)
+        let miss = #"{"requests":[{"op":"search_resources","handle":"r1","query":"AbsentWord"}]}"#
+        let first = try await turn.evaluate(miss, latest: latest)
+        #expect(!first.gained && !first.adjusted && first.missing == 1 && first.verified == 0)
+        let second = try turn.plan(.lookup, model: f.model)
+        let text = try second.input.reviewableText()
+        #expect(text.contains("search_resources r1: noMatch") && text.contains("Missing evidence: r1"))
+        #expect(!text.contains("AbsentWord"))
+        #expect(second.dependencies.uses.contains(.document(f.first.id, 1, .excerpt)))
+        let match = #"{"requests":[{"op":"search_resources","handle":"r1","query":"Offline"}]}"#
+        let changed = try await turn.evaluate(match, latest: latest)
+        #expect(changed.adjusted && changed.gained && changed.missing == 0 && changed.verified == 1)
+        _ = try turn.plan(.lookup, model: f.model)
+        let again = try await turn.evaluate(match.replacingOccurrences(of: "Offline", with: "  oFFLine "), latest: latest)
+        #expect(again.duplicateOnly && !again.gained && !again.adjusted)
+        #expect(turn.reads == 2 && f.audit.opened == [f.first.id, f.first.id])
+        let archive = try AppJSON.encoder().encode(turn.evidence())
+        let data = String(decoding: archive, as: UTF8.self)
+        for secret in ["AbsentWord", "Offline", "Standard.md", "Review the fixture", "\"r1\"", "\"p1\""] {
+            #expect(!data.contains(secret))
+        }
+        let evidence = try AppJSON.decoder().decode(VerifiedEvidence.self, from: archive)
+        var resumed = try await f.retry(from: evidence, consumed: 3)
+        #expect(!resumed.needsLookup && resumed.reads == 2)
+        let final = try resumed.plan(.reply, model: f.model)
+        #expect(try final.input.reviewableText().contains("Offline evidence"))
+        #expect(final.dependencies.uses.contains(.document(f.missing.id, 1, .directory)))
+        var revoked = f.state
+        revoked.documents?.removeAll { $0.id == f.missing.id }
+        let before = f.audit.opened
+        await #expect(throws: StorageError.self) { try await f.retry(from: evidence, consumed: 2, current: revoked) }
+        #expect(f.audit.opened == before)
+    }
+
+    @Test func restoringHistoryReissuesHandlesAndExpandingOneExcerptCountsAsEvidence() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var f = try LookupFixture(root)
+        let source = Message("HISTORYSECRET " + String(repeating: "a", count: 500) + " footnote", role: .user)
+        f.state.app.chats[0].messages.insert(source, at: 0)
+        var turn = try await f.session()
+        let search = #"{"requests":[{"op":"search_history","query":"HISTORYSECRET"}]}"#
+        _ = try turn.plan(.lookup, model: f.model)
+        let hit = try await turn.evaluate(search, latest: fixedState(f.state))
+        #expect(hit.gained && turn.verifiedIDs == [source.id])
+        let saved = try turn.evidence()
+        let archive = String(decoding: try AppJSON.encoder().encode(saved), as: UTF8.self)
+        #expect(!archive.contains("HISTORYSECRET") && !archive.contains("footnote") && !archive.contains("\"h1\""))
+        var resumed = try await f.retry(from: saved, consumed: 1)
+        var state = f.state
+        state.context.requests[f.work.id] = resumed.request
+        let plan = try resumed.plan(.lookup, model: f.model)
+        let catalog = try #require(plan.input.blocks.first?.text)
+        let handle = try #require(catalog.split(separator: "\n").first(where: { $0.hasPrefix("h1-") })?.split(separator: " ").first)
+        let old = #"{"requests":[{"op":"read_history","handle":"h1"}]}"#
+        await #expect(throws: LookupFailure.self) { try await resumed.evaluate(old, latest: fixedState(state)) }
+        let count = resumed.items.count
+        let expand = try await resumed.evaluate(old.replacingOccurrences(of: "h1", with: String(handle)), latest: fixedState(state))
+        #expect(expand.gained && resumed.reads == 2 && resumed.items.count == count)
+        #expect(resumed.items.contains { $0.source.id == source.id && $0.text.contains("footnote") })
+        let restored = try await f.retry(from: resumed.evidence(), consumed: 2)
+        #expect(restored.items.contains { $0.source.id == source.id && $0.text.contains("footnote") })
+        var changed = f.state
+        changed.app.chats[0].messages[0] = Message("other", role: .user, id: source.id)
+        await #expect(throws: StorageError.self) { try await f.retry(from: saved, consumed: 1, current: changed) }
+    }
+
+    @Test func tableCalculationRestoresFromCheckedRowAndColumnWithoutFilterText() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let f = try LookupFixture(root, file: "A.csv", contents: "topic,level\nprivate,5\nother,2\nprivate,7")
+        var turn = try await f.session()
+        _ = try turn.plan(.lookup, model: f.model)
+        let count = #"{"requests":[{"op":"query_records","handle":"r1","filter":{"operation":"count","field":"topic","equals":"private"}}]}"#
+        let hit = try await turn.evaluate(count, latest: fixedState(f.state))
+        #expect(hit.gained && hit.verified == 1)
+        let saved = try turn.evidence()
+        let archive = String(decoding: try AppJSON.encoder().encode(saved), as: UTF8.self)
+        #expect(!archive.contains("private") && !archive.contains("topic"))
+        var resumed = try await f.retry(from: saved, consumed: 1)
+        let plan = try resumed.plan(.reply, model: f.model)
+        #expect(plan.input.blocks.contains { $0.text == "2" })
+        #expect(plan.trace.sources.contains { $0.location.position == "records:count:0:1" })
+        try Data("tampered".utf8).write(to: f.registry.file(f.first.id))
+        await #expect(throws: StorageError.self) { try await f.retry(from: saved, consumed: 1) }
+    }
+
+    @Test func guessedHandleAndIllegalOperationsCannotTriggerEvenTheFirstRead() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let f = try LookupFixture(root)
+        var turn = try await f.session()
+        _ = try turn.plan(.lookup, model: f.model)
+        for output in [
+            #"{"requests":[{"op":"search_resources","handle":"r1","query":"Offline"},{"op":"read_resource","handle":"p1"}]}"#,
+            #"{"requests":[{"op":"search_resources","handle":"r99","query":"unknown"}]}"#,
+            #"{"requests":[{"op":"query_records","handle":"r1","filter":{"field":"amount","operation":"sum"}}]}"#,
+            #"{"requests":[{"op":"delete","path":"untrusted"}]}"#
+        ] {
+            await #expect(throws: LookupFailure.self) { try await turn.evaluate(output, latest: fixedState(f.state)) }
+        }
+        #expect(turn.reads == 0 && f.audit.opened.isEmpty)
+        let only = try await turn.evaluate(#"{"requests":[{"op":"list_resources"}]}"#, latest: fixedState(f.state))
+        #expect(!only.gained && only.verified == 0 && only.missing > 0)
+    }
+}
+
+extension LookupTests {
+    @Test func replacingUsedBytesBetweenReadsPreventsTheNextOpen() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let f = try LookupFixture(root)
+        var turn = try await f.session()
+        _ = try turn.plan(.lookup, model: f.model)
+        let batch = #"{"requests":[{"op":"search_resources","handle":"r1","query":"Offline"},{"op":"search_resources","handle":"r2","query":"Another"}]}"#
+        @Sendable func latest() -> ServerState {
+            if !f.audit.opened.isEmpty { try? Data("tampered".utf8).write(to: f.registry.file(f.first.id)) }
+            return f.state
+        }
+        await #expect(throws: StorageError.self) { try await turn.evaluate(batch, latest: latest) }
+        #expect(f.audit.opened == [f.first.id])
+    }
+
+    @Test func deadlineElapsedDuringReadDiscardsLateHitsAndDisallowsMoreWork() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let f = try LookupFixture(root)
+        let input = try ChatContextPreparation.prepare(work: f.work, model: f.model, snapshot: f.state)
+        let start = ContinuousClock.now
+        var turn = try await TurnSession(f.pin, latest: fixedState(f.state), work: f.work, model: f.model,
+            registry: f.registry, base: input, reader: f.audit, now: { f.audit.opened.isEmpty ? start : start + .seconds(36) })
+        _ = try turn.plan(.lookup, model: f.model)
+        let batch = #"{"requests":[{"op":"search_resources","handle":"r1","query":"Offline"},{"op":"search_resources","handle":"r2","query":"Another"}]}"#
+        let observed = try await turn.evaluate(batch, latest: fixedState(f.state))
+        #expect(!observed.gained && observed.missing == 2 && observed.verified == 0)
+        #expect(!turn.needsLookup && turn.reads == 1 && f.audit.opened == [f.first.id])
+        let final = try turn.plan(.reply, model: f.model)
+        #expect(try !final.input.reviewableText().contains("Offline evidence"))
+    }
+}
+
+extension LookupTests {
+    @Test func automaticRecallAndFallbackShareTheSixReadLimit() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let f = try LookupFixture(root, question: "Review Standard")
+        let latest = fixedState(f.state)
+        var turn = try await f.session()
+        #expect(turn.reads == 1)
+        for start in [1, 4] {
+            _ = try turn.plan(.lookup, model: f.model)
+            let ops = (start..<(start + 3)).map {
+                Lookup(op: .search_resources, handle: "r1", query: "probe\($0)", filter: nil)
+            }
+            let batch = String(decoding: try AppJSON.encoder().encode(["requests": ops]), as: UTF8.self)
+            _ = try await turn.evaluate(batch, latest: latest)
+        }
+        try await turn.fallback(latest: latest)
+        #expect(!turn.needsLookup && turn.reads == 6)
+        #expect(f.audit.opened == Array(repeating: f.first.id, count: 6))
+        #expect(turn.missingCount > 0)
+        let recovered = try await f.retry(from: turn.evidence(), consumed: 2)
+        #expect(!recovered.needsLookup && recovered.reads == 6)
     }
 }
