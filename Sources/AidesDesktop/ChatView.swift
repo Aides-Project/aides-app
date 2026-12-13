@@ -150,7 +150,8 @@ struct ChatView: View {
                                     ReplyProgressView(workspace: workspace, task: task, origin: message.id,
                                                       streaming: preview?.id == task.id, archived: chat.archivedAt != nil,
                                                       canReview: selectedModel != nil, review: { showContext = true })
-                                        .id(task.id)
+                                        // The final message already owns the task UUID as a scroll target.
+                                        .id(ReplyProgressView.Identity(taskID: task.id))
                                 }
                                 if message.role == .assistant && !streaming {
                                     UsedContext(workspace: workspace, messageID: message.id)

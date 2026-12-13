@@ -26,6 +26,13 @@ struct ReplyProgressTests {
                      missing: phase == .gap ? 1 : 0, reason: reason, date: start)
     }
 
+    @Test func progressAndAssistantHaveDistinctScrollTargets() {
+        let taskID = UUID()
+        let step = ReplyProgressView.Identity(taskID: taskID)
+        #expect(AnyHashable(step) != AnyHashable(taskID))
+        #expect(step == ReplyProgressView.Identity(taskID: taskID))
+    }
+
     @Test func olderWaitingTaskAndRetriedStreamRemainAtTheirOwnOrigin() {
         let newer = WorkItem(title: "Newer", chatID: chat.id, kind: .chat)
         let tasks = [work(.waiting), newer]

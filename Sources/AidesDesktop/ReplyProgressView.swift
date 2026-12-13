@@ -2,6 +2,8 @@ import AidesCore
 import SwiftUI
 
 struct ReplyProgressView: View {
+    struct Identity: Hashable { let taskID: UUID }
+
     let workspace: Workspace
     let task: WorkItem
     let origin: UUID

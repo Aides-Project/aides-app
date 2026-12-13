@@ -91,7 +91,7 @@ struct WorkspaceSync {
             if previous.status == .running && item.attemptID != previous.attemptID { throw Repair.bootstrap }
         }
         progress[item.taskID] = item
-        if item.status == .completed && item.sequence <= 3 && item.verified == 0 && item.missing == 0 {
+        if item.status == .completed && item.sequence <= 3 {
             // A direct queued → started → completed reply has no steps to inspect.
             origins[item.taskID] = nil
         } else if origins[item.taskID] == nil {
