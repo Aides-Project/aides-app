@@ -49,7 +49,12 @@ struct WorkspaceSync {
             if commit.revision > state.revision {
                 guard commit.previousRevision == state.revision, !commit.invalidate else { throw Repair.bootstrap }
                 for patch in commit.patches { try Self.apply(patch, to: &state) }
-                if let metrics = commit.metrics { state.metrics = metrics }
+                if var metrics = commit.metrics {
+                    // The journal records usage, not transient process statistics.
+                    metrics.processMemoryBytes = state.metrics.processMemoryBytes
+                    metrics.storageBytes = state.metrics.storageBytes
+                    state.metrics = metrics
+                }
                 state.revision = commit.revision
             }
             for event in commit.events {

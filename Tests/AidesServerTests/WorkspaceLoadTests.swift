@@ -209,8 +209,19 @@ extension WorkspaceLoadTests {
                                                phase: .searching, now: fixture.now)
         }
         let verify = try await sample("checkpoint", after: search.page.cursor) {
+            let pin = try #require(fixture.state.context.requests[claim.work.id])
+            let location = SourceLocation(fixture.search, version: 1, position: "L1–1 · 1")
+            let point = VerifiedEvidence.Point(location, "synthetic evidence")
+            let read = VerifiedEvidence.Read(operation: .search_resources, target: location,
+                fingerprint: try TaskBasis.fingerprint("synthetic query"), outcome: .hit, points: [point])
+            var checkpoint = TaskCheckpoint(claim: claim, step: 2)
+            checkpoint.evidence = try VerifiedEvidence(pin, consulted: [.document(fixture.search, 1, .excerpt)],
+                                                        operations: [read])
+            checkpoint.decision = ReadOnlyLoop()
+            checkpoint.device = device
+            checkpoint.accounted = 0
             _ = try await store.recordProgress(claim, stepID: fixture.verify, expectedStep: 1, phase: .verified,
-                verified: 1, missing: 1, checkpoint: TaskCheckpoint(claim: claim, step: 2), now: fixture.now)
+                verified: 1, missing: 1, checkpoint: checkpoint, now: fixture.now)
         }
         for cost in [search, verify] {
             #expect(cost.page.revision == baseline.state.revision)
@@ -258,5 +269,28 @@ extension WorkspaceLoadTests {
         #expect(await store.snapshot().app.chats[0].messages.count == count + 1)
         return Profile(bootstrap: snapshot.count, empty: empty, search: search, verify: verify,
                        reserve: reserve, account: account, complete: complete)
+    }
+}
+
+extension WorkspaceLoadTests {
+    @Test(.timeLimit(.minutes(1)))
+    func cancelledAndImmediatePollsReleaseObservers() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let service = try await AidesService(host: Host(environment: ["AIDES_DATA_DIR": directory.path]))
+        let device = try await service.pair(code: service.host.createInvite(), name: "Observer").deviceID
+        let base = try await service.bootstrap(deviceID: device)
+        let poll = Task { try await service.changes(after: base.cursor, deviceID: device) }
+        while await service.store.observerCount == 0 {
+            try Task.checkCancellation()
+            await Task.yield()
+        }
+        poll.cancel()
+        await #expect(throws: CancellationError.self) { try await poll.value }
+        #expect(await service.store.observerCount == 0)
+        try await service.store.update { state in state.revise() }
+        let immediate = try await service.changes(after: base.cursor, deviceID: device)
+        #expect(immediate.commits.count == 1 && immediate.commits[0].invalidate)
+        #expect(await service.store.observerCount == 0)
     }
 }

@@ -172,15 +172,20 @@ public actor StateStore<State: Codable & Sendable> {
     }
 
     /// Register before reading the durable cursor. Wakeups may coalesce.
-    package func observeWrites() -> AsyncStream<Void> {
+    package func observingWrites<Result: Sendable>(
+        _ body: @Sendable (AsyncStream<Void>) async throws -> Result
+    ) async rethrows -> Result {
         let key = UUID()
         let (stream, sink) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
-        sink.onTermination = { [weak self] _ in Task { await self?.removeObserver(key) } }
         observers[key] = sink
-        return stream
+        defer {
+            observers[key] = nil
+            sink.finish()
+        }
+        return try await body(stream)
     }
 
-    private func removeObserver(_ key: UUID) { observers[key] = nil }
+    var observerCount: Int { observers.count }
 
     private func notifyObservers() {
         for sink in observers.values { sink.yield(()) }

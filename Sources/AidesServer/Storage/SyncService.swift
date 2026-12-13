@@ -4,7 +4,8 @@ import Vapor
 
 extension AidesService {
     func bootstrap(deviceID: UUID) async throws -> SyncBootstrap {
-        try await store.inspect { state, tx in
+        let metrics = liveMetrics()
+        return try await store.inspect { state, tx in
             try state.requirePairedDevice(deviceID)
             let ledger = TaskLedger(tx)
             let cursor = try ledger.head().cursor
@@ -24,7 +25,10 @@ extension AidesService {
                     }
                 }
             }
-            return SyncBootstrap(state: state.chatState, cursor: cursor, progress: active,
+            var snapshot = state.chatState
+            snapshot.metrics.processMemoryBytes = metrics.memory
+            snapshot.metrics.storageBytes = metrics.storage
+            return SyncBootstrap(state: snapshot, cursor: cursor, progress: active,
                                  archivedProgress: archived.isEmpty ? nil : archived)
         }
     }
@@ -33,8 +37,15 @@ extension AidesService {
         let deadline = ContinuousClock.now + timeout
         // Registration precedes the first read. The final read also covers a
         // missing wakeup and a revocation racing the timeout.
-        let writes = await store.observeWrites()
-        return try await withThrowingTaskGroup(of: SyncPage?.self) { group in
+        if timeout <= .zero { return try await readPage(cursor, deviceID) }
+        return try await store.observingWrites { writes in
+            try await poll(cursor, deviceID, until: deadline, writes: writes)
+        }
+    }
+
+    private func poll(_ cursor: SyncCursor?, _ deviceID: UUID, until deadline: ContinuousClock.Instant,
+                      writes: AsyncStream<Void>) async throws -> SyncPage {
+        try await withThrowingTaskGroup(of: SyncPage?.self) { group in
             group.addTask {
                 let first = try await readPage(cursor, deviceID)
                 if first.reset || !first.commits.isEmpty || .now >= deadline { return first }

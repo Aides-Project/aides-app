@@ -114,8 +114,15 @@ struct AidesService: Sendable {
         }
         guard snapshot.app.devices.contains(where: { $0.id == deviceID }) else { throw Abort(.unauthorized) }
         var app = snapshot.chatState
+        let metrics = liveMetrics()
+        app.metrics.storageBytes = metrics.storage
+        app.metrics.processMemoryBytes = metrics.memory
+        return app
+    }
+
+    func liveMetrics() -> (storage: Int, memory: Int) {
         let storageFiles = ["aides.sqlite3", "aides.sqlite3-wal", "aides.sqlite3-shm"]
-        app.metrics.storageBytes = storageFiles.reduce(0) { total, name in
+        let storage = storageFiles.reduce(0) { total, name in
             let file = host.directory.appending(path: name)
             return total + ((try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
         }
@@ -126,8 +133,7 @@ struct AidesService: Sendable {
                 task_info(mach_task_self_, task_flavor_t(MACH_TASK_BASIC_INFO), $0, &count)
             }
         }
-        if result == KERN_SUCCESS { app.metrics.processMemoryBytes = Int(clamping: info.resident_size) }
-        return app
+        return (storage, result == KERN_SUCCESS ? Int(clamping: info.resident_size) : 0)
     }
 
     func createChat(_ input: NewChat, deviceID: UUID) async throws -> AppState {

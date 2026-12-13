@@ -109,8 +109,9 @@ struct TaskLedger {
         // Never split a transaction, even when revocation affects multiple tasks.
         if head.position - head.floor >= 10_256 {
             try compact(&head, keeping: 10_000)
+        } else {
+            try save(head)
         }
-        try save(head)
     }
 
     func compact(_ head: inout Head, keeping count: Int64) throws {
@@ -127,13 +128,20 @@ struct TaskLedger {
            try tx.number("SELECT count(*) FROM sync_v1_log") == old.position - old.floor,
            try tx.number("SELECT coalesce(max(pos),0) FROM sync_v1_log") == old.position { return }
         for table in ["events", "log"] { try tx.write("DELETE FROM sync_v1_\(table)") }
-        if old?.workspaceID != workspace {
+        // A missing head can be a log rebuild. Preserve same-workspace
+        // checkpoints and task sequences even if the journal was lost.
+        let priorWorkspace: UUID?
+        if let old { priorWorkspace = old.workspaceID }
+        else if let row = try tx.rows("SELECT payload FROM sync_v1_summary LIMIT 1").first {
+            priorWorkspace = try decoder.decode(TaskSummary.self, from: row).display.workspaceID
+        } else { priorWorkspace = nil }
+        if let priorWorkspace, priorWorkspace != workspace {
             for table in ["summary", "checkpoint"] { try tx.write("DELETE FROM sync_v1_\(table)") }
         }
         let head = Head(workspaceID: workspace, generation: UUID(), position: 0, revision: state.app.revision, floor: 0)
         try save(head)
         // Existing active tasks have a display baseline but no invented past events.
-        for task in state.app.tasks where state.isReply(task) && !task.status.isTerminal {
+        for task in state.app.tasks where state.isReply(task) && task.status != .completed {
             let old = try summary(task.id)
             if old?.display.status == task.status && old?.display.attemptID == state.attemptID(for: task.id) { continue }
             guard let event = state.transition(task, previous: old?.display, workspace: workspace) else { continue }
