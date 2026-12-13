@@ -141,13 +141,27 @@ private extension ServerState {
         var invalidate = entry.invalidate
         for change in entry.changes {
             guard let chat = app.chats.first(where: { $0.id == change.chatID }) else { continue }
-            if let task = change.task, !events.contains(where: { $0.taskID == task.id }) { continue }
+            var summary: RunSummary?
+            if let task = change.task {
+                guard let event = events.first(where: { $0.taskID == task.id }) else { continue }
+                guard event.chatID == chat.id, event.originMessageID == change.origin,
+                      let metadata = task.projected(for: event) else {
+                    invalidate = true
+                    continue
+                }
+                summary = metadata
+            }
             var body: Message?
             if let id = change.messageID {
-                body = chat.messages.first(where: { $0.id == id })
-                if body == nil { invalidate = true }
+                guard let summary, let message = chat.messages.first(where: { $0.id == id }),
+                      (id == change.origin && message.role == .user && summary.status == .queued) ||
+                        (id == summary.id && message.role == .assistant && summary.status == .completed) else {
+                    invalidate = true
+                    continue
+                }
+                body = message
             }
-            patches.append(.init(task: change.task, chatID: change.chatID, originMessageID: change.origin,
+            patches.append(.init(task: summary, chatID: change.chatID, originMessageID: change.origin,
                                  message: body, title: change.title, modelID: change.modelID))
         }
         return SyncCommit(position: entry.position, previousRevision: entry.previousRevision, revision: entry.revision,

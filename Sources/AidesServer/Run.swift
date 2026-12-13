@@ -73,14 +73,31 @@ struct Run: Codable, Identifiable, Sendable {
 }
 
 extension Run {
-    func summary(forDelta: Bool = false) -> RunSummary {
-        var item = RunSummary(title: "Reply", chatID: chatID, modelID: modelID, now: createdAt,
-                              id: id, inputMessageID: inputMessageID)
-        item.status = status
-        item.updatedAt = updatedAt
-        if !forDelta { item.error = error }
-        else if status == .waiting { item.error = "Review the interruption before retrying." }
-        else if status == .failed { item.error = "The reply failed. Check the model and try again." }
-        return item
+    func summary() -> RunSummary {
+        RunSummary(replyID: id, chat: chatID, input: inputMessageID, model: modelID,
+                   created: createdAt, updated: updatedAt, status: status)
+    }
+}
+
+extension RunSummary {
+    /// A provider failure or an imported title may contain arbitrary data.
+    /// Only send stable UI strings when projecting an old journal or a new Run.
+    fileprivate init(replyID: UUID, chat: UUID, input: UUID, model: UUID?,
+                     created: Date, updated: Date, status: WorkStatus) {
+        self.init(title: "Reply", chatID: chat, modelID: model, now: created, id: replyID, inputMessageID: input)
+        self.status = status
+        updatedAt = updated
+        error = switch status {
+        case .waiting: "Review the interruption before retrying."
+        case .failed: "The reply failed. Check the model and try again."
+        default: nil
+        }
+    }
+
+    func projected(for event: TaskProgress) -> RunSummary? {
+        guard isChatReply, event.taskID == id, event.chatID == chatID, status == event.status,
+              inputMessageID == nil || inputMessageID == event.originMessageID else { return nil }
+        return RunSummary(replyID: id, chat: event.chatID, input: event.originMessageID, model: modelID,
+                          created: createdAt, updated: updatedAt, status: status)
     }
 }

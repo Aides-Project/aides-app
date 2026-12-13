@@ -199,7 +199,7 @@ struct TaskLedger {
             let step = event.phase == .started ? 0 : prior?.step ?? 0
             try append(event, to: &entry, step: step, checkpointStep: task.status.isTerminal ? nil : prior?.checkpointStep)
             let message = event.phase == .queued ? event.originMessageID : task.status == .completed ? task.id : nil
-            entry.changes.append(.init(task: task.summary(forDelta: true), chatID: chat.id, origin: event.originMessageID,
+            entry.changes.append(.init(task: task.summary(), chatID: chat.id, origin: event.originMessageID,
                                        messageID: message, title: nil, modelID: chat.modelID))
         }
         if let title = state.context.titleChange, title.revision == revision,

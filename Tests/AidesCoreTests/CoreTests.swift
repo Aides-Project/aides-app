@@ -11,6 +11,7 @@ private struct LegacyTask: Codable, Sendable {
     var parentID: UUID?
     var scheduleID: UUID?
     var instruction = "Original input"
+    var result: String?
     var approvedCloud = false
     var status = "queued"
     var createdAt = Date(timeIntervalSince1970: 1_800_000_000)
@@ -96,4 +97,29 @@ private struct LegacyState: Codable, Sendable {
     #expect(json["threads"] != nil)
     #expect(tasks.first?["threadID"] as? String == chat.id.uuidString)
     #expect(tasks.first?["kind"] as? String == "conversation")
+}
+
+@Test func legacyReadersReceiveBodiesOnlyFromTheMatchingSnapshot() throws {
+    var state = AppState()
+    var chat = Chat(title: "Test", role: .task)
+    let user = Message("user-marker", role: .user)
+    let answer = Message("assistant-marker", role: .assistant)
+    chat.messages = [user, answer]
+    var summary = RunSummary(title: "Reply", chatID: chat.id, id: answer.id, inputMessageID: user.id)
+    summary.status = .completed
+    state.chats = [chat]
+    state.tasks = [summary]
+    let old = try AppJSON.decoder().decode(LegacyState.self, from: AppJSON.encoder().encode(state))
+    #expect(old.tasks.first?.instruction == user.text && old.tasks.first?.result == answer.text)
+    #expect(old.schedules.isEmpty && old.tasks.first?.kind == "conversation")
+
+    struct OldPatch: Decodable { let task: LegacyTask }
+    let patch = ReplyPatch(task: summary, chatID: chat.id, originMessageID: user.id)
+    let bytes = try AppJSON.encoder().encode(patch)
+    let delta = try AppJSON.decoder().decode(OldPatch.self, from: bytes)
+    #expect(delta.task.instruction.isEmpty && delta.task.result == nil)
+    #expect(!String(decoding: bytes, as: UTF8.self).contains("-marker"))
+    state.chats = []
+    let filtered = try AppJSON.decoder().decode(LegacyState.self, from: AppJSON.encoder().encode(state))
+    #expect(filtered.tasks.first?.instruction == "" && filtered.tasks.first?.result == nil)
 }
