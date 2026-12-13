@@ -82,27 +82,27 @@ private struct LookupFixture {
         state.context.requests[task.id] = request
     }
 
-    func session() throws -> TurnSession {
+    func session() async throws -> TurnSession {
         let input = try ChatContextPreparation.prepare(work: work, model: model, snapshot: state)
-        return try TurnSession(pin, state: state, work: work, model: model, registry: registry, base: input, reader: audit)
+        return try await TurnSession(pin, latest: fixedState(state), work: work, model: model, registry: registry, base: input, reader: audit)
     }
 }
 
 extension LookupTests {
-    @Test func directoryUsesMetadataOnlyAndCachedHitsCannotSurviveRevocation() throws {
+    @Test func directoryUsesMetadataOnlyAndCachedHitsCannotSurviveRevocation() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         var f = try LookupFixture(root)
         let late = LibraryDocument(binding: f.first.binding, name: "Late.md", digest: "late", version: 1)
         f.state.documents?.append(late)
-        var session = try f.session()
+        var session = try await f.session()
         let directory = try session.plan(.lookup, model: f.model)
         let text = try #require(directory.input.blocks.first?.text)
         #expect(text.contains("Broken.md") && !text.contains("Late.md") && !text.contains("load_skill"))
         try directory.dependencies.validate(f.pin, state: f.state, registry: f.registry)
         #expect(f.audit.opened.isEmpty)
         let search = #"{"requests":[{"op":"search_resources","handle":"r1","query":"Offline"}]}"#
-        #expect(try session.consume(search, state: f.state))
+        #expect(try await session.consume(search, latest: fixedState(f.state)))
         #expect(f.audit.opened == [f.first.id])
         let lookup = try session.plan(.lookup, model: f.model)
         try lookup.dependencies.validate(f.pin, state: f.state, registry: f.registry)
@@ -116,48 +116,48 @@ extension LookupTests {
         let read = #"{"requests":[{"op":"read_resource","handle":"p1"}]}"#
         var stale = f.state
         stale.context.requests[f.work.id]?.attemptID = UUID()
-        #expect(throws: StorageError.self) { try session.consume(read, state: stale) }
+        await #expect(throws: StorageError.self) { try await session.consume(read, latest: fixedState(stale)) }
         let replacement = try #require(stale.context.requests[f.work.id])
         #expect(throws: StorageError.self) { try final.dependencies.validate(replacement, state: stale, registry: f.registry) }
         var revoked = f.state
         revoked.bindings?.removeAll { $0.id == f.first.binding }
-        #expect(throws: StorageError.self) { try session.consume(read, state: revoked) }
-        #expect(throws: StorageError.self) { try session.fallback(state: revoked) }
+        await #expect(throws: StorageError.self) { try await session.consume(read, latest: fixedState(revoked)) }
+        await #expect(throws: StorageError.self) { try await session.fallback(latest: fixedState(revoked)) }
         #expect(throws: StorageError.self) { try final.dependencies.validate(f.pin, state: revoked, registry: f.registry) }
         #expect(f.audit.opened == [f.first.id])
         try Data("tampered".utf8).write(to: f.registry.file(f.first.id))
-        #expect(throws: StorageError.self) { try session.consume(read, state: f.state) }
+        await #expect(throws: StorageError.self) { try await session.consume(read, latest: fixedState(f.state)) }
         #expect(f.audit.opened == [f.first.id, f.first.id])
         #expect(throws: StorageError.self) { try final.dependencies.validate(f.pin, state: f.state, registry: f.registry) }
         try directory.dependencies.validate(f.pin, state: f.state, registry: f.registry)
     }
 
-    @Test func onlyBrokenOptionalFirstReadCanBeSkipped() throws {
+    @Test func onlyBrokenOptionalFirstReadCanBeSkipped() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let optional = try LookupFixture(root.appending(path: "a"), question: "Review Broken")
-        var session = try optional.session()
+        var session = try await optional.session()
         #expect(optional.audit.opened == [optional.missing.id])
         #expect(session.omissions.contains("An optional document was unreadable."))
         let plan = try session.plan(.lookup, model: optional.model)
         try plan.dependencies.validate(optional.pin, state: optional.state, registry: optional.registry)
         let required = try LookupFixture(root.appending(path: "b"), required: true)
-        #expect(throws: StorageError.self) { try required.session() }
+        await #expect(throws: StorageError.self) { try await required.session() }
         #expect(required.audit.opened == [required.missing.id])
         let greeting = try LookupFixture(root.appending(path: "c"), question: "Hello")
-        var turn = try greeting.session()
+        var turn = try await greeting.session()
         #expect(!turn.needsLookup)
         let reply = try turn.plan(.reply, model: greeting.model)
         #expect(reply.dependencies.uses.isEmpty && !reply.trace.restricted)
         #expect(greeting.audit.opened.isEmpty)
     }
 
-    @Test func selectedRecentMessageIsNotRepeatedPlannedOrSilentlyTrimmed() throws {
+    @Test func selectedRecentMessageIsNotRepeatedPlannedOrSilentlyTrimmed() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let selected = Message("ONLY-THIS-REFERENCE", role: .user)
         let f = try LookupFixture(root, selected: selected)
-        var session = try f.session()
+        var session = try await f.session()
         let lookup = try session.plan(.lookup, model: f.model)
         #expect(lookup.input.history.isEmpty)
         let planningText = try lookup.input.reviewableText()
@@ -173,12 +173,12 @@ extension LookupTests {
         #expect(throws: StorageError.self) { try final.dependencies.validate(f.pin, state: changed, registry: f.registry) }
     }
 
-    @Test func trimmingUnusedMemoryRemovesOnlyItsDependencyAndRestriction() throws {
+    @Test func trimmingUnusedMemoryRemovesOnlyItsDependencyAndRestriction() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let note = ContextNote(scope: .global, value: "hello example")
         var f = try LookupFixture(root, question: "hello", note: note)
-        var turn = try f.session()
+        var turn = try await f.session()
         #expect(turn.catalog.resources.isEmpty && turn.catalog.skills.isEmpty)
         var reply = try turn.plan(.reply, model: f.model)
         #expect(reply.trace.restricted && reply.trace.sources.count == 1)
@@ -190,13 +190,13 @@ extension LookupTests {
         try reply.dependencies.validate(f.pin, state: f.state, registry: f.registry)
     }
 
-    @Test func citationChecksOriginalBindingEvenAfterReenable() throws {
+    @Test func citationChecksOriginalBindingEvenAfterReenable() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         var f = try LookupFixture(root)
-        var turn = try f.session()
+        var turn = try await f.session()
         _ = try turn.plan(.lookup, model: f.model)
-        _ = try turn.consume(#"{"requests":[{"op":"search_resources","handle":"r1","query":"Offline"}]}"#, state: f.state)
+        _ = try await turn.consume(#"{"requests":[{"op":"search_resources","handle":"r1","query":"Offline"}]}"#, latest: fixedState(f.state))
         let plan = try turn.plan(.reply, model: f.model)
         f.state.context.traces[f.work.id] = plan.trace
         f.state.app.tasks[0].status = .completed
@@ -256,5 +256,23 @@ extension ComponentTests {
         let installed = registry.root.appending(path: "library/skills/review-spec/references/extra/checklist.md")
         try Data("Replaced".utf8).write(to: installed)
         #expect(throws: StorageError.self) { try method.read(using: registry, supplement: name, local: true) }
+    }
+}
+
+extension LookupTests {
+    @Test func revocationBetweenTwoReadsInOneBatchStopsTheSecondOpen() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let f = try LookupFixture(root)
+        var turn = try await f.session()
+        _ = try turn.plan(.lookup, model: f.model)
+        let batch = #"{"requests":[{"op":"search_resources","handle":"r1","query":"Offline"},{"op":"search_resources","handle":"r2","query":"Another"}]}"#
+        @Sendable func latest() -> ServerState {
+            var state = f.state
+            if !f.audit.opened.isEmpty { state.bindings = [] }
+            return state
+        }
+        await #expect(throws: StorageError.self) { try await turn.consume(batch, latest: latest) }
+        #expect(f.audit.opened == [f.first.id])
     }
 }

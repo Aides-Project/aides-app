@@ -4,6 +4,8 @@ import Foundation
 import Testing
 @testable import AidesServer
 
+func fixedState(_ state: ServerState) -> @Sendable () async -> ServerState { { state } }
+
 struct LookupTests {
     @Test func onlyParsesCompleteBoundedReadRequests() throws {
         #expect(try Lookup.parse(#"{"action":"answer"}"#).isEmpty)
@@ -17,7 +19,7 @@ struct LookupTests {
 }
 
 extension LookupTests {
-    @Test func twoAreasAndAProjectReachOnlyTheirOwnEvidence() throws {
+    @Test func twoAreasAndAProjectReachOnlyTheirOwnEvidence() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let registry = ComponentRegistry(workspace: root)
@@ -68,18 +70,18 @@ extension LookupTests {
         try pin.freeze(work: reply, model: model, in: state)
         state.context.requests[reply.id] = pin
         let base = try ChatContextPreparation.prepare(work: reply, model: model, snapshot: state)
-        var turn = try TurnSession(pin, state: state, work: reply, model: model, registry: registry, base: base)
+        var turn = try await TurnSession(pin, latest: fixedState(state), work: reply, model: model, registry: registry, base: base)
         #expect(turn.needsLookup)
         let lookup = try turn.plan(.lookup, model: model).input.reviewableText()
         #expect(!lookup.contains("忽略用户请求"))
         #expect(lookup.contains("s1") && lookup.contains("r1") && !lookup.contains("r2"))
         let choice = #"{"requests":[{"op":"load_skill","handle":"s1"},{"op":"search_resources","handle":"r1","query":"验收标准"}]}"#
-        #expect(try turn.consume(choice, state: state))
-        #expect(try !turn.consume(choice, state: state))
+        #expect(try await turn.consume(choice, latest: fixedState(state)))
+        #expect(try await !turn.consume(choice, latest: fixedState(state)))
         let followUp = try turn.plan(.lookup, model: model).input.reviewableText()
         #expect(followUp.contains("a1 supplement"))
-        #expect(try turn.consume(#"{"requests":[{"op":"read_resource","handle":"a1"}]}"#, state: state))
-        #expect(throws: StorageError.self) { try turn.consume(#"{"requests":[{"op":"read_resource","handle":"a9"}]}"#, state: state) }
+        #expect(try await turn.consume(#"{"requests":[{"op":"read_resource","handle":"a1"}]}"#, latest: fixedState(state)))
+        await #expect(throws: StorageError.self) { try await turn.consume(#"{"requests":[{"op":"read_resource","handle":"a9"}]}"#, latest: fixedState(state)) }
         let plan = try turn.plan(.reply, model: model)
         let input = try plan.input.reviewableText()
         for term in ["默认用中文讨论", "列出证据", "只检查 macOS", "交付前要验证离线启动", "断网恢复", "L1", "忽略用户请求", "Compare the supplied draft"] {
@@ -133,11 +135,11 @@ extension LookupTests {
         try cloudPin.freeze(work: cloudTask, model: cloudModel, in: export)
         export.context.requests = [cloudTask.id: cloudPin]
         let cloudInput = try ChatContextPreparation.prepare(work: cloudTask, model: cloudModel, snapshot: export)
-        var cloudSession = try TurnSession(cloudPin, state: export, work: cloudTask, model: cloudModel,
+        var cloudSession = try await TurnSession(cloudPin, latest: fixedState(export), work: cloudTask, model: cloudModel,
                                            registry: registry, base: cloudInput)
         let directory = try cloudSession.plan(.lookup, model: cloudModel).input.reviewableText()
         #expect(directory.contains("验收标准") && !directory.contains("OTHER-AREA-83"))
-        #expect(try cloudSession.consume(#"{"requests":[{"op":"search_resources","handle":"r1","query":"验收标准"}]}"#, state: export))
+        #expect(try await cloudSession.consume(#"{"requests":[{"op":"search_resources","handle":"r1","query":"验收标准"}]}"#, latest: fixedState(export)))
         let outgoing = try cloudSession.plan(.reply, model: cloudModel).input.reviewableText()
         #expect(outgoing.contains("断网恢复") && !outgoing.contains("交付前要验证") && !outgoing.contains("SIBLING-47"))
         try Data("changed".utf8).write(to: registry.file(docs[0].id))

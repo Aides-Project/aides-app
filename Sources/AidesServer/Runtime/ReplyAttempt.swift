@@ -53,9 +53,10 @@ actor ReplyAttempt {
         guard let pin = state.context.requests[claim.work.id] else {
             return ContextPlan(purpose: .reply, input: base, trace: .init())
         }
+        let latestState: @Sendable () async -> ServerState = { [store = gateway.store] in await store.snapshot() }
         var turn: TurnSession
         do {
-            turn = try TurnSession(pin, state: state, work: claim.work, model: model, registry: registry, base: base)
+            turn = try await TurnSession(pin, latest: latestState, work: claim.work, model: model, registry: registry, base: base)
         } catch let error as StorageError { throw ApprovalExpired(error) }
         while turn.needsLookup {
             try Task.checkCancellation()
@@ -68,11 +69,11 @@ actor ReplyAttempt {
                 lookups += 1
                 let latest = await gateway.store.snapshot()
                 try policy.validate(latest)
-                if try !turn.consume(result.output.text, state: latest) { break }
+                if try await !turn.consume(result.output.text, latest: latestState) { break }
             } catch let error where error is LookupFailure || error is LookupTimedOut {
                 let latest = await gateway.store.snapshot()
                 try policy.validate(latest)
-                try turn.fallback(state: latest)
+                try await turn.fallback(latest: latestState)
                 if error is LookupTimedOut {
                     lookups = latest.context.calls.values.filter {
                         $0.attemptID == claim.owner.attemptID && $0.purpose == .lookup && $0.dispatchedAt != nil

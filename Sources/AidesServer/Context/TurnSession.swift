@@ -31,8 +31,9 @@ struct TurnSession: Sendable {
     private var selection: TurnSelection? { request.selection }
     private var question: String { base.currentMessage.text }
 
-    init(_ request: ContextRequest, state: ServerState, work: WorkItem, model: ModelProfile,
-         registry: ComponentRegistry, base: ModelContext, reader: (any DocumentReading)? = nil) throws {
+    init(_ request: ContextRequest, latest: @Sendable () async -> ServerState, work: WorkItem, model: ModelProfile,
+         registry: ComponentRegistry, base: ModelContext, reader: (any DocumentReading)? = nil) async throws {
+        let state = await latest()
         self.request = request
         self.base = base
         local = model.kind.isLocal
@@ -63,10 +64,15 @@ struct TurnSession: Sendable {
                 use: .selectedMessage(message.id), required: true)
         }
         if let id = selection?.skill, let skill = catalog.skills.first(where: { $0.binding.id == id }) {
-            try load(skill, required: true)
+            let current = try TurnAccess(request, state: await latest(), registry: registry, local: local,
+                                         validating: [skill.use(.entry)])
+            try load(current.catalog.skill(id, version: skill.binding.version), required: true)
         }
         for doc in catalog.resources where selection?.documents.contains(doc.document.id) == true {
-            guard let parts = try documents.parts(doc, required: true) else {
+            let current = try TurnAccess(request, state: await latest(), registry: registry, local: local,
+                                         validating: [doc.use(.full)])
+            let active = try current.catalog.resource(doc.document.id, version: doc.document.version)
+            guard let parts = try documents.parts(active, required: true) else {
                 throw StorageError("The selected document is unavailable. Import it again.")
             }
             for part in parts { addPassage(part, required: true) }
@@ -82,8 +88,12 @@ struct TurnSession: Sendable {
         if needsLookup {
             // Leave room for a full batch of directed lookups after bounded automatic recall.
             for resource in catalog.resources.prefix(8) where reads < 3 && rank(resource.document.name) > 0 {
+                guard .now < deadline else { break }
+                let current = try TurnAccess(request, state: await latest(), registry: registry, local: local,
+                                             validating: [resource.use(.excerpt)])
+                let active = try current.catalog.resource(resource.document.id, version: resource.document.version)
                 reads += 1
-                try search(question, resource: resource, preview: true)
+                try search(question, resource: active, preview: true)
             }
             let methods = catalog.skills.filter { !$0.binding.manual && !loaded.contains($0.binding.id) }
             for skill in methods.sorted(by: { rank($0.entry.searchable) > rank($1.entry.searchable) }).prefix(methods.count > 12 ? 6 : 12) {
@@ -242,23 +252,23 @@ struct TurnSession: Sendable {
         return access
     }
 
-    mutating func consume(_ output: String, state: ServerState) throws -> Bool {
-        let access = try currentAccess(state)
+    mutating func consume(_ output: String, latest: @Sendable () async -> ServerState) async throws -> Bool {
+        let access = try currentAccess(await latest())
         let batch: [Lookup]
         do { batch = try Lookup.parse(output) }
         catch { throw LookupFailure.invalidResponse }
         var updated = self
-        let changed = try updated.runBatch(batch, access: access)
+        let changed = try await updated.runBatch(batch, first: access, latest: latest)
         self = updated
         return changed
     }
 
-    private mutating func runBatch(_ batch: [Lookup], access: TurnAccess) throws -> Bool {
+    private mutating func runBatch(_ batch: [Lookup], first: TurnAccess, latest: () async -> ServerState) async throws -> Bool {
         guard !batch.isEmpty, reads + batch.count <= 6, calls <= 3, .now < deadline else { return false }
         let before = items.count + directory.count + handles.count + historyHandles.count
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
-        for op in batch {
+        for (index, op) in batch.enumerated() {
             try Task.checkCancellation()
             guard .now < deadline else { break }
             guard operations.insert(try encoder.encode(op)).inserted else { continue }
@@ -266,6 +276,8 @@ struct TurnSession: Sendable {
             let handle = op.handle ?? ""
             let query = op.query ?? ""
             let invalid = StorageError("Unknown or expired lookup handle.")
+            // A preceding PDF read may have allowed a second client to revoke a binding.
+            let access = index == 0 ? first : try currentAccess(await latest())
             let current = access.catalog
             switch op.op {
             case .search_skills:
@@ -329,8 +341,8 @@ struct TurnSession: Sendable {
         return changed
     }
 
-    mutating func fallback(state: ServerState) throws {
-        let current = try currentAccess(state).catalog
+    mutating func fallback(latest: @Sendable () async -> ServerState) async throws {
+        let current = try currentAccess(await latest()).catalog
         omissions.append("Lookup incomplete. Used available evidence.")
         guard .now < deadline, reads < 6 else { return }
         if let method = current.skills.first(where: { !$0.binding.manual && rank($0.entry.searchable) > 0 }) {
@@ -339,8 +351,10 @@ struct TurnSession: Sendable {
         }
         for resource in current.resources.prefix(8) where reads < 6 && rank(resource.document.name) > 0 {
             guard .now < deadline else { break }
+            let renewed = try currentAccess(await latest()).catalog
+            let active = try renewed.resource(resource.document.id, version: resource.document.version)
             reads += 1
-            try search(question, resource: resource, preview: true)
+            try search(question, resource: active, preview: true)
         }
     }
 }
