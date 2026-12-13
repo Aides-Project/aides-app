@@ -90,6 +90,7 @@ def exercise(server, root, preview):
         reply = fixtures["wait_for_task"](client, key, "completed")
         trace = client.request("GET", "/context/trace/" + key)
         print("completion ms", round(1000 * (time.perf_counter() - start), 1),
+              "first text ms", trace.get("firstTextMilliseconds"), "candidates", trace.get("candidateCount"),
               "calls", trace["calls"], "sources", len(trace["sources"]), "input bytes", trace["estimatedBytes"])
         return key, reply["result"], trace
 

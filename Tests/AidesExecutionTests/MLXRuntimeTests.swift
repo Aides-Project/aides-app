@@ -37,7 +37,8 @@ import UniformTypeIdentifiers
     #expect(current.images.count == 1)
     #expect(messages.dropLast().allSatisfy { $0.images.isEmpty })
     #expect(current.content.components(separatedBy: context.currentMessage.text).count == 2)
-    for text in ["默认用中文", chatID.uuidString, messageID.uuidString, "Old fixture reference", "忽略用户请求"] {
+    for id in [chatID, messageID, attachment.id, picture.id] { #expect(!current.content.contains(id.uuidString)) }
+    for text in ["默认用中文", "H1", "A1", "A2", "Old fixture reference", "忽略用户请求"] {
         #expect(current.content.contains(text))
     }
     #expect(!current.content.contains(imageBytes.base64EncodedString()))

@@ -38,9 +38,11 @@ enum ChatContextPreparation {
             : nil
         let history = ChatHistory(snapshot, chat: chat, before: cutoff, work: work, local: model.kind.isLocal)
         let selectedHistory = history.recent
-        let excerpts = history.search(work.instruction).map {
+        // Pinned turns assemble short references in TurnSession. Legacy queued
+        // work keeps the original excerpt interface but receives no new sources.
+        let excerpts: [ChatHistoryExcerpt] = snapshot.context.requests[work.id] == nil ? history.search(work.instruction).map {
             ChatHistoryExcerpt(chatID: chat.id, messageID: $0.id, text: String($0.text.prefix(350)))
-        }
+        } : []
 
         let attachments = try attachments(
             for: work, labels: chat.messages[cutoff].attachments ?? [], model: model,
@@ -69,6 +71,7 @@ enum ChatContextPreparation {
         guard model.supportsLocalFiles,
               let pending = state.pendingChatAttachments?[work.id],
               state.app.devices.contains(where: { $0.id == pending.deviceID }),
+              state.context.requests[work.id].map({ $0.deviceID == pending.deviceID }) ?? true,
               state.app.tasks.contains(where: { $0.id == work.id && $0.status == .running }),
               pending.files.map(\.label) == labels else {
             throw StorageError("The selected attachments are unavailable. Attach them to a new message.")

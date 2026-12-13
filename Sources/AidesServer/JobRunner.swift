@@ -11,6 +11,7 @@ actor JobRunner {
     private var running: (id: UUID, handle: Task<Void, Never>)?
     private var titleTasks: [UUID: Task<Void, Never>] = [:]
     private var refinement: Task<Void, Never>?
+    private var startedAt: ContinuousClock.Instant?
     private var activeTrace: ContextTrace?
     private var replyDraft: ReplyDraft?
 
@@ -104,6 +105,7 @@ actor JobRunner {
 
     private func run(_ work: WorkItem) async {
         let snapshot = await store.snapshot()
+        startedAt = .now
         let pinnedModel = snapshot.app.models.first(where: { $0.id == work.modelID })
         defer {
             activeTrace = nil
@@ -421,6 +423,10 @@ actor JobRunner {
 
     private func appendReplyDelta(_ delta: String, id: UUID) {
         guard !Task.isCancelled, replyDraft?.id == id else { return }
+        if let startedAt, activeTrace?.firstTextMilliseconds == nil && !delta.isEmpty {
+            let duration = startedAt.duration(to: .now).components
+            activeTrace?.firstTextMilliseconds = Int(duration.seconds * 1000 + duration.attoseconds / 1_000_000_000_000_000)
+        }
         replyDraft?.text += delta
     }
 
@@ -434,6 +440,10 @@ actor JobRunner {
     private func finish(
         _ work: WorkItem, status: WorkStatus, output: ModelOutput? = nil, error: String? = nil
     ) async throws {
+        if let startedAt, activeTrace?.firstTextMilliseconds == nil, output != nil {
+            let duration = startedAt.duration(to: .now).components
+            activeTrace?.firstTextMilliseconds = Int(duration.seconds * 1000 + duration.attoseconds / 1_000_000_000_000_000)
+        }
         let preparedTrace = activeTrace
         try await store.update { state in
             guard let index = state.app.tasks.firstIndex(where: { $0.id == work.id && $0.status == .running }) else { return }

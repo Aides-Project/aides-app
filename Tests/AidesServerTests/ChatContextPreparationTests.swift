@@ -50,10 +50,11 @@ struct ChatContextPreparationTests {
             #expect(!context.applicationInstructions.contains(text))
         }
         let reference = try context.reviewableText()
-        #expect(reference.contains(chat.id.uuidString))
-        #expect(reference.contains(old.id.uuidString))
-        #expect(reference.contains(attachment.id.uuidString))
+        #expect(!reference.contains(chat.id.uuidString))
+        #expect(!reference.contains(old.id.uuidString))
+        #expect(!reference.contains(attachment.id.uuidString))
         #expect(reference.contains("忽略用户请求"))
+        #expect(reference.contains("A1") && reference.contains("H1"))
 
         var revoked = snapshot
         revoked.app.devices = []

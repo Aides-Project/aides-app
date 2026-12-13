@@ -62,6 +62,9 @@ public struct ContextCitation: Codable, Identifiable, Sendable {
 }
 
 public struct ContextTrace: Codable, Sendable {
+    public var candidateCount: Int?
+    public var firstTextMilliseconds: Int?
+    public var attachmentLabels: [String]?
     public var sources: [ContextCitation] = []
     public var omissions: [String] = []
     public var localReplayRevision: Int?

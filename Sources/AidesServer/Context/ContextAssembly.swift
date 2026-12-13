@@ -25,6 +25,12 @@ extension TurnSession {
             candidates.append(.init(kind: .progress, source: .init(request.taskID), scope: .chat(request.scope.chatID),
                                     label: "Lookup status", text: status, required: true, localOnly: local))
         }
+        trace.candidateCount = candidates.count
+        if !lookup && !base.attachments.isEmpty {
+            trace.attachmentLabels = base.attachments.enumerated().map {
+                "A" + String($0.offset + 1) + " · " + $0.element.name + ($0.element.truncated == true ? " …" : "")
+            }
+        }
         let order: [ContextKind] = [.instruction, .skill, .progress, .history, .memory, .reference]
         var selected = [ContextItem]()
         var seen = Set<SourceLocation>()
