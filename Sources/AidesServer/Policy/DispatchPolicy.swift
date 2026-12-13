@@ -67,9 +67,9 @@ struct DispatchPolicy: Sendable {
         switch plan.purpose {
         case .reply, .lookup:
             guard input.currentMessage.sourceMessageID == claim.origin,
-                  LocalImport.digest(Data(input.currentMessage.text.utf8)) == claim.work.inputDigest,
+                  LocalImport.digest(Data(input.currentMessage.text.utf8)) == claim.run.inputDigest,
                   model.kind.isLocal || (input.attachments.isEmpty && !input.localOnly),
-                  pin == nil || (plan.dependencies.taskID == claim.work.id &&
+                  pin == nil || (plan.dependencies.taskID == claim.run.id &&
                       plan.dependencies.attemptID == claim.owner.attemptID &&
                       plan.dependencies.local == model.kind.isLocal) else { throw invalid }
             if plan.purpose == .lookup {
@@ -80,7 +80,7 @@ struct DispatchPolicy: Sendable {
                   chat.awaitsAutomaticTitle == true, let first = chat.messages.first(where: { $0.role == .user }),
                   first.id == claim.origin, input.currentMessage.text == String(first.text.prefix(2000)) else { throw invalid }
         case .extraction:
-            guard let pass = refinement, let current = LocalRefinement(claim.work.id, state: state),
+            guard let pass = refinement, let current = LocalRefinement(claim.run.id, state: state),
                   current.pin.attemptID == claim.owner.attemptID, current.turn.revision == pass.turn.revision,
                   TaskBasis.Model(current.profile) == TaskBasis.Model(pass.profile),
                   current.text == pass.text, input.currentMessage.text == pass.text else { throw invalid }

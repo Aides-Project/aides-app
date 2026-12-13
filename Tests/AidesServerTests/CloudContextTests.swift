@@ -213,7 +213,7 @@ import Synchronization
             let claim = try #require(try await reopened.store.claimQueuedReply())
             let gateway = ModelGateway(host: host, store: reopened.store, chatGPT: reopened.chatGPT,
                                        localModels: reopened.localModels, client: client)
-            let attempt = ReplyAttempt(claim, gateway: gateway, notifications: ReplyNotifications(),
+            let attempt = AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(),
                                        registry: registry, useLoop: false)
             #expect(await attempt.run() == .completed)
             let completed = await reopened.store.snapshot()

@@ -27,7 +27,7 @@ actor ReplyFollowUp {
     func schedule(_ claim: ClaimedReply) async {
         let snapshot = await gateway.store.snapshot()
         guard !Task.isCancelled, (try? claim.index(in: snapshot, status: .completed)) != nil,
-              let model = snapshot.app.models.first(where: { $0.id == claim.work.modelID }) else { return }
+              let model = snapshot.app.models.first(where: { $0.id == claim.run.modelID }) else { return }
         if let chat = snapshot.app.chats.first(where: { $0.id == claim.chatID && $0.awaitsAutomaticTitle == true }),
            let first = chat.messages.first(where: { $0.role == .user }), first.id == claim.origin,
            titles[claim.owner] == nil {
@@ -47,7 +47,7 @@ actor ReplyFollowUp {
                     let current = await gateway.store.snapshot()
                     guard !Task.isCancelled, titles.isEmpty,
                           !current.runs.contains(where: { $0.status == .queued || $0.status == .running }),
-                          let pass = LocalRefinement(claim.work.id, state: current) else { return }
+                          let pass = LocalRefinement(claim.run.id, state: current) else { return }
                     let plan = ContextPlan(purpose: .extraction, input: pass.input, trace: .init())
                     try await run(.init(claim: claim, model: model, plan: plan, registry: registry, refinement: pass))
                 } catch { /* Keep the extractive summary when the optional idle pass fails. */ }

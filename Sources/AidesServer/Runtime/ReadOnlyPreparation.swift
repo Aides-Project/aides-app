@@ -5,61 +5,21 @@ import Foundation
 struct LookupTimedOut: Error {}
 private struct ChangedDuringVerification: Error {}
 
-/// No mutable state is reused between claims, including retries of the same task.
-actor ReplyAttempt {
+/// The same preparation produces a final answer plan for direct and
+/// multi-step replies. All counters, choices and evidence belong to one claim.
+struct ReadOnlyPreparation: Sendable {
     let claim: ClaimedReply
-    private let gateway: ModelGateway
-    private let notifications: ReplyNotifications
-    private let registry: ComponentRegistry
-    private let clock: LookupClock
-    private let useLoop: Bool
-    private let started = ContinuousClock.now
-    private var firstText: Int?
-    private var inputTokens = 0
-    private var lookups = 0
-    private var streamID: UUID?
+    let gateway: ModelGateway
+    let registry: ComponentRegistry
+    let clock: LookupClock
+    let useLoop: Bool
 
-    init(_ claim: ClaimedReply, gateway: ModelGateway, notifications: ReplyNotifications, registry: ComponentRegistry,
-         clock: LookupClock = LookupClock(),
-         useLoop: Bool = ProcessInfo.processInfo.environment["AIDES_DISABLE_AGENT_LOOP"] != "1") {
-        self.clock = clock
-        self.useLoop = useLoop
-        self.claim = claim
-        self.gateway = gateway
-        self.notifications = notifications
-        self.registry = registry
-    }
-
-    func run() async -> WorkStatus {
-        await notifications.begin(claim.owner, chatID: claim.chatID, origin: claim.origin)
-        let outcome: WorkStatus
-        do {
-            try Task.checkCancellation()
-            let state = await gateway.store.snapshot()
-            guard let model = state.app.models.first(where: { $0.id == claim.work.modelID }),
-                  state.app.canUse(model, interactively: true) else { throw ModelExecutionError.unavailable }
-            do { try claim.validate(in: state, model: model) }
-            catch let error as StorageError { throw ApprovalExpired(error) }
-            let plan = try await prepare(model, state: state)
-            try await reply(model, plan: plan)
-            outcome = .completed
-        } catch is CancellationError {
-            // User cancellation already committed. Interrupted claims are recovered at startup.
-            outcome = .cancelled
-        } catch is ObsoleteAttempt {
-            outcome = .cancelled
-        } catch {
-            outcome = await fail(error)
-        }
-        streamID = nil
-        await notifications.end(claim.owner, status: outcome)
-        return outcome
-    }
-
-    private func prepare(_ model: ModelProfile, state: ServerState) async throws -> ContextPlan {
-        let base = try ChatContextPreparation.prepare(work: claim.work, model: model, snapshot: state)
-        guard let pin = state.context.requests[claim.work.id] else {
-            return ContextPlan(purpose: .reply, input: base, trace: .init())
+    func prepare(_ model: ModelProfile, state: ServerState) async throws -> ContextPlan {
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: model, snapshot: state)
+        guard let pin = state.context.requests[claim.run.id] else {
+            var direct = ContextPlan(purpose: .reply, input: base, trace: .init())
+            direct.trace.calls = 1
+            return direct
         }
         let latestState: @Sendable () async -> ServerState = { [store = gateway.store] in await store.snapshot() }
         let checkpoint = try await gateway.store.inspect { [claim] state, tx in
@@ -70,7 +30,7 @@ actor ReplyAttempt {
         var decision = ReadOnlyLoop()
         var turn: TurnSession
         do {
-            turn = try await TurnSession(pin, latest: latestState, work: claim.work, model: model,
+            turn = try await TurnSession(pin, latest: latestState, work: claim.run, model: model,
                                          registry: registry, base: base, recovering: checkpoint != nil, now: clock.now)
             if let checkpoint {
                 guard let evidence = checkpoint.evidence, let prior = checkpoint.decision,
@@ -82,6 +42,8 @@ actor ReplyAttempt {
         } catch let error as StorageError { throw ApprovalExpired(error) }
 
         var step = 0
+        var lookups = 0
+        var inputTokens = 0
         while true {
             try Task.checkCancellation()
             let spent = await gateway.store.snapshot().consumedLookups(for: pin.taskID)
@@ -185,84 +147,5 @@ actor ReplyAttempt {
             guard let result = try await group.next() else { throw CancellationError() }
             return result
         }
-    }
-
-    private func reply(_ model: ModelProfile, plan initial: ContextPlan) async throws {
-        var plan = initial
-        while true {
-            let stream = try await notifications.openStream(claim.owner)
-            streamID = stream
-            let policy = DispatchPolicy(claim: claim, model: model, plan: plan, registry: registry)
-            let result: CallResult
-            do {
-                result = try await gateway.invoke(policy) { [weak self] delta in
-                    await self?.append(delta, stream: stream)
-                }
-            } catch MLXRuntimeError.contextExceeded {
-                streamID = nil
-                firstText = nil
-                guard try plan.trimOptional() else { throw MLXRuntimeError.contextExceeded }
-                continue
-            }
-            streamID = nil
-            var trace = plan.trace
-            trace.firstTextMilliseconds = firstText ?? elapsedMilliseconds
-            trace.calls = lookups + 1
-            let saved = trace
-            let coverage = plan.coverage
-            do {
-                try policy.validate(await gateway.store.snapshot())
-                try await gateway.store.update { state in
-                    try policy.validate(state, verifyFiles: false)
-                    state.context.finalCoverage = (policy.claim.work.id, coverage.verified, coverage.missing)
-                    try state.completeReply(policy.claim, model: model, result: result, trace: saved)
-                }
-            } catch {
-                // Account for a known model result without committing its text to a superseding attempt.
-                if error is ObsoleteAttempt || error is ApprovalExpired || error is CancellationError {
-                    try? await gateway.account(result, owner: claim.owner)
-                }
-                throw error
-            }
-            return
-        }
-    }
-
-    private var elapsedMilliseconds: Int {
-        let d = started.duration(to: .now).components
-        return Int(d.seconds * 1000 + d.attoseconds / 1_000_000_000_000_000)
-    }
-
-    private func append(_ delta: String, stream: UUID) async {
-        guard !Task.isCancelled, !delta.isEmpty, stream == streamID else { return }
-        if firstText == nil { firstText = elapsedMilliseconds }
-        await notifications.append(delta, owner: claim.owner, stream: stream)
-    }
-
-    private func fail(_ error: any Error) async -> WorkStatus {
-        let status: WorkStatus
-        let message: String
-        if let failure = error as? ModelExecutionError {
-            status = [.rateLimited, .unavailable, .unauthorized].contains(failure) ? .waiting : .failed
-            message = failure.errorDescription ?? "The model could not complete the request."
-        } else if let local = error as? MLXRuntimeError {
-            if case .contextExceeded = local { status = .failed } else { status = .waiting }
-            message = local.errorDescription ?? "Local inference failed."
-        } else {
-            status = .waiting
-            message = (error as? ApprovalExpired)?.errorDescription ?? (error as? StorageError)?.errorDescription ??
-                "The task could not complete. Check the connection and retry."
-        }
-        let requiresApproval = error is ApprovalExpired || error is CheckpointError
-        let invalid = error is CheckpointError
-        do {
-            try await gateway.store.update { state in
-                if invalid { state.context.checkpointFailure = self.claim.work.id }
-                try state.stopReply(self.claim, status: status,
-                                    reason: invalid ? "Saved progress is invalid. Review and resend." : message,
-                                    needsApproval: requiresApproval)
-            }
-            return status
-        } catch { return .cancelled }
     }
 }

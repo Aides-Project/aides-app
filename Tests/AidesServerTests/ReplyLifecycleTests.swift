@@ -115,9 +115,9 @@ extension ReplyLifecycleTests {
         let registry = ComponentRegistry(workspace: root)
         let gateway = ModelGateway(host: service.host, store: service.store, chatGPT: service.chatGPT,
                                    localModels: service.localModels, client: ModelClient())
-        let input = try ChatContextPreparation.prepare(work: claim.work, model: model, snapshot: state)
+        let input = try ChatContextPreparation.prepare(work: claim.run, model: model, snapshot: state)
         let pin = try #require(state.context.requests[id])
-        var turn = try await TurnSession(pin, latest: fixedState(state), work: claim.work, model: model, registry: registry, base: input)
+        var turn = try await TurnSession(pin, latest: fixedState(state), work: claim.run, model: model, registry: registry, base: input)
         let rejected = ContextPlan(purpose: .lookup, input: input, trace: .init())
         await #expect(throws: ApprovalExpired.self) {
             try await gateway.invoke(.init(claim: claim, model: model, plan: rejected, registry: registry))

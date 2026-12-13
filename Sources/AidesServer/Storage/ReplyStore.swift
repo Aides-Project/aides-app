@@ -5,15 +5,15 @@ import Vapor
 
 struct ClaimedReply: Sendable {
     let owner: AttemptToken
-    let work: Run
-    let chatID: UUID
-    let origin: UUID
+    let run: Run
+    var chatID: UUID { run.chatID }
+    var origin: UUID { run.inputMessageID }
     let reviewModelID: UUID?
 
     func index(in state: ServerState, status: WorkStatus = .running) throws -> Int {
         guard state.workspaceID == owner.workspaceID,
-              state.attemptID(for: work.id) == owner.attemptID, work.id == owner.taskID,
-              let index = state.runs.firstIndex(where: { $0.id == work.id && $0.status == status }) else {
+              state.attemptID(for: run.id) == owner.attemptID, run.id == owner.taskID,
+              let index = state.runs.firstIndex(where: { $0.id == run.id && $0.status == status }) else {
             throw ObsoleteAttempt()
         }
         return index
@@ -22,20 +22,20 @@ struct ClaimedReply: Sendable {
     func validate(in state: ServerState, model: ModelProfile, status: WorkStatus = .running) throws {
         let task = state.runs[try index(in: state, status: status)]
         guard task.inputMessageID == origin, task.chatID == chatID, task.modelID == model.id,
-              task.inputDigest == work.inputDigest, task.authority == work.authority, task.approvedCloud == work.approvedCloud,
+              task.inputDigest == run.inputDigest, task.authority == run.authority, task.approvedCloud == run.approvedCloud,
               state.app.settings.reviewModelID == reviewModelID,
               let chat = state.app.chats.first(where: { $0.id == chatID && $0.archivedAt == nil }),
-              chat.messages.contains(where: work.matches),
+              chat.messages.contains(where: run.matches),
               let current = state.app.models.first(where: { $0.id == model.id }),
               TaskBasis.Model(current) == TaskBasis.Model(model), state.app.canUse(current, interactively: true),
-              task.cloudCredentialRevision == work.cloudCredentialRevision,
-              task.cloudPreferenceRevision == work.cloudPreferenceRevision,
-              work.cloudCredentialRevision == state.app.cloudConnection(for: current)?.credentialRevision,
+              task.cloudCredentialRevision == run.cloudCredentialRevision,
+              task.cloudPreferenceRevision == run.cloudPreferenceRevision,
+              run.cloudCredentialRevision == state.app.cloudConnection(for: current)?.credentialRevision,
               model.kind.isLocal || (task.approvedCloud && (task.cloudPreferenceRevision == nil ||
                   task.cloudPreferenceRevision == state.app.settings.preferenceRevision)) else {
             throw StorageError("The original message, model or approval changed. Send a new message.")
         }
-        try state.validateRequest(work, model: model)
+        try state.validateRequest(run, model: model)
     }
 }
 
@@ -56,7 +56,6 @@ extension ServerState {
         guard let workspaceID, !runs.contains(where: { $0.status == .running }),
               let index = runs.firstIndex(where: { $0.status == .queued }) else { return nil }
         try runs[index].checkAuthority(context.requests[runs[index].id])
-        let (chatID, origin) = (runs[index].chatID, runs[index].inputMessageID)
         let owner = AttemptToken(workspaceID: workspaceID, taskID: runs[index].id, attemptID: UUID())
         if context.requests[owner.taskID] != nil {
             context.requests[owner.taskID]?.attemptID = owner.attemptID
@@ -69,7 +68,7 @@ extension ServerState {
         runs[index].error = nil
         context.replyRevision = app.revision + 1
         revise()
-        return .init(owner: owner, work: runs[index], chatID: chatID, origin: origin,
+        return .init(owner: owner, run: runs[index],
                      reviewModelID: app.settings.reviewModelID)
     }
 
@@ -90,12 +89,12 @@ extension ServerState {
         let status: WorkStatus = operation == .title || operation == .extraction ? .completed : .running
         _ = try claim.index(in: self, status: status)
         if purpose == .lookup {
-            let spent = consumedLookups(for: claim.work.id)
-            guard var pin = context.requests[claim.work.id], (0..<3).contains(spent),
+            let spent = consumedLookups(for: claim.run.id)
+            guard var pin = context.requests[claim.run.id], (0..<3).contains(spent),
                   pin.selection?.lookup == true || app.models.contains(where: { $0.id == modelID && $0.kind.isLocal })
             else { throw StorageError("Lookup permission expired or the three-call limit was reached.") }
             pin.lookupCount = spent + 1
-            context.requests[claim.work.id] = pin
+            context.requests[claim.run.id] = pin
         }
         context.calls[id] = .init(owner: claim.owner, purpose: purpose, modelID: modelID)
     }
@@ -124,7 +123,7 @@ extension ServerState {
         try Task.checkCancellation()
         try claim.validate(in: self, model: model)
         let index = try claim.index(in: self)
-        let id = claim.work.id
+        let id = claim.run.id
         guard let chat = app.chats.firstIndex(where: { $0.id == claim.chatID }),
               let message = app.chats[chat].messages.firstIndex(where: { $0.id == claim.origin }),
               !app.chats[chat].messages.contains(where: { $0.id == id }),
@@ -138,8 +137,8 @@ extension ServerState {
         saved.completedAtRevision = app.revision + 1
         saved.restricted = saved.restricted || pendingChatAttachments?[id] != nil
         context.traces[id] = saved
-        indexCompletedTurn(claim.work)
-        maintainMemory(claim.work)
+        indexCompletedTurn(claim.run)
+        maintainMemory(claim.run)
         discardChatAttachments(for: id)
         context.replyRevision = app.revision + 1
         revise()
@@ -151,8 +150,8 @@ extension ServerState {
         transitionRun(at: index, to: status)
         runs[index].updatedAt = .now
         runs[index].error = reason
-        if needsApproval { context.requests[claim.work.id]?.needsNewApproval = true }
-        if status.isTerminal { discardChatAttachments(for: claim.work.id) }
+        if needsApproval { context.requests[claim.run.id]?.needsNewApproval = true }
+        if status.isTerminal { discardChatAttachments(for: claim.run.id) }
         context.replyRevision = app.revision + 1
         revise()
     }

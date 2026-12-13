@@ -27,7 +27,7 @@ actor JobRunner {
             do {
                 if running == nil, let claim = try await store.claimQueuedReply() {
                     await followUp.interruptIdle()
-                    let attempt = ReplyAttempt(claim, gateway: gateway, notifications: notifications, registry: registry)
+                    let attempt = AgentRuntime(claim, gateway: gateway, notifications: notifications, registry: registry)
                     running = (claim.owner, Task {
                         let outcome = await attempt.run()
                         if outcome == .completed, !Task.isCancelled { await followUp.schedule(claim) }

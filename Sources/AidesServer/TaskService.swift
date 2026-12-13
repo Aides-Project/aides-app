@@ -30,8 +30,11 @@ extension AidesService {
             if let summary, let attempt = summary.display.attemptID,
                let work = state.runs.first(where: { $0.id == id }) {
                 let owner = AttemptToken(workspaceID: summary.display.workspaceID, taskID: id, attemptID: attempt)
-                let claim = ClaimedReply(owner: owner, work: work, chatID: summary.display.chatID,
-                                         origin: summary.display.originMessageID, reviewModelID: state.app.settings.reviewModelID)
+                guard work.chatID == summary.display.chatID, work.inputMessageID == summary.display.originMessageID,
+                      work.id == summary.display.taskID, state.attemptID(for: id) == attempt else {
+                    throw Abort(.conflict, reason: "The reply changed. Refresh before continuing.")
+                }
+                let claim = ClaimedReply(owner: owner, run: work, reviewModelID: state.app.settings.reviewModelID)
                 do { _ = try ledger.checkpoint(claim) }
                 catch { throw Abort(.conflict, reason: "Saved progress is invalid. Review and send a new message.") }
             }

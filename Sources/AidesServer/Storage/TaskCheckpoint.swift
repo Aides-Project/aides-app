@@ -18,15 +18,15 @@ struct TaskCheckpoint: Codable, Sendable {
     init(claim: ClaimedReply, step: Int) {
         format = 1
         workspace = claim.owner.workspaceID
-        task = claim.work.id
+        task = claim.run.id
         origin = claim.origin
         attempt = claim.owner.attemptID
         self.step = step
-        model = claim.work.modelID
+        model = claim.run.modelID
     }
 
     func validate(_ claim: ClaimedReply, step: Int) throws {
-        guard format == 1, workspace == claim.owner.workspaceID, task == claim.work.id, model == claim.work.modelID,
+        guard format == 1, workspace == claim.owner.workspaceID, task == claim.run.id, model == claim.run.modelID,
               origin == claim.origin, self.step == step, step > 0 else { throw CheckpointError() }
     }
 }
@@ -35,9 +35,9 @@ struct CheckpointError: Error {}
 
 extension TaskLedger {
     func checkpoint(_ claim: ClaimedReply) throws -> TaskCheckpoint? {
-        let record = try summary(claim.work.id)
+        let record = try summary(claim.run.id)
         let step = record?.checkpointStep
-        let bytes = try tx.rows("SELECT payload FROM sync_v1_checkpoint WHERE task=?", [.id(claim.work.id)]).first
+        let bytes = try tx.rows("SELECT payload FROM sync_v1_checkpoint WHERE task=?", [.id(claim.run.id)]).first
         if step == nil && bytes == nil { return nil }
         guard let step, let bytes, bytes.count <= 65_536, record?.checkpointDigest == LocalImport.digest(bytes),
               let checkpoint = try? decoder.decode(TaskCheckpoint.self, from: bytes) else { throw CheckpointError() }

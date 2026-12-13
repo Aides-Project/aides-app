@@ -208,7 +208,7 @@ extension WorkspaceLoadTests {
                                                phase: .searching, now: fixture.now)
         }
         let verify = try await sample("checkpoint", after: search.page.cursor) {
-            let pin = try #require(fixture.state.context.requests[claim.work.id])
+            let pin = try #require(fixture.state.context.requests[claim.run.id])
             let location = SourceLocation(fixture.search, version: 1, position: "L1–1 · 1")
             let point = VerifiedEvidence.Point(location, "synthetic evidence")
             let read = VerifiedEvidence.Read(operation: .search_resources, target: location,
@@ -263,7 +263,7 @@ extension WorkspaceLoadTests {
         let terminal = try #require(complete.page.commits.first)
         #expect(terminal.events.map(\.status) == [.completed])
         #expect(terminal.metrics?.requests == 2)
-        #expect(terminal.patches.compactMap { $0.message?.id } == [claim.work.id])
+        #expect(terminal.patches.compactMap { $0.message?.id } == [claim.run.id])
         #expect(terminal.patches.first?.originMessageID == claim.origin)
         #expect(await store.snapshot().app.chats[0].messages.count == count + 1)
         return Profile(bootstrap: snapshot.count, empty: empty, search: search, verify: verify,
