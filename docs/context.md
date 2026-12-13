@@ -89,6 +89,58 @@ server to reconcile attempts and consumed calls before retrying. Restore a
 backup only to a separate directory until the change in history and grants
 has been reviewed.
 
+## Incremental task sync
+
+The paired desktop starts with `GET /api/v1/sync/bootstrap`. It confirms a
+cursor only after merging a whole page from `GET /api/v1/sync/changes?after=…`.
+A cursor identifies one workspace, log generation and commit position.
+The server registers the waiter before reading SQLite. Idle polls recheck
+authorization and return an empty page after about 15 seconds. The page
+budget is 100 complete commits and 4 MiB. Uncovered business revisions
+invalidate the projection. POST responses cannot acknowledge log cursors.
+
+Task sequence numbers survive retries. Open a row or fill a gap with
+`GET /api/v1/tasks/{id}/progress?after=…`. Compaction keeps the last 10,000
+commits in batches of 256. A reset uses the current authorized baseline or
+task summary. Only the active attempt and a matching draft stream can show
+text at the original message. A cold start reacquires the baseline.
+
+The existing SQLite writer updates the snapshot, private rows and task
+journal atomically on transitions. Step writes use only the small sync
+tables. The public event schema has no free-form evidence or error payload.
+The server reads new message bodies from current authorized messages. It
+removes private checkpoints at terminal status and keeps usage receipts.
+
+## Read-only task loop
+
+The existing reply queue runs one attempt at a time. A greeting, a turn
+without relevant sources, or a cloud turn without lookup approval needs
+no planner. When authorized, the server lets the model propose up to three
+strictly parsed reads per batch. Automatic recall, fallback and recovery
+share six supplemental reads per attempt. The lookup stage has 35 seconds,
+each inference at most 12 seconds within that deadline. The final reply
+has its own limits. No new tool, worker, model or billing route is enabled.
+
+A directory entry alone cannot verify evidence. A search miss can lead to a
+different authorized query. Duplicate operations, two batches without new
+evidence, resolving a gap or exhausting the budget end the search. Recheck
+the retained citations after prompt fitting. The public progress row is
+separate from model observations, private source fingerprints and history.
+
+Only a deliberate retry starts a new attempt. Send the sequence displayed
+by the waiting row to `POST /api/v1/tasks/{id}/resume?after=…`. An old
+unversioned client can acknowledge only the first wait. Validate the
+checkpoint, current device, original grant and actual dependencies before
+reuse. Reopen confirmed evidence at the original version and issue fresh
+handles. Never reset the three-call allowance or automatically repeat an
+uncertain final delivery. Invalid authorization requires a new message.
+
+To exercise rollback on an isolated server, set `AIDES_DISABLE_SYNC=1` to
+hide the new endpoints or `AIDES_DISABLE_AGENT_LOOP=1` to use bounded
+legacy lookup for new turns. The flags are independent. Existing saved
+work still requires checkpoint validation. Remove the respective flag and
+restart the isolated process to re-enable it. Leave the database intact.
+
 ## Isolated verification
 
 Use an Apple silicon Mac or an Intel test host with the development toolchain.
@@ -104,11 +156,12 @@ fixture="$(mktemp -d)"
 install -m 755 "$products/AidesServer" "$fixture/AidesServer"
 codesign --force --sign - "$fixture/AidesServer"
 python3 scripts/test-server.py "$fixture/AidesServer"
+python3 scripts/test-sync.py "$fixture/AidesServer"
 python3 scripts/test-context.py "$fixture/AidesServer"
 python3 scripts/test-context.py "$fixture/AidesServer" --preview
 ```
 
-Set AIDES_PREVIEW_DIR to the directory printed after “Preview ready” and run
+Export AIDES_PREVIEW_DIR as the directory printed after “Preview ready” and run
 
 ```sh
 AIDES_CONTEXT_PREVIEW=1 AIDES_PREVIEW_WORKSPACE=1 AIDES_BUILD_PRODUCTS_DIR="$products" scripts/macos/preview.sh
@@ -126,6 +179,12 @@ and intercepted HTTP bodies directly. For a weights-free MLX build run
 `AIDES_ENABLE_MLX=1 swift test`. The separate scripts/test-mlx.py exercise
 requires preverified model weights.
 
+Use **Coding → Project A → 直接回复** for the direct path. Expand the
+reply steps in **改查重连记录** to see the missing evidence and changed
+search. Compare **缺证对照 → Project B → 缺少重连记录** for the same
+question with a different record. **Coding → 随时停止** uses a debug-only
+pausing model that can be stopped during a visible draft.
+
 The preview fixture also creates **Coding → Stop and retry**. Retry the
 interrupted reply to start a controlled draft, then stop it. To exercise
 the desktop client programmatically against a newly opened fixture, run
@@ -141,8 +200,9 @@ interrupted reply. Use a fresh fixture for the next run.
 
 - The legacy events endpoint still returns a full snapshot. Counter updates
   still encode the main row and compare old and new private rows. Drafts
-  stay in memory and use a separate preview endpoint. Persistent event
-  replay, checkpoints and high-frequency progress are future work.
+  stay in memory and use a separate preview endpoint. Initial sync, low
+  frequency invalidations, reservations and final commits remain candidates
+  for pagination or targeted persistence.
 - Live approval changes during a turn and richer cross-chat selection
   and revocation controls remain open.
 - History uses complete exchanges and extractive turn summaries. A richer
@@ -162,7 +222,7 @@ interrupted reply. Use a fresh fixture for the next run.
 - Views and Dashboard widgets are discoverable only. No marketplace, scripts,
   external connector calls, remote writes or new background workers are enabled.
 
-## Development verification record
+## First-round verification record
 
 On 2026-12-13, code at `e961cb8` passed 115 Swift tests without MLX
 and 117 with MLX, including the opt-in desktop preview client test in
@@ -190,3 +250,38 @@ account or model weights were used. English and Simplified Chinese action
 labels, approval gating, previews, citation opening, stopping and retry
 were checked through code and client requests. The desktop window was
 unavailable to UI automation, so visual inspection remains outstanding.
+
+
+## Second-round verification record
+
+On 2026-12-13 the code at `cbfc52a` passed 144 Swift tests without MLX
+and 146 with MLX. Both runs included the opt-in desktop subscription and
+208-point light and dark recovery layouts. Both debug products built.
+The temporary signed helper passed test-server.py, test-sync.py and
+test-context.py. Two independently paired HTTP clients exercised replay,
+revocation during a poll, process loss after the second lookup handoff,
+a simultaneous retry and one final answer. The direct fixture made one
+reply call. The changed-query and missing-record fixtures each made two
+lookup calls and one reply. The 16 cloud cases intercepted the transport.
+These runs did not use an account or perform inference with model weights.
+
+Logical JSON payload sizes below exclude SQLite keys, pages and WAL.
+The checkpoint test includes a synthetic versioned evidence point, a
+source dependency, a normalized query digest and the decision state.
+
+| Operation | Response bytes at 100 / 10,000 messages | Sync writes at both sizes | Main row plus old and new private rows encoded at 100 / 10,000 |
+| --- | ---: | ---: | ---: |
+| Bootstrap | 18,714 / 1,716,566 | 0 | 0 / 0 |
+| Empty poll | 186 / 186 | 0 | 0 / 0 |
+| Progress | 691 / 691 | 1,504 | 0 / 0 |
+| Progress with checkpoint | 690 / 690 | 2,828 | 0 / 0 |
+| Reserve, then poll | 186 / 186 | 0 | 38,330 / 3,547,880 |
+| Receipt | 394 / 394 | 350 | 38,687 / 3,548,237 |
+| Final reply | 1,432 / 1,432 | 2,011 | 39,754 / 3,549,304 |
+
+The counters measure logical encoding and writes, not CPU time. The
+separate HTTP idle poll returned 188 bytes in 15.15 seconds. Preview
+verified direct, revised-search, unresolved and interrupted states.
+Stopping a synthetic stream removed its draft. Accessibility navigation
+can bring an expanded row into view. Pointer-only scroll stability and a
+full manual review of every language and appearance remain unverified.
