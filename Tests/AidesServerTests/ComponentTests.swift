@@ -63,3 +63,32 @@ extension ComponentTests {
         }
     }
 }
+
+import CoreText
+import PDFKit
+
+extension ComponentTests {
+    @Test func extractsPageNumbersFromLocalPDFTextLayer() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let registry = ComponentRegistry(workspace: root)
+        let output = NSMutableData()
+        var box = CGRect(x: 0, y: 0, width: 400, height: 250)
+        let consumer = try #require(CGDataConsumer(data: output))
+        let pdf = try #require(CGContext(consumer: consumer, mediaBox: &box, nil))
+        for text in ["First page", "Offline recovery"] {
+            pdf.beginPDFPage(nil)
+            pdf.textPosition = CGPoint(x: 20, y: 150)
+            let line = CTLineCreateWithAttributedString(NSAttributedString(string: text))
+            CTLineDraw(line, pdf)
+            pdf.endPDFPage()
+        }
+        pdf.closePDF()
+        let doc = LibraryDocument(binding: UUID(), name: "Fixture.pdf", digest: LocalImport.digest(output as Data), version: 1)
+        let file = registry.file(doc.id)
+        try LocalImport.makeDirectory(file.deletingLastPathComponent())
+        try (output as Data).write(to: file)
+        let search = LibrarySearch("recovery", in: try registry.passages(doc))
+        #expect(search.hits.first?.location.position.hasPrefix("p. 2 ") == true)
+    }
+}

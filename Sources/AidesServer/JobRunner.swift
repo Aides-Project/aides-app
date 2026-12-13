@@ -7,7 +7,7 @@ actor JobRunner {
     private let store: StateStore<ServerState>
     private let chatGPT: ChatGPTConnection
     private let localModels: LocalModelLibrary
-    private let client = ModelClient()
+    private let client: ModelClient
     private var running: (id: UUID, handle: Task<Void, Never>)?
     private var titleTasks: [UUID: Task<Void, Never>] = [:]
     private var refinement: Task<Void, Never>?
@@ -44,7 +44,9 @@ actor JobRunner {
 
     }
 
-    init(host: Host, store: StateStore<ServerState>, chatGPT: ChatGPTConnection, localModels: LocalModelLibrary) {
+    init(host: Host, store: StateStore<ServerState>, chatGPT: ChatGPTConnection, localModels: LocalModelLibrary,
+         client: ModelClient = ModelClient()) {
+        self.client = client
         self.host = host
         self.store = store
         self.chatGPT = chatGPT
