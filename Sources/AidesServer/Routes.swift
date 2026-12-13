@@ -10,6 +10,28 @@ func configureRoutes(_ app: Application, service: AidesService) {
         return try await json(service.pair(code: input.code, name: input.name))
     }
 
+    if ProcessInfo.processInfo.environment["AIDES_DISABLE_SYNC"] != "1" {
+        api.get("sync", "bootstrap") { request in
+            let device = try await service.authenticatedDevice(request)
+            let result = try await service.bootstrap(deviceID: device)
+            _ = try await service.authenticatedDevice(request)
+            return try json(result)
+        }
+        api.get("sync", "changes") { request in
+            let device = try await service.authenticatedDevice(request)
+            let cursor = SyncCursor(token: request.query[String.self, at: "after"] ?? "")
+            let result = try await service.changes(after: cursor, deviceID: device)
+            _ = try await service.authenticatedDevice(request)
+            return try json(result)
+        }
+        api.get("tasks", ":id", "progress") { request in
+            let device = try await service.authenticatedDevice(request)
+            let result = try await service.taskProgress(id(request), after: request.query[Int.self, at: "after"] ?? 0,
+                                                        deviceID: device)
+            _ = try await service.authenticatedDevice(request)
+            return try json(result)
+        }
+    }
     api.get("state") { request in
         let device = try await service.authenticatedDevice(request)
         return try await json(service.state(deviceID: device))

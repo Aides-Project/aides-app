@@ -1,0 +1,133 @@
+import AidesCore
+import Foundation
+import Vapor
+
+extension AidesService {
+    func bootstrap(deviceID: UUID) async throws -> SyncBootstrap {
+        try await store.inspect { state, tx in
+            try state.requirePairedDevice(deviceID)
+            let ledger = TaskLedger(tx)
+            let cursor = try ledger.head().cursor
+            let active = try state.app.tasks.compactMap { task -> TaskProgress? in
+                guard state.isReply(task), !task.status.isTerminal,
+                      let item = try ledger.summary(task.id)?.display, state.visible(item) else { return nil }
+                return item
+            }
+            return SyncBootstrap(state: state.chatState, cursor: cursor, progress: active)
+        }
+    }
+
+    func changes(after cursor: SyncCursor?, deviceID: UUID, timeout: Duration = .seconds(15)) async throws -> SyncPage {
+        let deadline = ContinuousClock.now + timeout
+        // Registration precedes the first read. The final read also covers a
+        // missing wakeup and a revocation racing the timeout.
+        let writes = await store.observeWrites()
+        return try await withThrowingTaskGroup(of: SyncPage?.self) { group in
+            group.addTask {
+                let first = try await readPage(cursor, deviceID)
+                if first.reset || !first.commits.isEmpty || .now >= deadline { return first }
+                #if DEBUG
+                if ProcessInfo.processInfo.environment["AIDES_TEST_SYNC_WAITING"] == "1" {
+                    try Data().write(to: host.directory.appending(path: "sync-waiting"))
+                }
+                #endif
+                for await _ in writes {
+                    try Task.checkCancellation()
+                    let page = try await readPage(cursor, deviceID)
+                    if page.reset || !page.commits.isEmpty { return page }
+                }
+                return nil
+            }
+            group.addTask {
+                try await Task.sleep(until: deadline, clock: .continuous)
+                return nil
+            }
+            defer { group.cancelAll() }
+            let page = try await group.next() ?? nil
+            try Task.checkCancellation()
+            if let page { return page }
+            return try await readPage(cursor, deviceID)
+        }
+    }
+
+    private func readPage(_ cursor: SyncCursor?, _ deviceID: UUID) async throws -> SyncPage {
+        try await store.inspect { state, tx in
+            try state.requirePairedDevice(deviceID)
+            let ledger = TaskLedger(tx)
+            let head = try ledger.head()
+            func reset() -> SyncPage {
+                SyncPage(cursor: head.cursor, revision: head.revision, hasMore: false, reset: true, commits: [])
+            }
+            guard let cursor, cursor.workspaceID == state.workspaceID, cursor.generation == head.generation,
+                  cursor.position >= head.floor, cursor.position <= head.position else { return reset() }
+            var position = cursor.position
+            var commits = [SyncCommit]()
+            var size = 512
+            let rows = try tx.rows("SELECT payload FROM sync_v1_log WHERE pos>? ORDER BY pos LIMIT 100",
+                                   [.number(position)])
+            for row in rows {
+                guard let entry = try? ledger.decoder.decode(JournalEntry.self, from: row),
+                      entry.position == position + 1 else { return reset() }
+                let commit = state.project(entry)
+                size += try ledger.encoder.encode(commit).count + 1
+                if size > 4 * 1024 * 1024 {
+                    if commits.isEmpty { return reset() }
+                    break
+                }
+                commits.append(commit)
+                position = entry.position
+            }
+            if position < head.position && commits.isEmpty { return reset() }
+            let next = SyncCursor(workspaceID: cursor.workspaceID, generation: cursor.generation, position: position)
+            return SyncPage(cursor: next, revision: head.revision, hasMore: position < head.position,
+                            reset: false, commits: commits)
+        }
+    }
+
+    func taskProgress(_ task: UUID, after: Int, deviceID: UUID) async throws -> TaskProgressPage {
+        try await store.inspect { state, tx in
+            try state.requirePairedDevice(deviceID)
+            let ledger = TaskLedger(tx)
+            guard let summary = try ledger.summary(task)?.display, state.visible(summary) else { throw Abort(.notFound) }
+            let rows = try tx.rows("SELECT payload FROM sync_v1_events WHERE task=? AND seq>? ORDER BY seq LIMIT 100",
+                                   [.id(task), .number(Int64(after))])
+            let events = try rows.map { try ledger.decoder.decode(TaskProgress.self, from: $0) }
+            var sequence = after
+            for event in events where sequence >= 0 && sequence < summary.sequence {
+                guard state.visible(event), event.sequence == sequence + 1 else { break }
+                sequence += 1
+            }
+            let reset = after < 0 || after > summary.sequence || sequence - after != events.count ||
+                (events.isEmpty && after != summary.sequence)
+            return TaskProgressPage(summary: summary, events: reset ? [] : events,
+                                    reset: reset, hasMore: !reset && sequence < summary.sequence)
+        }
+    }
+}
+
+private extension ServerState {
+    func visible(_ item: TaskProgress) -> Bool {
+        item.workspaceID == workspaceID && replyMessages[item.taskID] == item.originMessageID &&
+            app.tasks.contains { $0.id == item.taskID && $0.chatID == item.chatID && isReply($0) } &&
+            app.chats.contains { $0.id == item.chatID }
+    }
+
+    func project(_ entry: JournalEntry) -> SyncCommit {
+        let events = entry.events.filter(visible)
+        var patches = [ReplyPatch]()
+        var invalidate = entry.invalidate
+        for change in entry.changes {
+            guard let chat = app.chats.first(where: { $0.id == change.chatID }) else { continue }
+            if let task = change.task, !events.contains(where: { $0.taskID == task.id }) { continue }
+            var body: Message?
+            if let id = change.messageID {
+                body = chat.messages.first(where: { $0.id == id })?.forChatClient
+                if body == nil { invalidate = true }
+            }
+            patches.append(.init(task: change.task, chatID: change.chatID, originMessageID: change.origin,
+                                 message: body, title: change.title, modelID: change.modelID))
+        }
+        return SyncCommit(position: entry.position, previousRevision: entry.previousRevision, revision: entry.revision,
+                          events: events, patches: patches, metrics: entry.metrics, invalidate: invalidate)
+    }
+}
