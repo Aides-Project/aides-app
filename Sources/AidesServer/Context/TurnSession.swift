@@ -467,20 +467,24 @@ struct TurnSession: Sendable {
         return Read(operation: op.op, target: target, fingerprint: key, outcome: outcome, points: points)
     }
 
+    enum LookupMode { case legacy, loop }
+
     mutating func consume(_ output: String, latest: @Sendable () async -> ServerState) async throws -> Bool {
-        let batch: [Lookup]
-        do { batch = try Lookup.parse(output) } catch { throw LookupFailure.invalidResponse }
-        do {
-            let observation = try await runBatch(batch, latest: latest)
-            return !observation.answer && !observation.duplicateOnly &&
-                (observation.gained || checked.last?.outcome == .directoryOnly)
-        } catch is LookupFailure { throw StorageError("Unknown or expired lookup handle.") }
+        let observation = try await evaluate(output, latest: latest, mode: .legacy)
+        return !observation.answer && !observation.duplicateOnly &&
+            (observation.gained || checked.last?.outcome == .directoryOnly)
     }
 
-    mutating func evaluate(_ output: String, latest: @Sendable () async -> ServerState) async throws -> BatchObservation {
+    mutating func evaluate(_ output: String, latest: @Sendable () async -> ServerState,
+                           mode: LookupMode = .loop) async throws -> BatchObservation {
+        // Both modes may fall back on malformed output. Only legacy callers treat
+        // an invalid handle in an otherwise valid batch as a hard error.
         let batch: [Lookup]
         do { batch = try Lookup.parse(output) } catch { throw LookupFailure.invalidResponse }
-        return try await runBatch(batch, latest: latest)
+        do { return try await runBatch(batch, latest: latest) }
+        catch is LookupFailure where mode == .legacy {
+            throw StorageError("Unknown or expired lookup handle.")
+        }
     }
 
     private mutating func runBatch(_ batch: [Lookup], latest: @Sendable () async -> ServerState) async throws -> BatchObservation {

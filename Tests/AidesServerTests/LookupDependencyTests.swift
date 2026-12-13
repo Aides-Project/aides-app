@@ -90,6 +90,29 @@ private struct LookupFixture {
 }
 
 extension LookupTests {
+    @Test func legacyAndLoopPreserveDistinctLookupOutcomes() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let f = try LookupFixture(root)
+        let latest = fixedState(f.state)
+        var legacy = try await f.session()
+        _ = try legacy.plan(.lookup, model: f.model)
+        var loop = legacy
+        let malformed = #"{"requests":[]}"#
+        let unknown = #"{"requests":[{"op":"read_resource","handle":"p9"}]}"#
+        await #expect(throws: LookupFailure.self) { try await legacy.consume(malformed, latest: latest) }
+        await #expect(throws: LookupFailure.self) { try await loop.evaluate(malformed, latest: latest) }
+        await #expect(throws: StorageError.self) { try await legacy.consume(unknown, latest: latest) }
+        await #expect(throws: LookupFailure.self) { try await loop.evaluate(unknown, latest: latest) }
+        let directory = #"{"requests":[{"op":"list_resources"}]}"#
+        #expect(try await legacy.consume(directory, latest: latest))
+        let observation = try await loop.evaluate(directory, latest: latest)
+        #expect(!observation.gained && observation.verified == 0)
+        #expect(try await !legacy.consume(directory, latest: latest))
+        #expect(try await !legacy.consume(#"{"action":"answer"}"#, latest: latest))
+        #expect(legacy.reads == 1 && loop.reads == 1 && f.audit.opened.isEmpty)
+    }
+
     @Test func directoryUsesMetadataOnlyAndCachedHitsCannotSurviveRevocation() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
