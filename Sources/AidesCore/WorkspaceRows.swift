@@ -7,14 +7,29 @@ public protocol WorkspaceRows {
     func workspaceRows() throws -> [String: Data]
 }
 
+/// A format conversion is only committed after the complete workspace has
+/// decoded and validated, using the same transaction as private rows and sync.
+package protocol WorkspaceMigration {
+    static func migrate(_ payload: Data, rows: [String: Data]) throws -> Data?
+}
+
 extension StateStore {
-    static func restore(_ snapshot: State, on db: OpaquePointer, readOnly: Bool = false) throws -> State {
-        guard var extended = snapshot as? any WorkspaceRows else { return snapshot }
+    static func restore(_ payload: Data, on db: OpaquePointer, readOnly: Bool = false) throws -> (state: State, migrated: Bool) {
+        let rows = State.self is any WorkspaceRows.Type ? try readRows(on: db, readOnly: readOnly) : [:]
+        let upgraded = try (State.self as? any WorkspaceMigration.Type)?.migrate(payload, rows: rows)
+        let snapshot = try AppJSON.decoder().decode(State.self, from: upgraded ?? payload)
+        guard var extended = snapshot as? any WorkspaceRows else { return (snapshot, upgraded != nil) }
+        try extended.restoreRows(rows)
+        guard let restored = extended as? State else { throw StorageError("Invalid workspace context") }
+        return (restored, upgraded != nil)
+    }
+
+    private static func readRows(on db: OpaquePointer, readOnly: Bool) throws -> [String: Data] {
         if readOnly {
             let hasRows = try statement(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='context_v1'", on: db
             ) { sqlite3_step($0) == SQLITE_ROW }
-            if !hasRows { return snapshot }
+            if !hasRows { return [:] }
         }
         var rows: [String: Data] = [:]
         try statement("SELECT key, payload FROM context_v1", on: db) { query in
@@ -30,9 +45,7 @@ extension StateStore {
                 }
             }
         }
-        try extended.restoreRows(rows)
-        guard let restored = extended as? State else { throw StorageError("Invalid workspace context") }
-        return restored
+        return rows
     }
 
     static func writeRows(

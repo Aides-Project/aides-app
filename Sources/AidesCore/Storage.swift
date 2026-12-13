@@ -70,7 +70,8 @@ public actor StateStore<State: Codable & Sendable> {
                 let tx = StoreTransaction(database)
                 defer { tx.close() }
                 if let payload = try Self.readPayload(on: database) {
-                    let existing = try Self.restore(AppJSON.decoder().decode(State.self, from: payload), on: database)
+                    let (existing, migrated) = try Self.restore(payload, on: database)
+                    if migrated { _ = try Self.save(existing, on: database) }
                     try (existing as? any WorkspaceLedger)?.persist(after: nil, in: tx)
                     return existing
                 }
@@ -101,7 +102,7 @@ public actor StateStore<State: Codable & Sendable> {
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
         return try withDatabase(at: url, flags: SQLITE_OPEN_READONLY | SQLITE_OPEN_NOFOLLOW) { database in
             guard let payload = try readPayload(on: database) else { return nil }
-            return try restore(AppJSON.decoder().decode(State.self, from: payload), on: database, readOnly: true)
+            return try restore(payload, on: database, readOnly: true).state
         }
     }
 
