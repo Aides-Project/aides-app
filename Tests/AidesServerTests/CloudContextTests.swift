@@ -8,7 +8,7 @@ import Synchronization
 @Suite struct CloudContextTests {
     private actor Responses {
         var bodies = [String]()
-        func receive(_ request: URLRequest) throws -> HTTPPayload {
+        func receive(_ request: URLRequest, retry: Bool) throws -> HTTPPayload {
             let data = try #require(request.httpBody)
             let body = String(decoding: data, as: UTF8.self)
             bodies.append(body)
@@ -21,7 +21,7 @@ import Synchronization
                 #"{"action":"answer"}"#,
                 "Final [R1]"
             ]
-            let reply = replies[min(2, bodies.count - 1)]
+            let reply = replies[retry && bodies.count == 3 ? 0 : min(2, bodies.count - 1)]
             let json: [String: Any] = ["status": "completed", "output": [
                 ["type":"message", "role":"assistant", "content":[["type":"output_text", "text":reply]]]
             ], "usage": ["input_tokens": 101, "output_tokens": 3]]
@@ -29,10 +29,10 @@ import Synchronization
         }
     }
 
-    @Test(arguments: [
+    @Test(.timeLimit(.minutes(1)), arguments: [
         "approved", "revoked", "cancelled", "changedKey", "lateCancellation", "unrelated",
         "unusedMissing", "requiredMissing", "replaced", "blockedDirectory", "deviceRevoked",
-        "finalRevocation", "uncertainDelivery"
+        "finalRevocation", "uncertainDelivery", "pausedRetry"
     ])
     func checksActualPayloadOnEachDispatch(_ mode: String) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
@@ -97,9 +97,16 @@ import Synchronization
             try FileManager.default.moveItem(at: registry.file(doc.id), to: root.appending(path: "missing"))
         }
         let recorder = Responses()
+        let paused = AsyncStream<CheckedContinuation<Void, Never>>.makeStream()
+        defer { paused.continuation.finish() }
         let client = ModelClient(exchange: { request in
-            let payload = try await recorder.receive(request)
+            let payload = try await recorder.receive(request, retry: mode == "pausedRetry")
             switch mode {
+            case "pausedRetry":
+                if await recorder.bodies.count == 2 {
+                    await withCheckedContinuation { paused.continuation.yield($0) }
+                    throw ModelExecutionError.unavailable
+                }
             case "deviceRevoked":
                 _ = try await service.revoke(device)
             case "uncertainDelivery":
@@ -141,9 +148,24 @@ import Synchronization
         }, exchangeLines: { _, _ in throw ModelExecutionError.unavailable })
         let runner = JobRunner(host: host, store: service.store, chatGPT: service.chatGPT, localModels: service.localModels, client: client, registry: registry)
         let queue = Task { await runner.start() }
+        if mode == "pausedRetry" {
+            var iterator = paused.stream.makeAsyncIterator()
+            guard let gate = await iterator.next() else { queue.cancel(); return }
+            let inFlight = await service.store.snapshot()
+            #expect(inFlight.context.requests[work.id]?.lookupCount == 2)
+            #expect(inFlight.app.tasks.first?.status == .running)
+            gate.resume()
+            while await service.store.snapshot().app.tasks.first?.status == .running {
+                try Task.checkCancellation()
+                await runner.notifications.waitForTransition()
+            }
+            let waiting = await service.store.snapshot()
+            #expect(waiting.app.tasks.first?.status == .waiting)
+            _ = try await service.resumeTask(work.id)
+        }
         for _ in 0..<200 {
             if let status = await service.store.snapshot().app.tasks.first?.status, status != .running && status != .queued { break }
-            try await Task.sleep(for: .milliseconds(25))
+            await runner.notifications.waitForTransition()
         }
         queue.cancel()
         await queue.value
@@ -151,7 +173,19 @@ import Synchronization
         let bodies = await recorder.bodies
         let calls = final.context.calls.values.filter { $0.taskID == work.id }
         #expect(calls.count == bodies.count)
-        #expect(calls.allSatisfy { $0.attemptID == final.context.requests[work.id]?.attemptID && $0.dispatchedAt != nil })
+        #expect(calls.allSatisfy { $0.dispatchedAt != nil })
+        if mode == "pausedRetry" {
+            #expect(Set(calls.map(\.attemptID)).count == 2)
+            #expect(bodies.count == 4 && calls.filter { $0.purpose == .lookup }.count == 3)
+            #expect(calls.filter { $0.receivedAt != nil }.count == 3)
+            #expect(final.context.requests[work.id]?.lookupCount == 3)
+            #expect(final.app.tasks.first?.status == .completed && final.app.tasks.count == 1)
+            #expect(final.app.chats.first?.messages.map(\.text) == ["Review the fixture", "Final [R1]"])
+            #expect(final.app.metrics.inputTokens == 303 && final.context.traces[work.id]?.inputTokens == 202)
+            #expect(bodies.last?.contains("Offline evidence") == true)
+            return
+        }
+        #expect(calls.allSatisfy { $0.attemptID == final.context.requests[work.id]?.attemptID })
         let reads = opened.withLock { $0 }
         #expect(reads.allSatisfy { $0 == doc.id })
         if ["approved", "unrelated", "unusedMissing"].contains(mode) {

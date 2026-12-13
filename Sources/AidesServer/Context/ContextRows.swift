@@ -57,12 +57,26 @@ extension ServerState: WorkspaceRows {
                 guard request.taskID == id else { throw StorageError("Mismatched context request identity.") }
                 try request.validateFormat()
                 context.requests[id] = request
-            case "call": context.calls[id] = try decoder.decode(ModelCallRecord.self, from: data)
+            case "call":
+                let call = try decoder.decode(ModelCallRecord.self, from: data)
+                guard call.format == 1, call.receivedAt == nil || call.dispatchedAt != nil else {
+                    throw StorageError("Invalid model call record.")
+                }
+                context.calls[id] = call
             case "note": context.notes[id] = try decoder.decode(ContextNote.self, from: data)
             case "forgotten": context.forgotten[id] = try decoder.decode(Bool.self, from: data)
             case "summary": context.summaries[id] = try decoder.decode(TurnSummary.self, from: data)
             case "trace": context.traces[id] = try decoder.decode(ContextTrace.self, from: data)
             default: throw StorageError("Unsupported context schema")
+            }
+        }
+        var consumed: [UUID: Int] = [:]
+        for record in context.calls.values where record.purpose == .lookup {
+            consumed[record.taskID, default: 0] += 1
+        }
+        for (id, count) in consumed {
+            guard let request = context.requests[id], count <= (request.lookupCount ?? 0) else {
+                throw StorageError("Missing lookup authorization or inconsistent call count.")
             }
         }
     }

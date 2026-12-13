@@ -56,6 +56,11 @@ struct ReplyLifecycleTests {
         try latest.reserveCall(UUID(), for: active, purpose: .lookup, modelID: model.id)
         #expect(throws: StorageError.self) { try latest.reserveCall(UUID(), for: active, purpose: .lookup, modelID: model.id) }
         #expect(latest.context.requests[id]?.lookupCount == 3)
+        var corrupt = latest
+        corrupt.context.requests[id]?.lookupCount = nil
+        var loaded = ServerState()
+        let rows = try corrupt.workspaceRows()
+        #expect(throws: StorageError.self) { try loaded.restoreRows(rows) }
         #expect(latest.app.tasks[0].status == .running && latest.app.chats[0].messages.count == 1)
     }
 
