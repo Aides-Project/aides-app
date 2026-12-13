@@ -79,7 +79,8 @@ struct ModelClientTests {
         )
         let output = try await client.generateStreaming(ModelRequest(
             provider: .mlx, endpoint: local.directory, model: local.modelID,
-            messages: [ModelMessage(role: .user, text: "Hello", localOnly: true)],
+            context: ModelContext(applicationInstructions: "Reply locally.",
+                                  currentMessage: .init(role: .user, text: "Hello", localOnly: true)),
             localModel: local
         )) { await chunks.append($0) }
         #expect(await chunks.values == ["你好", "！"])
@@ -292,8 +293,8 @@ struct ModelClientTests {
             endpoint: URL(string: endpoint)!,
             model: model,
             apiKey: apiKey,
-            system: "Project guidelines",
-            messages: [ModelMessage(role: .user, text: "Summarize this project.")],
+            context: ModelContext(applicationInstructions: "Project guidelines",
+                                  currentMessage: .init(role: .user, text: "Summarize this project.")),
             maxOutputTokens: maxOutputTokens
         )
     }

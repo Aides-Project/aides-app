@@ -229,14 +229,15 @@ struct CloudModelTests {
     private static func request(
         for method: CloudConnectionMethod, apiKey: String? = nil, endpoint: String? = nil
     ) -> ModelRequest {
-        ModelRequest(provider: method.executionProvider, endpoint: URL(string: endpoint ?? Self.endpoint(for: method))!,
-                     model: Self.model(for: method), apiKey: apiKey ?? key(for: method), system: "Approved instruction",
-                     messages: [.init(role: .user, text: "Approved text")], cloudMethod: method)
+        let context = ModelContext(applicationInstructions: "Approved instruction",
+                                   currentMessage: .init(role: .user, text: "Approved text"))
+        return preparedRequest(context, method: method, endpoint: endpoint, apiKey: apiKey)
     }
 
-    private static func preparedRequest(_ context: ModelContext, method: CloudConnectionMethod) -> ModelRequest {
-        let address = method == .chatGPTSubscription ? "https://api.openai.com/v1" : endpoint(for: method)
-        let token = method == .chatGPTSubscription ? "oauth-fixture" : key(for: method)
+    private static func preparedRequest(_ context: ModelContext, method: CloudConnectionMethod,
+                                        endpoint: String? = nil, apiKey: String? = nil) -> ModelRequest {
+        let address = endpoint ?? (method == .chatGPTSubscription ? "https://api.openai.com/v1" : Self.endpoint(for: method))
+        let token = apiKey ?? (method == .chatGPTSubscription ? "oauth-fixture" : key(for: method))
         return ModelRequest(provider: method.executionProvider, endpoint: URL(string: address)!, model: model(for: method),
                             apiKey: token, context: context, cloudMethod: method)
     }
