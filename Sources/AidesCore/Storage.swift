@@ -34,6 +34,7 @@ public enum AppJSON {
 /// SQLite, excluding keys, indexes, pages and journal overhead.
 struct StoreWriteTraffic: Sendable, Equatable {
     var commits = 0
+    var auxiliaryBytes = 0
     var snapshotBytes = 0
     var previousPrivateBytesEncoded = 0
     var nextPrivateBytesEncoded = 0
@@ -46,6 +47,7 @@ public actor StateStore<State: Codable & Sendable> {
 
     private let url: URL
     private var state: State
+    private var observers: [UUID: AsyncStream<Void>.Continuation] = [:]
     private(set) var measuredWrites: StoreWriteTraffic?
 
     func beginMeasuringWrites() { measuredWrites = StoreWriteTraffic() }
@@ -65,13 +67,18 @@ public actor StateStore<State: Codable & Sendable> {
             )
             return try Self.transaction(database) {
                 try Self.execute("CREATE TABLE IF NOT EXISTS context_v1 (key TEXT PRIMARY KEY, payload BLOB NOT NULL)", on: database)
+                let tx = StoreTransaction(database)
+                defer { tx.close() }
                 if let payload = try Self.readPayload(on: database) {
-                    return try Self.restore(AppJSON.decoder().decode(State.self, from: payload), on: database)
+                    let existing = try Self.restore(AppJSON.decoder().decode(State.self, from: payload), on: database)
+                    try (existing as? any WorkspaceLedger)?.persist(after: nil, in: tx)
+                    return existing
                 }
                 let initial = defaultState()
                 _ = try Self.save(initial, on: database)
                 var ignored: StoreWriteTraffic?
                 try Self.writeRows(initial, previous: nil, on: database, traffic: &ignored)
+                try (initial as? any WorkspaceLedger)?.persist(after: nil, in: tx)
                 return initial
             }
         }
@@ -100,21 +107,83 @@ public actor StateStore<State: Codable & Sendable> {
 
     @discardableResult
     public func update<Result: Sendable>(_ change: @Sendable (inout State) throws -> Result) throws -> Result {
+        try checkedUpdate(check: { _, _ in }, change)
+    }
+
+    package func checkedUpdate<Result: Sendable>(
+        check: @Sendable (State, StoreTransaction) throws -> Void,
+        _ change: @Sendable (inout State) throws -> Result
+    ) throws -> Result {
         var updated = state
         let result = try change(&updated)
         var traffic = measuredWrites
         try Self.withDatabase(at: url) { database in
             try Self.execute("PRAGMA synchronous=FULL", on: database)
             try Self.transaction(database) {
+                let tx = StoreTransaction(database)
+                defer { tx.close() }
+                try check(state, tx)
                 let bytes = try Self.save(updated, on: database)
                 traffic?.snapshotBytes += bytes
                 try Self.writeRows(updated, previous: state, on: database, traffic: &traffic)
+                try (updated as? any WorkspaceLedger)?.persist(after: state as? any WorkspaceLedger, in: tx)
+                traffic?.auxiliaryBytes += tx.writtenBytes
             }
         }
         traffic?.commits += 1
         measuredWrites = traffic
         state = updated
+        notifyObservers()
         return result
+    }
+
+    package func inspect<Result: Sendable>(
+        _ body: @Sendable (State, StoreTransaction) throws -> Result
+    ) throws -> Result {
+        try Self.withDatabase(at: url, flags: SQLITE_OPEN_READONLY) { db in
+            try Self.execute("BEGIN", on: db)
+            let tx = StoreTransaction(db)
+            defer { tx.close() }
+            let value = try body(state, tx)
+            try Self.execute("COMMIT", on: db)
+            return value
+        }
+    }
+
+    /// A side-table commit cannot mutate the cached workspace or encode its rows.
+    package func auxiliary<Result: Sendable>(
+        _ body: @Sendable (State, StoreTransaction) throws -> Result
+    ) throws -> Result {
+        var bytes = 0
+        let result = try Self.withDatabase(at: url) { db in
+            try Self.execute("PRAGMA synchronous=FULL", on: db)
+            return try Self.transaction(db) {
+                let tx = StoreTransaction(db)
+                defer { tx.close() }
+                let value = try body(state, tx)
+                bytes = tx.writtenBytes
+                return value
+            }
+        }
+        measuredWrites?.commits += 1
+        measuredWrites?.auxiliaryBytes += bytes
+        if bytes > 0 { notifyObservers() }
+        return result
+    }
+
+    /// Register before reading the durable cursor. Wakeups may coalesce.
+    package func observeWrites() -> AsyncStream<Void> {
+        let key = UUID()
+        let (stream, sink) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        sink.onTermination = { [weak self] _ in Task { await self?.removeObserver(key) } }
+        observers[key] = sink
+        return stream
+    }
+
+    private func removeObserver(_ key: UUID) { observers[key] = nil }
+
+    private func notifyObservers() {
+        for sink in observers.values { sink.yield(()) }
     }
 
     private static func save(_ state: State, on database: OpaquePointer) throws -> Int {
