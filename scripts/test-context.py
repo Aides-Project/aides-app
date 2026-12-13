@@ -77,6 +77,13 @@ def exercise(server, root, preview):
                 "version": 0, "revision": 0, "updated": "2026-12-13T00:00:00Z"}
         edit("save", note, target="memory")
     require(peer.request("GET", "/context/components")["revision"] == revision, "Binding sync failed")
+    options = client.post("/context/options", {"id": review})
+    directory = json.dumps(options, ensure_ascii=False)
+    require("断网恢复" not in directory and "Compare the supplied draft" not in directory, "Eager document or Skill load")
+    doc_id = next(item["id"] for item in options["items"] if item["kind"] == "reference")
+    preview_path = f"/context/preview/{doc_id}/{revision}"
+    client.post(preview_path, {"id": course}, status=404)
+    require("断网恢复" in client.post(preview_path, {"id": review})["text"], "Authorized preview missing")
     require("交付前" not in json.dumps(peer.state(), ensure_ascii=False), "Private memory in state")
     peer.post("/context/memory", {"revision": 0, "change": {"forget": {"_0": uid()}}}, status=409)
 

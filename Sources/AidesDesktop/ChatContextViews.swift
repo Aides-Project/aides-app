@@ -12,6 +12,8 @@ struct ChatContextPicker: View {
     @ViewState private var error: String?
     @ViewState private var fromChat: UUID?
     @ViewState private var preference = ""
+    @ViewState private var expanded = Set<UUID>()
+    @ViewState private var previews = [UUID: String]()
 
     var body: some View {
         VStack(alignment: .leading) {
@@ -37,7 +39,8 @@ struct ChatContextPicker: View {
                                     Text(item.label.isEmpty ? L10n.text("Memory") : item.label)
                                 } else {
                                     Toggle(item.label.isEmpty ? L10n.text("Memory") : item.label, isOn: chosen(item))
-                                        .disabled(!model.kind.isLocal && !item.eligible)
+                                        .disabled(!model.kind.isLocal && (!item.eligible ||
+                                            (previews[item.id] == nil && !selection.approved.contains(item.id))))
                                 }
                                 if !model.kind.isLocal && selection.approved.contains(item.id) &&
                                     (item.kind == .reference || item.kind == .skill) {
@@ -53,8 +56,11 @@ struct ChatContextPicker: View {
                                         }))
                                 }
                                 if !item.eligible && !model.kind.isLocal { Text(L10n.text("Local only")).font(.caption) }
-                                DisclosureGroup(L10n.text("Review content")) {
-                                    Text(item.preview).textSelection(.enabled).font(.callout)
+                                if !item.preview.isEmpty { Text(item.preview).font(.caption).foregroundStyle(.secondary) }
+                                DisclosureGroup(L10n.text("Review content"), isExpanded: disclosure(item)) {
+                                    if let text = previews[item.id] {
+                                        Text(text).textSelection(.enabled).font(.callout)
+                                    } else { ProgressView() }
                                 }
                             }
                         }
@@ -112,6 +118,24 @@ struct ChatContextPicker: View {
                 options = payload
             } catch { self.error = L10n.error(error.localizedDescription) }
         }
+    }
+
+    private func disclosure(_ item: TurnOption) -> Binding<Bool> {
+        Binding(get: { expanded.contains(item.id) }, set: { open in
+            if !open { expanded.remove(item.id); return }
+            expanded.insert(item.id)
+            guard previews[item.id] == nil else { return }
+            Task {
+                do {
+                    let result: ContextEvidence = try await workspace.authenticated().post(
+                        ["context", "preview", item.id.uuidString, String(selection.revision)], body: OptionsRequest(chat))
+                    previews[item.id] = result.text
+                } catch {
+                    expanded.remove(item.id)
+                    self.error = L10n.error(error.localizedDescription)
+                }
+            }
+        })
     }
 
     private func chosen(_ item: TurnOption) -> Binding<Bool> {

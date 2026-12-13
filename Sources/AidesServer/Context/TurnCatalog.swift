@@ -81,19 +81,29 @@ struct TurnCatalog: Sendable {
         }
     }
 
-    func options() throws -> [TurnOption] {
+    func options() -> [TurnOption] {
         var options = notes.map { TurnOption($0.id, $0.type == .instruction ? .instruction : .memory,
-            $0.topic, $0.value, eligible: $0.eligible) }
+            $0.topic, "", eligible: $0.eligible) }
         for item in skills {
-            let text = try registry.read(item.package, path: item.entry.entry)
             options.append(TurnOption(item.binding.id, .skill, item.entry.name,
-                item.entry.searchable + "\n" + String(decoding: text, as: UTF8.self), eligible: item.binding.eligible))
+                item.entry.description ?? "", eligible: item.binding.eligible))
         }
         for resource in resources {
-            let body = try registry.passages(resource.document).map { $0.location.position + "\n" + $0.text }.joined(separator: "\n")
-            options.append(TurnOption(resource.document.id, .reference, resource.document.name, body, eligible: resource.binding.eligible))
+            options.append(TurnOption(resource.document.id, .reference, resource.document.name, "", eligible: resource.binding.eligible))
         }
         return options
+    }
+
+    func preview(_ id: UUID) throws -> String {
+        if let note = notes.first(where: { $0.id == id }) { return note.value }
+        if let item = skills.first(where: { $0.binding.id == id }) {
+            let text = try registry.read(item.package, path: item.entry.entry)
+            return item.entry.searchable + "\n" + String(decoding: text, as: UTF8.self)
+        }
+        if let resource = resources.first(where: { $0.document.id == id }) {
+            return try registry.passages(resource.document).map { $0.location.position + "\n" + $0.text }.joined(separator: "\n")
+        }
+        throw Abort(.notFound)
     }
 }
 
@@ -124,6 +134,24 @@ func registerTurnRoutes(_ api: RoutesBuilder, service: AidesService) {
         let scope = try state.resolve(chat)
         let catalog = try TurnCatalog(state: state, scope: scope, registry: registry, browsing: true)
         return try json(ContextOptions(revision: scope.revision, items: catalog.options()))
+    }
+    api.post("context", "preview", ":id", ":revision") { request in
+        let device = try await service.authenticatedDevice(request)
+        let state = await service.store.snapshot()
+        try state.requirePairedDevice(device)
+        let draft = try decode(OptionsRequest.self, request)
+        let chat = state.app.chats.first(where: { $0.id == draft.id }) ??
+            Chat(title: "", role: .task, projectID: draft.project, areaID: draft.area, id: draft.id)
+        let scope = try state.resolve(chat)
+        guard request.parameters.get("revision") == String(scope.revision) else {
+            throw Abort(.conflict, reason: "Context changed. Reload and retry.")
+        }
+        let catalog = try TurnCatalog(state: state, scope: scope, registry: registry, browsing: true)
+        let text = try catalog.preview(id(request))
+        let latest = await service.store.snapshot()
+        try latest.requirePairedDevice(device)
+        guard latest.contextRevision == scope.revision else { throw Abort(.conflict) }
+        return try json(ContextEvidence(text))
     }
     api.get("context", "source", ":id", ":key") { request in
         let device = try await service.authenticatedDevice(request)
