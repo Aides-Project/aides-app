@@ -36,9 +36,8 @@ final class Workspace {
     var hasPendingTransition: Bool { connection.transition != nil }
 
     private var activeReplyPreview: ReplyPreview?
-    @ObservationIgnored private var replyTask: Task<Void, Never>?
+    private let subscriptions = WorkspaceSubscriptions()
     @ObservationIgnored private var client: ServerClient?
-    @ObservationIgnored private var eventTask: Task<Void, Never>?
     @ObservationIgnored private var hasRestored = false
     @ObservationIgnored private var reconnectTask: Task<Void, Never>?
 
@@ -376,8 +375,6 @@ final class Workspace {
 
     private func activate(_ endpoint: ServerEndpoint, credential: AccountCredential, state initial: AppState) {
         let service = ServerClient(endpoint: endpoint, credential: credential)
-        eventTask?.cancel()
-        replyTask?.cancel()
         chatGPTStatusTask?.cancel()
         activeReplyPreview = nil
         state = initial
@@ -386,8 +383,9 @@ final class Workspace {
         address = endpoint.url.absoluteString
         isConnected = true
         connectionError = nil
-        startEvents(using: service)
-        startReplyPreviews(using: service)
+        subscriptions.start(using: .server(service), revision: { [weak self] in self?.state.revision }) { [weak self] in
+            self?.receive($0)
+        }
     }
 
     private func disconnect() {
@@ -395,11 +393,8 @@ final class Workspace {
         chatGPTStatusTask?.cancel()
         chatGPTStatusTask = nil
         cloudError = nil
-        eventTask?.cancel()
-        eventTask = nil
+        subscriptions.stop()
         client = nil
-        replyTask?.cancel()
-        replyTask = nil
         activeReplyPreview = nil
         deviceID = nil
         state = AppState()
@@ -408,39 +403,18 @@ final class Workspace {
         connectionError = nil
     }
 
-    private func startEvents(using service: ServerClient) {
-        eventTask = Task { [weak self] in
-            var usesEventStream = true
-            while !Task.isCancelled {
-                guard let revision = self?.state.revision else { return }
-                do {
-                    let next: AppState
-                    if usesEventStream {
-                        next = try await service.get(
-                            ["events"], query: [URLQueryItem(name: "after", value: String(revision))]
-                        )
-                    } else {
-                        next = try await service.get(["state"])
-                    }
-                    guard !Task.isCancelled else { return }
-                    self?.apply(next)
-                    self?.connectionError = nil
-                    if next.revision == revision || !usesEventStream {
-                        try await Task.sleep(for: .seconds(1))
-                    }
-                } catch let failure as ServerError where failure.isUnauthorized {
-                    guard !Task.isCancelled else { return }
-                    self?.disconnect()
-                    self?.error = "This device is no longer authorized. Pair it again from your server Mac."
-                    return
-                } catch ServerError.response(404, _) where usesEventStream {
-                    usesEventStream = false
-                } catch {
-                    guard !Task.isCancelled else { return }
-                    self?.connectionError = "Connection interrupted. Reconnecting to the server…"
-                    try? await Task.sleep(for: .seconds(2))
-                }
-            }
+    private func receive(_ update: WorkspaceSubscriptions.Update) {
+        switch update {
+        case .snapshot(let next):
+            apply(next)
+            connectionError = nil
+        case .draft(let preview):
+            activeReplyPreview = preview
+        case .interrupted:
+            connectionError = "Connection interrupted. Reconnecting to the server…"
+        case .revoked:
+            disconnect()
+            error = "This device is no longer authorized. Pair it again from your server Mac."
         }
     }
 
@@ -448,35 +422,6 @@ final class Workspace {
         guard let preview = activeReplyPreview, preview.chatID == chatID,
               state.tasks.contains(where: { $0.id == preview.id && $0.status == .running }) else { return nil }
         return preview
-    }
-
-    private func startReplyPreviews(using service: ServerClient) {
-        replyTask = Task { [weak self] in
-            var received: ReplyPreview?
-            while !Task.isCancelled && self != nil {
-                let query = received.map { preview in
-                    [
-                        URLQueryItem(name: "after", value: preview.attemptID.uuidString),
-                        URLQueryItem(name: "bytes", value: String(preview.text.utf8.count))
-                    ]
-                } ?? []
-                do {
-                    let update: ReplyPreviewUpdate = try await service.get(["reply-preview"], query: query)
-                    guard !Task.isCancelled else { return }
-                    received = update.preview
-                    if let preview = update.preview {
-                        self?.activeReplyPreview = preview
-                    }
-                    // The workspace state replaces the last preview with the saved reply.
-                } catch ServerError.response(404, _) {
-                    return
-                } catch let failure as ServerError where failure.isUnauthorized {
-                    return
-                } catch {
-                    try? await Task.sleep(for: .seconds(1))
-                }
-            }
-        }
     }
 
     private func apply(_ newState: AppState) {
