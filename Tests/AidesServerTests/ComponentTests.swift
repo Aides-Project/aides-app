@@ -31,3 +31,19 @@ struct ComponentTests {
         #expect(throws: (any Error).self) { try LocalImport(at: registry.root.appending(path: "library")) }
     }
 }
+
+extension ComponentTests {
+    @Test func boundedBilingualSearchAndTypedRecords() throws {
+        let target = Passage(location: .init(UUID()), name: "验收标准.md", text: "断网恢复 testOfflineLaunch server_id")
+        let other = Passage(location: .init(UUID()), name: "Example", text: "second")
+        for query in ["验收", "断", "恢复", "offline", "server_id", "testOfflineLaunch", "验收 launch"] {
+            let hits = LibrarySearch(query, in: [other, target])
+            #expect(hits.hits == [target])
+            #expect(!hits.degraded)
+        }
+        #expect(LibrarySearch("missing", in: [target]).hits.isEmpty)
+        let query = RecordFilter(operation: .sum, field: "qty", equals: nil)
+        #expect(try query.apply(to: "qty,name\n1,a\n2,b") == "3.0")
+        #expect(throws: StorageError.self) { try query.apply(to: "total\n3") }
+    }
+}
