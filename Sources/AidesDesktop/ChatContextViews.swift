@@ -39,8 +39,8 @@ struct ChatContextPicker: View {
                                     Text(item.displayTitle)
                                 } else {
                                     Toggle(item.displayTitle, isOn: chosen(item))
-                                        .disabled(!model.kind.isLocal && (!item.eligible ||
-                                            (previews[item.id] == nil && !selection.approved.contains(item.id))))
+                                        .disabled(!item.canChoose(local: model.kind.isLocal, preview: previews[item.id],
+                                                                  selection: selection))
                                 }
                                 if !model.kind.isLocal && selection.approved.contains(item.id) &&
                                     (item.kind == .reference || item.kind == .skill) {
@@ -213,6 +213,10 @@ struct UsedContext: View {
 }
 
 extension TurnOption {
+    func canChoose(local: Bool, preview: String?, selection: TurnSelection) -> Bool {
+        local || (eligible && (preview != nil || selection.approved.contains(id)))
+    }
+
     var displayTitle: String {
         if kind == .instruction { return L10n.text("Standing instructions") }
         if kind == .memory && label == "latest" { return L10n.text("Latest chat goal") }

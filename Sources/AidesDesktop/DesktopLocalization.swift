@@ -52,7 +52,11 @@ enum L10n {
     }
 
     static func lookup(_ key: String) -> String {
-        guard DesktopLocalization.shared.language.resolved == .simplifiedChinese else { return key }
+        lookup(key, language: DesktopLocalization.shared.language)
+    }
+
+    static func lookup(_ key: String, language: AppLanguage) -> String {
+        guard language.resolved == .simplifiedChinese else { return key }
         return chineseModels[key] ?? chinese[key] ?? chineseErrors[key] ?? key
     }
 
