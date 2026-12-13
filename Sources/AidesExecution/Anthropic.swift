@@ -11,8 +11,8 @@ extension ModelClient {
             endpoint,
             payload: AnthropicInput(
                 model: request.model,
-                system: request.system,
-                messages: try WireMessage.encodeConversation(request, textBlockType: .text),
+                system: request.context.applicationInstructions,
+                messages: try WireMessage.encodeConversation(request.context, textBlockType: .text),
                 maxTokens: request.maxOutputTokens
             ),
             headers: [
@@ -48,7 +48,7 @@ extension ModelClient {
 
 private struct AnthropicInput: Encodable {
     let model: String
-    let system: String?
+    let system: String
     let messages: [WireMessage]
     let maxTokens: Int
 

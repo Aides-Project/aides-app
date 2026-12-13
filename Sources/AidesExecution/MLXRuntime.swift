@@ -157,8 +157,7 @@ public actor MLXRuntime {
         onText: @escaping @Sendable (String) async -> Void
     ) async throws -> ModelOutput {
         #if canImport(MLX)
-        let hasImages = request.context?.images.isEmpty == false || request.messages.contains { $0.images?.isEmpty == false }
-        guard local.supportsImages || !hasImages else {
+        guard local.supportsImages || request.context.images.isEmpty else {
             throw ModelExecutionError.invalidConfiguration
         }
         try await acquire(local.modelID)
@@ -167,38 +166,18 @@ public actor MLXRuntime {
         let model = try await container(for: local)
         return try await model.perform { context in
             try Task.checkCancellation()
-            let selectedContext = request.context
-            var messages = try Self.chatMessages(for: request, context: selectedContext)
+            let messages = try Self.chatMessages(for: request.context)
             let templateOptions: [String: any Sendable]? = request.requiresCompleteOutput
                 ? ["enable_thinking": false] : nil
-            var input = try await context.processor.prepare(
+            let input = try await context.processor.prepare(
                 input: UserInput(chat: messages, additionalContext: templateOptions)
             )
-            let firstHistoryIndex = request.system == nil ? 0 : 1
-            let initialHistoryCount = min(request.discardableHistoryCount, request.messages.count - 1)
-            var historyCount = initialHistoryCount
-            let replyAllowance = min(request.maxOutputTokens, local.contextLength / 4)
-            // Include the actual template and any vision tokens in every budget check.
-            while input.text.tokens.size > local.contextLength - replyAllowance {
-                try Task.checkCancellation()
-                // A prepared plan is immutable. Only the server may reselect context.
-                guard selectedContext == nil else { throw MLXRuntimeError.contextExceeded }
-                guard historyCount > 0 else { break }
-                messages.remove(at: firstHistoryIndex)
-                historyCount -= 1
-                while historyCount > 0 && request.messages[initialHistoryCount - historyCount].role == .assistant {
-                    messages.remove(at: firstHistoryIndex)
-                    historyCount -= 1
-                }
-                input = try await context.processor.prepare(input: UserInput(chat: messages, additionalContext: templateOptions))
-            }
             try Task.checkCancellation()
+            // Count the rendered template and native image tokens before reserving a delivery.
             let promptTokens = input.text.tokens.size
-            let remaining = local.contextLength - promptTokens
-            guard remaining > 0 else { throw MLXRuntimeError.contextExceeded }
-            let parameters = GenerateParameters(
-                maxTokens: min(request.maxOutputTokens, remaining), prefill: .init(stepSize: 512)
-            )
+            let outputLimit = try Self.generationLimit(promptTokens: promptTokens, contextLength: local.contextLength,
+                                                       requested: request.maxOutputTokens)
+            let parameters = GenerateParameters(maxTokens: outputLimit, prefill: .init(stepSize: 512))
             let promptPrimesReasoning = context.configuration.reasoningConfig.map { reasoning in
                 ReasoningEventEmitter.promptEndsInsideReasoning(
                     promptTokens: input.text.tokens.flattened().asArray(Int.self),
@@ -255,30 +234,29 @@ public actor MLXRuntime {
         #endif
     }
 
-    #if canImport(MLX)
-    nonisolated static func chatMessages(for request: ModelRequest, context: ModelContext?) throws -> [Chat.Message] {
-        let system: String?
-        let messages: [ModelMessage]
-        if let context {
-            system = context.applicationInstructions
-            // One user turn works with chat templates that require alternating roles.
-            let current = try context.currentTextWithReferences()
-            messages = context.history + [.init(role: .user, text: current, images: context.images)]
-        } else {
-            system = request.system
-            messages = request.messages
+    /// Only the server may reselect a reviewed plan and update its dependencies and citations.
+    nonisolated static func generationLimit(promptTokens: Int, contextLength: Int, requested: Int) throws -> Int {
+        let allowance = min(requested, contextLength / 4)
+        guard promptTokens < contextLength, promptTokens <= contextLength - allowance else {
+            throw MLXRuntimeError.contextExceeded
         }
+        return min(requested, contextLength - promptTokens)
+    }
 
-        var chat = system.map { [Chat.Message.system($0)] } ?? []
-        for message in messages {
-            let images = try (message.images ?? []).map { data -> UserInput.Image in
-                guard let image = CIImage(data: data), !image.extent.isEmpty else {
-                    throw ModelExecutionError.invalidConfiguration
-                }
-                return .ciImage(image)
-            }
-            chat.append(message.role == .user ? .user(message.text, images: images) : .assistant(message.text))
+    #if canImport(MLX)
+    nonisolated static func chatMessages(for context: ModelContext) throws -> [Chat.Message] {
+        var chat = [Chat.Message.system(context.applicationInstructions)]
+        for message in context.history {
+            chat.append(message.role == .user ? .user(message.text) : .assistant(message.text))
         }
+        let images = try context.images.map { data -> UserInput.Image in
+            guard let image = CIImage(data: data), !image.extent.isEmpty else {
+                throw ModelExecutionError.invalidConfiguration
+            }
+            return .ciImage(image)
+        }
+        // One user turn works with templates that require alternating roles.
+        chat.append(.user(try context.currentTextWithReferences(), images: images))
         return chat
     }
 

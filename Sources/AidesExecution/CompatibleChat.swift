@@ -12,8 +12,8 @@ extension ModelClient {
             route: base.path + "/chat/completions", acceptedBases: [base.path], officialHost: host
         )
         let headers = ["Authorization": "Bearer " + (try request.checkedAPIKey())]
-        var messages = try WireMessage.encodeConversation(request)
-        if let system = request.system { messages.insert(WireMessage(role: "system", content: system), at: 0) }
+        var messages = try WireMessage.encodeConversation(request.context)
+        messages.insert(WireMessage(role: "system", content: request.context.applicationInstructions), at: 0)
         let usesCompletionLimit = request.provider == .xAI || request.provider == .miniMax
         let input = CompatibleChatInput(
             model: request.model, messages: messages,

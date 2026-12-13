@@ -3,6 +3,39 @@ import AidesCore
 import Foundation
 import Testing
 
+@Test func templateOverflowRequiresAReselectedPlanBeforeDispatch() throws {
+    #expect(try MLXRuntime.generationLimit(promptTokens: 6_144, contextLength: 8_192, requested: 2_048) == 2_048)
+    #expect(try MLXRuntime.generationLimit(promptTokens: 7_680, contextLength: 8_192, requested: 512) == 512)
+    for tokens in [6_145, 8_192, 9_000] {
+        do {
+            _ = try MLXRuntime.generationLimit(promptTokens: tokens, contextLength: 8_192, requested: 2_048)
+            Issue.record("The runtime must return a template overflow to the server.")
+        } catch MLXRuntimeError.contextExceeded {}
+    }
+}
+
+@Test func onlyCurrentUserAttachmentsCanReachAVisionModel() throws {
+    let directory = URL(fileURLWithPath: "/private/tmp/aides-model-fixture")
+    func input(vision: Bool, images: [Data], role: ModelMessage.Role = .user) -> ModelRequest {
+        let local = MLXModelLocation(modelID: "fixture", directory: directory, supportsImages: vision,
+                                     weightBytes: 1, contextLength: 8_192, keepLoaded: false)
+        let context = ModelContext(applicationInstructions: "Describe the test image.",
+            currentMessage: .init(role: role, text: "What is shown?"),
+            attachments: images.map { ChatFileAttachment(name: "image.jpg", image: $0) })
+        return ModelRequest(provider: .mlx, endpoint: directory, model: "fixture", context: context, localModel: local)
+    }
+    let picture = Data([1])
+    #expect(throws: ModelExecutionError.invalidConfiguration) {
+        try input(vision: false, images: [picture]).validate()
+    }
+    #expect(throws: ModelExecutionError.invalidConfiguration) {
+        try input(vision: true, images: [picture], role: .assistant).validate()
+    }
+    for invalid in [[picture, picture], [Data()], [Data(count: 512 * 1_024 + 1)]] {
+        #expect(throws: ModelExecutionError.inputLimit) { try input(vision: true, images: invalid).validate() }
+    }
+}
+
 #if canImport(MLX)
 import CoreGraphics
 import ImageIO
@@ -29,7 +62,8 @@ import UniformTypeIdentifiers
                                     weightBytes: 1, contextLength: 8_192, keepLoaded: false)
     let request = ModelRequest(provider: .mlx, endpoint: endpoint, model: location.modelID, context: context,
                                localModel: location)
-    let messages = try MLXRuntime.chatMessages(for: request, context: context)
+    try request.validate()
+    let messages = try MLXRuntime.chatMessages(for: request.context)
     #expect(messages.map(\.role.rawValue) == ["system", "user", "assistant", "user"])
     #expect(Array(messages.dropLast()).map(\.content) == [context.applicationInstructions] + context.history.map(\.text))
     #expect(messages.allSatisfy { $0.tool == nil })

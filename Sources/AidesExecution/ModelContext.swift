@@ -117,7 +117,7 @@ public struct ModelContext: Sendable {
 
     public func fittingRequestLimit() throws -> Self {
         var candidate = self
-        while try candidate.inputBytes() > ModelRequest.maximumInputBytes || candidate.history.count >= 1_024 {
+        while try candidate.inputBytes() > ModelRequest.maximumInputBytes || candidate.history.count >= ModelRequest.maximumMessages {
             guard let reduced = candidate.discardingOldestOptionalContent() else {
                 throw ModelExecutionError.inputLimit
             }

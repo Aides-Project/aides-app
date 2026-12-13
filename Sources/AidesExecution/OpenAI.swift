@@ -11,8 +11,8 @@ extension ModelClient {
             endpoint,
             payload: OpenAIInput(
                 model: request.model,
-                instructions: request.system,
-                input: try WireMessage.encodeConversation(request, textBlockType: .inputText),
+                instructions: request.context.applicationInstructions,
+                input: try WireMessage.encodeConversation(request.context, textBlockType: .inputText),
                 maxOutputTokens: request.maxOutputTokens
             ),
             headers: ["Authorization": "Bearer " + (try request.checkedAPIKey())],
@@ -31,8 +31,8 @@ extension ModelClient {
         http.setValue("application/json", forHTTPHeaderField: "Content-Type")
         http.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         http.httpBody = try JSONEncoder().encode(OpenAIInput(
-            model: request.model, instructions: request.system,
-            input: try WireMessage.encodeConversation(request, textBlockType: .inputText),
+            model: request.model, instructions: request.context.applicationInstructions,
+            input: try WireMessage.encodeConversation(request.context, textBlockType: .inputText),
             maxOutputTokens: nil, stream: true
         ))
         let events = OpenAIStream(onText: onText)
@@ -89,7 +89,7 @@ private actor OpenAIStream {
 
 private struct OpenAIInput: Encodable {
     let model: String
-    let instructions: String?
+    let instructions: String
     let input: [WireMessage]
     let maxOutputTokens: Int?
     var stream: Bool? = nil

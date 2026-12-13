@@ -49,8 +49,8 @@ public struct ModelClient: Sendable {
         try request.validate()
         if request.provider == .stub { try await beforeDispatch() }
         #if DEBUG
-        if request.provider == .stub, ["loop-fixture", "loop-preview-fixture", "loop-crash-fixture"].contains(request.model),
-           let context = request.context {
+        if request.provider == .stub, ["loop-fixture", "loop-preview-fixture", "loop-crash-fixture"].contains(request.model) {
+            let context = request.context
             // Pace the interactive walkthrough only. Assertions use committed events, never a timer.
             if request.model == "loop-preview-fixture", context.blocks.contains(where: { $0.kind == .progress }) {
                 try await Task.sleep(for: .milliseconds(1300))
@@ -114,9 +114,10 @@ public struct ModelClient: Sendable {
     }
 
     private func stubResponse(_ request: ModelRequest) -> ModelOutput {
-        let input = request.messages.last(where: { $0.role == .user })?.text ?? ""
+        let context = request.context
+        let input = context.currentMessage.text
         #if DEBUG
-        if request.model == "context-fixture", let context = request.context {
+        if request.model == "context-fixture" {
             let text: String
             if let catalog = context.blocks.first(where: { $0.kind == .progress && $0.label.hasPrefix("Lookup ") }) {
                 var reads: [String] = []

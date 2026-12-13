@@ -82,10 +82,8 @@ struct WireMessage: Encodable {
     }
 
     static func encodeConversation(
-        _ request: ModelRequest, textBlockType: TextBlock.Kind? = nil
+        _ context: ModelContext, textBlockType: TextBlock.Kind? = nil
     ) throws -> [Self] {
-        guard let context = request.context else { return request.messages.map(Self.init) }
-
         var messages = context.history.map(Self.init)
         let current = context.currentMessage
         let content: Content
