@@ -21,7 +21,12 @@ import Synchronization
                 #"{"action":"answer"}"#,
                 "Final [R1]"
             ]
-            let reply = replies[retry && bodies.count == 3 ? 0 : min(2, bodies.count - 1)]
+            let reply: String
+            if retry && bodies.count == 3 {
+                // Only a newly advertised handle is valid after the interrupted claim.
+                let range = try #require(body.range(of: "r1-[0-9A-Fa-f]{8}", options: .regularExpression))
+                reply = replies[0].replacingOccurrences(of: "r1", with: String(body[range]))
+            } else { reply = replies[min(2, bodies.count - 1)] }
             let json: [String: Any] = ["status": "completed", "output": [
                 ["type":"message", "role":"assistant", "content":[["type":"output_text", "text":reply]]]
             ], "usage": ["input_tokens": 101, "output_tokens": 3]]

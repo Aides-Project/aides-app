@@ -21,24 +21,34 @@ struct TurnSession: Sendable {
     private var supplements = [String: (TurnCatalog.Skill, String)]()
     private var handles = [String: Passage]()
     private var historyHandles = [String: Message]()
-    private var operations = Set<Data>()
+    private typealias Point = VerifiedEvidence.Point
+    private typealias Read = VerifiedEvidence.Read
+    private var checked = [Read]()
+    private var advertised = Set<String>()
+    private let suffix: String
     private var results = [String]()
     private var directory = [String]()
     private var issued = Set<String>()
-    private var reads = 0
+    private(set) var reads = 0
     private(set) var calls = 0
-    let deadline = ContinuousClock.now + .seconds(35)
+    let deadline: ContinuousClock.Instant
+    private let now: @Sendable () -> ContinuousClock.Instant
     private var selection: TurnSelection? { request.selection }
     private var question: String { base.currentMessage.text }
 
     init(_ request: ContextRequest, latest: @Sendable () async -> ServerState, work: WorkItem, model: ModelProfile,
-         registry: ComponentRegistry, base: ModelContext, reader: (any DocumentReading)? = nil) async throws {
+         registry: ComponentRegistry, base: ModelContext, reader: (any DocumentReading)? = nil,
+         recovering: Bool = false, now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) async throws {
+        self.now = now
+        self.deadline = now() + .seconds(35)
+        let resuming = recovering || (request.lookupCount ?? 0) > 0
+        suffix = resuming ? "-" + String((request.attemptID ?? UUID()).uuidString.prefix(8)) : ""
         let state = await latest()
         self.request = request
         self.base = base
         local = model.kind.isLocal
-        let discover = (local || request.selection?.lookup == true) && (request.lookupCount ?? 0) < 3 &&
-            !Self.isGreeting(base.currentMessage.text)
+        let discover = recovering || ((local || request.selection?.lookup == true) &&
+            (request.lookupCount ?? 0) < 3 && !Self.isGreeting(base.currentMessage.text))
         let access = try TurnAccess(request, state: state, registry: registry, local: local, discover: discover)
         catalog = access.catalog
         documents = DocumentSource(reader: reader ?? registry)
@@ -85,16 +95,17 @@ struct TurnSession: Sendable {
                     use: .attachmentStatus(last))
             }
         }
-        if needsLookup {
+        if needsLookup && !recovering {
             // Leave room for a full batch of directed lookups after bounded automatic recall.
             for resource in catalog.resources.prefix(8) where reads < 3 && rank(resource.document.name) > 0 {
-                guard .now < deadline else { break }
+                guard now() < deadline else { break }
                 let current = try TurnAccess(request, state: await latest(), registry: registry, local: local,
                                              validating: [resource.use(.excerpt)])
                 let active = try current.catalog.resource(resource.document.id, version: resource.document.version)
-                reads += 1
-                try search(question, resource: active, preview: true)
+                try prefetch(active)
             }
+        }
+        if needsLookup {
             let methods = catalog.skills.filter { !$0.binding.manual && !loaded.contains($0.binding.id) }
             for skill in methods.sorted(by: { rank($0.entry.searchable) > rank($1.entry.searchable) }).prefix(methods.count > 12 ? 6 : 12) {
                 expose(skill)
@@ -111,7 +122,7 @@ struct TurnSession: Sendable {
     }
 
     var needsLookup: Bool {
-        guard local || selection?.lookup == true, calls + (request.lookupCount ?? 0) < 3, reads < 6, .now < deadline else { return false }
+        guard local || selection?.lookup == true, calls + (request.lookupCount ?? 0) < 3, reads < 6, now() < deadline else { return false }
         let hasSources = !supplements.isEmpty || !catalog.resources.isEmpty || catalog.skills.contains { !$0.binding.manual && !loaded.contains($0.binding.id) }
         let recalls = question.range(of: "上次|之前|回顾|earlier|last time|previous|recall|remember", options: [.regularExpression, .caseInsensitive]) != nil
         let short = question.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)).lowercased()
@@ -131,14 +142,14 @@ struct TurnSession: Sendable {
     private mutating func expose(_ skill: TurnCatalog.Skill) {
         if issued.insert(skill.handle).inserted {
             displayed.insert(skill.use(.directory))
-            directory.append(skill.handle + " " + String(skill.entry.searchable.prefix(240)))
+            directory.append(skill.handle + suffix + " " + String(skill.entry.searchable.prefix(240)))
         }
     }
 
     private mutating func expose(_ resource: TurnCatalog.Resource) {
         if issued.insert(resource.handle).inserted {
             displayed.insert(resource.use(.directory))
-            directory.append(resource.handle + " " + resource.document.name)
+            directory.append(resource.handle + suffix + " " + resource.document.name)
         }
     }
 
@@ -177,7 +188,20 @@ struct TurnSession: Sendable {
             evidence.append(item.label + " " + String(item.text.prefix(100)))
         }
         consulted.formUnion(displayed)
-        let status = (ops + directory + results + evidence).joined(separator: "\n")
+        advertised = Set(issued.map { $0 + suffix })
+        advertised.formUnion(supplements.keys)
+        advertised.formUnion(historyHandles.keys)
+        advertised.formUnion(handles.keys)
+        var lines = ops + directory + results + evidence
+        for read in checked where !read.automatic {
+            let name = display(read)
+            lines.append(read.operation.rawValue + (name.isEmpty ? "" : " " + name) + ": " + read.outcome.rawValue)
+        }
+        if !gaps.isEmpty {
+            lines.append("Missing evidence: " + gaps.values.map { display($0).isEmpty ? $0.operation.rawValue : display($0) }.sorted().joined(separator: ", "))
+            lines.append("Try a different search or read a relevant hit. A directory alone is not evidence.")
+        }
+        let status = lines.joined(separator: "\n")
         return [.init(kind: .progress, source: .init(request.taskID), scope: .chat(request.scope.chatID),
                       label: "Lookup \(calls)/3 · read-only catalog", text: status, required: true, localOnly: local)]
     }
@@ -206,7 +230,7 @@ struct TurnSession: Sendable {
         loaded.insert(skill.binding.id)
         if local {
             for name in skill.supplementNames {
-                let key = "a" + String(supplements.count + 1)
+                let key = "a" + String(supplements.count + 1) + suffix
                 supplements[key] = (skill, name)
                 directory.append(key + " supplement · " + name)
                 displayed.insert(skill.use(.entry))
@@ -214,24 +238,6 @@ struct TurnSession: Sendable {
         }
         add(.skill, .init(skill.binding.id, version: skill.binding.version), skill.entry.name,
             text, use: skill.use(.entry), required: required, score: 50)
-    }
-
-    private mutating func search(_ query: String, resource: TurnCatalog.Resource, preview: Bool) throws {
-        guard let search = try documents.search(query, in: resource, limit: preview ? 2 : 8) else {
-            omissions.append("An optional document was unreadable.")
-            return
-        }
-        if search.degraded { omissions.append("Search used a limited fallback.") }
-        for hit in search.hits {
-            if !preview {
-                guard !handles.values.contains(hit) else { continue }
-                let key = "p\(handles.count + 1)"
-                handles[key] = hit
-                displayed.insert(resource.use(.excerpt))
-                results.append(key + " " + hit.location.position + " " + String(hit.text.prefix(100)))
-            }
-            addPassage(hit)
-        }
     }
 
     private mutating func addPassage(_ part: Passage, required: Bool = false) {
@@ -246,115 +252,376 @@ struct TurnSession: Sendable {
     }
 
     private func currentAccess(_ state: ServerState) throws -> TurnAccess {
-        guard calls > 0, local || selection?.lookup == true else { throw StorageError("Lookup is not authorized.") }
+        guard local || selection?.lookup == true else { throw StorageError("Lookup is not authorized.") }
         let access = try TurnAccess(request, state: state, registry: catalog.registry, local: local)
         try access.validate(consulted, verifyFiles: false)
         return access
     }
 
-    mutating func consume(_ output: String, latest: @Sendable () async -> ServerState) async throws -> Bool {
-        let access = try currentAccess(await latest())
-        let batch: [Lookup]
-        do { batch = try Lookup.parse(output) }
-        catch { throw LookupFailure.invalidResponse }
-        var updated = self
-        let changed = try await updated.runBatch(batch, first: access, latest: latest)
-        self = updated
-        return changed
+    private func display(_ read: Read) -> String {
+        guard let target = read.target else { return "" }
+        if let doc = catalog.resources.first(where: { $0.document.id == target.id }) { return doc.handle + suffix }
+        if let skill = catalog.skills.first(where: { $0.binding.id == target.id }) { return skill.handle + suffix }
+        return historyHandles.first(where: { $0.value.id == target.id })?.key ?? ""
     }
 
-    private mutating func runBatch(_ batch: [Lookup], first: TurnAccess, latest: () async -> ServerState) async throws -> Bool {
-        guard !batch.isEmpty, reads + batch.count <= 6, calls <= 3, .now < deadline else { return false }
-        let before = items.count + directory.count + handles.count + historyHandles.count
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
+    /// The checklist tracks the most recent observation for each requested source.
+    /// Searching a different document cannot resolve an outstanding gap.
+    private var gaps: [String: Read] {
+        var missing = [String: Read]()
+        for read in checked where !read.automatic {
+            let key = read.target?.id.uuidString ?? read.operation.rawValue
+            switch read.outcome {
+            case .noMatch, .partial, .unavailable: missing[key] = read
+            case .hit, .expanded: missing[key] = nil
+            case .directoryOnly: break
+            }
+        }
+        return missing
+    }
+
+    var verifiedIDs: Set<UUID> {
+        var sources = Set(selection?.documents ?? [])
+        if let id = selection?.reference { sources.insert(id) }
+        for read in checked where read.operation != .load_skill && read.outcome != .directoryOnly {
+            sources.formUnion(read.points.map { $0.location.id })
+        }
+        return sources
+    }
+
+    var verifiedCount: Int { verifiedIDs.count }
+
+    var missingCount: Int {
+        max(gaps.count, (calls > 0 || !checked.isEmpty) && verifiedCount == 0 ? 1 : 0)
+    }
+
+    private func resolve(_ op: Lookup) throws -> SourceLocation? {
+        let handle = op.handle ?? ""
+        let invalid = LookupFailure.invalidResponse
+        if op.handle != nil && !advertised.contains(handle) { throw invalid }
+        switch op.op {
+        case .search_skills:
+            guard catalog.skills.contains(where: { !$0.binding.manual }) else { throw invalid }
+        case .list_resources:
+            guard !catalog.resources.isEmpty else { throw invalid }
+        case .search_memory:
+            guard consulted.contains(.memoryAvailable) else { throw invalid }
+        case .search_history:
+            guard consulted.contains(.historyAvailable) else { throw invalid }
+        case .load_skill:
+            guard let skill = catalog.skills.first(where: { !$0.binding.manual && $0.handle + suffix == handle }) else { throw invalid }
+            return .init(skill.binding.id, version: skill.binding.version)
+        case .search_resources, .query_records:
+            guard let doc = catalog.resources.first(where: { $0.handle + suffix == handle }),
+                  op.filter == nil || doc.supportsRecords else { throw invalid }
+            return .init(doc.document.id, version: doc.document.version)
+        case .read_history:
+            guard let message = historyHandles[handle] else { throw invalid }
+            return .init(message.id)
+        case .read_resource:
+            if let (skill, name) = supplements[handle] {
+                return .init(skill.binding.id, version: skill.binding.version, position: try TaskBasis.fingerprint(name))
+            }
+            guard let hit = handles[handle] else { throw invalid }
+            return hit.location
+        }
+        return nil
+    }
+
+    private mutating func accept(_ hit: Passage) {
+        if !handles.values.contains(hit) {
+            let key = "p\(handles.count + 1)" + suffix
+            handles[key] = hit
+            results.append(key + " " + hit.location.position + " " + String(hit.text.prefix(100)))
+        }
+        addPassage(hit)
+    }
+
+    private mutating func accept(_ message: Message, full: Bool) -> Point {
+        if !historyHandles.values.contains(where: { $0.id == message.id }) {
+            let key = "h\(historyHandles.count + 1)" + suffix
+            historyHandles[key] = message
+            results.append(key + " " + String(message.text.prefix(100)))
+        }
+        consulted.insert(.message(message))
+        addHistory(message, full: full)
+        return Point(.init(message.id), String(message.text.prefix(full ? 4000 : 350)))
+    }
+
+    private mutating func accept(_ item: ContextItem) -> Point {
+        if !items.contains(where: { $0.source == item.source && $0.kind == item.kind }) { items.append(item) }
+        consulted.insert(.note(item.source.id, item.source.version))
+        return Point(item.source, item.text)
+    }
+
+    private mutating func accept(_ skill: TurnCatalog.Skill, name: String, target: SourceLocation) throws -> Point {
+        let text = try skill.read(using: catalog.registry, supplement: name, local: local)
+        add(.reference, .init(skill.binding.id, version: skill.binding.version, position: name),
+            skill.entry.name + " · " + name, text, use: skill.use(.supplement(name)))
+        consulted.insert(skill.use(.supplement(name)))
+        return Point(target, text)
+    }
+
+    private mutating func prefetch(_ active: TurnCatalog.Resource) throws {
+        let op = Lookup(op: .search_resources, handle: nil, query: question, filter: nil)
+        let target = SourceLocation(active.document.id, version: active.document.version)
+        let key = try Read.key(op, target: target)
+        guard !checked.contains(where: { $0.fingerprint == key }) else { return }
+        reads += 1
+        let read = try search(op, active, target, key, automatic: true)
+        checked.append(read)
+    }
+
+    private mutating func search(_ op: Lookup, _ resource: TurnCatalog.Resource, _ target: SourceLocation,
+                                 _ key: String, automatic: Bool = false) throws -> Read {
+        guard let result = try documents.search(op.query ?? "", in: resource, limit: automatic ? 2 : 8) else {
+            omissions.append("An optional document was unreadable.")
+            return Read(operation: op.op, target: target, fingerprint: key, outcome: .unavailable, points: [], automatic: automatic)
+        }
+        consulted.insert(resource.use(.excerpt))
+        if result.degraded { omissions.append("Search used a limited fallback.") }
+        for hit in result.hits { accept(hit) }
+        let points = result.hits.map { Point($0.location, $0.text) }
+        return Read(operation: op.op, target: target, fingerprint: key,
+                    outcome: points.isEmpty ? .noMatch : result.degraded ? .partial : .hit,
+                    points: points, automatic: automatic)
+    }
+
+    private mutating func perform(_ op: Lookup, target: SourceLocation?, key: String, access: TurnAccess) throws -> Read {
+        let current = access.catalog
+        let query = op.query ?? ""
+        let handle = op.handle ?? ""
+        var outcome: VerifiedEvidence.Outcome = .hit
+        var points = [Point]()
+        switch op.op {
+        case .search_skills:
+            let skills = catalog.skills.filter { !$0.binding.manual && ContextBuilder.score(query, in: $0.entry.searchable) > 0 }.prefix(6)
+            for skill in skills {
+                _ = try current.skill(skill.binding.id, version: skill.binding.version)
+                expose(skill)
+            }
+            outcome = skills.isEmpty ? .noMatch : .directoryOnly
+        case .list_resources:
+            let docs = catalog.resources.filter { query.isEmpty || ContextBuilder.score(query, in: $0.document.name) > 0 }.prefix(8)
+            for doc in docs {
+                _ = try current.resource(doc.document.id, version: doc.document.version)
+                expose(doc)
+            }
+            outcome = docs.isEmpty ? .noMatch : .directoryOnly
+        case .load_skill:
+            guard let target else { throw LookupFailure.invalidResponse }
+            let active = try current.skill(target.id, version: target.version)
+            try load(active, required: false)
+            if let item = items.first(where: { $0.kind == .skill && $0.source == target }) {
+                points = [Point(target, item.text)]
+                consulted.insert(active.use(.entry))
+            } else { outcome = .unavailable }
+        case .search_resources:
+            guard let target else { throw LookupFailure.invalidResponse }
+            let doc = try current.resource(target.id, version: target.version)
+            return try search(op, doc, target, key)
+        case .query_records:
+            guard let target, let filter = op.filter else { throw LookupFailure.invalidResponse }
+            let doc = try current.resource(target.id, version: target.version)
+            let result = try documents.records(filter, in: doc)
+            consulted.insert(doc.use(.excerpt))
+            if result.text.isEmpty { outcome = .noMatch }
+            else {
+                add(.reference, result.location, result.name, result.text, use: doc.use(.excerpt))
+                points = [Point(result.location, result.text)]
+            }
+        case .read_resource:
+            guard let target else { throw LookupFailure.invalidResponse }
+            if let (_, name) = supplements[handle] {
+                let active = try current.skill(target.id, version: target.version)
+                points = [try accept(active, name: name, target: target)]
+            } else {
+                let active = try current.resource(target.id, version: target.version)
+                guard let hit = handles[handle], try documents.parts(active, required: true)?.contains(hit) == true else {
+                    throw StorageError("The selected evidence changed.")
+                }
+                consulted.insert(active.use(.excerpt))
+                addPassage(hit)
+                points = [Point(hit.location, hit.text)]
+            }
+        case .search_history:
+            for message in access.history?.search(query) ?? [] where message.id != selection?.reference {
+                points.append(accept(message, full: false))
+            }
+            if points.isEmpty { outcome = .noMatch }
+        case .read_history:
+            guard let message = historyHandles[handle] else { throw LookupFailure.invalidResponse }
+            try access.validate([.message(message)], verifyFiles: false)
+            let previous = items.first { $0.kind == .history && $0.source.id == message.id }
+            let point = accept(message, full: true)
+            if let previous, point.length > previous.text.count { outcome = .expanded }
+            points = [point]
+        case .search_memory:
+            let notes = NoteSource(notes: current.notes.filter { $0.type != .instruction }, question: query,
+                                   cutoff: request.cutoff, excluded: [])
+            for item in try notes.items(in: request.scope, purpose: .reply, budget: 2048).prefix(8) {
+                points.append(accept(item))
+            }
+            if points.isEmpty { outcome = .noMatch }
+        }
+        consulted.formUnion(displayed)
+        return Read(operation: op.op, target: target, fingerprint: key, outcome: outcome, points: points)
+    }
+
+    mutating func consume(_ output: String, latest: @Sendable () async -> ServerState) async throws -> Bool {
+        let batch: [Lookup]
+        do { batch = try Lookup.parse(output) } catch { throw LookupFailure.invalidResponse }
+        do {
+            let observation = try await runBatch(batch, latest: latest)
+            return !observation.answer && !observation.duplicateOnly &&
+                (observation.gained || checked.last?.outcome == .directoryOnly)
+        } catch is LookupFailure { throw StorageError("Unknown or expired lookup handle.") }
+    }
+
+    mutating func evaluate(_ output: String, latest: @Sendable () async -> ServerState) async throws -> BatchObservation {
+        let batch: [Lookup]
+        do { batch = try Lookup.parse(output) } catch { throw LookupFailure.invalidResponse }
+        return try await runBatch(batch, latest: latest)
+    }
+
+    private mutating func runBatch(_ batch: [Lookup], latest: @Sendable () async -> ServerState) async throws -> BatchObservation {
+        guard calls > 0, calls + (request.lookupCount ?? 0) <= 3 else { throw LookupFailure.invalidResponse }
+        let access = try currentAccess(await latest())
+        // No action may guess a handle created by an earlier action in this batch.
+        let targets = try batch.map(resolve)
+        var updated = self
+        var gained = false
+        var adjusted = false
+        var duplicateOnly = !batch.isEmpty
         for (index, op) in batch.enumerated() {
             try Task.checkCancellation()
-            guard .now < deadline else { break }
-            guard operations.insert(try encoder.encode(op)).inserted else { continue }
-            reads += 1
-            let handle = op.handle ?? ""
-            let query = op.query ?? ""
-            let invalid = StorageError("Unknown or expired lookup handle.")
-            // A preceding PDF read may have allowed a second client to revoke a binding.
-            let access = index == 0 ? first : try currentAccess(await latest())
-            let current = access.catalog
-            switch op.op {
-            case .search_skills:
-                for skill in catalog.skills.filter({ !$0.binding.manual && ContextBuilder.score(query, in: $0.entry.searchable) > 0 }).prefix(6) {
-                    guard current.skills.contains(where: { $0.binding.id == skill.binding.id }) else { continue }
-                    expose(skill)
-                }
-            case .load_skill:
-                guard issued.contains(handle), let skill = catalog.skills.first(where: { $0.handle == handle && !$0.binding.manual }) else { throw invalid }
-                let active = try current.skill(skill.binding.id, version: skill.binding.version)
-                try load(active, required: false)
-            case .list_resources:
-                for doc in catalog.resources.filter({ query.isEmpty || ContextBuilder.score(query, in: $0.document.name) > 0 }).prefix(8) {
-                    guard current.resources.contains(where: { $0.document.id == doc.document.id }) else { continue }
-                    expose(doc)
-                }
-            case .search_resources, .query_records:
-                guard issued.contains(handle), let doc = catalog.resources.first(where: { $0.handle == handle }) else { throw invalid }
-                let active = try current.resource(doc.document.id, version: doc.document.version)
-                if let filter = op.filter {
-                    let result = try documents.records(filter, in: active)
-                    add(.reference, result.location, result.name, result.text, use: active.use(.excerpt))
-                } else {
-                    try search(query, resource: active, preview: false)
-                }
-            case .read_resource:
-                if let (method, name) = supplements[handle] {
-                    let active = try current.skill(method.binding.id, version: method.binding.version)
-                    let text = try active.read(using: current.registry, supplement: name, local: local)
-                    add(.reference, .init(active.binding.id, version: active.binding.version, position: name),
-                        active.entry.name + " · " + name, text, use: active.use(.supplement(name)))
-                } else {
-                    guard let hit = handles[handle] else { throw invalid }
-                    let active = try current.resource(hit.location.id, version: hit.location.version)
-                    guard try documents.parts(active, required: true)?.contains(hit) == true else { throw invalid }
-                    addPassage(hit)
-                }
-            case .search_history:
-                for message in access.history?.search(query) ?? [] where message.id != selection?.reference {
-                    if historyHandles.values.contains(where: { $0.id == message.id }) { continue }
-                    let key = "h\(historyHandles.count + 1)"
-                    historyHandles[key] = message
-                    displayed.insert(.message(message))
-                    results.append(key + " " + String(message.text.prefix(100)))
-                    addHistory(message, full: false)
-                }
-            case .read_history:
-                guard let message = historyHandles[handle] else { throw invalid }
-                try access.validate([.message(message)], verifyFiles: false)
-                addHistory(message, full: true)
-            case .search_memory:
-                items += try NoteSource(notes: current.notes.filter { $0.type != .instruction }, question: query,
-                    cutoff: request.cutoff, excluded: []).items(in: request.scope, purpose: .reply, budget: 2048).prefix(8)
-            }
-            results.append(op.op.rawValue + " completed")
+            let target = targets[index]
+            let key = try Read.key(op, target: target)
+            if updated.checked.contains(where: { $0.fingerprint == key }) { continue }
+            duplicateOnly = false
+            let current = index == 0 ? access : try updated.currentAccess(await latest())
+            guard updated.reads < 6, now() < deadline else { break }
+            updated.reads += 1
+            let read = try updated.perform(op, target: target, key: key, access: current)
+            if updated.gaps[target?.id.uuidString ?? op.op.rawValue] != nil { adjusted = true }
+            let previous = Set(updated.checked.flatMap(\.points))
+            if read.points.contains(where: { !previous.contains($0) }) { gained = true }
+            updated.checked.append(read)
         }
-        let changed = items.count + directory.count + handles.count + historyHandles.count > before
-        if !changed && !results.isEmpty && handles.isEmpty && historyHandles.isEmpty && loaded.isEmpty {
-            omissions.append("No matching evidence found.")
-        }
-        return changed
+        self = updated
+        return .init(answer: batch.isEmpty, duplicateOnly: duplicateOnly, gained: gained, adjusted: adjusted,
+                     verified: verifiedCount, missing: missingCount)
     }
 
     mutating func fallback(latest: @Sendable () async -> ServerState) async throws {
         let current = try currentAccess(await latest()).catalog
         omissions.append("Lookup incomplete. Used available evidence.")
-        guard .now < deadline, reads < 6 else { return }
-        if let method = current.skills.first(where: { !$0.binding.manual && rank($0.entry.searchable) > 0 }) {
-            reads += 1
-            try load(method, required: false)
+        guard calls > 0, now() < deadline, reads < 6 else { return }
+        if let method = current.skills.first(where: { !$0.binding.manual && !loaded.contains($0.binding.id) && rank($0.entry.searchable) > 0 }) {
+            let target = SourceLocation(method.binding.id, version: method.binding.version)
+            let op = Lookup(op: .load_skill, handle: nil, query: nil, filter: nil)
+            let key = try Read.key(op, target: target)
+            if !checked.contains(where: { $0.fingerprint == key }) {
+                let fresh = try currentAccess(await latest())
+                reads += 1
+                let read = try perform(op, target: target, key: key, access: fresh)
+                checked.append(read)
+            }
         }
         for resource in current.resources.prefix(8) where reads < 6 && rank(resource.document.name) > 0 {
-            guard .now < deadline else { break }
+            guard now() < deadline else { break }
             let renewed = try currentAccess(await latest()).catalog
             let active = try renewed.resource(resource.document.id, version: resource.document.version)
-            reads += 1
-            try search(question, resource: active, preview: true)
+            try prefetch(active)
         }
+    }
+
+    func evidence() throws -> VerifiedEvidence {
+        try VerifiedEvidence(request, consulted: consulted, operations: checked)
+    }
+}
+
+extension TurnSession {
+    /// Validate the whole dependency ceiling before opening the first piece of evidence.
+    /// Each subsequent read gets a fresh authorization view and consumes a read slot.
+    mutating func restore(_ evidence: VerifiedEvidence, latest: @Sendable () async -> ServerState) async throws {
+        guard checked.isEmpty, reads == 0, calls == 0 else { throw CheckpointError() }
+        let record = try evidence.checked(for: request)
+        let access = try currentAccess(await latest())
+        let uses = try Set(record.dependencies.map { try $0.resolve(in: access) })
+        try access.validate(uses, verifyFiles: false)
+        var restored = self
+        restored.consulted = uses
+        for skill in catalog.skills where uses.contains(skill.use(.directory)) { restored.expose(skill) }
+        for doc in catalog.resources where uses.contains(doc.use(.directory)) { restored.expose(doc) }
+        for read in record.operations {
+            try Task.checkCancellation()
+            if read.outcome != .unavailable && read.outcome != .directoryOnly &&
+                (!read.points.isEmpty || read.operation == .search_resources || read.operation == .query_records) {
+                let current = try restored.currentAccess(await latest())
+                guard restored.reads < 6, now() < deadline else { throw StorageError("Evidence could not be restored within the lookup limit.") }
+                restored.reads += 1
+                try restored.reopen(read, access: current)
+            }
+            restored.checked.append(read)
+        }
+        self = restored
+    }
+
+    private mutating func reopen(_ read: Read, access: TurnAccess) throws {
+        let catalog = access.catalog
+        let changed = StorageError("Evidence changed. Review the selection and send a new message.")
+        var points = [Point]()
+        switch read.operation {
+        case .load_skill:
+            guard let target = read.target else { throw CheckpointError() }
+            let skill = try catalog.skill(target.id, version: target.version)
+            try load(skill, required: false)
+            guard let item = items.first(where: { $0.kind == .skill && $0.source == target }) else { throw changed }
+            points = [Point(target, item.text)]
+        case .search_resources, .read_resource:
+            guard let target = read.target else { throw CheckpointError() }
+            if let (_, name) = supplements.values.first(where: {
+                $0.0.binding.id == target.id && (try? TaskBasis.fingerprint($0.1)) == target.position
+            }) {
+                let skill = try catalog.skill(target.id, version: target.version)
+                points = [try accept(skill, name: name, target: target)]
+            } else {
+                let doc = try catalog.resource(target.id, version: target.version)
+                guard let parts = try documents.parts(doc, required: true) else { throw changed }
+                for point in read.points {
+                    guard let hit = parts.first(where: { $0.location == point.location }) else { throw changed }
+                    points.append(Point(hit.location, hit.text))
+                    accept(hit)
+                }
+            }
+        case .query_records:
+            guard let target = read.target else { throw CheckpointError() }
+            let doc = try catalog.resource(target.id, version: target.version)
+            if read.points.isEmpty { _ = try documents.reader.verified(doc.document) }
+            for point in read.points {
+                let value = try doc.evidence(at: point.location, using: documents.reader)
+                points.append(Point(point.location, value))
+                add(.reference, point.location, doc.document.name, value, use: doc.use(.excerpt))
+            }
+        case .search_history, .read_history:
+            for point in read.points {
+                guard let message = access.history?.earlier.first(where: { $0.id == point.location.id }),
+                      message.id != selection?.reference else { throw changed }
+                points.append(accept(message, full: read.operation == .read_history))
+            }
+        case .search_memory:
+            for point in read.points {
+                guard let note = catalog.notes.first(where: {
+                    $0.id == point.location.id && $0.type != .instruction && $0.version == point.location.version
+                }) else { throw changed }
+                let item = ContextItem(kind: .memory, source: point.location, scope: note.scope,
+                    label: note.topic.isEmpty ? "Saved fact" : note.topic, text: note.value,
+                    localOnly: !note.eligible, expires: note.expires)
+                points.append(accept(item))
+            }
+        case .search_skills, .list_resources: throw CheckpointError()
+        }
+        guard points == read.points else { throw changed }
     }
 }
