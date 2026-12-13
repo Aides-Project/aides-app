@@ -11,6 +11,12 @@ final class Workspace {
     var newInvite: String?
     let isPreview: Bool
     let previewHost: URL?
+    @ObservationIgnored private var previewProcess: Process?
+
+    func stopContextPreview() {
+        if let previewProcess, previewProcess.isRunning { previewProcess.terminate() }
+        previewProcess = nil
+    }
     var turnSelections: [UUID: TurnSelection] = [:]
     var cloudError: String?
     var error: String?
@@ -73,7 +79,25 @@ final class Workspace {
                 let descriptor = try LocalImport.read(previewHost.appending(path: "preview.json"), limit: 2048)
                 let fixture = try JSONDecoder().decode(PreviewHost.self, from: descriptor)
                 let endpoint = try ServerEndpoint("http://127.0.0.1:\(fixture.port)")
+                #if DEBUG
+                if previewProcess?.isRunning != true {
+                    let process = Process()
+                    process.executableURL = Bundle.main.bundleURL.appending(path: "Contents/Helpers/AidesServer")
+                    process.arguments = ["serve"]
+                    process.environment = [
+                        "PATH": "/usr/bin:/bin", "AIDES_DATA_DIR": previewHost.path,
+                        "AIDES_PORT": String(fixture.port), "AIDES_HOST": "127.0.0.1",
+                        "AIDES_MODEL_CACHE_DIR": previewHost.deletingLastPathComponent().appending(path: "weights").path
+                    ]
+                    process.standardOutput = FileHandle.nullDevice
+                    process.standardError = FileHandle.nullDevice
+                    try process.run()
+                    previewProcess = process
+                }
+                try await waitForLocalService(ServerClient(endpoint: endpoint))
+                guard previewProcess?.isRunning == true else { throw ServerError.invalidAddress }
                 try await connect(endpoint, credential: fixture.credential)
+                #endif
             } catch { connectionError = error.localizedDescription }
             return
         }

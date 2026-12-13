@@ -124,7 +124,7 @@ def exercise(server, root, preview):
         ask(review, question, draft)
         (server.data / "preview.json").write_text(json.dumps({"port": server.port, "credential": owner}))
         print("Preview ready", root, flush=True)
-        server.process = None  # Keep only this isolated host alive for manual preview.
+        # The debug app relaunches its own signed helper with this same isolated workspace.
 
 
 if __name__ == "__main__":

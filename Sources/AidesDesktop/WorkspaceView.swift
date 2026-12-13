@@ -37,6 +37,7 @@ struct WorkspaceView: View {
         self.updates = updates
         let startsInWorkspace = Bundle.main.object(forInfoDictionaryKey: "AidesPreviewStartsInWorkspace") as? Bool ?? false
         _showsSettings = ViewState(initialValue: workspace.isPreview && !startsInWorkspace)
+        if workspace.previewHost != nil { _settingsPane = ViewState(initialValue: .components) }
     }
 
     var body: some View {

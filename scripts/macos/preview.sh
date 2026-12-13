@@ -11,7 +11,7 @@ output="$(cd "$output" && pwd -P)"
 stage="$(mktemp -d "$output/.preview.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
 
-# The preview never links the update client or bundles the local server/helper.
+# Only the isolated context fixture includes a debug server. No preview installs a launch agent.
 export AIDES_ENABLE_SPARKLE=0
 products="${AIDES_BUILD_PRODUCTS_DIR:-}"
 if [[ -z "$products" ]]; then
@@ -45,6 +45,9 @@ if [[ "${AIDES_PREVIEW_WORKSPACE:-0}" == 1 ]]; then
 fi
 if [[ "${AIDES_CONTEXT_PREVIEW:-0}" == 1 ]]; then
     [[ -f "$output/data/preview.json" ]] || { echo "Missing isolated host descriptor" >&2; exit 1; }
+    mkdir -p "$contents/Helpers"
+    install -m 755 "$products/AidesServer" "$contents/Helpers/AidesServer"
+    codesign --force --sign - "$contents/Helpers/AidesServer"
     plutil -insert AidesContextPreview -bool YES "$contents/Info.plist"
 fi
 install -m 755 "$products/AidesDesktop" "$contents/MacOS/AidesDesktop"
@@ -65,5 +68,5 @@ if ! mv "$app" "$destination"; then
     if [[ -d "$stage/Previous.app" ]]; then mv "$stage/Previous.app" "$destination"; fi
     exit 1
 fi
-open "$destination"
+if [[ "${AIDES_CONTEXT_PREVIEW:-0}" == 1 ]]; then open -n "$destination"; else open "$destination"; fi
 printf '%s\n' "$destination"
