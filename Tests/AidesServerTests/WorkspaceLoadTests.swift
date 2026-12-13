@@ -294,3 +294,93 @@ extension WorkspaceLoadTests {
         #expect(await service.store.observerCount == 0)
     }
 }
+
+extension WorkspaceLoadTests {
+    @Test func pairedHistoryCostAndBodyCopies() async throws {
+        for size in [100, 10_000] {
+            try await measurePairs(size)
+        }
+    }
+
+    private func measurePairs(_ size: Int) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let service = try await AidesService(host: Host(environment: ["AIDES_DATA_DIR": root.path]))
+        let device = try await service.pair(code: service.host.createInvite(), name: "Fixture").deviceID
+        let model = ModelProfile(name: "Fixture", kind: .mock, endpoint: "", model: "fixture")
+        let store = service.store
+        let chatID = UUID()
+        let firstInput = String(repeating: "I", count: 64)
+        let firstOutput = String(repeating: "O", count: 64)
+        let started = ContinuousClock.now
+        try await store.update { state in
+            state.app.models = [model]
+            var chat = Chat(title: "Pairs", role: .task, id: chatID)
+            for pair in 0..<(size / 2) {
+                let user = Message(pair == 0 ? firstInput : String(repeating: "x", count: 64), role: .user)
+                let answer = Message(pair == 0 ? firstOutput : String(repeating: "y", count: 64), role: .assistant)
+                chat.messages += [user, answer]
+                var run = WorkItem(title: "Reply to Pairs", instruction: user.text, chatID: chatID,
+                                   modelID: model.id, kind: .chat, id: answer.id)
+                run.status = .completed
+                run.result = answer.text
+                state.app.tasks.append(run)
+                state.replyMessages[run.id] = user.id
+                state.context.summaries[answer.id] = TurnSummary(chatID: chatID, user: user.id,
+                    reply: answer.id, excerpt: "private-summary", revision: 1)
+            }
+            state.app.chats = [chat]
+            state.revise()
+        }
+        let seed = started.duration(to: .now)
+        let input = NewMessage(text: "Active", modelID: model.id, approveCloud: false, cloudPreferenceRevision: nil,
+            computerObservation: nil, attachments: nil, toolkitResourceID: nil, toolkitMailAccountID: nil, selection: nil)
+        _ = try await service.message(in: chatID, input: input, deviceID: device)
+        let claim = try #require(try await store.claimQueuedReply())
+        let state = await store.snapshot()
+        let disk = String(decoding: try AppJSON.encoder().encode(state), as: UTF8.self)
+        let userCopies = disk.components(separatedBy: firstInput).count - 1
+        let answerCopies = disk.components(separatedBy: firstOutput).count - 1
+        #expect(userCopies == 2 && answerCopies == 2)
+        let bootstrapStart = ContinuousClock.now
+        let base = try await service.bootstrap(deviceID: device)
+        let bytes = try AppJSON.encoder().encode(base).count
+        let bootstrap = bootstrapStart.duration(to: .now)
+        #expect(base.state.tasks.count == size / 2 + 1)
+        await store.beginMeasuringWrites()
+        let begin = ContinuousClock.now
+        _ = try await store.recordProgress(claim, stepID: UUID(), expectedStep: 0, phase: .verified,
+            verified: 1, checkpoint: .init(claim: claim, step: 1))
+        let stepPage = try await service.changes(after: base.cursor, deviceID: device, timeout: .zero)
+        let pageBytes = try AppJSON.encoder().encode(stepPage).count
+        let stepTime = begin.duration(to: .now)
+        let step = try #require(await store.measuredWrites)
+        #expect(step.snapshotBytes == 0 && step.previousPrivateBytesEncoded == 0 && step.nextPrivateBytesEncoded == 0)
+        #expect(stepPage.commits.count == 1 && !stepPage.commits[0].invalidate)
+        await store.beginMeasuringWrites()
+        let callID = UUID()
+        let reserveStart = ContinuousClock.now
+        try await store.update { current in
+            try current.reserveCall(callID, for: claim, purpose: .reply, modelID: model.id)
+            current.context.calls[callID]?.dispatchedAt = .now
+        }
+        let reserveTime = reserveStart.duration(to: .now)
+        let reserve = try #require(await store.measuredWrites)
+        await store.beginMeasuringWrites()
+        let finalStart = ContinuousClock.now
+        try await store.update { current in
+            let result = CallResult(id: callID, output: .init(text: "Final", inputTokens: 3, outputTokens: 1))
+            try current.completeReply(claim, model: model, result: result, trace: .init())
+        }
+        let tail = try await service.changes(after: stepPage.cursor, deviceID: device, timeout: .zero)
+        let finalBytes = try AppJSON.encoder().encode(tail).count
+        let finishTime = finalStart.duration(to: .now)
+        let finish = try #require(await store.measuredWrites)
+        #expect(tail.commits.count == 1 && tail.commits.first?.patches.first?.message?.text == "Final")
+        print("paired-load messages=\(size) copies=\(userCopies)/\(answerCopies) seed=\(seed) bootstrap=\(bytes) time=\(bootstrap) " +
+              "checkpoint=\(pageBytes)/\(step.auxiliaryBytes) time=\(stepTime) " +
+              "reserve=\(reserve.snapshotBytes)/\(reserve.previousPrivateBytesEncoded)/\(reserve.nextPrivateBytesEncoded) time=\(reserveTime) " +
+              "finish=\(finish.snapshotBytes)/\(finish.previousPrivateBytesEncoded)/\(finish.nextPrivateBytesEncoded) " +
+              "page=\(finalBytes) time=\(finishTime)")
+    }
+}
