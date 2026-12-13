@@ -20,17 +20,19 @@ private struct TurnFixture {
     }
 
     @discardableResult
-    mutating func add(_ text: String, legacy: Bool = false) throws -> WorkItem {
+    mutating func add(_ text: String, legacy: Bool = false) throws -> Run {
         let message = Message(text, role: .user)
         state.app.chats[0].messages.append(message)
         let chat = state.app.chats[0]
-        var task = WorkItem(title: "Reply", instruction: text, chatID: chat.id, modelID: model.id, kind: .chat)
+        let cutoff = state.app.revision
+        var task = Run(chatID: chat.id, input: message, modelID: model.id,
+                       authority: legacy ? .revision(cutoff: cutoff) : .frozen(cutoff: cutoff))
         task.status = .running
-        state.app.tasks.append(task)
-        state.replyMessages[task.id] = message.id
+        state.runs.append(task)
+
         var request = ContextRequest(scope: try state.resolve(chat), deviceID: owner.id, taskID: task.id,
             origin: message.id, modelID: model.id, connectionID: nil, credentialRevision: nil,
-            preferenceRevision: 0, cutoff: state.app.revision)
+            preferenceRevision: 0, cutoff: cutoff)
         request.attemptID = UUID()
         if !legacy { try request.freeze(work: task, model: model, in: state) }
         state.context.requests[task.id] = request
@@ -38,9 +40,9 @@ private struct TurnFixture {
         return task
     }
 
-    mutating func complete(_ task: WorkItem, standing: ContextNote? = nil) throws {
-        let index = try #require(state.app.tasks.firstIndex { $0.id == task.id })
-        state.app.tasks[index].status = .completed
+    mutating func complete(_ task: Run, standing: ContextNote? = nil) throws {
+        let index = try #require(state.runs.firstIndex { $0.id == task.id })
+        state.runs[index].status = .completed
         state.app.chats[0].messages.append(Message("Offline plan", role: .assistant, id: task.id))
         var trace = ContextTrace()
         trace.completedAtRevision = state.app.revision + 1
@@ -50,7 +52,7 @@ private struct TurnFixture {
             trace.sources = [.init(id: "R1", kind: .instruction, location: .init(note.id, version: note.version), label: "Default")]
         }
         state.context.traces[task.id] = trace
-        state.indexCompletedTurn(task)
+        state.indexCompletedTurn(state.runs[index])
         state.revise()
     }
 }
@@ -156,7 +158,7 @@ extension ChatContextPreparationTests {
         let context = try ChatContextPreparation.prepare(work: next, model: f.model, snapshot: f.state)
         #expect(context.history.map(\.text) == ["Draft a plan", "Offline plan"])
         let pin = try #require(f.state.context.requests[next.id])
-        #expect(!f.state.canReplay(f.state.app.tasks[0], for: pin, local: false))
+        #expect(!f.state.canReplay(f.state.runs[0], for: pin, local: false))
         var expired = f.state
         expired.context.notes[rule.id]?.expires = .distantPast
         #expect(try ChatContextPreparation.prepare(work: next, model: f.model, snapshot: expired).history.isEmpty)

@@ -9,19 +9,19 @@ extension AidesService {
             try state.requirePairedDevice(deviceID)
             let ledger = TaskLedger(tx)
             let cursor = try ledger.head().cursor
-            let active = try state.app.tasks.compactMap { task -> TaskProgress? in
-                guard state.isReply(task), !task.status.isTerminal,
+            let active = try state.runs.compactMap { task -> TaskProgress? in
+                guard !task.status.isTerminal,
                       let item = try ledger.summary(task.id)?.display, state.visible(item) else { return nil }
                 return item
             }
             var archived: [UUID: UUID] = [:]
-            let visible = Set(state.app.tasks.filter { state.isReply($0) && $0.status.isTerminal }.map(\.id))
+            let visible = Dictionary(uniqueKeysWithValues: state.runs.filter { $0.status.isTerminal }.map { ($0.id, $0.inputMessageID) })
             if !visible.isEmpty {
                 for bytes in try tx.rows("SELECT payload FROM sync_v1_summary") {
                     let item = try ledger.decoder.decode(TaskSummary.self, from: bytes).display
-                    if visible.contains(item.taskID), item.workspaceID == cursor.workspaceID,
+                    if visible[item.taskID] == item.originMessageID, item.workspaceID == cursor.workspaceID,
                        item.status != .completed || item.sequence > 3 {
-                        archived[item.taskID] = state.replyMessages[item.taskID]
+                        archived[item.taskID] = item.originMessageID
                     }
                 }
             }
@@ -130,8 +130,8 @@ extension AidesService {
 
 private extension ServerState {
     func visible(_ item: TaskProgress) -> Bool {
-        item.workspaceID == workspaceID && replyMessages[item.taskID] == item.originMessageID &&
-            app.tasks.contains { $0.id == item.taskID && $0.chatID == item.chatID && isReply($0) } &&
+        item.workspaceID == workspaceID &&
+            runs.contains { $0.id == item.taskID && $0.chatID == item.chatID && $0.inputMessageID == item.originMessageID } &&
             app.chats.contains { $0.id == item.chatID }
     }
 
@@ -144,7 +144,7 @@ private extension ServerState {
             if let task = change.task, !events.contains(where: { $0.taskID == task.id }) { continue }
             var body: Message?
             if let id = change.messageID {
-                body = chat.messages.first(where: { $0.id == id })?.forChatClient
+                body = chat.messages.first(where: { $0.id == id })
                 if body == nil { invalidate = true }
             }
             patches.append(.init(task: change.task, chatID: change.chatID, originMessageID: change.origin,

@@ -44,8 +44,15 @@ extension ContextScopeTests {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let host = try Host(environment: ["AIDES_DATA_DIR": directory.path])
-        var legacy = ServerState()
-        legacy.memory = [MemoryRecord(key: "old", value: "PRIVATE", scope: "?", source: "fixture", sensitivity: .cloudAllowed)]
+        let empty = try AppJSON.decoder().decode(LegacyWorkspaceValue.self, from: AppJSON.encoder().encode(AppState()))
+        let legacy = LegacyWorkspaceValue.object([
+            "app": empty, "replyMessages": .array([]), "tokenOwners": .object([:]),
+            "memory": .array([.object([
+                "id": .string(UUID().uuidString), "key": .string("old"), "value": .string("PRIVATE"),
+                "scope": .string("?"), "source": .string("fixture"), "sensitivity": .string("cloudAllowed"),
+                "updatedAt": .string("2026-01-01T00:00:00Z")
+            ])])
+        ])
         _ = try StateStore(directory: directory, defaultState: legacy)
         let service = try await AidesService(host: host)
         let id = UUID()
@@ -58,7 +65,9 @@ extension ContextScopeTests {
         let reopened = try await AidesService(host: host)
         let restored = await reopened.store.snapshot()
         #expect(workspace != nil && workspace == restored.workspaceID)
-        #expect(restored.memory.first?.scope == "?")
+        let archived = try #require(restored.legacy.fields["memory"])
+        let memory = try #require(try JSONSerialization.jsonObject(with: AppJSON.encoder().encode(archived)) as? [[String: String]])
+        #expect(memory.first?["scope"] == "?" && memory.first?["value"] == "PRIVATE")
         #expect(restored.context.traces[id]?.omissions == ["PRIVATE-TRACE"])
         #expect(!String(decoding: try AppJSON.encoder().encode(restored.chatState), as: UTF8.self).contains("PRIVATE"))
         #expect(!String(decoding: try AppJSON.encoder().encode(restored), as: UTF8.self).contains("PRIVATE-TRACE"))
@@ -102,11 +111,11 @@ extension ContextScopeTests {
         var chat = Chat(title: "Fixture", role: .task)
         let message = Message("Check this. Keep offline support.", role: .user)
         chat.messages.append(message)
-        state.app.chats = [chat]
-        var item = WorkItem(title: "Fixture", instruction: message.text, chatID: chat.id, modelID: model.id, kind: .chat)
+        var item = Run(chatID: chat.id, input: message, modelID: model.id, authority: .revision(cutoff: 0))
         item.status = .completed
-        state.app.tasks = [item]
-        state.replyMessages[item.id] = message.id
+        chat.messages.append(Message("Confirmed.", role: .assistant, id: item.id))
+        state.app.chats = [chat]
+        state.runs = [item]
         state.context.requests[item.id] = ContextRequest(scope: try state.resolve(chat), deviceID: device.id, taskID: item.id,
             origin: message.id, modelID: model.id, connectionID: nil, credentialRevision: nil, preferenceRevision: 0, cutoff: 0)
         state.context.requests[item.id]?.attemptID = UUID()

@@ -67,7 +67,7 @@ struct DispatchPolicy: Sendable {
         switch plan.purpose {
         case .reply, .lookup:
             guard input.currentMessage.sourceMessageID == claim.origin,
-                  input.currentMessage.text == claim.work.instruction,
+                  LocalImport.digest(Data(input.currentMessage.text.utf8)) == claim.work.inputDigest,
                   model.kind.isLocal || (input.attachments.isEmpty && !input.localOnly),
                   pin == nil || (plan.dependencies.taskID == claim.work.id &&
                       plan.dependencies.attemptID == claim.owner.attemptID &&

@@ -75,6 +75,7 @@ extension ServerState: WorkspaceRows {
             default: throw StorageError("Unsupported context schema")
             }
         }
+        try validateRuns()
         var consumed: [UUID: Int] = [:]
         for record in context.calls.values where record.purpose == .lookup {
             consumed[record.taskID, default: 0] += 1
@@ -94,15 +95,16 @@ extension ServerState: WorkspaceRows {
                              chatID: chat.id, revision: contextRevision ?? 0)
     }
 
-    func validateRequest(_ work: WorkItem, model: ModelProfile) throws {
+    func validateRequest(_ work: Run, model: ModelProfile) throws {
+        try work.checkAuthority(context.requests[work.id])
         // Pre-migration tasks can use the old message only, never newly granted context.
         guard let request = context.requests[work.id] else { return }
         try request.validateFormat()
         try requirePairedDevice(request.deviceID)
         guard let chat = app.chats.first(where: { $0.id == work.chatID && $0.archivedAt == nil }),
               request.accepts(try resolve(chat)), request.taskID == work.id,
-              request.origin == replyMessages[work.id], model.id == request.modelID, work.modelID == model.id,
-              let origin = chat.messages.first(where: { $0.id == request.origin && $0.role == .user && $0.text == work.instruction }),
+              request.origin == work.inputMessageID, model.id == request.modelID, work.modelID == model.id,
+              let origin = chat.messages.first(where: work.matches),
               request.connectionID == app.cloudConnection(for: model)?.id,
               request.credentialRevision == app.cloudConnection(for: model)?.credentialRevision,
               request.reviewModelID == app.settings.reviewModelID, request.contextLength == model.contextLength,
@@ -117,8 +119,8 @@ extension ServerState: WorkspaceRows {
               basis.method == app.cloudConnection(for: current)?.method,
               basis.reviewer == app.models.first(where: { $0.id == request.reviewModelID }).map(TaskBasis.Model.init),
               basis.originDigest == (try TaskBasis.fingerprint(origin)),
-              let active = app.tasks.first(where: { $0.id == work.id && isReply($0) }),
-              active.chatID == work.chatID, active.instruction == work.instruction, active.modelID == request.modelID,
+              let active = runs.first(where: { $0.id == work.id }),
+              active.chatID == work.chatID, active.matches(origin), active.authority == work.authority, active.modelID == request.modelID,
               active.approvedCloud == basis.approvedCloud, active.cloudPreferenceRevision == basis.cloudPreferenceRevision,
               active.cloudCredentialRevision == request.credentialRevision else {
             throw StorageError("The task or model authorization changed. Send a new message.")

@@ -162,18 +162,18 @@ import Synchronization
             guard let gate = await iterator.next() else { queue.cancel(); return }
             let inFlight = await service.store.snapshot()
             #expect(inFlight.context.requests[work.id]?.lookupCount == 2)
-            #expect(inFlight.app.tasks.first?.status == .running)
+            #expect(inFlight.runs.first?.status == .running)
             gate.resume()
-            while await service.store.snapshot().app.tasks.first?.status == .running {
+            while await service.store.snapshot().runs.first?.status == .running {
                 try Task.checkCancellation()
                 await runner.notifications.waitForTransition()
             }
             let waiting = await service.store.snapshot()
-            #expect(waiting.app.tasks.first?.status == .waiting)
+            #expect(waiting.runs.first?.status == .waiting)
             _ = try await service.resumeTask(work.id)
         }
         for _ in 0..<200 {
-            if let status = await service.store.snapshot().app.tasks.first?.status, status != .running && status != .queued { break }
+            if let status = await service.store.snapshot().runs.first?.status, status != .running && status != .queued { break }
             await runner.notifications.waitForTransition()
         }
         queue.cancel()
@@ -188,7 +188,7 @@ import Synchronization
             #expect(bodies.count == 4 && calls.filter { $0.purpose == .lookup }.count == 3)
             #expect(calls.filter { $0.receivedAt != nil }.count == 3)
             #expect(final.context.requests[work.id]?.lookupCount == 3)
-            #expect(final.app.tasks.first?.status == .completed && final.app.tasks.count == 1)
+            #expect(final.runs.first?.status == .completed && final.runs.count == 1)
             #expect(final.app.chats.first?.messages.map(\.text) == ["Review the fixture", "Final [R1]"])
             #expect(final.app.metrics.inputTokens == 303 && final.context.traces[work.id]?.inputTokens == 202)
             #expect(bodies.last?.contains("Offline evidence") == true)
@@ -237,7 +237,7 @@ import Synchronization
             #expect(calls.filter { $0.purpose == .reply }.count == 1)
             #expect(calls.allSatisfy { $0.receivedAt != nil && $0.inputTokens == 101 })
             #expect(!bodies.contains { $0.contains("OTHER-AREA") || $0.contains("SIBLING-") })
-            #expect(final.app.tasks.first?.status == .completed)
+            #expect(final.runs.first?.status == .completed)
             #expect(!bodies.contains { $0.contains("Lecture notes") })
             #expect(bodies.count == 3)
             #expect(bodies.first?.contains("Standard.md") == true)
@@ -259,13 +259,13 @@ import Synchronization
             }
             if ["revoked", "changedKey", "requiredMissing", "blockedDirectory", "replaced", "finalRevocation"].contains(mode) {
                 await #expect(throws: (any Error).self) { try await service.resumeTask(work.id) }
-                #expect(await service.store.snapshot().app.tasks.first?.status == .waiting)
+                #expect(await service.store.snapshot().runs.first?.status == .waiting)
             }
             #expect(bodies.count == expected)
             #expect((final.context.requests[work.id]?.lookupCount ?? 0) == min(2, expected))
-            #expect(final.app.tasks.first?.status == (["lateCancellation", "cancelled", "deviceRevoked"].contains(mode) ? .cancelled : .waiting))
+            #expect(final.runs.first?.status == (["lateCancellation", "cancelled", "deviceRevoked"].contains(mode) ? .cancelled : .waiting))
             if mode == "lateCancellation" {
-                #expect(final.app.tasks.first?.status == .cancelled)
+                #expect(final.runs.first?.status == .cancelled)
                 #expect(final.context.requests[work.id]?.lookupCount == 2)
                 #expect(final.context.traces[work.id] == nil)
             }

@@ -53,9 +53,9 @@ extension StateStore where State == ServerState {
                         check: @Sendable (ServerState) throws -> Void = { _ in }) throws -> TaskProgress {
         try auxiliary { state, tx in
             try Task.checkCancellation()
-            let task = state.app.tasks[try claim.index(in: state)]
+            let task = state.runs[try claim.index(in: state)]
             let id = task.id
-            guard task.chatID == claim.chatID, state.replyMessages[id] == claim.origin,
+            guard task.chatID == claim.chatID, task.inputMessageID == claim.origin,
                   let pin = state.context.requests[id], pin.taskID == id, pin.origin == claim.origin,
                   let chat = state.app.chats.first(where: { $0.id == claim.chatID && $0.archivedAt == nil }),
                   pin.accepts(try state.resolve(chat)), pin.needsNewApproval != true,

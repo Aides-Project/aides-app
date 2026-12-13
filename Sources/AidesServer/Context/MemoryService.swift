@@ -117,7 +117,7 @@ extension ServerState {
         return basis.automaticEpochs == request.scope.path.map { automaticEpochs?[$0] }
     }
 
-    mutating func maintainMemory(_ work: WorkItem) {
+    mutating func maintainMemory(_ work: Run) {
         guard let turn = context.summaries[work.id], context.forgotten[turn.user] == nil,
               let request = context.requests[work.id], context.notes[work.id] == nil,
               automaticAllowed(for: request),

@@ -37,7 +37,7 @@ struct ReplyLifecycleTests {
             }
         }
         let restarted = try await AidesService(host: service.host)
-        #expect(await restarted.store.snapshot().app.tasks.first?.status == .waiting)
+        #expect(await restarted.store.snapshot().runs.first?.status == .waiting)
         #expect(try await restarted.store.claimQueuedReply() == nil)
         _ = try await restarted.resumeTask(id)
         let second = try await restarted.store.claimQueuedReply()
@@ -61,7 +61,7 @@ struct ReplyLifecycleTests {
         var loaded = ServerState()
         let rows = try corrupt.workspaceRows()
         #expect(throws: StorageError.self) { try loaded.restoreRows(rows) }
-        #expect(latest.app.tasks[0].status == .running && latest.app.chats[0].messages.count == 1)
+        #expect(latest.runs[0].status == .running && latest.app.chats[0].messages.count == 1)
     }
 
     @Test func failedPrivateRowWriteRollsBackFinalMessageUsageAndStatus() async throws {
@@ -90,7 +90,7 @@ struct ReplyLifecycleTests {
         }
         await #expect(throws: StorageError.self) { try await store.update(commit) }
         let copy = try StateStore<ServerState>.readExisting(directory: root)
-        #expect(copy?.app.chats[0].messages.count == 1 && copy?.app.tasks[0].status == .running)
+        #expect(copy?.app.chats[0].messages.count == 1 && copy?.runs[0].status == .running)
         #expect(copy?.app.metrics.requests == 0 && copy?.context.traces[id] == nil)
         #expect(copy?.context.calls[confirmed.id]?.receivedAt == nil)
         let removed = sqlite3_exec(db, "DROP TRIGGER fail_trace", nil, nil, nil)
@@ -99,7 +99,7 @@ struct ReplyLifecycleTests {
         await #expect(throws: ObsoleteAttempt.self) { try await store.update(commit) }
         let after = await store.snapshot()
         #expect(after.app.chats[0].messages.map(\.text) == ["Question", "Done"])
-        #expect(after.app.tasks[0].status == .completed && after.app.metrics.requests == 1)
+        #expect(after.runs[0].status == .completed && after.app.metrics.requests == 1)
         #expect(after.context.traces[id]?.inputTokens == 10)
     }
 }
@@ -168,7 +168,7 @@ extension ReplyLifecycleTests {
         #expect(after.cursor == before.cursor && after.progress == before.progress)
         #expect(after.state.tasks.first?.status == .running && before.state.revision == after.state.revision)
         let disk = try StateStore<ServerState>.readExisting(directory: root)
-        #expect(disk?.app.tasks.first?.status == .running)
+        #expect(disk?.runs.first?.status == .running)
         let checkpoint = try await store.inspect { _, tx in try TaskLedger(tx).checkpoint(active) }
         #expect(checkpoint == nil)
         try await store.auxiliary { _, tx in try tx.write("DROP TRIGGER reject_journal") }
@@ -282,6 +282,6 @@ extension ReplyLifecycleTests {
         await #expect(throws: (any Error).self) {
             try await server.resumeTask(id, after: again.summary?.sequence, deviceID: peer)
         }
-        #expect(await server.store.snapshot().app.tasks.first?.status == .waiting)
+        #expect(await server.store.snapshot().runs.first?.status == .waiting)
     }
 }

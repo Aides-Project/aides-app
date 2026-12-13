@@ -14,14 +14,14 @@ enum ChatContextPreparation {
     """
 
     static func prepare(
-        work: WorkItem, model: ModelProfile, snapshot: ServerState, attachmentState: ServerState? = nil
+        work: Run, model: ModelProfile, snapshot: ServerState, attachmentState: ServerState? = nil
     ) throws -> ModelContext {
         try snapshot.validateRequest(work, model: model)
-        guard let chat = snapshot.app.chats.first(where: { $0.id == work.chatID }),
-              let origin = snapshot.replyMessages[work.id],
-              let cutoff = chat.messages.firstIndex(where: { $0.id == origin && $0.role == .user }) else {
+        guard let chat = snapshot.app.chats.first(where: { $0.id == work.chatID }) else {
             throw StorageError("The original chat message is unavailable.")
         }
+        let accepted = try work.acceptedInput(in: chat, request: snapshot.context.requests[work.id])
+        let (origin, cutoff) = (accepted.message.id, accepted.index)
         let settings = snapshot.app.settings
         if !model.kind.isLocal {
             guard work.approvedCloud else {
@@ -40,7 +40,7 @@ enum ChatContextPreparation {
         let selectedHistory = history.recent
         // Pinned turns assemble short references in TurnSession. Legacy queued
         // work keeps the original excerpt interface but receives no new sources.
-        let excerpts: [ChatHistoryExcerpt] = snapshot.context.requests[work.id] == nil ? history.search(work.instruction).map {
+        let excerpts: [ChatHistoryExcerpt] = snapshot.context.requests[work.id] == nil ? history.search(accepted.message.text).map {
             ChatHistoryExcerpt(chatID: chat.id, messageID: $0.id, text: String($0.text.prefix(350)))
         } : []
 
@@ -58,21 +58,21 @@ enum ChatContextPreparation {
                 case .system: nil
                 }
             },
-            currentMessage: ModelMessage(role: .user, text: work.instruction, sourceMessageID: origin),
+            currentMessage: ModelMessage(role: .user, text: accepted.message.text, sourceMessageID: origin),
             excerpts: excerpts,
             attachments: attachments
         ).fittingRequestLimit()
     }
 
     private static func attachments(
-        for work: WorkItem, labels: [ChatAttachmentLabel], model: ModelProfile, in state: ServerState
+        for work: Run, labels: [ChatAttachmentLabel], model: ModelProfile, in state: ServerState
     ) throws -> [ChatFileAttachment] {
         guard !labels.isEmpty else { return [] }
         guard model.supportsLocalFiles,
               let pending = state.pendingChatAttachments?[work.id],
               state.app.devices.contains(where: { $0.id == pending.deviceID }),
               state.context.requests[work.id].map({ $0.deviceID == pending.deviceID }) ?? true,
-              state.app.tasks.contains(where: { $0.id == work.id && $0.status == .running }),
+              state.runs.contains(where: { $0.id == work.id && $0.status == .running }),
               pending.files.map(\.label) == labels else {
             throw StorageError("The selected attachments are unavailable. Attach them to a new message.")
         }

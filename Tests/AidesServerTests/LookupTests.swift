@@ -58,11 +58,11 @@ extension LookupTests {
         try state.editMemory(.init(1, .save(.init(scope: .area(area), type: .instruction, value: "列出证据"))), device: device.id)
         try state.editMemory(.init(2, .save(.init(scope: .chat(sibling.id), value: "SIBLING-47 离线启动"))), device: device.id)
         let model = ModelProfile(name: "Fixture", kind: .mlx, endpoint: "", model: "fixture", downloadAvailable: true)
-        var reply = WorkItem(title: "Test", instruction: user.text, chatID: chat.id, modelID: model.id, kind: .chat)
+        var reply = Run(chatID: chat.id, input: user, modelID: model.id, authority: .frozen(cutoff: state.app.revision))
         reply.status = .running
-        state.app.tasks = [reply]
+        state.runs = [reply]
         state.pendingChatAttachments = [reply.id: .init(deviceID: device.id, files: [file])]
-        state.replyMessages[reply.id] = user.id
+
         state.app.models = [model]
         var pin = ContextRequest(scope: try state.resolve(chat), deviceID: device.id, taskID: reply.id, origin: user.id,
             modelID: model.id, connectionID: nil, credentialRevision: nil, preferenceRevision: 0, cutoff: state.app.revision)
@@ -122,11 +122,11 @@ extension LookupTests {
         export.app.models = [cloudModel]
         let current = Message("Check against acceptance criteria", role: .user)
         export.app.chats[0].messages = [current]
-        var cloudTask = WorkItem(title: "Cloud", instruction: current.text, chatID: chat.id, modelID: cloudModel.id,
-                                 kind: .chat, approvedCloud: true)
+        var cloudTask = Run(chatID: chat.id, input: current, modelID: cloudModel.id,
+                            authority: .frozen(cutoff: export.app.revision), approvedCloud: true)
         cloudTask.status = .running
-        export.app.tasks = [cloudTask]
-        export.replyMessages = [cloudTask.id: current.id]
+        export.runs = [cloudTask]
+
         export.pendingChatAttachments = nil
         var cloudPin = ContextRequest(scope: pin.scope, deviceID: device.id, taskID: cloudTask.id, origin: current.id,
             modelID: cloudModel.id, connectionID: connection.id, credentialRevision: nil, preferenceRevision: 0,

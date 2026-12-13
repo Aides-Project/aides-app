@@ -5,7 +5,7 @@ import Foundation
 /// authorized read. No historic conversation, grant or model prompt is copied.
 struct JournalEntry: Codable {
     struct Change: Codable {
-        let task: WorkItem?
+        let task: RunSummary?
         let chatID: UUID
         let origin: UUID
         let messageID: UUID?
@@ -141,7 +141,7 @@ struct TaskLedger {
         let head = Head(workspaceID: workspace, generation: UUID(), position: 0, revision: state.app.revision, floor: 0)
         try save(head)
         // Existing active tasks have a display baseline but no invented past events.
-        for task in state.app.tasks where state.isReply(task) && task.status != .completed {
+        for task in state.runs where task.status != .completed {
             let old = try summary(task.id)
             if old?.display.status == task.status && old?.display.attemptID == state.attemptID(for: task.id) { continue }
             guard let event = state.transition(task, previous: old?.display, workspace: workspace) else { continue }
@@ -163,8 +163,8 @@ struct TaskLedger {
         var entry = JournalEntry(position: base.position + 1, previousRevision: base.revision, revision: revision)
         entry.invalidate = state.context.replyRevision != revision
         if previous.app.metrics.requests != state.app.metrics.requests { entry.metrics = state.app.metrics }
-        let oldTasks = Dictionary(previous.app.tasks.map { ($0.id, $0.status) }, uniquingKeysWith: { first, _ in first })
-        for task in state.app.tasks where state.isReply(task) && oldTasks[task.id] != task.status {
+        let oldTasks = Dictionary(previous.runs.map { ($0.id, $0.status) }, uniquingKeysWith: { first, _ in first })
+        for task in state.runs where oldTasks[task.id] != task.status {
             let prior = try summary(task.id)
             guard let event = state.transition(task, previous: prior?.display, workspace: workspace),
                   let chat = state.app.chats.first(where: { $0.id == event.chatID }) else {
@@ -174,7 +174,7 @@ struct TaskLedger {
             let step = event.phase == .started ? 0 : prior?.step ?? 0
             try append(event, to: &entry, step: step, checkpointStep: task.status.isTerminal ? nil : prior?.checkpointStep)
             let message = event.phase == .queued ? event.originMessageID : task.status == .completed ? task.id : nil
-            entry.changes.append(.init(task: task.replyMetadata, chatID: chat.id, origin: event.originMessageID,
+            entry.changes.append(.init(task: task.summary(forDelta: true), chatID: chat.id, origin: event.originMessageID,
                                        messageID: message, title: nil, modelID: chat.modelID))
         }
         if let title = state.context.titleChange, title.revision == revision,
@@ -199,8 +199,8 @@ extension ServerState: WorkspaceLedger {
         }
     }
 
-    fileprivate func transition(_ task: WorkItem, previous: TaskProgress?, workspace: UUID) -> TaskProgress? {
-        guard let origin = replyMessages[task.id], let chat = task.chatID else { return nil }
+    fileprivate func transition(_ task: Run, previous: TaskProgress?, workspace: UUID) -> TaskProgress? {
+        let (origin, chat) = (task.inputMessageID, task.chatID)
         let phase: TaskPhase
         var reason: ProgressReason?
         switch task.status {
@@ -227,17 +227,5 @@ extension ServerState: WorkspaceLedger {
                             sequence: (previous?.sequence ?? 0) + 1, status: task.status, phase: phase,
                             verified: final?.verified ?? previous?.verified ?? 0, missing: final?.missing ?? previous?.missing ?? 0,
                             reason: reason, date: task.updatedAt)
-    }
-}
-
-private extension WorkItem {
-    var replyMetadata: WorkItem {
-        var item = WorkItem(title: title, instruction: "", chatID: chatID, modelID: modelID, kind: .chat,
-                            now: createdAt, id: id)
-        item.status = status
-        item.updatedAt = updatedAt
-        if status == .waiting { item.error = "Review the interruption before retrying." }
-        if status == .failed { item.error = "The reply failed. Check the model and try again." }
-        return item
     }
 }

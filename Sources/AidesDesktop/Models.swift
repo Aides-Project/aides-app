@@ -19,17 +19,6 @@ extension Message {
     var isUser: Bool { role == .user }
 }
 
-extension WorkItem {
-    var isFinished: Bool { status.isTerminal }
-
-    var statusLabel: String {
-        switch status {
-        case .waitingApproval: L10n.text("Awaiting approval")
-        default: L10n.lookup(status.rawValue.capitalized)
-        }
-    }
-}
-
 extension ModelProfile {
     var kindLabel: String { kind.label }
 }

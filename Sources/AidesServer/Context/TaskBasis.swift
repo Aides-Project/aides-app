@@ -77,11 +77,11 @@ struct TaskBasis: Codable, Sendable {
 extension ContextRequest {
     /// Called only inside message submission, after the server has resolved the
     /// chat, device and model. No read of component or document files occurs.
-    mutating func freeze(work: WorkItem, model: ModelProfile, in state: ServerState) throws {
+    mutating func freeze(work: Run, model: ModelProfile, in state: ServerState) throws {
         guard basis == nil, basisVersion == nil, work.id == taskID, work.modelID == model.id,
               let chat = state.app.chats.first(where: { $0.id == scope.chatID }),
               try state.resolve(chat) == scope, let message = chat.messages.first(where: { $0.id == origin }),
-              message.role == .user, message.text == work.instruction else {
+              work.chatID == chat.id, work.matches(message) else {
             throw StorageError("The original request could not be verified.")
         }
         let approved = Set(selection?.approved ?? [])

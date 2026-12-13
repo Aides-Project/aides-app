@@ -36,7 +36,7 @@ struct TurnSession: Sendable {
     private var selection: TurnSelection? { request.selection }
     private var question: String { base.currentMessage.text }
 
-    init(_ request: ContextRequest, latest: @Sendable () async -> ServerState, work: WorkItem, model: ModelProfile,
+    init(_ request: ContextRequest, latest: @Sendable () async -> ServerState, work: Run, model: ModelProfile,
          registry: ComponentRegistry, base: ModelContext, reader: (any DocumentReading)? = nil,
          recovering: Bool = false, now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) async throws {
         self.now = now

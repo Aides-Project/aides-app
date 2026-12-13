@@ -113,7 +113,7 @@ struct TurnAccess {
          validating uses: Set<SourceUse>? = nil, discover: Bool = true) throws {
         try Task.checkCancellation()
         try state.requirePairedDevice(request.deviceID)
-        guard let work = state.app.tasks.first(where: { $0.id == request.taskID && $0.status == .running }),
+        guard let work = state.runs.first(where: { $0.id == request.taskID && $0.status == .running }),
               let current = state.context.requests[request.taskID],
               let attemptID = current.attemptID, attemptID == request.attemptID, current.scope == request.scope,
               current.deviceID == request.deviceID, current.origin == request.origin,

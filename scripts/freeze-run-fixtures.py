@@ -269,6 +269,49 @@ def replay(server, folder, name):
     print("PASS interrupted stream, queue, old cursor, explicit resume, one remaining lookup and one final answer")
 
 
+def rehearse_rollback(candidate, original, folder):
+    # Refuse the old writer on a disposable upgraded copy. Restore the *original*
+    # backup separately for rollback, never by rewriting the upgraded snapshot.
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        upgraded = Server(candidate, root)
+        restore(folder, upgraded.data, "legacy")
+        try:
+            upgraded.start()
+        finally:
+            upgraded.stop()
+
+        def dump():
+            with closing(sqlite3.connect(upgraded.data / "aides.sqlite3")) as db:
+                payload = db.execute("SELECT payload FROM state").fetchone()[0]
+                require(json.loads(payload).get("schemaVersion") == 2, "Upgrade missing")
+                return sorted(db.iterdump())
+
+        before = dump()
+        reader = Server(original, root)
+        try:
+            try:
+                reader.start()
+            except context["fixtures"]["SmokeFailure"]:
+                require(reader.process is not None and reader.process.poll() not in (0, None),
+                        "Legacy writer did not reject the database")
+                diagnostic = reader.log_path.read_text(errors="replace")
+                require(any(key in diagnostic for key in ("keyNotFound", "missing", "decode", "decoding")),
+                        "Unexpected reason for legacy writer failure: " + diagnostic[-512:])
+            else:
+                raise AssertionError("The legacy server opened the upgraded workspace")
+        finally:
+            reader.stop()
+        require(before == dump(), "Legacy writer changed the database")
+    with tempfile.TemporaryDirectory() as tmp:
+        restored = Server(original, Path(tmp))
+        try:
+            replay(restored, folder, "legacy")
+        finally:
+            restored.stop()
+    print("PASS original reader rejects upgraded copy unchanged and reopens the independent original backup")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
@@ -276,6 +319,7 @@ def main():
     mode.add_argument("--restore", metavar="NEW_WORKSPACE_DIR", type=Path)
     mode.add_argument("--replay", metavar="DEBUG_SERVER", type=Path)
     mode.add_argument("--verify", action="store_true")
+    mode.add_argument("--rollback", nargs=2, metavar=("CANDIDATE", "ORIGINAL"), type=Path)
     parser.add_argument("--folder", type=Path, default=FROZEN)
     parser.add_argument("--legacy", action="store_true")
     args = parser.parse_args()
@@ -289,6 +333,8 @@ def main():
             finally:
                 server.stop()
     verify(folder)
+    if args.rollback:
+        rehearse_rollback(*(path.resolve() for path in args.rollback), folder)
     if args.restore:
         restore(folder, args.restore, "legacy" if args.legacy else "workspace")
     if args.replay:

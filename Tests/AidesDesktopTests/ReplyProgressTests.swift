@@ -13,8 +13,8 @@ struct ReplyProgressTests {
     private let id = UUID()
     private let start = Date(timeIntervalSince1970: 1_000)
 
-    private func work(_ status: WorkStatus) -> WorkItem {
-        var value = WorkItem(title: "Reply", chatID: chat.id, kind: .chat, now: start, id: id)
+    private func work(_ status: WorkStatus) -> RunSummary {
+        var value = RunSummary(title: "Reply", chatID: chat.id, now: start, id: id)
         value.status = status
         return value
     }
@@ -34,7 +34,7 @@ struct ReplyProgressTests {
     }
 
     @Test func olderWaitingTaskAndRetriedStreamRemainAtTheirOwnOrigin() {
-        let newer = WorkItem(title: "Newer", chatID: chat.id, kind: .chat)
+        let newer = RunSummary(title: "Newer", chatID: chat.id)
         let tasks = [work(.waiting), newer]
         let rows = ChatReplyRows(chat: chat, tasks: tasks, origins: [id: user.id, newer.id: second.id])
         #expect(rows.byOrigin[user.id]?.id == id && rows.byOrigin[user.id]?.status == .waiting)

@@ -1,32 +1,5 @@
 import Foundation
 
-public enum MemorySensitivity: String, Codable, Sendable {
-    case localOnly, cloudAllowed
-}
-
-public struct MemoryRecord: Codable, Identifiable, Sendable {
-    public let id: UUID
-    public let key: String
-    public var value: String
-    public let scope: String
-    public var source: String
-    public var sensitivity: MemorySensitivity
-    public var updatedAt: Date
-
-    public init(
-        key: String, value: String, scope: String = "global", source: String,
-        sensitivity: MemorySensitivity = .localOnly, now: Date = .now
-    ) {
-        id = UUID()
-        self.key = key
-        self.value = value
-        self.scope = scope
-        self.source = source
-        self.sensitivity = sensitivity
-        updatedAt = now
-    }
-}
-
 public struct ChatHistoryExcerpt: Codable, Sendable {
     public let chatID: UUID
     public let messageID: UUID

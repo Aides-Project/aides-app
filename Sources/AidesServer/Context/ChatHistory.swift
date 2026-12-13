@@ -7,16 +7,16 @@ struct ChatHistory {
     let restrictedIDs: Set<UUID>
     var inheritsRestrictions: Bool { !restrictedIDs.isEmpty }
 
-    init(_ state: ServerState, chat: Chat, before index: Int, work: WorkItem, local: Bool) {
+    init(_ state: ServerState, chat: Chat, before index: Int, work: Run, local: Bool) {
         let request = state.context.requests[work.id]
         let messages = chat.messages.prefix(index)
-        let replies = state.app.tasks.filter { $0.chatID == chat.id && state.isReply($0) }
-        var byUser: [UUID: WorkItem] = [:]
+        let replies = state.runs.filter { $0.chatID == chat.id }
+        var byUser: [UUID: Run] = [:]
         for task in replies {
-            if let id = state.replyMessages[task.id] { byUser[id] = task }
+            byUser[task.inputMessageID] = task
         }
-        let knownOrigins = Set(state.replyMessages.values)
-        let taskIDs = Set(state.app.tasks.map(\.id))
+        let knownOrigins = Set(state.runs.map(\.inputMessageID)).union(state.legacy.blockedIDs)
+        let taskIDs = Set(state.runs.map(\.id))
         var restricted = Set<UUID>()
         var turns = [[Message]]()
         var legacy: [Message] = []
@@ -25,7 +25,7 @@ struct ChatHistory {
             let next = i + 1 < index ? messages[i + 1] : nil
             if let task = byUser[user.id] {
                 guard task.status == .completed, let next, next.role == .assistant, next.id == task.id else { continue }
-                guard user.attachments?.isEmpty != false, user.text == task.instruction else { continue }
+                guard user.attachments?.isEmpty != false, task.matches(user) else { continue }
                 if let request {
                     guard state.canReplay(task, for: request, local: local) else { continue }
                 } else {
@@ -40,7 +40,7 @@ struct ChatHistory {
                     restricted.insert(user.id)
                 }
                 turns.append([user, next])
-            } else if local && !knownOrigins.contains(user.id) && user.attachments?.isEmpty != false {
+            } else if local && !state.legacy.blockedChats.contains(chat.id) && !knownOrigins.contains(user.id) && user.attachments?.isEmpty != false {
                 // Older imports have no work IDs. Never use these for cloud replay.
                 if let next, next.role == .assistant, !taskIDs.contains(next.id) {
                     turns.append([user, next])
@@ -102,13 +102,13 @@ struct TurnSummary: Codable, Sendable {
 extension ServerState {
     /// Consult the *completed* turn's dependencies. A local standing default
     /// cannot make an exchange replayable in the cloud or after replacement.
-    func canReplay(_ task: WorkItem, for request: ContextRequest, local: Bool) -> Bool {
+    func canReplay(_ task: Run, for request: ContextRequest, local: Bool) -> Bool {
         guard task.chatID == request.scope.chatID, task.status == .completed else { return false }
         let prior = context.requests[task.id]
         let trace = context.traces[task.id]
         if let prior {
             guard prior.scope.workspaceID == request.scope.workspaceID,
-                  prior.scope.path == request.scope.path, prior.origin == replyMessages[task.id],
+                  prior.scope.path == request.scope.path, prior.origin == task.inputMessageID,
                   let end = trace?.completedAtRevision, end <= request.cutoff else { return false }
         } else if let end = trace?.completedAtRevision, end > request.cutoff {
             return false
@@ -134,13 +134,13 @@ extension ServerState {
         }
     }
 
-    mutating func indexCompletedTurn(_ work: WorkItem) {
-        guard let chatID = work.chatID, let id = replyMessages[work.id],
-              (context.traces[work.id]?.restricted != true || context.traces[work.id]?.localReplayRevision != nil),
+    mutating func indexCompletedTurn(_ work: Run) {
+        let (chatID, id) = (work.chatID, work.inputMessageID)
+        guard (context.traces[work.id]?.restricted != true || context.traces[work.id]?.localReplayRevision != nil),
               context.summaries[work.id] == nil,
-              app.tasks.contains(where: { $0.id == work.id && $0.status == .completed }),
+              runs.contains(where: { $0.id == work.id && $0.status == .completed }),
               let message = app.chats.first(where: { $0.id == chatID })?.messages.first(where: { $0.id == id }),
-              Self.safeNote(message.text), context.forgotten[id] == nil else { return }
+              work.matches(message), Self.safeNote(message.text), context.forgotten[id] == nil else { return }
         context.summaries[work.id] = TurnSummary(chatID: chatID, user: id, reply: work.id,
             excerpt: String(message.text.prefix(320)), revision: app.revision + 1)
     }

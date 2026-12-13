@@ -46,7 +46,7 @@ actor ReplyFollowUp {
                     try await Task.sleep(for: .seconds(2))
                     let current = await gateway.store.snapshot()
                     guard !Task.isCancelled, titles.isEmpty,
-                          !current.app.tasks.contains(where: { $0.status == .queued || $0.status == .running }),
+                          !current.runs.contains(where: { $0.status == .queued || $0.status == .running }),
                           let pass = LocalRefinement(claim.work.id, state: current) else { return }
                     let plan = ContextPlan(purpose: .extraction, input: pass.input, trace: .init())
                     try await run(.init(claim: claim, model: model, plan: plan, registry: registry, refinement: pass))

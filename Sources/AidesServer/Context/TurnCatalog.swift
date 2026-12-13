@@ -177,7 +177,7 @@ extension ServerState {
         let invalid = StorageError("This source is no longer available.")
         guard let source = context.traces[task]?.sources.first(where: { $0.id == key }),
               let pin = context.requests[task], pin.taskID == task,
-              let work = app.tasks.first(where: { $0.id == task && $0.status == .completed }),
+              let work = runs.first(where: { $0.id == task && $0.status == .completed }),
               let chat = app.chats.first(where: { $0.id == pin.scope.chatID && $0.archivedAt == nil }),
               let index = chat.messages.firstIndex(where: { $0.id == pin.origin }),
               let provider = pin.basis?.target.provider ?? app.models.first(where: { $0.id == pin.modelID })?.kind,

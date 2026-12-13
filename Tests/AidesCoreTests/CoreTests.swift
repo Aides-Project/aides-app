@@ -2,27 +2,54 @@ import AidesCore
 import Foundation
 import Testing
 
+/// The pre-Run wire fixture is intentionally independent of the new encoder.
+private struct LegacyTask: Codable, Sendable {
+    var id = UUID()
+    var title = "Legacy task"
+    var threadID: UUID?
+    var kind: String
+    var parentID: UUID?
+    var scheduleID: UUID?
+    var instruction = "Original input"
+    var approvedCloud = false
+    var status = "queued"
+    var createdAt = Date(timeIntervalSince1970: 1_800_000_000)
+    var updatedAt = Date(timeIntervalSince1970: 1_800_000_000)
+}
+
+private struct LegacyState: Codable, Sendable {
+    var revision = 17
+    var threads: [Chat]
+    var projects: [Project]
+    var tasks: [LegacyTask]
+    var models: [ModelProfile] = []
+    var devices: [PairedDevice] = []
+    var settings = PreferenceSettings()
+    var metrics = UsageMetrics()
+    var schedules: [LegacyWorkspaceValue] = []
+}
+
 @Test func onlyInteractiveChatRepliesCanRun() throws {
-    var state = AppState()
-    #expect(state.chats.isEmpty)
+    #expect(AppState().chats.isEmpty)
     let secretary = Chat(title: "Legacy Secretary", role: .secretary)
     let project = Chat(title: "Project", role: .project)
-    let review = WorkItem(title: "Review plan", kind: .review)
-    let analysis = WorkItem(title: "Research", kind: .analysis)
-    let scheduledAnalysis = WorkItem(title: "Scheduled research", kind: .analysis, scheduleID: UUID())
-    let reviewer = WorkItem(title: "Review interpretation", kind: .analysis, parentID: review.id)
-    let proposal = WorkItem(title: "Propose a change", kind: .codeProposal)
-    state.tasks = [
-        WorkItem(title: "Reply to Secretary", chatID: secretary.id, kind: .chat),
-        WorkItem(title: "Reply to Project", chatID: project.id, kind: .chat),
-        WorkItem(title: "Reminder", kind: .reminder, scheduleID: UUID()),
-        WorkItem(title: "Old mail job", kind: .retiredMail),
-        review, analysis, scheduledAnalysis, reviewer, proposal
-    ]
-
-    let restored = try JSONDecoder().decode(AppState.self, from: JSONEncoder().encode(state))
+    let review = LegacyTask(kind: "review")
+    let state = LegacyState(threads: [secretary, project], projects: [], tasks: [
+        LegacyTask(threadID: secretary.id, kind: "conversation"),
+        LegacyTask(threadID: project.id, kind: "conversation"),
+        LegacyTask(kind: "reminder", scheduleID: UUID()),
+        LegacyTask(kind: "mail"), review, LegacyTask(kind: "analysis"),
+        LegacyTask(kind: "analysis", scheduleID: UUID()),
+        LegacyTask(kind: "analysis", parentID: review.id),
+        LegacyTask(kind: "codeProposal"),
+        LegacyTask(threadID: project.id, kind: "conversation", scheduleID: UUID()),
+        LegacyTask(threadID: project.id, kind: "conversation", parentID: review.id)
+    ])
+    let restored = try AppJSON.decoder().decode(AppState.self, from: AppJSON.encoder().encode(state))
     #expect(restored.tasks.filter(\.isChatReply).map(\.id) == Array(state.tasks.prefix(2)).map(\.id))
     #expect(restored.tasks.count == state.tasks.count)
+    let summaries = String(decoding: try AppJSON.encoder().encode(restored.tasks), as: UTF8.self)
+    #expect(!summaries.contains("Original input") && !summaries.contains("parentID"))
 }
 
 @Test func storeRestoresTheOriginalChatAndRevision() async throws {
@@ -45,25 +72,13 @@ import Testing
 }
 
 @Test func opensLegacyWorkspaceWithOriginalChatAndProjectIDs() async throws {
-    struct LegacyState: Codable, Sendable {
-        var revision = 17
-        var threads: [Chat]
-        var projects: [Project]
-        var tasks: [WorkItem]
-        var models: [ModelProfile] = []
-        var devices: [PairedDevice] = []
-        var settings = PreferenceSettings()
-        var metrics = UsageMetrics()
-        var schedules: [WorkSchedule] = []
-    }
-
     let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
     let project = Project(name: "Legacy project", directory: nil)
     var chat = Chat(title: "Legacy chat", role: .task, projectID: project.id)
     let message = Message("Keep this history", role: .user)
     chat.messages = [message]
-    let reply = WorkItem(title: "Legacy reply", chatID: chat.id, kind: .chat)
+    let reply = LegacyTask(title: "Legacy reply", threadID: chat.id, kind: "conversation", instruction: message.text)
     let legacy = LegacyState(threads: [chat], projects: [project], tasks: [reply])
     _ = try StateStore(directory: directory, defaultState: legacy)
     let migrated = try StateStore(directory: directory, defaultState: AppState())

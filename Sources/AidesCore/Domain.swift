@@ -18,35 +18,20 @@ public struct Message: Codable, Identifiable, Sendable {
     public let role: MessageRole
     public let createdAt: Date
 
-    public let scheduleSuggestion: ScheduleSuggestion?
-    private let toolkitSuggestion: LegacyWorkspaceValue?
-    private let toolkitMailSuggestion: LegacyWorkspaceValue?
     public let notificationKind: NotificationKind?
-    public let hasComputerObservation: Bool?
     public let attachments: [ChatAttachmentLabel]?
 
     public init(
         _ text: String, role: MessageRole, now: Date = .now,
-        scheduleSuggestion: ScheduleSuggestion? = nil, notificationKind: NotificationKind? = nil,
-        hasComputerObservation: Bool? = nil, attachments: [ChatAttachmentLabel]? = nil, id: UUID = UUID()
+        notificationKind: NotificationKind? = nil,
+        attachments: [ChatAttachmentLabel]? = nil, id: UUID = UUID()
     ) {
         self.id = id
         self.text = text
         self.role = role
         createdAt = now
-        self.scheduleSuggestion = scheduleSuggestion
-        toolkitSuggestion = nil
-        toolkitMailSuggestion = nil
         self.notificationKind = notificationKind
-        self.hasComputerObservation = hasComputerObservation
         self.attachments = attachments
-    }
-
-    public var forChatClient: Message {
-        guard scheduleSuggestion != nil || toolkitSuggestion != nil || toolkitMailSuggestion != nil ||
-                hasComputerObservation != nil else { return self }
-        return Message(text, role: role, now: createdAt, notificationKind: notificationKind,
-                       attachments: attachments, id: id)
     }
 }
 
@@ -155,80 +140,6 @@ public enum WorkStatus: String, Codable, Sendable {
 
     public var isTerminal: Bool {
         self == .completed || self == .failed || self == .cancelled
-    }
-}
-
-public enum WorkKind: String, Codable, Sendable {
-    case chat = "conversation"
-    case analysis, reminder, review, codeProposal
-    // Retain the serialized kind for historical records from older builds.
-    case retiredMail = "mail"
-}
-
-public struct WorkItem: Codable, Identifiable, Sendable {
-    public let id: UUID
-    public let title: String
-    public let chatID: UUID?
-    public let projectID: UUID?
-    public var modelID: UUID?
-    public var cloudCredentialRevision: Int?
-    public var cloudPreferenceRevision: Int?
-    public let kind: WorkKind
-    public let parentID: UUID?
-    public let scheduleID: UUID?
-    public let instruction: String
-    public var approvedCloud: Bool
-    public var sharedMemories: [MemoryRecord]?
-    public var computerObservationID: UUID?
-    private var toolkitGrant: LegacyWorkspaceValue?
-    private var toolkitMailGrant: LegacyWorkspaceValue?
-    private var toolkitMailSuggestion: LegacyWorkspaceValue?
-    private var toolkitReceipt: LegacyWorkspaceValue?
-    private var toolkitLocalSelection: LegacyWorkspaceValue?
-    private var toolkitLocalDeviceID: LegacyWorkspaceValue?
-    private var toolkitSuggestion: LegacyWorkspaceValue?
-    private var toolkitSuggestionMessageID: LegacyWorkspaceValue?
-    public var status: WorkStatus
-    public var scheduledAt: Date?
-    public var result: String?
-    public var error: String?
-    public let createdAt: Date
-    public var updatedAt: Date
-
-    private enum CodingKeys: String, CodingKey {
-        case id, title, chatID = "threadID", projectID, modelID, cloudCredentialRevision, cloudPreferenceRevision, kind
-        case parentID, scheduleID, instruction, approvedCloud, sharedMemories, computerObservationID
-        case toolkitGrant, toolkitMailGrant, toolkitMailSuggestion, toolkitReceipt, toolkitLocalSelection
-        case toolkitLocalDeviceID, toolkitSuggestion, toolkitSuggestionMessageID
-        case status, scheduledAt, result, error, createdAt, updatedAt
-    }
-
-    public var isChatReply: Bool {
-        kind == .chat && chatID != nil && parentID == nil && scheduleID == nil && scheduledAt == nil &&
-            computerObservationID == nil && toolkitGrant == nil && toolkitMailGrant == nil &&
-            toolkitReceipt == nil && toolkitLocalSelection == nil && sharedMemories?.isEmpty != false
-    }
-
-    public init(
-        title: String, instruction: String? = nil, chatID: UUID? = nil, projectID: UUID? = nil,
-        modelID: UUID? = nil, kind: WorkKind = .analysis, parentID: UUID? = nil,
-        scheduleID: UUID? = nil, approvedCloud: Bool = false, scheduledAt: Date? = nil, now: Date = .now,
-        id: UUID = UUID()
-    ) {
-        self.id = id
-        self.title = title
-        self.instruction = instruction ?? title
-        self.chatID = chatID
-        self.projectID = projectID
-        self.modelID = modelID
-        self.kind = kind
-        self.parentID = parentID
-        self.scheduleID = scheduleID
-        self.approvedCloud = approvedCloud
-        self.scheduledAt = scheduledAt
-        status = scheduledAt.map { $0 > now } == true ? .scheduled : .queued
-        createdAt = now
-        updatedAt = now
     }
 }
 
@@ -350,14 +261,13 @@ public struct AppState: Codable, Sendable {
         set { storedAreas = newValue }
     }
 
-    public var tasks: [WorkItem] = []
+    public var tasks: [RunSummary] = []
     public var models: [ModelProfile] = []
     public var chatGPTAccount: String?
     public var cloudConnections: [CloudConnection]?
     public var devices: [PairedDevice] = []
     public var settings = PreferenceSettings()
     public var metrics = UsageMetrics()
-    public var schedules: [WorkSchedule] = []
 
     // Preserve the stored and API field names used by previously released clients.
     private enum CodingKeys: String, CodingKey {
@@ -366,4 +276,50 @@ public struct AppState: Codable, Sendable {
     }
 
     public init() {}
+
+    public init(from decoder: Decoder) throws {
+        let box = try decoder.container(keyedBy: CodingKeys.self)
+        revision = try box.decode(Int.self, forKey: .revision)
+        chats = try box.decode([Chat].self, forKey: .chats)
+        projects = try box.decode([Project].self, forKey: .projects)
+        storedAreas = try box.decodeIfPresent([Area].self, forKey: .storedAreas)
+        tasks = try box.decodeIfPresent([RunSummary].self, forKey: .tasks) ?? []
+        models = try box.decode([ModelProfile].self, forKey: .models)
+        chatGPTAccount = try box.decodeIfPresent(String.self, forKey: .chatGPTAccount)
+        cloudConnections = try box.decodeIfPresent([CloudConnection].self, forKey: .cloudConnections)
+        devices = try box.decode([PairedDevice].self, forKey: .devices)
+        settings = try box.decode(PreferenceSettings.self, forKey: .settings)
+        metrics = try box.decode(UsageMetrics.self, forKey: .metrics)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        try encodeFields(to: encoder, includingClient: true)
+    }
+
+    package func encodeFields(to encoder: Encoder, includingClient: Bool) throws {
+        var box = encoder.container(keyedBy: CodingKeys.self)
+        try box.encode(revision, forKey: .revision)
+        try box.encode(chats, forKey: .chats)
+        try box.encode(projects, forKey: .projects)
+        try box.encodeIfPresent(storedAreas, forKey: .storedAreas)
+        try box.encode(models, forKey: .models)
+        try box.encodeIfPresent(chatGPTAccount, forKey: .chatGPTAccount)
+        try box.encodeIfPresent(cloudConnections, forKey: .cloudConnections)
+        try box.encode(devices, forKey: .devices)
+        try box.encode(settings, forKey: .settings)
+        try box.encode(metrics, forKey: .metrics)
+        guard includingClient else { return }
+
+        // Only the messages in this authorized snapshot may supply v1 bodies.
+        var index = [UUID: [UUID: Message]]()
+        for chat in chats where !tasks.isEmpty {
+            index[chat.id] = Dictionary(chat.messages.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        }
+        try box.encode(tasks.map { task in
+            let messages = task.chatID.flatMap { index[$0] }
+            return V1ReplyProjection(summary: task, input: task.inputMessageID.flatMap { messages?[$0] },
+                                     output: messages?[task.id])
+        }, forKey: .tasks)
+        try box.encode([Int](), forKey: .schedules)
+    }
 }

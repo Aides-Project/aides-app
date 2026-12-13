@@ -5,7 +5,7 @@ struct ReplyProgressView: View {
     struct Identity: Hashable { let taskID: UUID }
 
     let workspace: Workspace
-    let task: WorkItem
+    let task: RunSummary
     let origin: UUID
     let streaming: Bool
     let archived: Bool
@@ -165,7 +165,7 @@ struct ReplyProgressView: View {
 
 struct ReplyRecovery: View {
     let workspace: Workspace
-    let task: WorkItem
+    let task: RunSummary
     let event: TaskProgress?
     let archived: Bool
     let canReview: Bool

@@ -18,15 +18,15 @@ struct ChatContextPreparationTests {
         let current = Message("Identify the synthetic specimen and answer in English.", role: .user,
                               attachments: [attachment.label])
         chat.messages = [old] + recent + [current, Message("Later fixture turn", role: .user)]
-        var work = reply(for: current, in: chat, model: model)
+        var work = Run(chatID: chat.id, input: current, modelID: model.id)
         work.status = .running
         var snapshot = ServerState()
         snapshot.app.chats = [chat]
-        snapshot.app.tasks = [work]
+        snapshot.runs = [work]
         snapshot.app.devices = [owner]
         snapshot.app.settings.preference = "默认用中文"
         snapshot.app.settings.preferenceRevision = 7
-        snapshot.replyMessages[work.id] = current.id
+
         snapshot.pendingChatAttachments = [work.id: PendingChatAttachments(deviceID: owner.id, files: [attachment])]
 
         let context = try ChatContextPreparation.prepare(work: work, model: model, snapshot: snapshot)
@@ -89,22 +89,22 @@ struct ChatContextPreparationTests {
         snapshot.app.settings.preference = "默认用中文"
         snapshot.app.settings.preferenceRevision = 7
         for (message, source, target, approved, revision, status) in rows {
-            var work = reply(for: message, in: source, model: target)
+            var work = Run(chatID: source.id, input: message, modelID: target.id)
             work.approvedCloud = approved
             work.cloudCredentialRevision = revision
             work.status = status
-            snapshot.app.tasks.append(work)
-            snapshot.replyMessages[work.id] = message.id
+            snapshot.runs.append(work)
+
             if message.id == later.id { chat.messages.append(current) }
             chat.messages += [message, Message("Response to \(message.text)", role: .assistant, id: work.id)]
         }
-        var work = reply(for: current, in: chat, model: model)
+        var work = Run(chatID: chat.id, input: current, modelID: model.id)
         work.status = .running
         work.approvedCloud = true
         work.cloudCredentialRevision = 2
         snapshot.app.chats = [chat]
-        snapshot.app.tasks.append(work)
-        snapshot.replyMessages[work.id] = current.id
+        snapshot.runs.append(work)
+
 
         let restricted = try ChatContextPreparation.prepare(work: work, model: model, snapshot: snapshot)
         #expect(restricted.preference == nil)
@@ -115,6 +115,7 @@ struct ChatContextPreparationTests {
         #expect(restricted.currentMessage.text == current.text)
 
         work.cloudPreferenceRevision = 7
+        snapshot.runs[snapshot.runs.count - 1] = work
         let approved = try ChatContextPreparation.prepare(work: work, model: model, snapshot: snapshot)
         let reviewed = try approved.reviewableText()
         try CloudBoundary.validate(reviewed)
@@ -135,10 +136,6 @@ struct ChatContextPreparationTests {
         let sensitive = try ChatContextPreparation.prepare(work: work, model: model, snapshot: credentialFixture)
         #expect(throws: StorageError.self) { try CloudBoundary.validate(sensitive.reviewableText()) }
     }
-
-    private func reply(for message: Message, in chat: Chat, model: ModelProfile) -> WorkItem {
-        WorkItem(title: "Fixture reply", instruction: message.text, chatID: chat.id, modelID: model.id, kind: .chat)
-    }
 }
 
 extension ChatContextPreparationTests {
@@ -148,14 +145,14 @@ extension ChatContextPreparationTests {
         var state = ServerState()
         for i in 0..<9 {
             let user = Message("离线启动 \(i)" + String(repeating: "x", count: 6100), role: .user)
-            var task = reply(for: user, in: chat, model: model)
+            var task = Run(chatID: chat.id, input: user, modelID: model.id)
             task.status = i == 6 ? .cancelled : .completed
             chat.messages += [user, Message("Answer \(i)", role: .assistant, id: task.id)]
-            state.app.tasks.append(task)
-            state.replyMessages[task.id] = user.id
+            state.runs.append(task)
+
         }
         let last = Message("离线启动", role: .user)
-        let work = reply(for: last, in: chat, model: model)
+        let work = Run(chatID: chat.id, input: last, modelID: model.id)
         let history = ChatHistory(state, chat: chat, before: chat.messages.count, work: work, local: true)
         #expect(history.recent.count == 8)
         #expect(!history.recent.contains { $0.text == "Answer 6" })
@@ -179,13 +176,14 @@ extension ChatContextPreparationTests {
         let scope = try state.resolve(chat)
         for index in 0..<12 {
             let message = Message("U\(index)", role: .user)
-            var task = reply(for: message, in: chat, model: model)
+            var task = Run(chatID: chat.id, input: message, modelID: model.id,
+                           authority: index == 11 ? .historic : .revision(cutoff: index))
             task.status = .completed
             task.approvedCloud = true
             task.cloudCredentialRevision = 7
             chat.messages += [message, Message("A\(index)", role: .assistant, id: task.id)]
-            state.replyMessages[task.id] = message.id
-            state.app.tasks.append(task)
+
+            state.runs.append(task)
             if index != 11 {
                 state.context.requests[task.id] = ContextRequest(scope: scope, deviceID: device.id, taskID: task.id,
                     origin: message.id, modelID: model.id, connectionID: index == 10 ? UUID() : connection.id,
@@ -198,12 +196,12 @@ extension ChatContextPreparationTests {
         }
         let message = Message("Current", role: .user)
         chat.messages.append(message)
-        var task = reply(for: message, in: chat, model: model)
+        var task = Run(chatID: chat.id, input: message, modelID: model.id, authority: .frozen(cutoff: 100))
         task.status = .running
         task.approvedCloud = true
         task.cloudCredentialRevision = 7
-        state.replyMessages[task.id] = message.id
-        state.app.tasks.append(task)
+
+        state.runs.append(task)
         state.app.chats = [chat]
         var pin = ContextRequest(scope: scope, deviceID: device.id, taskID: task.id,
             origin: message.id, modelID: model.id, connectionID: connection.id,

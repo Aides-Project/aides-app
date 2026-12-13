@@ -3,11 +3,11 @@ import Foundation
 
 /// A resumed reply can belong to an earlier message in the same chat.
 struct ChatReplyRows {
-    private(set) var byOrigin: [UUID: WorkItem] = [:]
-    private(set) var legacyErrors = [WorkItem]()
+    private(set) var byOrigin: [UUID: RunSummary] = [:]
+    private(set) var legacyErrors = [RunSummary]()
     private(set) var hasDetachedPending = false
 
-    init(chat: Chat, tasks: [WorkItem], origins: [UUID: UUID]?) {
+    init(chat: Chat, tasks: [RunSummary], origins: [UUID: UUID]?) {
         for task in tasks where task.chatID == chat.id && task.isChatReply {
             if let origin = origins?[task.id] {
                 byOrigin[origin] = task
@@ -44,7 +44,7 @@ struct ReplyHeadline {
         return nil
     }
 
-    static func showsSteps(_ task: WorkItem, event: TaskProgress?, now: Date) -> Bool {
+    static func showsSteps(_ task: RunSummary, event: TaskProgress?, now: Date) -> Bool {
         if task.status == .waiting || task.status.isTerminal { return true }
         return now.timeIntervalSince(task.updatedAt) >= 2 && event?.hasStep == true
     }
@@ -57,7 +57,7 @@ struct ReplyHistory {
     private(set) var truncated = false
     var after: Int { events.last?.sequence ?? 0 }
 
-    mutating func append(_ page: TaskProgressPage, for task: WorkItem, origin: UUID) throws {
+    mutating func append(_ page: TaskProgressPage, for task: RunSummary, origin: UUID) throws {
         guard let summary = page.summary, summary.taskID == task.id, summary.chatID == task.chatID,
               summary.originMessageID == origin else { throw ServerError.invalidResponse }
         if page.reset {

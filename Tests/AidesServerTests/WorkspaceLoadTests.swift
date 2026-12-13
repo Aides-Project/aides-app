@@ -30,7 +30,7 @@ struct WorkspaceLoadTests {
         let text = String(repeating: "x", count: 64)
         let chatID = UUID()
         let origin = Message(text, role: .user)
-        let work = WorkItem(title: "Fixture", chatID: chatID, kind: .chat)
+        let work = Run(chatID: chatID, input: origin, modelID: nil)
         try await store.update { state in
             var chat = Chat(title: "Fixture", role: .task, id: chatID)
             for _ in 0..<(count / 2 - 1) {
@@ -42,9 +42,8 @@ struct WorkspaceLoadTests {
             }
             chat.messages += [Message(text, role: .user), origin]
             state.app.chats = [chat]
-            state.app.tasks = [work]
-            state.app.tasks[0].status = .running
-            state.replyMessages[work.id] = origin.id
+            state.runs = [work]
+            state.runs[0].status = .running
             state.revise()
         }
 
@@ -296,13 +295,25 @@ extension WorkspaceLoadTests {
 }
 
 extension WorkspaceLoadTests {
-    @Test func pairedHistoryCostAndBodyCopies() async throws {
-        for size in [100, 10_000] {
-            try await measurePairs(size)
-        }
+    private struct PairCost {
+        let main: Int
+        let privateRows: Int
+        let bootstrap: Int
+        let checkpoint: Int
+        let final: Int
     }
 
-    private func measurePairs(_ size: Int) async throws {
+    @Test func pairedHistoryCostAndBodyCopies() async throws {
+        let small = try await measurePairs(100)
+        let large = try await measurePairs(10_000)
+        #expect(large.main > small.main * 50)
+        #expect(large.privateRows > small.privateRows * 50)
+        #expect(large.bootstrap > small.bootstrap * 50)
+        #expect(large.checkpoint == small.checkpoint)
+        #expect(large.final == small.final)
+    }
+
+    private func measurePairs(_ size: Int) async throws -> PairCost {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let service = try await AidesService(host: Host(environment: ["AIDES_DATA_DIR": root.path]))
@@ -320,12 +331,9 @@ extension WorkspaceLoadTests {
                 let user = Message(pair == 0 ? firstInput : String(repeating: "x", count: 64), role: .user)
                 let answer = Message(pair == 0 ? firstOutput : String(repeating: "y", count: 64), role: .assistant)
                 chat.messages += [user, answer]
-                var run = WorkItem(title: "Reply to Pairs", instruction: user.text, chatID: chatID,
-                                   modelID: model.id, kind: .chat, id: answer.id)
+                var run = Run(chatID: chatID, input: user, modelID: model.id, id: answer.id)
                 run.status = .completed
-                run.result = answer.text
-                state.app.tasks.append(run)
-                state.replyMessages[run.id] = user.id
+                state.runs.append(run)
                 state.context.summaries[answer.id] = TurnSummary(chatID: chatID, user: user.id,
                     reply: answer.id, excerpt: "private-summary", revision: 1)
             }
@@ -337,11 +345,26 @@ extension WorkspaceLoadTests {
             computerObservation: nil, attachments: nil, toolkitResourceID: nil, toolkitMailAccountID: nil, selection: nil)
         _ = try await service.message(in: chatID, input: input, deviceID: device)
         let claim = try #require(try await store.claimQueuedReply())
-        let state = await store.snapshot()
-        let disk = String(decoding: try AppJSON.encoder().encode(state), as: UTF8.self)
+        // Check the actual SQLite payloads independently of the encoder and API projection.
+        let (main, privateSize, leaked) = try await store.inspect { _, tx in
+            let main = try tx.rows("SELECT payload FROM state WHERE id=1").first
+            let privateSize = try tx.number("SELECT SUM(length(payload)) FROM context_v1")
+            let leaked = try tx.number("""
+                SELECT count(*) FROM (
+                    SELECT payload FROM context_v1 UNION ALL SELECT payload FROM sync_v1_log
+                    UNION ALL SELECT payload FROM sync_v1_events UNION ALL SELECT payload FROM sync_v1_summary
+                    UNION ALL SELECT payload FROM sync_v1_checkpoint
+                ) WHERE instr(payload, ?) > 0 OR instr(payload, ?) > 0
+                """, [.blob(Data(firstInput.utf8)), .blob(Data(firstOutput.utf8))])
+            return (main, privateSize, leaked)
+        }
+        #expect(leaked == 0)
+        let payload = try #require(main)
+        let privateBytes = Int(try #require(privateSize))
+        let disk = String(decoding: payload, as: UTF8.self)
         let userCopies = disk.components(separatedBy: firstInput).count - 1
         let answerCopies = disk.components(separatedBy: firstOutput).count - 1
-        #expect(userCopies == 2 && answerCopies == 2)
+        #expect(userCopies == 1 && answerCopies == 1)
         let bootstrapStart = ContinuousClock.now
         let base = try await service.bootstrap(deviceID: device)
         let bytes = try AppJSON.encoder().encode(base).count
@@ -357,6 +380,7 @@ extension WorkspaceLoadTests {
         let step = try #require(await store.measuredWrites)
         #expect(step.snapshotBytes == 0 && step.previousPrivateBytesEncoded == 0 && step.nextPrivateBytesEncoded == 0)
         #expect(stepPage.commits.count == 1 && !stepPage.commits[0].invalidate)
+        #expect(step.privateBytesWritten == 0 && step.auxiliaryBytes > 0 && pageBytes < 4096)
         await store.beginMeasuringWrites()
         let callID = UUID()
         let reserveStart = ContinuousClock.now
@@ -366,6 +390,7 @@ extension WorkspaceLoadTests {
         }
         let reserveTime = reserveStart.duration(to: .now)
         let reserve = try #require(await store.measuredWrites)
+        #expect(reserve.snapshotBytes > 0 && reserve.previousPrivateBytesEncoded == privateBytes)
         await store.beginMeasuringWrites()
         let finalStart = ContinuousClock.now
         try await store.update { current in
@@ -377,10 +402,15 @@ extension WorkspaceLoadTests {
         let finishTime = finalStart.duration(to: .now)
         let finish = try #require(await store.measuredWrites)
         #expect(tail.commits.count == 1 && tail.commits.first?.patches.first?.message?.text == "Final")
-        print("paired-load messages=\(size) copies=\(userCopies)/\(answerCopies) seed=\(seed) bootstrap=\(bytes) time=\(bootstrap) " +
+        #expect(finish.snapshotBytes > 0 && finish.previousPrivateBytesEncoded == reserve.nextPrivateBytesEncoded)
+        #expect(finalBytes < 4096)
+        print("paired-load messages=\(size) copies=\(userCopies)/\(answerCopies) main=\(payload.count) private=\(privateBytes) " +
+              "seed=\(seed) bootstrap=\(bytes) time=\(bootstrap) " +
               "checkpoint=\(pageBytes)/\(step.auxiliaryBytes) time=\(stepTime) " +
               "reserve=\(reserve.snapshotBytes)/\(reserve.previousPrivateBytesEncoded)/\(reserve.nextPrivateBytesEncoded) time=\(reserveTime) " +
               "finish=\(finish.snapshotBytes)/\(finish.previousPrivateBytesEncoded)/\(finish.nextPrivateBytesEncoded) " +
               "page=\(finalBytes) time=\(finishTime)")
+        return PairCost(main: payload.count, privateRows: privateBytes, bootstrap: bytes,
+                        checkpoint: pageBytes, final: finalBytes)
     }
 }

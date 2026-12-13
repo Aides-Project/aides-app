@@ -58,7 +58,7 @@ struct AidesService: Sendable {
         try await ComponentRegistry(workspace: host.directory).bootstrap(store)
         try await localModels.restoreProfiles()
         let snapshot = await store.snapshot()
-        if snapshot.app.tasks.contains(where: { !$0.status.isTerminal && (!snapshot.isReply($0) || $0.status == .running) }) {
+        if snapshot.runs.contains(where: { $0.status == .running }) {
             try await store.update { state in
                 state.recoverChatQueue()
                 state.context.replyRevision = state.app.revision + 1
@@ -162,7 +162,7 @@ struct AidesService: Sendable {
                 throw Abort(.notFound)
             }
             guard state.app.chats[index].archivedAt == nil else { return }
-            guard !state.app.tasks.contains(where: { state.isReply($0) && $0.chatID == id && !$0.status.isTerminal }) else {
+            guard !state.runs.contains(where: { $0.chatID == id && !$0.status.isTerminal }) else {
                 throw Abort(.conflict, reason: "Finish or cancel the chat’s reply before archiving.")
             }
             state.app.chats[index].archivedAt = .now
@@ -241,14 +241,11 @@ struct AidesService: Sendable {
             }
             state.app.chats[index].messages.append(message)
             if input.modelID != nil { state.app.chats[index].modelID = model.id }
-            var reply = WorkItem(
-                title: "Reply to \(state.app.chats[index].title)", instruction: text,
-                chatID: id, modelID: model.id, kind: .chat, approvedCloud: !model.kind.isLocal
-            )
+            var reply = Run(chatID: id, input: message, modelID: model.id,
+                            authority: .frozen(cutoff: state.app.revision), approvedCloud: !model.kind.isLocal)
             reply.cloudCredentialRevision = state.app.cloudConnection(for: model)?.credentialRevision
             reply.cloudPreferenceRevision = model.kind.isLocal ? nil : input.cloudPreferenceRevision
-            state.app.tasks.append(reply)
-            state.replyMessages[reply.id] = message.id
+            state.runs.append(reply)
             let scope = try state.resolve(state.app.chats[index])
             if let selection = input.selection {
                 try state.validateSelection(selection, chat: state.app.chats[index], model: model)

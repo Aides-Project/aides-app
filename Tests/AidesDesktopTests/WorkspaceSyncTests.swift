@@ -11,13 +11,13 @@ struct WorkspaceSyncTests {
     private let origin = Message("Question", role: .user)
     private let later = Message("A second question", role: .user)
     private let chat: Chat
-    private let task: WorkItem
+    private let task: RunSummary
 
     init() {
         var chat = Chat(title: "New", role: .task, awaitsAutomaticTitle: true)
         chat.messages = [origin, later]
         self.chat = chat
-        var task = WorkItem(title: "Reply", chatID: chat.id, kind: .chat)
+        var task = RunSummary(title: "Reply", chatID: chat.id)
         task.status = .running
         self.task = task
     }

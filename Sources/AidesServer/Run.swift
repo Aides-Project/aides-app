@@ -71,3 +71,16 @@ struct Run: Codable, Identifiable, Sendable {
         return (message, index)
     }
 }
+
+extension Run {
+    func summary(forDelta: Bool = false) -> RunSummary {
+        var item = RunSummary(title: "Reply", chatID: chatID, modelID: modelID, now: createdAt,
+                              id: id, inputMessageID: inputMessageID)
+        item.status = status
+        item.updatedAt = updatedAt
+        if !forDelta { item.error = error }
+        else if status == .waiting { item.error = "Review the interruption before retrying." }
+        else if status == .failed { item.error = "The reply failed. Check the model and try again." }
+        return item
+    }
+}

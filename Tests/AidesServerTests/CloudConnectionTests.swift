@@ -55,9 +55,9 @@ import Vapor
                     #expect(error.status == expected)
                 }
             }
-            let guarded = await service.store.snapshot().app
-            #expect(guarded.chats.first?.messages.isEmpty == true)
-            #expect(guarded.tasks.isEmpty)
+            let guarded = await service.store.snapshot()
+            #expect(guarded.app.chats.first?.messages.isEmpty == true)
+            #expect(guarded.runs.isEmpty)
 
             await #expect(throws: (any Error).self) {
                 try await service.saveCloudKey(.init(apiKey: "valid-key", replace: false), method: .qwenKey, deviceID: second)
@@ -133,14 +133,17 @@ import Vapor
                 }
             }
             let before = await service.store.snapshot()
-            #expect(before.app.tasks.isEmpty)
+            #expect(before.runs.isEmpty)
             #expect(before.pendingChatAttachments?.isEmpty != false)
             #expect(before.app.chats.first?.messages.isEmpty == true)
             let input = NewMessage(text: "Answer in English.", modelID: model.id, approveCloud: true,
                                    cloudPreferenceRevision: revision, computerObservation: nil,
                                    attachments: nil, toolkitResourceID: nil, toolkitMailAccountID: nil)
             let queued = try await service.message(in: chat.id, input: input, deviceID: device)
-            #expect(queued.tasks.first?.cloudPreferenceRevision == revision)
+            let accepted = try #require(queued.tasks.first)
+            let persisted = await service.store.snapshot()
+            #expect(persisted.runs.first { $0.id == accepted.id }?.cloudPreferenceRevision == revision)
+            #expect(!String(decoding: try AppJSON.encoder().encode(accepted), as: UTF8.self).contains("cloudPreferenceRevision"))
         }
     }
 

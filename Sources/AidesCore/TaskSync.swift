@@ -99,7 +99,17 @@ public struct SyncBootstrap: Codable, Sendable {
 }
 
 public struct ReplyPatch: Codable, Sendable {
-    public let task: WorkItem?
+    public func encode(to encoder: Encoder) throws {
+        var box = encoder.container(keyedBy: CodingKeys.self)
+        try box.encodeIfPresent(task.map { V1ReplyProjection(summary: $0) }, forKey: .task)
+        try box.encode(chatID, forKey: .chatID)
+        try box.encode(originMessageID, forKey: .originMessageID)
+        try box.encodeIfPresent(message, forKey: .message)
+        try box.encodeIfPresent(title, forKey: .title)
+        try box.encodeIfPresent(modelID, forKey: .modelID)
+    }
+
+    public let task: RunSummary?
     public let chatID: UUID
     public let originMessageID: UUID
     public let message: Message?
@@ -107,7 +117,7 @@ public struct ReplyPatch: Codable, Sendable {
     public let modelID: UUID?
 
     public init(
-        task: WorkItem? = nil,
+        task: RunSummary? = nil,
         chatID: UUID,
         originMessageID: UUID,
         message: Message? = nil,

@@ -53,9 +53,13 @@ struct LocalModelLibraryTests {
         #expect(await library.variant(for: fixture.variant)?.defaultContextLength == 8_192)
         try await fixture.store.update { state in
             state.app.settings.defaultModelID = profile.id
-            var run = WorkItem(title: "Finished with the fixture", modelID: profile.id)
+            var chat = Chat(title: "Finished with the fixture", role: .task)
+            let input = Message("Question", role: .user)
+            var run = Run(chatID: chat.id, input: input, modelID: profile.id)
             run.status = .completed
-            state.app.tasks.append(run)
+            chat.messages = [input, Message("Answer", role: .assistant, id: run.id)]
+            state.app.chats.append(chat)
+            state.runs.append(run)
         }
 
         let anotherStore = try StateStore(directory: fixture.root.appending(path: "other-workspace"), defaultState: ServerState())
@@ -64,7 +68,7 @@ struct LocalModelLibraryTests {
         let otherSnapshot = await anotherStore.snapshot()
         #expect(otherSnapshot.app.models.first?.canRun == true)
         #expect(otherSnapshot.app.settings.defaultModelID == nil)
-        #expect(otherSnapshot.app.tasks.isEmpty)
+        #expect(otherSnapshot.runs.isEmpty)
         #expect(await library.inventory().first?.references == [LocalModelReference(.automation)])
         do {
             try await library.delete(fixture.variant) { _ in }
@@ -77,10 +81,10 @@ struct LocalModelLibraryTests {
 
         try await fixture.store.update { $0.app.settings.defaultModelID = nil }
         try await library.delete(fixture.variant) { _ in }
-        let history = await fixture.store.snapshot().app
-        #expect(history.tasks.first?.modelID == profile.id)
-        #expect(history.models.first?.id == profile.id)
-        #expect(history.models.first?.canRun == false)
+        let history = await fixture.store.snapshot()
+        #expect(history.runs.first?.modelID == profile.id)
+        #expect(history.app.models.first?.id == profile.id)
+        #expect(history.app.models.first?.canRun == false)
         #expect(!FileManager.default.fileExists(atPath: fixture.weights.path))
     }
 

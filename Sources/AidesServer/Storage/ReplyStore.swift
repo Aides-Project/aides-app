@@ -5,7 +5,7 @@ import Vapor
 
 struct ClaimedReply: Sendable {
     let owner: AttemptToken
-    let work: WorkItem
+    let work: Run
     let chatID: UUID
     let origin: UUID
     let reviewModelID: UUID?
@@ -13,19 +13,19 @@ struct ClaimedReply: Sendable {
     func index(in state: ServerState, status: WorkStatus = .running) throws -> Int {
         guard state.workspaceID == owner.workspaceID,
               state.attemptID(for: work.id) == owner.attemptID, work.id == owner.taskID,
-              let index = state.app.tasks.firstIndex(where: { $0.id == work.id && $0.status == status }) else {
+              let index = state.runs.firstIndex(where: { $0.id == work.id && $0.status == status }) else {
             throw ObsoleteAttempt()
         }
         return index
     }
 
     func validate(in state: ServerState, model: ModelProfile, status: WorkStatus = .running) throws {
-        let task = state.app.tasks[try index(in: state, status: status)]
-        guard state.replyMessages[work.id] == origin, task.chatID == chatID, task.modelID == model.id,
-              task.instruction == work.instruction, task.approvedCloud == work.approvedCloud,
+        let task = state.runs[try index(in: state, status: status)]
+        guard task.inputMessageID == origin, task.chatID == chatID, task.modelID == model.id,
+              task.inputDigest == work.inputDigest, task.authority == work.authority, task.approvedCloud == work.approvedCloud,
               state.app.settings.reviewModelID == reviewModelID,
               let chat = state.app.chats.first(where: { $0.id == chatID && $0.archivedAt == nil }),
-              chat.messages.contains(where: { $0.id == origin && $0.role == .user && $0.text == work.instruction }),
+              chat.messages.contains(where: work.matches),
               let current = state.app.models.first(where: { $0.id == model.id }),
               TaskBasis.Model(current) == TaskBasis.Model(model), state.app.canUse(current, interactively: true),
               task.cloudCredentialRevision == work.cloudCredentialRevision,
@@ -53,22 +53,23 @@ extension ServerState {
     }
 
     mutating func claimReply() throws -> ClaimedReply? {
-        guard let workspaceID, !app.tasks.contains(where: { isReply($0) && $0.status == .running }),
-              let index = app.tasks.firstIndex(where: { isReply($0) && $0.status == .queued }),
-              let chatID = app.tasks[index].chatID, let origin = replyMessages[app.tasks[index].id] else { return nil }
-        let owner = AttemptToken(workspaceID: workspaceID, taskID: app.tasks[index].id, attemptID: UUID())
+        guard let workspaceID, !runs.contains(where: { $0.status == .running }),
+              let index = runs.firstIndex(where: { $0.status == .queued }) else { return nil }
+        try runs[index].checkAuthority(context.requests[runs[index].id])
+        let (chatID, origin) = (runs[index].chatID, runs[index].inputMessageID)
+        let owner = AttemptToken(workspaceID: workspaceID, taskID: runs[index].id, attemptID: UUID())
         if context.requests[owner.taskID] != nil {
             context.requests[owner.taskID]?.attemptID = owner.attemptID
         } else {
             if legacyAttempts == nil { legacyAttempts = [:] }
             legacyAttempts?[owner.taskID] = owner.attemptID
         }
-        app.tasks[index].status = .running
-        app.tasks[index].updatedAt = .now
-        app.tasks[index].error = nil
+        runs[index].status = .running
+        runs[index].updatedAt = .now
+        runs[index].error = nil
         context.replyRevision = app.revision + 1
         revise()
-        return .init(owner: owner, work: app.tasks[index], chatID: chatID, origin: origin,
+        return .init(owner: owner, work: runs[index], chatID: chatID, origin: origin,
                      reviewModelID: app.settings.reviewModelID)
     }
 
@@ -129,9 +130,8 @@ extension ServerState {
               !app.chats[chat].messages.contains(where: { $0.id == id }),
               context.calls[result.id]?.purpose == .reply, context.calls[result.id]?.modelID == model.id,
               receive(result, for: claim.owner) else { throw ObsoleteAttempt() }
-        app.tasks[index].status = .completed
-        app.tasks[index].updatedAt = .now
-        app.tasks[index].result = result.output.text
+        runs[index].status = .completed
+        runs[index].updatedAt = .now
         app.chats[chat].messages.insert(Message(result.output.text, role: .assistant, id: id), at: message + 1)
         var saved = trace
         saved.inputTokens += result.output.inputTokens ?? 0
@@ -148,9 +148,9 @@ extension ServerState {
     mutating func stopReply(_ claim: ClaimedReply, status: WorkStatus, reason: String, needsApproval: Bool = false) throws {
         guard status == .failed || status == .waiting else { throw ObsoleteAttempt() }
         let index = try claim.index(in: self)
-        app.tasks[index].status = status
-        app.tasks[index].updatedAt = .now
-        app.tasks[index].error = reason
+        runs[index].status = status
+        runs[index].updatedAt = .now
+        runs[index].error = reason
         if needsApproval { context.requests[claim.work.id]?.needsNewApproval = true }
         if status.isTerminal { discardChatAttachments(for: claim.work.id) }
         context.replyRevision = app.revision + 1
@@ -158,13 +158,13 @@ extension ServerState {
     }
 
     mutating func cancelReply(_ id: UUID) throws -> Bool {
-        guard let index = app.tasks.firstIndex(where: { $0.id == id && isReply($0) }) else { throw Abort(.notFound) }
-        let reply = app.tasks[index]
+        guard let index = runs.firstIndex(where: { $0.id == id }) else { throw Abort(.notFound) }
+        let reply = runs[index]
         if reply.status == .cancelled { return false }
         guard !reply.status.isTerminal else { throw Abort(.conflict, reason: "The reply has already finished.") }
-        app.tasks[index].status = .cancelled
-        app.tasks[index].approvedCloud = false
-        app.tasks[index].updatedAt = .now
+        runs[index].status = .cancelled
+        runs[index].approvedCloud = false
+        runs[index].updatedAt = .now
         discardChatAttachments(for: id)
         context.replyRevision = app.revision + 1
         revise()
@@ -175,7 +175,7 @@ extension ServerState {
 extension StateStore where State == ServerState {
     func claimQueuedReply() throws -> ClaimedReply? {
         let current = snapshot()
-        guard current.app.tasks.contains(where: { current.isReply($0) && $0.status == .queued }) else { return nil }
+        guard current.runs.contains(where: { $0.status == .queued }) else { return nil }
         return try update { try $0.claimReply() }
     }
 }

@@ -27,7 +27,7 @@ private struct LookupFixture {
     var state = ServerState()
     let audit: ReadAudit
     let pin: ContextRequest
-    let work: WorkItem
+    let work: Run
     let first: LibraryDocument
     let missing: LibraryDocument
     let model = ModelProfile(name: "Fixture", kind: .mlx, endpoint: "", model: "fixture", downloadAvailable: true)
@@ -63,11 +63,11 @@ private struct LookupFixture {
         if let selected { chat.messages = [selected, Message("Prior answer", role: .assistant)] }
         chat.messages.append(user)
         state.app.chats = [chat]
-        var task = WorkItem(title: "Test", instruction: user.text, chatID: chat.id, modelID: model.id, kind: .chat)
+        var task = Run(chatID: chat.id, input: user, modelID: model.id, authority: .frozen(cutoff: state.app.revision))
         task.status = .running
         work = task
-        state.app.tasks = [task]
-        state.replyMessages[task.id] = user.id
+        state.runs = [task]
+
         var request = ContextRequest(scope: try state.resolve(chat), deviceID: owner.id, taskID: task.id, origin: user.id,
             modelID: model.id, connectionID: nil, credentialRevision: nil, preferenceRevision: 0, cutoff: state.app.revision)
         if required || selected != nil {
@@ -200,7 +200,8 @@ extension LookupTests {
         _ = try await turn.consume(#"{"requests":[{"op":"search_resources","handle":"r1","query":"Offline"}]}"#, latest: fixedState(f.state))
         let plan = try turn.plan(.reply, model: f.model)
         f.state.context.traces[f.work.id] = plan.trace
-        f.state.app.tasks[0].status = .completed
+        f.state.runs[0].status = .completed
+        f.state.app.chats[0].messages.append(Message("Result [R1]", role: .assistant, id: f.work.id))
         let source = try f.state.citation(f.work.id, key: "R1", registry: f.registry)
         #expect(try source.read(using: f.registry) == "Offline evidence")
         var binding = try #require(f.state.bindings?.first)

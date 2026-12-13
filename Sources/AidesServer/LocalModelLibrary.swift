@@ -285,8 +285,8 @@ actor LocalModelLibrary {
         if matches(state.app.settings.reviewModelID) { references.append(LocalModelReference(.review)) }
         references += state.app.chats.filter { $0.archivedAt == nil && matches($0.modelID) }
             .map { LocalModelReference(.chat, title: $0.title) }
-        references += state.app.tasks.filter { state.isReply($0) && !$0.status.isTerminal && matches($0.modelID) }
-            .map { LocalModelReference(.task, title: $0.title) }
+        references += state.runs.filter { !$0.status.isTerminal && matches($0.modelID) }
+            .map { run in LocalModelReference(.task, title: state.app.chats.first { $0.id == run.chatID }?.title ?? "Reply") }
         var seen: Set<LocalModelReference> = []
         return references.filter { seen.insert($0).inserted }
     }

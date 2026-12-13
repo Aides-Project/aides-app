@@ -14,14 +14,14 @@ struct LocalRefinement: Sendable {
     init?(_ task: UUID, state: ServerState) {
         guard let pin = state.context.requests[task], pin.attemptID != nil, let turn = state.context.summaries[task],
               pin.taskID == task, pin.origin == turn.user, turn.chatID == pin.scope.chatID,
-              turn.reply == task, state.replyMessages[task] == turn.user, state.context.forgotten[turn.user] == nil,
+              turn.reply == task, state.context.forgotten[turn.user] == nil,
               state.context.traces[task]?.restricted != true,
               state.app.devices.contains(where: { $0.id == pin.deviceID }),
-              let work = state.app.tasks.first(where: { $0.id == task && $0.status == .completed && $0.chatID == turn.chatID }),
+              let work = state.runs.first(where: { $0.id == task && $0.status == .completed && $0.chatID == turn.chatID }),
               let chat = state.app.chats.first(where: { $0.id == pin.scope.chatID && $0.archivedAt == nil }),
               let scope = try? state.resolve(chat), pin.accepts(scope), state.automaticAllowed(for: pin),
               let message = chat.messages.first(where: { $0.id == turn.user && $0.role == .user }),
-              message.text == work.instruction, message.text.contains(turn.excerpt), !turn.excerpt.isEmpty,
+              work.matches(message), message.text.contains(turn.excerpt), !turn.excerpt.isEmpty,
               message.attachments?.isEmpty != false, message.text.utf8.count <= 8192, ServerState.safeNote(message.text),
               let profile = state.app.models.first(where: {
                   $0.id == state.refinementModelID && $0.kind == .mlx && $0.supportsLocalReview

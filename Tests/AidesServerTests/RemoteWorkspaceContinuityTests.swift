@@ -14,11 +14,16 @@ struct RemoteWorkspaceContinuityTests {
         #expect(seeded.chats.isEmpty)
         let chat = Chat(title: "Fixture chat", role: .task)
         let message = Message("Keep this chat on its server", role: .user)
-        let task = WorkItem(title: "Keep this scheduled task", chatID: chat.id, scheduledAt: .distantFuture)
+        let taskID = UUID()
+        let task = LegacyWorkspaceValue.object([
+            "id": .string(taskID.uuidString), "title": .string("Keep this scheduled task"),
+            "threadID": .string(chat.id.uuidString), "kind": .string("analysis"), "status": .string("scheduled"),
+            "scheduledAt": .string("2099-12-31T00:00:00Z")
+        ])
         try await service.store.update { state in
             state.app.chats.append(chat)
             state.app.chats[0].messages.append(message)
-            state.app.tasks.append(task)
+            state.legacy.tasks.append(task)
             state.revise()
         }
 
@@ -29,6 +34,10 @@ struct RemoteWorkspaceContinuityTests {
         #expect(synced.chats.first?.id == chat.id)
         #expect(synced.chats.first?.messages.map(\.id) == [message.id])
         #expect(synced.tasks.isEmpty)
-        #expect(await service.store.snapshot().app.tasks.first?.id == task.id)
+        let saved = try #require(try StateStore<ServerState>.readExisting(directory: directory))
+        #expect(saved.runs.isEmpty)
+        let data = try AppJSON.encoder().encode(saved.legacy.tasks)
+        let records = try #require(try JSONSerialization.jsonObject(with: data) as? [[String: String]])
+        #expect(records.first?["id"] == taskID.uuidString && records.first?["status"] == "scheduled")
     }
 }
