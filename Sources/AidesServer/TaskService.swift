@@ -5,20 +5,8 @@ import Vapor
 extension AidesService {
     func cancelTask(_ id: UUID) async throws -> AppState {
         let (app, wasRunning) = try await store.update { state in
-            guard let index = state.app.tasks.firstIndex(where: { $0.id == id && state.isReply($0) }) else {
-                throw Abort(.notFound)
-            }
-            let reply = state.app.tasks[index]
-            if reply.status == .cancelled { return (state.chatState, false) }
-            guard !reply.status.isTerminal else {
-                throw Abort(.conflict, reason: "The reply has already finished.")
-            }
-            state.app.tasks[index].status = .cancelled
-            state.app.tasks[index].approvedCloud = false
-            state.app.tasks[index].updatedAt = .now
-            state.discardChatAttachments(for: id)
-            state.revise()
-            return (state.chatState, reply.status == .running)
+            let running = try state.cancelReply(id)
+            return (state.chatState, running)
         }
         if wasRunning { await jobs.cancel(id) }
         return app
@@ -43,6 +31,10 @@ extension AidesService {
             }
             guard model.kind.isLocal || reply.approvedCloud else {
                 throw Abort(.conflict, reason: "Send a new message to authorize the selected cloud model.")
+            }
+            guard state.context.requests[id]?.needsNewApproval != true,
+                  (try? state.validateRequest(reply, model: model)) != nil else {
+                throw Abort(.conflict, reason: "Context or authorization changed. Review your selection and send a new message.")
             }
             state.app.tasks[index].status = .queued
             state.app.tasks[index].error = nil

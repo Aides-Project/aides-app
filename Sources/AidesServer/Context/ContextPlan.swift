@@ -28,7 +28,8 @@ struct ContextRequest: Codable, Sendable {
     var lookupCount: Int?
     var reviewModelID: UUID?
     var contextLength: Int?
-    var attemptID = UUID()
+    var attemptID: UUID?
+    var needsNewApproval: Bool?
     var basisVersion: Int?
     var basis: TaskBasis?
 

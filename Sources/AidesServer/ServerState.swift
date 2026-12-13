@@ -23,6 +23,8 @@ struct ServerState: Codable, Sendable {
     var tokenOwners: [String: UUID] = [:]
     var memory: [MemoryRecord] = []
     var replyMessages: [UUID: UUID] = [:]
+    // Legacy replies have no context request. Never synthesize grants for them.
+    var legacyAttempts: [UUID: UUID]?
     var pendingChatAttachments: [UUID: PendingChatAttachments]?
     private var watchedProjects: LegacyWorkspaceValue?
     private var proposals: LegacyWorkspaceValue?
