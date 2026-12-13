@@ -45,60 +45,52 @@ public struct ModelClient: Sendable {
     }
 
     public func generate(_ request: ModelRequest) async throws -> ModelOutput {
-        try Task.checkCancellation()
-        try request.validate()
-        if request.provider == .stub { try await beforeDispatch() }
-        #if DEBUG
-        if request.provider == .stub, ["loop-fixture", "loop-preview-fixture", "loop-crash-fixture"].contains(request.model) {
-            let context = request.context
-            // Pace the interactive walkthrough only. Assertions use committed events, never a timer.
-            if request.model == "loop-preview-fixture", context.blocks.contains(where: { $0.kind == .progress }) {
-                try await Task.sleep(for: .milliseconds(1300))
-            }
-            return try await loopFixture(context, interrupt: request.model == "loop-crash-fixture")
-        }
-        #endif
-        return switch request.provider {
-        case .stub:
-            stubResponse(request)
-        case .mlx:
-            try await generateLocal(request, onText: { _ in })
-        case .openAI:
-            try await generateOpenAI(request)
-        case .chatGPT:
-            try await generateChatGPT(request) { _ in }
-        case .anthropic:
-            try await generateAnthropic(request)
-        case .qwen:
-            try await generateCompatibleChat(request, onText: { _ in })
-        case .xAI, .gemini, .deepSeek, .miniMax:
-            try await generateCompatibleChat(request)
-        }
+        try await dispatch(request, onText: nil)
     }
 
     /// Delivers visible text chunks for streaming providers.
     public func generateStreaming(
         _ request: ModelRequest, onText: @escaping @Sendable (String) async -> Void
     ) async throws -> ModelOutput {
+        try await dispatch(request, onText: onText)
+    }
+
+    private func dispatch(
+        _ request: ModelRequest, onText: (@Sendable (String) async -> Void)?
+    ) async throws -> ModelOutput {
         try Task.checkCancellation()
         try request.validate()
-        #if DEBUG
-        // A controllable stream for the isolated stop/restart walkthrough. No wall-clock race.
-        if request.provider == .stub, request.model == "context-pause-fixture" {
-            try await beforeDispatch()
-            await onText("Pending fixture draft")
-            try await pauseFixture()
-        }
-        #endif
+        let receive: @Sendable (String) async -> Void = onText ?? { _ in }
         switch request.provider {
+        case .stub:
+            try await beforeDispatch()
+            #if DEBUG
+            if request.model == "context-pause-fixture", let onText {
+                await onText("Pending fixture draft")
+                try await pauseFixture()
+            }
+            if ["loop-fixture", "loop-preview-fixture", "loop-crash-fixture"].contains(request.model) {
+                // Pace the interactive walkthrough only. Assertions use committed events, never a timer.
+                if request.model == "loop-preview-fixture", request.context.blocks.contains(where: { $0.kind == .progress }) {
+                    try await Task.sleep(for: .milliseconds(1300))
+                }
+                return try await loopFixture(request.context, interrupt: request.model == "loop-crash-fixture")
+            }
+            #endif
+            return stubResponse(request)
         case .mlx:
-            return try await generateLocal(request, onText: onText)
+            return try await generateLocal(request, onText: receive)
+        case .openAI:
+            return try await generateOpenAI(request)
+        case .anthropic:
+            return try await generateAnthropic(request)
+        // These routes use event streams even when the caller only needs the final answer.
         case .chatGPT:
-            return try await generateChatGPT(request, onText: onText)
-        case .qwen, .xAI, .gemini, .deepSeek, .miniMax:
+            return try await generateChatGPT(request, onText: receive)
+        case .qwen:
+            return try await generateCompatibleChat(request, onText: receive)
+        case .xAI, .gemini, .deepSeek, .miniMax:
             return try await generateCompatibleChat(request, onText: onText)
-        default:
-            return try await generate(request)
         }
     }
 

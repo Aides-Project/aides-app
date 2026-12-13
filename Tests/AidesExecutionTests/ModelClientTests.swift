@@ -58,6 +58,7 @@ struct ModelClientTests {
     }
 
     @Test func mlxStreamsVisibleChunksWithoutHTTP() async throws {
+        let checks = RecordedChunks()
         let chunks = RecordedChunks()
         let local = MLXModelLocation(
             modelID: "fixture", directory: URL(fileURLWithPath: "/private/tmp/aides-model-fixture"),
@@ -67,6 +68,7 @@ struct ModelClientTests {
             exchange: { _ in throw TestError.unexpectedRequest },
             exchangeLines: { _, _ in throw TestError.unexpectedRequest },
             localGenerate: { request, location, receive in
+                #expect(await checks.values == ["checked"])
                 #expect(request.provider == .mlx)
                 #expect(location.contextLength == 32_768)
                 #expect(location.keepLoaded)
@@ -76,7 +78,7 @@ struct ModelClientTests {
                 await receive("！")
                 return ModelOutput(text: "你好！", inputTokens: 11, outputTokens: 6)
             }
-        )
+        ).checkingDispatch { await checks.append("checked") }
         let output = try await client.generateStreaming(ModelRequest(
             provider: .mlx, endpoint: local.directory, model: local.modelID,
             context: ModelContext(applicationInstructions: "Reply locally.",

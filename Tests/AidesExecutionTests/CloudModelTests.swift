@@ -87,6 +87,44 @@ struct CloudModelTests {
         }
     }
 
+    private actor Handoffs {
+        var events: [String] = []
+        func record(_ name: String) { events.append(name) }
+    }
+
+    @Test(arguments: CloudConnectionMethod.allCases)
+    func bothEntryPointsCheckOnceAndKeepTheProvidersTransport(method: CloudConnectionMethod) async throws {
+        for streaming in [false, true] {
+            let observed = Handoffs()
+            let client = ModelClient(exchange: { _ in
+                await observed.record("post")
+                throw RequestInspection.finished
+            }, exchangeLines: { _, _ in
+                await observed.record("stream")
+                throw RequestInspection.finished
+            }).checkingDispatch { await observed.record("check") }
+            let context = ModelContext(applicationInstructions: "Answer the question.",
+                                       currentMessage: .init(role: .user, text: "Test"))
+            let request = Self.preparedRequest(context, method: method)
+            await #expect(throws: RequestInspection.finished) {
+                if streaming {
+                    _ = try await client.generateStreaming(request) { _ in }
+                } else {
+                    _ = try await client.generate(request)
+                }
+            }
+            let events = await observed.events
+            switch method {
+            case .chatGPTSubscription, .qwenKey, .qwenTokenPlan:
+                #expect(events == ["check", "stream"])
+            case .openAIKey, .anthropicKey:
+                #expect(events == ["check", "post"])
+            default:
+                #expect(events == ["check", streaming ? "stream" : "post"])
+            }
+        }
+    }
+
     @Test(arguments: methods)
     func discoversOnlyTextModelsForTheSelectedCredential(method: CloudConnectionMethod) async throws {
         let key = Self.key(for: method)
