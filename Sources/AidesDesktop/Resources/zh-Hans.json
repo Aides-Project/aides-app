@@ -64,6 +64,8 @@
   "Optional context trimmed to fit.": "已按容量裁剪可选上下文。",
   "Lookup incomplete. Used available evidence.": "补查未完成，已使用现有证据。",
   "Previous attachments expired. Attach them again.": "此前的附件已过期，请重新附加。",
+  "An optional document was unreadable.": "已跳过一份无法读取的可选文档。",
+  "An optional skill was unreadable.": "已跳过一个无法读取的可选技能。",
   "Search used a limited fallback.": "已降级为有限范围搜索。",
   "Include in full": "全文加入",
   "Use this skill": "指定此技能",
