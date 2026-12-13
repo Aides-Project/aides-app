@@ -17,3 +17,50 @@ struct ContextScopeTests {
         #expect(try AppJSON.decoder().decode(ContextBlock.self, from: data) == block)
     }
 }
+
+extension ContextScopeTests {
+    @Test func fourPathsFollowActualProjectAndRejectForgery() throws {
+        var state = ServerState()
+        state.workspaceID = UUID()
+        let area = Area(name: "Coding", icon: .book, sortOrder: 0)
+        state.app.areas = [area]
+        let project = Project(name: "A")
+        state.app.projects = [project]
+        let home = Chat(title: "Home", role: .task)
+        #expect(try state.resolve(home).path == [.global, .chat(home.id)])
+        let direct = Chat(title: "In Area", role: .task, areaID: area.id)
+        #expect(try state.resolve(direct).path == [.global, .area(area.id), .chat(direct.id)])
+        var chat = Chat(title: "Legacy", role: .task, projectID: project.id)
+        let before = try state.resolve(chat)
+        #expect(before.path == [.global, .project(project.id), .chat(chat.id)])
+        state.app.projects[0].areaID = area.id
+        #expect(try state.resolve(chat).path == [.global, .area(area.id), .project(project.id), .chat(chat.id)])
+        #expect(try state.resolve(chat) != before)
+        chat.areaID = UUID()
+        #expect(throws: (any Error).self) { try state.resolve(chat) }
+    }
+
+    @Test func legacyMigrationIsIdempotentAndPrivateRowsSurviveRestart() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let host = try Host(environment: ["AIDES_DATA_DIR": directory.path])
+        var legacy = ServerState()
+        legacy.memory = [MemoryRecord(key: "old", value: "PRIVATE", scope: "?", source: "fixture", sensitivity: .cloudAllowed)]
+        _ = try StateStore(directory: directory, defaultState: legacy)
+        let service = try await AidesService(host: host)
+        let id = UUID()
+        let workspace = try await service.store.update { state in
+            var trace = ContextTrace()
+            trace.omissions = ["PRIVATE-TRACE"]
+            state.context.traces[id] = trace
+            return state.workspaceID
+        }
+        let reopened = try await AidesService(host: host)
+        let restored = await reopened.store.snapshot()
+        #expect(workspace != nil && workspace == restored.workspaceID)
+        #expect(restored.memory.first?.scope == "?")
+        #expect(restored.context.traces[id]?.omissions == ["PRIVATE-TRACE"])
+        #expect(!String(decoding: try AppJSON.encoder().encode(restored.chatState), as: UTF8.self).contains("PRIVATE"))
+        #expect(!String(decoding: try AppJSON.encoder().encode(restored), as: UTF8.self).contains("PRIVATE-TRACE"))
+    }
+}

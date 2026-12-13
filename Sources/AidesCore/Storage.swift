@@ -49,11 +49,16 @@ public actor StateStore<State: Codable & Sendable> {
                 "CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY CHECK (id = 1), payload BLOB NOT NULL)",
                 on: database
             )
-            let payload = try Self.readPayload(on: database)
-            if let payload { return try AppJSON.decoder().decode(State.self, from: payload) }
-            let initial = defaultState()
-            try Self.save(initial, on: database)
-            return initial
+            return try Self.transaction(database) {
+                try Self.execute("CREATE TABLE IF NOT EXISTS context_v1 (key TEXT PRIMARY KEY, payload BLOB NOT NULL)", on: database)
+                if let payload = try Self.readPayload(on: database) {
+                    return try Self.restore(AppJSON.decoder().decode(State.self, from: payload), on: database)
+                }
+                let initial = defaultState()
+                try Self.save(initial, on: database)
+                try Self.writeRows(initial, previous: nil, on: database)
+                return initial
+            }
         }
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
@@ -74,7 +79,7 @@ public actor StateStore<State: Codable & Sendable> {
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
         return try withDatabase(at: url, flags: SQLITE_OPEN_READONLY | SQLITE_OPEN_NOFOLLOW) { database in
             guard let payload = try readPayload(on: database) else { return nil }
-            return try AppJSON.decoder().decode(State.self, from: payload)
+            return try restore(AppJSON.decoder().decode(State.self, from: payload), on: database, readOnly: true)
         }
     }
 
@@ -84,7 +89,10 @@ public actor StateStore<State: Codable & Sendable> {
         let result = try change(&updated)
         try Self.withDatabase(at: url) { database in
             try Self.execute("PRAGMA synchronous=FULL", on: database)
-            try Self.save(updated, on: database)
+            try Self.transaction(database) {
+                try Self.save(updated, on: database)
+                try Self.writeRows(updated, previous: state, on: database)
+            }
         }
         state = updated
         return result
@@ -130,11 +138,11 @@ public actor StateStore<State: Codable & Sendable> {
         return try body(handle)
     }
 
-    private static func execute(_ sql: String, on database: OpaquePointer) throws {
+    static func execute(_ sql: String, on database: OpaquePointer) throws {
         guard sqlite3_exec(database, sql, nil, nil, nil) == SQLITE_OK else { throw failure(database) }
     }
 
-    private static func statement<Result>(
+    static func statement<Result>(
         _ sql: String, on database: OpaquePointer, _ body: (OpaquePointer) throws -> Result
     ) throws -> Result {
         var query: OpaquePointer?
@@ -145,7 +153,7 @@ public actor StateStore<State: Codable & Sendable> {
         return try body(query)
     }
 
-    private static func failure(_ database: OpaquePointer) -> StorageError {
+    static func failure(_ database: OpaquePointer) -> StorageError {
         StorageError(String(cString: sqlite3_errmsg(database)))
     }
 }

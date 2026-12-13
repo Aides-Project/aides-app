@@ -1,0 +1,73 @@
+import Foundation
+import SQLite3
+
+/// Rows share the snapshot's SQLite transaction. They are never part of the client snapshot.
+public protocol WorkspaceRows {
+    mutating func restoreRows(_ rows: [String: Data]) throws
+    func workspaceRows() throws -> [String: Data]
+}
+
+extension StateStore {
+    static func restore(_ snapshot: State, on db: OpaquePointer, readOnly: Bool = false) throws -> State {
+        guard var extended = snapshot as? any WorkspaceRows else { return snapshot }
+        if readOnly {
+            let hasRows = try statement(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='context_v1'", on: db
+            ) { sqlite3_step($0) == SQLITE_ROW }
+            if !hasRows { return snapshot }
+        }
+        var rows: [String: Data] = [:]
+        try statement("SELECT key, payload FROM context_v1", on: db) { query in
+            while true {
+                switch sqlite3_step(query) {
+                case SQLITE_DONE: return
+                case SQLITE_ROW:
+                    guard let key = sqlite3_column_text(query, 0), let bytes = sqlite3_column_blob(query, 1) else {
+                        throw StorageError("Unreadable workspace context")
+                    }
+                    rows[String(cString: key)] = Data(bytes: bytes, count: Int(sqlite3_column_bytes(query, 1)))
+                default: throw failure(db)
+                }
+            }
+        }
+        try extended.restoreRows(rows)
+        guard let restored = extended as? State else { throw StorageError("Invalid workspace context") }
+        return restored
+    }
+
+    static func writeRows(_ current: State, previous: State?, on db: OpaquePointer) throws {
+        guard let extended = current as? any WorkspaceRows else { return }
+        let old = try (previous as? any WorkspaceRows)?.workspaceRows() ?? [:]
+        let rows = try extended.workspaceRows()
+        try statement("DELETE FROM context_v1 WHERE key=?", on: db) { query in
+            for key in old.keys where rows[key] == nil {
+                guard sqlite3_bind_text(query, 1, key, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self)) == SQLITE_OK,
+                      sqlite3_step(query) == SQLITE_DONE else { throw failure(db) }
+                sqlite3_reset(query)
+            }
+        }
+        try statement("INSERT OR REPLACE INTO context_v1 VALUES (?,?)", on: db) { query in
+            for (key, data) in rows where old[key] != data {
+                try data.withUnsafeBytes { bytes in
+                    guard sqlite3_bind_text(query, 1, key, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self)) == SQLITE_OK,
+                          sqlite3_bind_blob(query, 2, bytes.baseAddress, Int32(bytes.count), nil) == SQLITE_OK,
+                          sqlite3_step(query) == SQLITE_DONE else { throw failure(db) }
+                    sqlite3_reset(query)
+                    sqlite3_clear_bindings(query)
+                }
+            }
+        }
+    }
+
+    static func transaction<T>(_ db: OpaquePointer, body: () throws -> T) throws -> T {
+        try execute("BEGIN IMMEDIATE", on: db)
+        do {
+            let value = try body()
+            try execute("COMMIT", on: db)
+            return value
+        } catch {
+            try? execute("ROLLBACK", on: db)
+            throw error
+        }
+    }
+}

@@ -10,6 +10,9 @@ struct PendingChatAttachments: Codable, Sendable {
 
 struct ServerState: Codable, Sendable {
     var app = AppState()
+    var workspaceID: UUID?
+    var contextRevision: Int?
+    @PrivateRows var context = ContextRows()
     var tokenOwners: [String: UUID] = [:]
     var memory: [MemoryRecord] = []
     var replyMessages: [UUID: UUID] = [:]
@@ -33,7 +36,7 @@ struct ServerState: Codable, Sendable {
     var cloudCredentialIDs: [UUID: UUID]?
 
     func containsUserData(ignoringLocalDevice deviceID: UUID?) -> Bool {
-        let hasWorkspaceContent = !app.areas.isEmpty || app.chats.contains { !isEmptySecretary($0) } ||
+        let hasWorkspaceContent = !context.isEmpty || !app.areas.isEmpty || app.chats.contains { !isEmptySecretary($0) } ||
             !app.projects.isEmpty || !app.tasks.isEmpty ||
             !app.models.isEmpty || app.chatGPTAccount != nil || app.cloudConnections?.isEmpty == false ||
             !app.schedules.isEmpty || !memory.isEmpty || !replyMessages.isEmpty ||
@@ -109,7 +112,7 @@ struct ServerState: Codable, Sendable {
     mutating func revokeChatAttachments(from deviceID: UUID) -> [UUID] {
         let affected = Set((pendingChatAttachments ?? [:]).compactMap { taskID, attachments in
             attachments.deviceID == deviceID ? taskID : nil
-        })
+        }).union(context.requests.values.filter { $0.deviceID == deviceID }.map(\.taskID))
         for taskID in affected { discardChatAttachments(for: taskID) }
         var running: [UUID] = []
         for index in app.tasks.indices where affected.contains(app.tasks[index].id) && !app.tasks[index].status.isTerminal {

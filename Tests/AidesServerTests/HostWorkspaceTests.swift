@@ -54,6 +54,8 @@ import Vapor
         state.app.projects.append(Project(name: "External project", directory: external.path))
         let store = try StateStore(directory: fixture.directory, defaultState: state)
         await #expect(!store.snapshot().app.projects.isEmpty)
+        try fixture.write("Components/library/component.json")
+        try fixture.write("Context/Libraries/document")
         try fixture.write("Toolkit/configuration")
         try fixture.write("credentials/provider-key")
         try fixture.write("chatgpt/profile.json")
@@ -66,7 +68,7 @@ import Vapor
         try workspace.erase()
         try workspace.erase()
         #expect(!fixture.exists("aides.sqlite3"))
-        for folder in ["Toolkit", "credentials", "chatgpt", "invites", "Logs", "Projects"] {
+        for folder in ["Components", "Context", "Toolkit", "credentials", "chatgpt", "invites", "Logs", "Projects"] {
             #expect(!fixture.exists(folder))
         }
         #expect(try String(contentsOf: original, encoding: .utf8) == "keep me")

@@ -12,6 +12,7 @@ enum ChatContextPreparation {
     static func prepare(
         work: WorkItem, model: ModelProfile, snapshot: ServerState, attachmentState: ServerState? = nil
     ) throws -> ModelContext {
+        try snapshot.validateRequest(work, model: model)
         guard let chat = snapshot.app.chats.first(where: { $0.id == work.chatID }),
               let origin = snapshot.replyMessages[work.id],
               let cutoff = chat.messages.firstIndex(where: { $0.id == origin && $0.role == .user }) else {

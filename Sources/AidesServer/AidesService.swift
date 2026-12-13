@@ -28,6 +28,12 @@ struct AidesService: Sendable {
         let chatGPT = ChatGPTConnection(host: host, store: store, provider: chatGPTProvider)
         self.chatGPT = chatGPT
         jobs = JobRunner(host: host, store: store, chatGPT: chatGPT, localModels: localModels)
+        if await store.snapshot().workspaceID == nil {
+            try await store.update { state in
+                state.workspaceID = UUID()
+                state.contextRevision = 0
+            }
+        }
         if await store.snapshot().app.cloudConnections == nil {
             let chatGPTID = await chatGPT.migrationID()
             try await store.update { state in
@@ -234,6 +240,13 @@ struct AidesService: Sendable {
             reply.cloudPreferenceRevision = model.kind.isLocal ? nil : input.cloudPreferenceRevision
             state.app.tasks.append(reply)
             state.replyMessages[reply.id] = message.id
+            let scope = try state.resolve(state.app.chats[index])
+            state.context.requests[reply.id] = ContextRequest(
+                scope: scope, deviceID: deviceID, taskID: reply.id, origin: message.id, modelID: model.id,
+                connectionID: state.app.cloudConnection(for: model)?.id,
+                credentialRevision: reply.cloudCredentialRevision, preferenceRevision: state.app.settings.preferenceRevision,
+                cutoff: state.app.revision
+            )
             if !attachments.isEmpty {
                 state.pendingChatAttachments = (state.pendingChatAttachments ?? [:])
                 state.pendingChatAttachments?[reply.id] = PendingChatAttachments(deviceID: deviceID, files: attachments)

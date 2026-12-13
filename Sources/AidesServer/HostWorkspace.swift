@@ -6,7 +6,7 @@ import Foundation
 struct HostWorkspace {
     let directory: URL
 
-    private static let storedFolders = ["Projects", "Toolkit", "credentials", "chatgpt", "invites"]
+    private static let storedFolders = ["Components", "Context", "Projects", "Toolkit", "credentials", "chatgpt", "invites"]
     private static let persistentFiles = ["aides.sqlite3", "aides.sqlite3-wal", "aides.sqlite3-shm", "aides.sqlite3-journal"]
 
     func containsUserData(ignoringLocalDevice deviceID: UUID?) -> Bool {
