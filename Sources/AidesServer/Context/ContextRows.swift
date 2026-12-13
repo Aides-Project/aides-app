@@ -20,6 +20,9 @@ extension KeyedEncodingContainer {
 }
 
 struct ContextRows: Sendable {
+    // Ephemeral coverage markers. These are never encoded as context rows.
+    var replyRevision: Int?
+    var titleChange: (revision: Int, chatID: UUID, origin: UUID)?
     var requests: [UUID: ContextRequest] = [:]
     var calls: [UUID: ModelCallRecord] = [:]
     var traces: [UUID: ContextTrace] = [:]

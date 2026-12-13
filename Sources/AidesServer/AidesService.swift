@@ -61,6 +61,7 @@ struct AidesService: Sendable {
         if snapshot.app.tasks.contains(where: { !$0.status.isTerminal && (!snapshot.isReply($0) || $0.status == .running) }) {
             try await store.update { state in
                 state.recoverChatQueue()
+                state.context.replyRevision = state.app.revision + 1
                 state.revise()
             }
         }
@@ -259,6 +260,7 @@ struct AidesService: Sendable {
             }
             try request.freeze(work: reply, model: model, in: state)
             state.context.requests[reply.id] = request
+            state.context.replyRevision = state.app.revision + 1
         }
     }
 

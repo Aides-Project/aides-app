@@ -66,6 +66,7 @@ extension ServerState {
         app.tasks[index].status = .running
         app.tasks[index].updatedAt = .now
         app.tasks[index].error = nil
+        context.replyRevision = app.revision + 1
         revise()
         return .init(owner: owner, work: app.tasks[index], chatID: chatID, origin: origin,
                      reviewModelID: app.settings.reviewModelID)
@@ -101,6 +102,7 @@ extension ServerState {
         record.outputTokens = result.output.outputTokens
         record.networkBytes = result.output.networkBytes
         context.calls[result.id] = record
+        context.replyRevision = app.revision + 1
         app.metrics.requests += 1
         app.metrics.inputTokens += result.output.inputTokens ?? 0
         app.metrics.outputTokens += result.output.outputTokens ?? 0
@@ -131,6 +133,7 @@ extension ServerState {
         indexCompletedTurn(claim.work)
         maintainMemory(claim.work)
         discardChatAttachments(for: id)
+        context.replyRevision = app.revision + 1
         revise()
     }
 
@@ -142,6 +145,7 @@ extension ServerState {
         app.tasks[index].error = reason
         if needsApproval { context.requests[claim.work.id]?.needsNewApproval = true }
         if status.isTerminal { discardChatAttachments(for: claim.work.id) }
+        context.replyRevision = app.revision + 1
         revise()
     }
 
@@ -154,6 +158,7 @@ extension ServerState {
         app.tasks[index].approvedCloud = false
         app.tasks[index].updatedAt = .now
         discardChatAttachments(for: id)
+        context.replyRevision = app.revision + 1
         revise()
         return reply.status == .running
     }

@@ -1,0 +1,217 @@
+import AidesCore
+import Foundation
+
+/// A journal entry holds only message references. Body projection is a separate,
+/// authorized read. No historic conversation, grant or model prompt is copied.
+struct JournalEntry: Codable {
+    struct Change: Codable {
+        let task: WorkItem?
+        let chatID: UUID
+        let origin: UUID
+        let messageID: UUID?
+        let title: String?
+        let modelID: UUID?
+    }
+    let position: Int64
+    let previousRevision: Int
+    let revision: Int
+    var events: [TaskProgress] = []
+    var changes: [Change] = []
+    var metrics: UsageMetrics?
+    var invalidate = false
+}
+
+/// Summary is separate from the public event and from private evidence.
+struct TaskSummary: Codable {
+    let display: TaskProgress
+    let step: Int
+    let checkpointStep: Int?
+}
+
+struct TaskLedger {
+    struct Head: Codable {
+        let workspaceID: UUID
+        let generation: UUID
+        var position: Int64
+        var revision: Int
+        var floor: Int64
+        var cursor: SyncCursor { .init(workspaceID: workspaceID, generation: generation, position: position) }
+    }
+
+    let tx: StoreTransaction
+    let encoder = AppJSON.encoder()
+    let decoder = AppJSON.decoder()
+
+    init(_ tx: StoreTransaction) { self.tx = tx }
+
+    private func install() throws {
+        try tx.write("CREATE TABLE IF NOT EXISTS sync_v1_head (id INTEGER PRIMARY KEY, payload BLOB NOT NULL)")
+        try tx.write("CREATE TABLE IF NOT EXISTS sync_v1_log (pos INTEGER PRIMARY KEY, payload BLOB NOT NULL)")
+        try tx.write("""
+            CREATE TABLE IF NOT EXISTS sync_v1_events (
+              task TEXT, seq INTEGER, pos INTEGER, transition TEXT NOT NULL, payload BLOB NOT NULL,
+              PRIMARY KEY(task,seq), UNIQUE(task,transition))
+            """)
+        try tx.write("CREATE INDEX IF NOT EXISTS sync_v1_pos ON sync_v1_events(pos)")
+        try tx.write("CREATE TABLE IF NOT EXISTS sync_v1_summary (task TEXT PRIMARY KEY, payload BLOB NOT NULL)")
+        try tx.write("CREATE TABLE IF NOT EXISTS sync_v1_checkpoint (task TEXT PRIMARY KEY, payload BLOB NOT NULL)")
+    }
+
+    func head() throws -> Head {
+        guard let row = try tx.rows("SELECT payload FROM sync_v1_head WHERE id=1").first else {
+            throw StorageError("Workspace synchronization has not been initialized.")
+        }
+        return try decoder.decode(Head.self, from: row)
+    }
+
+    private func save(_ head: Head) throws {
+        try tx.write("INSERT OR REPLACE INTO sync_v1_head VALUES (1, ?)", [.blob(try encoder.encode(head))])
+    }
+
+    func summary(_ task: UUID) throws -> TaskSummary? {
+        try tx.rows("SELECT payload FROM sync_v1_summary WHERE task=?", [.id(task)]).first.map {
+            try decoder.decode(TaskSummary.self, from: $0)
+        }
+    }
+
+    func append(_ event: TaskProgress, to entry: inout JournalEntry, step: Int, checkpointStep: Int?) throws {
+        let key = event.stepID?.uuidString ?? "revision-\(entry.revision)-\(event.phase.rawValue)"
+        try tx.write("INSERT INTO sync_v1_events VALUES (?,?,?,?,?)",
+                     [.id(event.taskID), .number(Int64(event.sequence)), .number(entry.position), .text(key),
+                      .blob(try encoder.encode(event))])
+        let summary = TaskSummary(display: event, step: step, checkpointStep: checkpointStep)
+        try tx.write("INSERT OR REPLACE INTO sync_v1_summary VALUES (?,?)",
+                     [.id(event.taskID), .blob(try encoder.encode(summary))])
+        if event.status.isTerminal {
+            try tx.write("DELETE FROM sync_v1_checkpoint WHERE task=?", [.id(event.taskID)])
+        }
+        entry.events.append(event)
+    }
+
+    func commit(_ entry: JournalEntry, after previous: Head) throws {
+        var head = previous
+        head.position = entry.position
+        head.revision = entry.revision
+        try tx.write("INSERT INTO sync_v1_log VALUES (?,?)", [.number(entry.position), .blob(try encoder.encode(entry))])
+        // Never split a transaction, even when revocation affects multiple tasks.
+        if head.position - head.floor >= 10_256 {
+            try compact(&head, keeping: 10_000)
+        }
+        try save(head)
+    }
+
+    func compact(_ head: inout Head, keeping count: Int64) throws {
+        head.floor = max(head.floor, head.position - max(1, count))
+        try tx.write("DELETE FROM sync_v1_events WHERE pos<=?", [.number(head.floor)])
+        try tx.write("DELETE FROM sync_v1_log WHERE pos<=?", [.number(head.floor)])
+        try save(head)
+    }
+
+    func start(_ state: ServerState, workspace: UUID) throws {
+        try install()
+        let old = try? head()
+        if let old, old.workspaceID == workspace, old.revision == state.app.revision,
+           try tx.number("SELECT count(*) FROM sync_v1_log") == old.position - old.floor,
+           try tx.number("SELECT coalesce(max(pos),0) FROM sync_v1_log") == old.position { return }
+        for table in ["events", "log"] { try tx.write("DELETE FROM sync_v1_\(table)") }
+        if old?.workspaceID != workspace {
+            for table in ["summary", "checkpoint"] { try tx.write("DELETE FROM sync_v1_\(table)") }
+        }
+        let head = Head(workspaceID: workspace, generation: UUID(), position: 0, revision: state.app.revision, floor: 0)
+        try save(head)
+        // Existing active tasks have a display baseline but no invented past events.
+        for task in state.app.tasks where state.isReply(task) && !task.status.isTerminal {
+            let old = try summary(task.id)
+            if old?.display.status == task.status && old?.display.attemptID == state.attemptID(for: task.id) { continue }
+            guard let event = state.transition(task, previous: old?.display, workspace: workspace) else { continue }
+            let summary = TaskSummary(display: event, step: old?.step ?? 0, checkpointStep: old?.checkpointStep)
+            try tx.write("INSERT OR REPLACE INTO sync_v1_summary VALUES (?,?)",
+                         [.id(task.id), .blob(try encoder.encode(summary))])
+        }
+    }
+
+    func business(_ state: ServerState, previous: ServerState, workspace: UUID) throws {
+        let base = try head()
+        let revision = state.app.revision
+        guard revision == base.revision + 1, base.workspaceID == workspace else {
+            try start(state, workspace: workspace)
+            return
+        }
+        var entry = JournalEntry(position: base.position + 1, previousRevision: base.revision, revision: revision)
+        entry.invalidate = state.context.replyRevision != revision
+        if previous.app.metrics.requests != state.app.metrics.requests { entry.metrics = state.app.metrics }
+        let oldTasks = Dictionary(previous.app.tasks.map { ($0.id, $0.status) }, uniquingKeysWith: { first, _ in first })
+        for task in state.app.tasks where state.isReply(task) && oldTasks[task.id] != task.status {
+            let prior = try summary(task.id)
+            guard let event = state.transition(task, previous: prior?.display, workspace: workspace),
+                  let chat = state.app.chats.first(where: { $0.id == event.chatID }) else {
+                entry.invalidate = true
+                continue
+            }
+            let step = event.phase == .started ? 0 : prior?.step ?? 0
+            try append(event, to: &entry, step: step, checkpointStep: task.status.isTerminal ? nil : prior?.checkpointStep)
+            let message = event.phase == .queued ? event.originMessageID : task.status == .completed ? task.id : nil
+            entry.changes.append(.init(task: task.replyMetadata, chatID: chat.id, origin: event.originMessageID,
+                                       messageID: message, title: nil, modelID: chat.modelID))
+        }
+        if let title = state.context.titleChange, title.revision == revision,
+           let chat = state.app.chats.first(where: { $0.id == title.chatID }) {
+            entry.changes.append(.init(task: nil, chatID: chat.id, origin: title.origin,
+                                       messageID: nil, title: chat.title, modelID: chat.modelID))
+        }
+        try commit(entry, after: base)
+    }
+}
+
+extension ServerState: WorkspaceLedger {
+    func persist(after previous: (any WorkspaceLedger)?, in tx: StoreTransaction) throws {
+        guard let workspaceID else { return }
+        let ledger = TaskLedger(tx)
+        guard let previous = previous as? ServerState, previous.workspaceID == workspaceID else {
+            try ledger.start(self, workspace: workspaceID)
+            return
+        }
+        if app.revision != previous.app.revision {
+            try ledger.business(self, previous: previous, workspace: workspaceID)
+        }
+    }
+
+    fileprivate func transition(_ task: WorkItem, previous: TaskProgress?, workspace: UUID) -> TaskProgress? {
+        guard let origin = replyMessages[task.id], let chat = task.chatID else { return nil }
+        let phase: TaskPhase
+        var reason: ProgressReason?
+        switch task.status {
+        case .queued: phase = previous == nil ? .queued : .resumed
+        case .running: phase = .started
+        case .waiting:
+            phase = .waiting
+            if context.requests[task.id]?.needsNewApproval == true { reason = .approvalChanged }
+            else if context.calls.values.contains(where: {
+                $0.taskID == task.id && $0.attemptID == attemptID(for: task.id) &&
+                    $0.dispatchedAt != nil && $0.receivedAt == nil
+            }) { reason = .deliveryUnknown }
+            else { reason = .interrupted }
+        case .completed: phase = .completed
+        case .failed: phase = .failed; reason = .unavailable
+        case .cancelled: phase = .cancelled; reason = .stopped
+        default: return nil
+        }
+        return TaskProgress(workspaceID: workspace, taskID: task.id, chatID: chat, originMessageID: origin,
+                            attemptID: task.status == .queued ? nil : attemptID(for: task.id),
+                            sequence: (previous?.sequence ?? 0) + 1, status: task.status, phase: phase,
+                            verified: previous?.verified ?? 0, missing: previous?.missing ?? 0,
+                            reason: reason, date: task.updatedAt)
+    }
+}
+
+private extension WorkItem {
+    var replyMetadata: WorkItem {
+        var item = WorkItem(title: title, instruction: "", chatID: chatID, modelID: modelID, kind: .chat,
+                            now: createdAt, id: id)
+        item.status = status
+        item.updatedAt = updatedAt
+        if status == .waiting { item.error = "Review the interruption before retrying." }
+        if status == .failed { item.error = "The reply failed. Check the model and try again." }
+        return item
+    }
+}

@@ -36,6 +36,7 @@ extension AidesService {
                   (try? state.validateRequest(reply, model: model)) != nil else {
                 throw Abort(.conflict, reason: "Context or authorization changed. Review your selection and send a new message.")
             }
+            state.context.replyRevision = state.app.revision + 1
             state.app.tasks[index].status = .queued
             state.app.tasks[index].error = nil
             state.app.tasks[index].updatedAt = .now
