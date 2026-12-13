@@ -92,7 +92,46 @@ extension LookupTests {
         #expect(second.resources.map(\.document.id) == [docs[1].id])
         let cloud = try TurnCatalog(state: state, scope: pin.scope, registry: registry, local: false)
         #expect(cloud.resources.isEmpty && cloud.skills.isEmpty && cloud.notes.isEmpty)
+        var export = state
+        let original = try #require(export.bindings?.first(where: { $0.id == docs[0].binding }))
+        var enabled = original
+        enabled.eligible = true
+        try export.bind(enabled)
+        var choiceForCloud = TurnSelection(revision: 3)
+        choiceForCloud.approved = [docs[0].id, docs[1].id]
+        choiceForCloud.lookup = true
+        let limited = try TurnCatalog(state: export, scope: pin.scope, registry: registry,
+                                      selection: choiceForCloud, local: false)
+        #expect(limited.resources.map(\.document.id) == [docs[0].id])
+        #expect(limited.skills.isEmpty && limited.notes.isEmpty)
+        var cloudPin = pin
+        cloudPin.selection = choiceForCloud
+        let cloudModel = ModelProfile(name: "cloud", kind: .openAI, endpoint: "", model: "fixture")
+        let cloudInput = ModelContext(applicationInstructions: "Fixture",
+            currentMessage: .init(role: .user, text: "Check against acceptance criteria"))
+        var cloudSession = try TurnSession(cloudPin, state: export, work: reply, model: cloudModel,
+                                           registry: registry, base: cloudInput)
+        let directory = try cloudSession.plan(.lookup, model: cloudModel).input.reviewableText()
+        #expect(directory.contains("验收标准") && !directory.contains("OTHER-AREA-83"))
+        #expect(try cloudSession.consume(#"{"requests":[{"op":"search_resources","handle":"r1","query":"验收标准"}]}"#))
+        let outgoing = try cloudSession.plan(.reply, model: cloudModel).input.reviewableText()
+        #expect(outgoing.contains("断网恢复") && !outgoing.contains("交付前要验证") && !outgoing.contains("SIBLING-47"))
+        try Data("changed".utf8).write(to: registry.file(docs[0].id))
+        #expect(throws: StorageError.self) { try limited.verifySources(used: nil) }
         try state.editContext(3, device: device.id)
         #expect(throws: StorageError.self) { try state.validateRequest(reply, model: model) }
+    }
+}
+
+extension LookupTests {
+    @Test func explicitEvidenceSurvivesAndNeverSilentlyOverflows() throws {
+        let model = ModelProfile(name: "Tiny", kind: .openAI, endpoint: "", model: "tiny", contextLength: 1024)
+        let base = ModelContext(applicationInstructions: "Only instructions", currentMessage: .init(role: .user, text: "Question"))
+        let required = ContextBlock(.skill, citation: "R1", label: "Chosen", text: "Keep")
+        let long = ContextBlock(.reference, citation: "R2", label: "Long", text: String(repeating: "文", count: 5000))
+        let budget = ContextBudget(model: model, lookup: false)
+        let fitted = try budget.fit(base, blocks: [required,long], scores: ["R2": 1])
+        #expect(fitted.blocks == [required])
+        #expect(throws: ModelExecutionError.inputLimit) { try budget.fit(base, blocks: [required,long], scores: [:]) }
     }
 }

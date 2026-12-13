@@ -301,13 +301,26 @@ actor JobRunner {
         }
 
         try Task.checkCancellation()
+        if purpose == .lookup {
+            try await store.update { state in
+                guard var pin = state.context.requests[work.id],
+                      pin.attemptID == snapshot.context.requests[work.id]?.attemptID,
+                      model.kind.isLocal || pin.selection?.lookup == true, (pin.lookupCount ?? 0) < 3 else {
+                    throw StorageError("Lookup authorization expired.")
+                }
+                pin.lookupCount = (pin.lookupCount ?? 0) + 1
+                state.context.requests[work.id] = pin
+            }
+        }
         let latest = await store.snapshot()
         try latest.validateRequest(work, model: activeModel)
         if purpose != .title, let pinned = latest.context.requests[work.id] {
             try TurnCatalog(state: latest, scope: pinned.scope, registry: ComponentRegistry(workspace: host.directory),
-                            selection: pinned.selection, local: model.kind.isLocal).verifySources()
+                            selection: pinned.selection, local: model.kind.isLocal)
+                .verifySources(used: purpose == .lookup ? nil : activeTrace?.sources ?? [])
         }
-        guard latest.app.tasks.contains(where: { $0.id == work.id && purpose.canDispatch($0.status) }),
+        guard latest.context.requests[work.id]?.attemptID == snapshot.context.requests[work.id]?.attemptID,
+              latest.app.tasks.contains(where: { $0.id == work.id && purpose.canDispatch($0.status) }),
               latest.app.models.contains(where: { $0.id == model.id && $0.kind == model.kind &&
                   $0.model == model.model && $0.endpoint == model.endpoint && $0.connectionID == model.connectionID &&
                   $0.contextLength == model.contextLength && latest.app.canUse($0, interactively: true) }) else {

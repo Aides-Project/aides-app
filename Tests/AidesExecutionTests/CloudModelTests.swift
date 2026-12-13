@@ -61,6 +61,32 @@ struct CloudModelTests {
         }
     }
 
+    @Test(arguments: CloudConnectionMethod.allCases)
+    func lookupUsesOnlyTheReviewedDirectory(method: CloudConnectionMethod) async throws {
+        let context = ModelContext(applicationInstructions: "Choose a read operation",
+            currentMessage: .init(role: .user, text: "Check this specification"))
+            .including([.init(.progress, citation: "R1", label: "Lookup", text: "r1 Approved directory")],
+                       localOnly: false, removalOrder: [])
+        let blocks = try context.referenceBlocks()
+        let inspect: @Sendable (URLRequest) throws -> Void = { request in
+            try Self.checkPreparedBody(request, context: context, reviewedBlocks: blocks, method: method)
+        }
+        let client = ModelClient(exchange: { request in
+            try inspect(request)
+            throw RequestInspection.finished
+        }, exchangeLines: { request, _ in
+            try inspect(request)
+            throw RequestInspection.finished
+        })
+        await #expect(throws: RequestInspection.finished) {
+            try await client.generate(Self.preparedRequest(context, method: method))
+        }
+        let restricted = context.including(context.blocks, localOnly: true, removalOrder: [])
+        await #expect(throws: ModelExecutionError.invalidConfiguration) {
+            try await client.generate(Self.preparedRequest(restricted, method: method))
+        }
+    }
+
     @Test(arguments: methods)
     func discoversOnlyTextModelsForTheSelectedCredential(method: CloudConnectionMethod) async throws {
         let key = Self.key(for: method)
@@ -231,7 +257,7 @@ struct CloudModelTests {
             #expect(system == ["role": "system", "content": context.applicationInstructions])
             messages.removeFirst()
         }
-        #expect(messages.compactMap { $0["role"] as? String } == ["user", "assistant", "user"])
+        #expect(messages.compactMap { $0["role"] as? String } == context.history.map(\.role.rawValue) + ["user"])
         #expect(messages.dropLast().compactMap { $0["content"] as? String } == context.history.map(\.text))
         let final = try #require(messages.last?["content"])
         if responses || anthropic {

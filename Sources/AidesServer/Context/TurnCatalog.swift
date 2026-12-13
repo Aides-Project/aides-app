@@ -65,12 +65,20 @@ struct TurnCatalog: Sendable {
         notes = visible.filter { local || ($0.eligible && allowed.contains($0.id)) }.sorted { $0.updated > $1.updated }
     }
 
-    func verifySources() throws {
-        for skill in skills {
-            _ = try registry.read(skill.package, path: "component.json")
-            _ = try registry.read(skill.package, path: skill.entry.entry)
+    func verifySources(used: [ContextCitation]?) throws {
+        let ids = used.map { Set($0.map(\.location.id)) }
+        for item in used ?? [] where item.kind == .memory || item.kind == .instruction {
+            guard notes.contains(where: { $0.id == item.location.id && $0.version == item.location.version }) else {
+                throw StorageError("Context or authorization changed. Send a new message.")
+            }
         }
-        for resource in resources { _ = try registry.verified(resource.document) }
+        for skill in skills where ids?.contains(skill.binding.id) != false {
+            _ = try registry.read(skill.package, path: "component.json")
+            if ids != nil { _ = try registry.read(skill.package, path: skill.entry.entry) }
+        }
+        for resource in resources where ids?.contains(resource.document.id) != false {
+            _ = try registry.verified(resource.document)
+        }
     }
 
     func options() throws -> [TurnOption] {

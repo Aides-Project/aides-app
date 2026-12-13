@@ -25,6 +25,9 @@ struct ContextRequest: Codable, Sendable {
     let preferenceRevision: Int
     let cutoff: Int
     var selection: TurnSelection?
+    var lookupCount: Int?
+    var reviewModelID: UUID?
+    var contextLength: Int?
     var attemptID = UUID()
 }
 

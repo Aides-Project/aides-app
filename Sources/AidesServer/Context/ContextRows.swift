@@ -78,6 +78,7 @@ extension ServerState: WorkspaceRows {
               chat.messages.contains(where: { $0.id == request.origin && $0.role == .user && $0.text == work.instruction }),
               request.connectionID == app.cloudConnection(for: model)?.id,
               request.credentialRevision == app.cloudConnection(for: model)?.credentialRevision,
+              request.reviewModelID == app.settings.reviewModelID, request.contextLength == model.contextLength,
               request.preferenceRevision == app.settings.preferenceRevision else {
             throw StorageError("Context or authorization changed. Send a new message.")
         }

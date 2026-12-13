@@ -249,7 +249,8 @@ struct AidesService: Sendable {
                 scope: scope, deviceID: deviceID, taskID: reply.id, origin: message.id, modelID: model.id,
                 connectionID: state.app.cloudConnection(for: model)?.id,
                 credentialRevision: reply.cloudCredentialRevision, preferenceRevision: state.app.settings.preferenceRevision,
-                cutoff: state.app.revision, selection: input.selection
+                cutoff: state.app.revision, selection: input.selection, reviewModelID: state.app.settings.reviewModelID,
+                contextLength: model.contextLength
             )
             if !attachments.isEmpty {
                 state.pendingChatAttachments = (state.pendingChatAttachments ?? [:])

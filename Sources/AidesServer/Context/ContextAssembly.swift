@@ -43,16 +43,9 @@ extension TurnSession {
         let input = ModelContext(applicationInstructions: lookup ? Lookup.rules : base.applicationInstructions,
             preference: lookup ? nil : base.preference, history: lookup ? [] : base.history,
             currentMessage: base.currentMessage, attachments: lookup ? [] : base.attachments)
-        var fitted = try input.including(blocks, localOnly: local, removalOrder: optional.sorted { $0.1 < $1.1 }.map(\.0))
-            .fittingRequestLimit()
-        if !local {
-            let window = min(32768, model.contextLength ?? 32768)
-            let limit = window - min(window / 4, lookup ? 512 : 2048) - 512
-            while try Self.tokens(fitted) > limit {
-                guard let reduced = fitted.discardingOldestOptionalContent() else { throw ModelExecutionError.inputLimit }
-                fitted = reduced
-            }
-        }
+        let fitted = try ContextBudget(model: model, lookup: lookup)
+            .fit(input, blocks: blocks, scores: Dictionary(uniqueKeysWithValues: optional))
+        if fitted.history.count < input.history.count { trace.omissions.append("Older turns trimmed to fit.") }
         trace.restricted = history.inheritsRestrictions || !blocks.isEmpty || !input.attachments.isEmpty || request.selection?.reference != nil
         // Standing rules have the same access lifetime as the pinned path. One-time sources never replay.
         if local && input.attachments.isEmpty && request.selection?.reference == nil &&
@@ -61,12 +54,6 @@ extension TurnSession {
         }
         trace = try Self.finalTrace(trace, for: fitted)
         return ContextPlan(purpose: purpose, input: fitted, trace: trace)
-    }
-
-    private static func tokens(_ context: ModelContext) throws -> Int {
-        let text = try context.reviewableText()
-        let ascii = text.utf8.filter { $0 < 128 }.count
-        return ascii / 2 + (text.utf8.count - ascii) * 2 / 3 + 16 * context.history.count
     }
 
     static func finalTrace(_ original: ContextTrace, for input: ModelContext) throws -> ContextTrace {

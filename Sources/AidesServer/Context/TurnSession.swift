@@ -92,7 +92,7 @@ struct TurnSession: Sendable {
     }
 
     var needsLookup: Bool {
-        guard local || selection?.lookup == true, calls < 3, reads < 6, .now < deadline else { return false }
+        guard local || selection?.lookup == true, calls + (request.lookupCount ?? 0) < 3, reads < 6, .now < deadline else { return false }
         let hasSources = !catalog.resources.isEmpty || catalog.skills.contains { !$0.binding.manual && !loaded.contains($0.binding.id) }
         let recalls = question.range(of: "上次|之前|回顾|earlier|last time|previous|recall|remember", options: [.regularExpression, .caseInsensitive]) != nil
         let short = question.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)).lowercased()
