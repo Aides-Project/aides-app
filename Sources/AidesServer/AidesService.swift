@@ -242,11 +242,14 @@ struct AidesService: Sendable {
             state.app.tasks.append(reply)
             state.replyMessages[reply.id] = message.id
             let scope = try state.resolve(state.app.chats[index])
+            if let selection = input.selection {
+                try state.validateSelection(selection, chat: state.app.chats[index], model: model)
+            }
             state.context.requests[reply.id] = ContextRequest(
                 scope: scope, deviceID: deviceID, taskID: reply.id, origin: message.id, modelID: model.id,
                 connectionID: state.app.cloudConnection(for: model)?.id,
                 credentialRevision: reply.cloudCredentialRevision, preferenceRevision: state.app.settings.preferenceRevision,
-                cutoff: state.app.revision
+                cutoff: state.app.revision, selection: input.selection
             )
             if !attachments.isEmpty {
                 state.pendingChatAttachments = (state.pendingChatAttachments ?? [:])

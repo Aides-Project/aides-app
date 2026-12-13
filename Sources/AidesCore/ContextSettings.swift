@@ -68,3 +68,18 @@ public struct TurnSelection: Codable, Sendable {
     public var credentialRevision: Int?
     public init(revision: Int) { self.revision = revision }
 }
+
+public struct TurnOption: Codable, Sendable, Identifiable {
+    public let id: UUID
+    public let kind: ContextKind
+    public let label: String
+    public let preview: String
+    public let eligible: Bool
+    public init(_ id: UUID, _ kind: ContextKind, _ label: String, _ preview: String, eligible: Bool) {
+        self.id = id
+        self.kind = kind
+        self.label = label
+        self.preview = preview
+        self.eligible = eligible
+    }
+}

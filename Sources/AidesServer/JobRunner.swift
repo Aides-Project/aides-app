@@ -10,16 +10,17 @@ actor JobRunner {
     private let client = ModelClient()
     private var running: (id: UUID, handle: Task<Void, Never>)?
     private var titleTasks: [UUID: Task<Void, Never>] = [:]
+    private var activeTrace: ContextTrace?
     private var replyDraft: ReplyDraft?
 
     private enum GenerationPurpose {
-        case reply, title
+        case reply, lookup, title
 
-        var outputLimit: Int { self == .reply ? 2_048 : 64 }
+        var outputLimit: Int { self == .reply ? 2_048 : (self == .lookup ? 512 : 64) }
 
         func canDispatch(_ status: WorkStatus) -> Bool {
             switch self {
-            case .reply: status == .running
+            case .reply, .lookup: status == .running
             case .title: [.completed, .failed, .waiting].contains(status)
             }
         }
@@ -89,6 +90,7 @@ actor JobRunner {
         guard snapshot.app.tasks.contains(where: { snapshot.isReply($0) && $0.status == .queued }) else { return nil }
         return try await store.update { state in
             guard let index = state.app.tasks.firstIndex(where: { state.isReply($0) && $0.status == .queued }) else { return nil }
+            state.context.requests[state.app.tasks[index].id]?.attemptID = UUID()
             state.app.tasks[index].status = .running
             state.app.tasks[index].updatedAt = .now
             state.app.tasks[index].error = nil
@@ -101,6 +103,7 @@ actor JobRunner {
         let snapshot = await store.snapshot()
         let pinnedModel = snapshot.app.models.first(where: { $0.id == work.modelID })
         defer {
+            activeTrace = nil
             replyDraft = nil
             running = nil
             if !Task.isCancelled, let pinnedModel {
@@ -145,13 +148,72 @@ actor JobRunner {
         var context = try ChatContextPreparation.prepare(
             work: work, model: model, snapshot: snapshot, attachmentState: await store.snapshot()
         )
+        if let pinned = snapshot.context.requests[work.id] {
+            var session = try TurnSession(pinned, state: snapshot, work: work, model: model,
+                                          registry: ComponentRegistry(workspace: host.directory), base: context)
+            var tokens = 0
+            var attempts = 0
+            while session.needsLookup {
+                try Task.checkCancellation()
+                let plan = try session.plan(.lookup, model: model)
+                let (request, active) = try await prepareRequest(
+                    for: work, model: model, snapshot: snapshot, context: plan.input, purpose: .lookup
+                )
+                attempts += 1
+                do {
+                    let output = try await lookup(request, model: active)
+                    try Task.checkCancellation()
+                    tokens += output.inputTokens ?? 0
+                    try await store.update { state in
+                        Self.record(output, in: &state)
+                        state.revise()
+                    }
+                    try (await store.snapshot()).validateRequest(work, model: model)
+                    if try !session.consume(output.text) { break }
+                } catch is CancellationError { throw CancellationError() }
+                catch {
+                    try Task.checkCancellation()
+                    try (await store.snapshot()).validateRequest(work, model: model)
+                    try session.fallback()
+                    break
+                }
+            }
+            let plan = try session.plan(.reply, model: model)
+            context = plan.input
+            activeTrace = plan.trace
+            activeTrace?.calls = attempts + 1
+            activeTrace?.inputTokens = tokens
+        }
         while true {
             do {
+                if let trace = activeTrace { activeTrace = try TurnSession.finalTrace(trace, for: context) }
                 return try await deliver(work, model: model, snapshot: snapshot, context: context)
             } catch MLXRuntimeError.contextExceeded {
                 guard let smaller = context.discardingOldestOptionalContent() else { throw MLXRuntimeError.contextExceeded }
                 context = smaller
             }
+        }
+    }
+
+    private func lookup(_ request: ModelRequest, model: ModelProfile) async throws -> ModelOutput {
+        let client = self.client
+        let models = localModels
+        return try await withThrowingTaskGroup(of: ModelOutput.self) { group in
+            group.addTask {
+                if request.provider == .mlx {
+                    return try await models.withModel(model) { location in
+                        try await client.generate(request.usingLocalModel(location))
+                    }
+                }
+                return try await client.generate(request)
+            }
+            group.addTask {
+                try await Task.sleep(for: .seconds(12))
+                throw ModelExecutionError.unavailable
+            }
+            defer { group.cancelAll() }
+            guard let result = try await group.next() else { throw CancellationError() }
+            return result
         }
     }
 
@@ -186,7 +248,7 @@ actor JobRunner {
         } else {
             let reviewedText = try context.reviewableText()
             try CloudBoundary.validate(reviewedText)
-            let action = purpose == .reply ? "Send approved material" : "Generate a chat title from the approved message"
+            let action = purpose == .title ? "Generate a chat title from the approved message" : "Send approved material for \(purpose)"
             try await LocalReview.check("\(action) with \(model.kind.rawValue)", data: reviewedText,
                                         in: snapshot, library: localModels)
             try Task.checkCancellation()
@@ -241,6 +303,10 @@ actor JobRunner {
         try Task.checkCancellation()
         let latest = await store.snapshot()
         try latest.validateRequest(work, model: activeModel)
+        if purpose != .title, let pinned = latest.context.requests[work.id] {
+            try TurnCatalog(state: latest, scope: pinned.scope, registry: ComponentRegistry(workspace: host.directory),
+                            selection: pinned.selection, local: model.kind.isLocal).verifySources()
+        }
         guard latest.app.tasks.contains(where: { $0.id == work.id && purpose.canDispatch($0.status) }),
               latest.app.models.contains(where: { $0.id == model.id && $0.kind == model.kind &&
                   $0.model == model.model && $0.endpoint == model.endpoint && $0.connectionID == model.connectionID &&
@@ -253,7 +319,7 @@ actor JobRunner {
         let request = ModelRequest(
             provider: provider, endpoint: endpoint, model: activeModel.model, apiKey: key,
             context: context, maxOutputTokens: purpose.outputLimit, cloudMethod: connection?.method,
-            requiresCompleteOutput: purpose == .title
+            requiresCompleteOutput: purpose != .reply
         )
         return (request, activeModel)
     }
@@ -304,7 +370,7 @@ actor JobRunner {
               }),
               purpose == .title || work.cloudPreferenceRevision == nil ||
                   current.app.settings.preferenceRevision == work.cloudPreferenceRevision,
-              purpose == .reply || current.app.chats.contains(where: {
+              purpose != .title || current.app.chats.contains(where: {
                   $0.id == work.chatID && $0.archivedAt == nil && $0.awaitsAutomaticTitle == true
               }) else {
             throw StorageError("The approval or review policy changed before dispatch.")
@@ -326,6 +392,7 @@ actor JobRunner {
     private func finish(
         _ work: WorkItem, status: WorkStatus, output: ModelOutput? = nil, error: String? = nil
     ) async throws {
+        let preparedTrace = activeTrace
         try await store.update { state in
             guard let index = state.app.tasks.firstIndex(where: { $0.id == work.id && $0.status == .running }) else { return }
             state.app.tasks[index].status = status
@@ -343,9 +410,10 @@ actor JobRunner {
                 }
             }
             if status == .completed {
-                var trace = ContextTrace()
+                var trace = preparedTrace ?? ContextTrace()
+                trace.inputTokens += output?.inputTokens ?? 0
                 trace.completedAtRevision = state.app.revision + 1
-                trace.restricted = state.pendingChatAttachments?[work.id] != nil
+                trace.restricted = trace.restricted || state.pendingChatAttachments?[work.id] != nil
                 state.context.traces[work.id] = trace
                 state.indexCompletedTurn(work)
                 state.maintainMemory(work)

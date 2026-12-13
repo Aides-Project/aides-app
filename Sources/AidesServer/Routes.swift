@@ -39,6 +39,7 @@ func configureRoutes(_ app: Application, service: AidesService) {
     // Older desktop clients still use the original endpoint names.
     registerChatRoutes(api.grouped("threads"), service: service)
     registerComponentRoutes(api, service: service)
+    registerTurnRoutes(api, service: service)
     registerMemoryRoutes(api, service: service)
     registerAreaRoutes(api, service: service)
     api.post("settings") { request in

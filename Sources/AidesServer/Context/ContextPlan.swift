@@ -24,6 +24,7 @@ struct ContextRequest: Codable, Sendable {
     let credentialRevision: Int?
     let preferenceRevision: Int
     let cutoff: Int
+    var selection: TurnSelection?
     var attemptID = UUID()
 }
 
