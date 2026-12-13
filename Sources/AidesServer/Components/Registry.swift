@@ -144,6 +144,7 @@ extension ServerState {
 extension ComponentRegistry {
     func bootstrap(_ store: StateStore<ServerState>) async throws {
         let snapshot = await store.snapshot()
+        index(snapshot.documents ?? [], store: store)
         if snapshot.installed == nil, let binary = Bundle.main.executableURL {
             let bundled = binary.deletingLastPathComponent().deletingLastPathComponent()
                 .appending(path: "Resources/Components/library")

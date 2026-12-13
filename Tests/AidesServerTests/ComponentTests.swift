@@ -47,3 +47,19 @@ extension ComponentTests {
         #expect(throws: StorageError.self) { try query.apply(to: "total\n3") }
     }
 }
+
+extension ComponentTests {
+    @Test func indexCanBeDeletedOrRebuiltWithoutChangingEvidence() throws {
+        let path = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: path) }
+        let passage = Passage(location: .init(UUID(), position: "p. 2"), name: "spec.pdf", text: "离线启动")
+        for _ in 0..<2 {
+            let start = ContinuousClock.now
+            #expect(LibrarySearch.buildIndex([passage], at: path))
+            print("FTS5 fixture build", ContinuousClock.now - start)
+            #expect(LibrarySearch("离线", in: [passage], index: path).hits == [passage])
+            try FileManager.default.removeItem(at: path)
+            #expect(LibrarySearch("离线", in: [passage], index: path).hits == [passage])
+        }
+    }
+}

@@ -71,9 +71,15 @@ func registerComponentRoutes(_ api: RoutesBuilder, service: AidesService) {
             }
             for url in removed where url.deletingLastPathComponent().resolvingSymlinksInPath().path == url.deletingLastPathComponent().path {
                 try? FileManager.default.removeItem(at: url)
+                if UUID(uuidString: url.lastPathComponent) != nil {
+                    try? FileManager.default.removeItem(at: url.appendingPathExtension("fts5"))
+                }
             }
             let state = await service.store.snapshot()
             try state.requirePairedDevice(device)
+            if case .importFiles = edit.change {
+                registry.index((state.documents ?? []).filter { $0.version == edit.revision + 1 }, store: service.store)
+            }
             return try json(registry.catalog(state))
         } catch let error as StorageError { throw Abort(.badRequest, reason: error.localizedDescription) }
         catch let error as Abort { throw error }

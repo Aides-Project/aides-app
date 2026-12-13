@@ -78,7 +78,7 @@ struct TurnSession: Sendable {
         if needsLookup {
             // Bounded recall can still supply evidence when a small model stops at "answer".
             for resource in catalog.resources.prefix(8) where rank(resource.document.name) > 0 {
-                let search = LibrarySearch(question, in: try parts(resource), limit: 2)
+                let search = LibrarySearch(question, in: try parts(resource), limit: 2, index: catalog.registry.indexURL(resource.document))
                 for hit in search.hits { addPassage(hit) }
             }
             let methods = catalog.skills.filter { !$0.binding.manual && !loaded.contains($0.binding.id) }
@@ -208,7 +208,7 @@ struct TurnSession: Sendable {
                     add(.reference, .init(doc.document.id, version: doc.document.version, position: filter.operation.rawValue + " " + filter.field),
                         doc.document.name, value)
                 } else {
-                    let search = LibrarySearch(query, in: try parts(doc))
+                    let search = LibrarySearch(query, in: try parts(doc), index: catalog.registry.indexURL(doc.document))
                     if search.degraded { omissions.append("Search used a limited fallback.") }
                     for hit in search.hits {
                         let h = "p\(handles.count + 1)"
@@ -245,7 +245,7 @@ struct TurnSession: Sendable {
             try load(method, required: false)
         }
         for resource in catalog.resources.prefix(8) {
-            let matches = LibrarySearch(question, in: try parts(resource))
+            let matches = LibrarySearch(question, in: try parts(resource), index: catalog.registry.indexURL(resource.document))
             for hit in matches.hits { addPassage(hit) }
         }
     }

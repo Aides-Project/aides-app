@@ -16,12 +16,12 @@ struct LibrarySearch {
 
     // Build the ranking corpus only from authorized partitions. Global BM25 statistics
     // would allow another Area's documents to influence even the order of results.
-    init(_ query: String, in passages: [Passage], limit: Int = 8) {
+    init(_ query: String, in passages: [Passage], limit: Int = 8, index: URL? = nil) {
         let corpus = Array(passages.prefix(2000))
         let phrase = query.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"“”")))
         guard !phrase.isEmpty, !corpus.isEmpty else { hits = []; degraded = false; return }
         let exact = corpus.indices.filter { corpus[$0].searchable.localizedCaseInsensitiveContains(phrase) }
-        let ranked = Self.bm25(phrase, corpus)
+        let ranked = Self.bm25(phrase, corpus, index: index)
         degraded = ranked == nil
         let lexical = ranked ?? corpus.indices.prefix(300).filter { ContextBuilder.score(phrase, in: corpus[$0].searchable) > 0 }
         var scores: [Int: Double] = [:]
@@ -78,26 +78,59 @@ struct LibrarySearch {
         return parts.filter { !$0.isEmpty && $0.utf8.count <= 128 }
     }
 
-    private static func bm25(_ query: String, _ corpus: [Passage]) -> [Int]? {
+    // A document ID identifies exactly one immutable imported version. An index can
+    // rank only its own row numbers. It can never supply model-visible evidence.
+    private static func sqlitePath(_ url: URL) -> String {
+        // Darwin shortens these system aliases even for resolvingSymlinksInPath.
+        // Keep no-follow protection for all user-controlled components.
+        let path = url.path
+        return path.hasPrefix("/var/") || path.hasPrefix("/tmp/") ? "/private" + path : path
+    }
+
+    static func buildIndex(_ corpus: [Passage], at url: URL) -> Bool {
+        var db: OpaquePointer?
+        defer { sqlite3_close(db) }
+        let flags = SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW
+        guard sqlite3_open_v2(sqlitePath(url), &db, flags, nil) == SQLITE_OK else { return false }
+        return fill(db, corpus)
+    }
+
+    private static func fill(_ db: OpaquePointer?, _ corpus: [Passage]) -> Bool {
+        guard sqlite3_exec(db, "CREATE VIRTUAL TABLE docs USING fts5(tokens); BEGIN", nil, nil, nil) == SQLITE_OK else { return false }
+        var insert: OpaquePointer?
+        defer { sqlite3_finalize(insert) }
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        guard sqlite3_prepare_v2(db, "INSERT INTO docs(rowid,tokens) VALUES (?,?)", -1, &insert, nil) == SQLITE_OK else { return false }
+        for (i, item) in corpus.enumerated() {
+            if Task.isCancelled { return false }
+            let words = tokens(item.searchable, query: false).joined(separator: " ")
+            sqlite3_bind_int64(insert, 1, Int64(i))
+            sqlite3_bind_text(insert, 2, words, -1, transient)
+            guard sqlite3_step(insert) == SQLITE_DONE else { return false }
+            sqlite3_reset(insert)
+        }
+        guard sqlite3_exec(db, "COMMIT", nil, nil, nil) == SQLITE_OK else { return false }
+        return true
+    }
+
+    private static func bm25(_ query: String, _ corpus: [Passage], index: URL?) -> [Int]? {
         let terms = tokens(query, query: true).prefix(48)
         guard !terms.isEmpty else { return [] }
         var db: OpaquePointer?
         defer { sqlite3_close(db) }
-        guard sqlite3_open(":memory:", &db) == SQLITE_OK,
-              sqlite3_exec(db, "CREATE VIRTUAL TABLE docs USING fts5(tokens); BEGIN", nil, nil, nil) == SQLITE_OK else { return nil }
-        var insert: OpaquePointer?
-        defer { sqlite3_finalize(insert) }
-        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-        guard sqlite3_prepare_v2(db, "INSERT INTO docs(rowid,tokens) VALUES (?,?)", -1, &insert, nil) == SQLITE_OK else { return nil }
-        for (i, item) in corpus.enumerated() {
-            if Task.isCancelled { return [] }
-            let words = tokens(item.searchable, query: false).joined(separator: " ")
-            sqlite3_bind_int64(insert, 1, Int64(i))
-            sqlite3_bind_text(insert, 2, words, -1, transient)
-            guard sqlite3_step(insert) == SQLITE_DONE else { return nil }
-            sqlite3_reset(insert)
+        if let index {
+            let flags = SQLITE_OPEN_READONLY | SQLITE_OPEN_NOFOLLOW
+            if sqlite3_open_v2(sqlitePath(index), &db, flags, nil) == SQLITE_OK,
+               let rows = rank(db, terms: Array(terms), count: corpus.count) { return rows }
+            sqlite3_close(db)
+            db = nil
         }
-        guard sqlite3_exec(db, "COMMIT", nil, nil, nil) == SQLITE_OK else { return nil }
+        guard sqlite3_open(":memory:", &db) == SQLITE_OK, fill(db, corpus) else { return nil }
+        return rank(db, terms: Array(terms), count: corpus.count)
+    }
+
+    private static func rank(_ db: OpaquePointer?, terms: [String], count: Int) -> [Int]? {
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
         var cursor: OpaquePointer?
         defer { sqlite3_finalize(cursor) }
         let sql = "SELECT rowid FROM docs WHERE docs MATCH ? ORDER BY bm25(docs),rowid LIMIT 100"
@@ -105,8 +138,16 @@ struct LibrarySearch {
         let expression = terms.map { "\"" + $0 + "\"" }.joined(separator: " OR ")
         sqlite3_bind_text(cursor, 1, expression, -1, transient)
         var result: [Int] = []
-        while sqlite3_step(cursor) == SQLITE_ROW { result.append(Int(sqlite3_column_int64(cursor, 0))) }
-        return result
+        while true {
+            switch sqlite3_step(cursor) {
+            case SQLITE_ROW:
+                let row = Int(sqlite3_column_int64(cursor, 0))
+                guard (0..<count).contains(row) else { return nil }
+                result.append(row)
+            case SQLITE_DONE: return result
+            default: return nil
+            }
+        }
     }
 }
 
@@ -182,5 +223,31 @@ extension ComponentRegistry {
             }
         }
         return result
+    }
+}
+
+extension ComponentRegistry {
+    func indexURL(_ document: LibraryDocument) -> URL {
+        file(document.id).appendingPathExtension("fts5")
+    }
+
+    // Document metadata is the durable queue. Missing partitions (including after
+    // interrupted imports) are rebuilt at launch. Searches can run while this works.
+    func index(_ documents: [LibraryDocument], store: StateStore<ServerState>) {
+        guard !documents.isEmpty else { return }
+        Task.detached(priority: .utility) {
+            for doc in documents where !FileManager.default.fileExists(atPath: indexURL(doc).path) {
+                if Task.isCancelled { return }
+                guard let parts = try? passages(doc) else { continue }
+                let temporary = file(UUID()).appendingPathExtension("building")
+                defer { try? FileManager.default.removeItem(at: temporary) }
+                guard LibrarySearch.buildIndex(parts, at: temporary),
+                      await store.snapshot().documents?.contains(where: { $0.id == doc.id }) == true else { continue }
+                try? FileManager.default.moveItem(at: temporary, to: indexURL(doc))
+                if await store.snapshot().documents?.contains(where: { $0.id == doc.id }) != true {
+                    try? FileManager.default.removeItem(at: indexURL(doc))
+                }
+            }
+        }
     }
 }
