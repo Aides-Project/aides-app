@@ -34,6 +34,7 @@ public struct MemorySettings: Codable, Sendable {
     public let revision: Int
     public let notes: [ContextNote]
     public let disabled: Set<ContextScope>
+    public var refinementModelID: UUID?
     public init(revision: Int, notes: [ContextNote], disabled: Set<ContextScope>) {
         self.revision = revision
         self.notes = notes
@@ -45,6 +46,7 @@ public enum MemoryChange: Codable, Sendable {
     case save(ContextNote)
     case forget(UUID)
     case automatic(ContextScope, Bool)
+    case refinement(UUID?)
 }
 
 public struct MemoryEdit: Codable, Sendable {

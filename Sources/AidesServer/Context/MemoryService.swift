@@ -4,9 +4,11 @@ import Vapor
 
 extension ServerState {
     var memorySettings: MemorySettings {
-        MemorySettings(revision: contextRevision ?? 0,
+        var result = MemorySettings(revision: contextRevision ?? 0,
             notes: context.notes.values.filter { $0.status != .superseded }.sorted { $0.updated > $1.updated },
             disabled: disabledMemory ?? [])
+        result.refinementModelID = refinementModelID
+        return result
     }
 
     func validateScope(_ scope: ContextScope) throws {
@@ -28,6 +30,13 @@ extension ServerState {
     mutating func editMemory(_ edit: MemoryEdit, device: UUID) throws {
         try editContext(edit.revision, device: device)
         switch edit.change {
+        case .refinement(let id):
+            if let id {
+                guard app.models.contains(where: { $0.id == id && $0.kind == .mlx && $0.supportsLocalReview }) else {
+                    throw Abort(.badRequest, reason: "Select an installed local model.")
+                }
+            }
+            refinementModelID = id
         case .automatic(let scope, let enabled):
             try validateScope(scope)
             var disabled = disabledMemory ?? []

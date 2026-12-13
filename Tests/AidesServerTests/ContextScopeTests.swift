@@ -89,3 +89,37 @@ extension ContextScopeTests {
         #expect(throws: (any Error).self) { try state.editMemory(.init(4, .save(secret)), device: device.id) }
     }
 }
+
+extension ContextScopeTests {
+    @Test func localRefinementOnlyProposesVerbatimDecisionsWhileAuthorized() throws {
+        var state = ServerState()
+        state.workspaceID = UUID()
+        state.contextRevision = 0
+        let model = ModelProfile(name: "fixture", kind: .mlx, endpoint: "", model: "fixture", downloadAvailable: true)
+        let device = PairedDevice(name: "Fixture")
+        state.app.models = [model]
+        state.app.devices = [device]
+        var chat = Chat(title: "Fixture", role: .task)
+        let message = Message("Check this. Keep offline support.", role: .user)
+        chat.messages.append(message)
+        state.app.chats = [chat]
+        var item = WorkItem(title: "Fixture", instruction: message.text, chatID: chat.id, modelID: model.id, kind: .chat)
+        item.status = .completed
+        state.app.tasks = [item]
+        state.replyMessages[item.id] = message.id
+        state.context.requests[item.id] = ContextRequest(scope: try state.resolve(chat), deviceID: device.id, taskID: item.id,
+            origin: message.id, modelID: model.id, connectionID: nil, credentialRevision: nil, preferenceRevision: 0, cutoff: 0)
+        state.indexCompletedTurn(item)
+        #expect(LocalRefinement(item.id, state: state) == nil)
+        state.refinementModelID = model.id
+        let pass = try #require(LocalRefinement(item.id, state: state))
+        pass.apply(#"{"decision":"Invented"}"#, to: &state)
+        #expect(state.memorySettings.notes.isEmpty)
+        pass.apply(#"{"decision":"Keep offline support."}"#, to: &state)
+        let saved = try #require(state.memorySettings.notes.first)
+        #expect(saved.status == .candidate && saved.scope == .chat(chat.id))
+        try state.editMemory(.init(0, .forget(saved.id)), device: device.id)
+        pass.apply(#"{"decision":"Keep offline support."}"#, to: &state)
+        #expect(state.memorySettings.notes.isEmpty)
+    }
+}

@@ -1,4 +1,6 @@
 {
+  "Local refinement": "本地提炼",
+  "When idle, use the local model to suggest quotes for review.": "空闲时用本地模型提取原文候选，供你确认。",
   "No matching evidence found.": "没有找到匹配的证据。",
   "Older turns trimmed to fit.": "已按容量裁剪较早的问答。",
   "Import or update component…": "导入或更新组件…",

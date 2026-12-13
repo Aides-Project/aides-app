@@ -25,6 +25,17 @@ struct MemorySettingsView: View {
                     if message == nil {
                         Toggle(L10n.text("Automatic chat memory"), isOn: Binding(get: { !settings.disabled.contains(scope) },
                             set: { edit(.automatic(scope, $0)) }))
+                        if scope == .global {
+                            Picker(L10n.text("Local refinement"), selection: Binding(get: { settings.refinementModelID },
+                                set: { edit(.refinement($0)) })) {
+                                Text(L10n.text("Off")).tag(UUID?.none)
+                                ForEach(workspace.state.models.filter { $0.supportsLocalReview }) { model in
+                                    Text(model.name).tag(Optional(model.id))
+                                }
+                            }
+                            Text(L10n.text("When idle, use the local model to suggest quotes for review."))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                         Button(L10n.text("Add memory")) { draft = ContextNote(scope: scope, value: "") }
                         if supportsRequirements {
                             Button(L10n.text("Standing instructions")) {

@@ -10,6 +10,7 @@ actor JobRunner {
     private let client = ModelClient()
     private var running: (id: UUID, handle: Task<Void, Never>)?
     private var titleTasks: [UUID: Task<Void, Never>] = [:]
+    private var refinement: Task<Void, Never>?
     private var activeTrace: ContextTrace?
     private var replyDraft: ReplyDraft?
 
@@ -52,11 +53,13 @@ actor JobRunner {
     func start() async {
         defer {
             running?.handle.cancel()
+            refinement?.cancel()
             for task in titleTasks.values { task.cancel() }
         }
         while !Task.isCancelled {
             do {
                 if running == nil, let job = try await claim() {
+                    refinement?.cancel()
                     running = (job.id, Task { await run(job) })
                 }
                 try await Task.sleep(for: .milliseconds(300))
@@ -117,6 +120,12 @@ actor JobRunner {
             let output = try await generate(work, model: model, snapshot: snapshot)
             try Task.checkCancellation()
             try await finish(work, status: .completed, output: output)
+            if snapshot.refinementModelID != nil {
+                refinement = Task(priority: .utility) { [weak self] in
+                    try? await Task.sleep(for: .seconds(2))
+                    if !Task.isCancelled { await self?.refine(work.id) }
+                }
+            }
         } catch is CancellationError {
             // The submitting service records cancellation. A shutdown is reconciled on restart.
         } catch let error as ModelExecutionError {
@@ -127,6 +136,26 @@ actor JobRunner {
         } catch {
             try? await finish(work, status: .waiting, error: (error as? StorageError)?.errorDescription ??
                               (error as? MLXRuntimeError)?.errorDescription ?? "The task could not complete.")
+        }
+    }
+
+    private func refine(_ id: UUID) async {
+        let snapshot = await store.snapshot()
+        guard running == nil, titleTasks.isEmpty, !Task.isCancelled,
+              let pass = LocalRefinement(id, state: snapshot) else { return }
+        let client = self.client
+        do {
+            let output = try await localModels.withModel(pass.profile) { location in
+                try await client.generate(ModelRequest(provider: .mlx, endpoint: location.directory, model: location.modelID,
+                    context: pass.input, maxOutputTokens: 300, localModel: location, requiresCompleteOutput: true))
+            }
+            try await store.update { state in
+                Self.record(output, in: &state)
+                if !Task.isCancelled { pass.apply(output.text, to: &state) }
+                state.revise()
+            }
+        } catch {
+            // A failed idle pass leaves the original source quotation available.
         }
     }
 

@@ -14,6 +14,7 @@ struct ServerState: Codable, Sendable {
     var installed: [String: InstalledComponent]?
     var bindings: [ComponentBinding]?
     var documents: [LibraryDocument]?
+    var refinementModelID: UUID?
     var disabledMemory: Set<ContextScope>?
     var contextRevision: Int?
     @PrivateRows var context = ContextRows()
@@ -40,7 +41,8 @@ struct ServerState: Codable, Sendable {
     var cloudCredentialIDs: [UUID: UUID]?
 
     func containsUserData(ignoringLocalDevice deviceID: UUID?) -> Bool {
-        let hasWorkspaceContent = disabledMemory?.isEmpty == false || !context.isEmpty || !app.areas.isEmpty || app.chats.contains { !isEmptySecretary($0) } ||
+        let hasWorkspaceContent = refinementModelID != nil || disabledMemory?.isEmpty == false ||
+            !context.isEmpty || !app.areas.isEmpty || app.chats.contains { !isEmptySecretary($0) } ||
             !app.projects.isEmpty || !app.tasks.isEmpty ||
             !app.models.isEmpty || app.chatGPTAccount != nil || app.cloudConnections?.isEmpty == false ||
             !app.schedules.isEmpty || !memory.isEmpty || !replyMessages.isEmpty ||
