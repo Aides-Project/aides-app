@@ -228,3 +228,33 @@ extension LookupTests {
         #expect(throws: StorageError.self) { try source.evidence(at: result.location, using: f.audit) }
     }
 }
+
+extension ComponentTests {
+    @Test func nestedSupplementMustMatchAnInstalledPathAndStayLocal() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appending(path: "fixture")
+        try LocalImport.makeDirectory(root)
+        try FileManager.default.copyItem(at: Self.library, to: folder)
+        let nested = folder.appending(path: "skills/review-spec/references/extra")
+        try LocalImport.makeDirectory(nested)
+        try Data("Nested guidance".utf8).write(to: nested.appending(path: "checklist.md"))
+        let registry = ComponentRegistry(workspace: root)
+        var state = ServerState()
+        try registry.install(LocalImport(at: folder), state: &state)
+        let package = try #require(state.installed?["library"])
+        let entry = try #require(package.manifest.skills?.first)
+        let binding = ComponentBinding(area: UUID(), component: "library", kind: .skill, entry: entry.id)
+        let method = BoundSkill(binding: binding, package: package, entry: entry, handle: "s1")
+        let name = "extra/checklist.md"
+        #expect(method.supplementNames.contains(name))
+        #expect(try method.read(using: registry, supplement: name, local: true) == "Nested guidance")
+        #expect(throws: StorageError.self) { try method.read(using: registry, supplement: name, local: false) }
+        for invalid in ["../SKILL.md", "extra/../checklist.md", "extra/undeclared.md", "/checklist.md"] {
+            #expect(throws: StorageError.self) { try method.read(using: registry, supplement: invalid, local: true) }
+        }
+        let installed = registry.root.appending(path: "library/skills/review-spec/references/extra/checklist.md")
+        try Data("Replaced".utf8).write(to: installed)
+        #expect(throws: StorageError.self) { try method.read(using: registry, supplement: name, local: true) }
+    }
+}

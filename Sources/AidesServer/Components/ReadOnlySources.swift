@@ -1,6 +1,21 @@
 import AidesCore
 import Foundation
 
+/// Handles are opaque and assigned by the caller. The readers only use
+/// authorized package entries and immutable document identities.
+struct BoundSkill: Sendable {
+    let binding: ComponentBinding
+    let package: InstalledComponent
+    let entry: ComponentEntry
+    let handle: String
+}
+
+struct BoundDocument: Sendable {
+    let binding: ComponentBinding
+    let document: LibraryDocument
+    let handle: String
+}
+
 /// The only document operations available to a turn. No model-provided path is accepted.
 protocol DocumentReading: Sendable {
     func passages(_ doc: LibraryDocument) throws -> [Passage]
@@ -10,7 +25,7 @@ protocol DocumentReading: Sendable {
 
 extension ComponentRegistry: DocumentReading {}
 
-extension TurnCatalog.Resource {
+extension BoundDocument {
     var supportsRecords: Bool { document.name.lowercased().hasSuffix(".csv") }
 
     func query(_ filter: RecordFilter, using reader: any DocumentReading) throws -> Passage {
@@ -43,7 +58,7 @@ private extension RecordFilter {
     }
 }
 
-extension TurnCatalog.Resource {
+extension BoundDocument {
     func evidence(at location: SourceLocation, using reader: any DocumentReading) throws -> String {
         let invalid = StorageError("The requested evidence is no longer available.")
         guard document.id == location.id, document.version == location.version else { throw invalid }
@@ -80,7 +95,7 @@ struct DocumentSource: Sendable {
 
     init(reader: any DocumentReading) { self.reader = reader }
 
-    mutating func parts(_ resource: TurnCatalog.Resource, required: Bool) throws -> [Passage]? {
+    mutating func parts(_ resource: BoundDocument, required: Bool) throws -> [Passage]? {
         let doc = resource.document
         try Task.checkCancellation()
         if let cached = cache[doc.id] {
@@ -103,36 +118,40 @@ struct DocumentSource: Sendable {
         }
     }
 
-    mutating func search(_ query: String, in resource: TurnCatalog.Resource, limit: Int = 8) throws -> LibrarySearch? {
+    mutating func search(_ query: String, in resource: BoundDocument, limit: Int = 8) throws -> LibrarySearch? {
         guard let corpus = try parts(resource, required: false) else { return nil }
         return LibrarySearch(query, in: corpus, limit: limit, index: reader.indexURL(resource.document))
     }
 
-    mutating func records(_ filter: RecordFilter, in resource: TurnCatalog.Resource) throws -> Passage {
+    mutating func records(_ filter: RecordFilter, in resource: BoundDocument) throws -> Passage {
         let hit = try resource.query(filter, using: reader)
         consulted.insert(resource.document.id)
         return hit
     }
 }
 
-extension TurnCatalog.Skill {
-    var supplementNames: [String] {
+extension BoundSkill {
+    private var supplements: [(name: String, path: String)] {
         let prefix = "skills/" + entry.id + "/references/"
-        return package.hashes.keys.sorted().compactMap { path -> String? in
-            guard path.hasPrefix(prefix), path.hasSuffix(".md") else { return nil }
+        return Array(package.hashes.keys.sorted().compactMap { path -> (String, String)? in
+            guard path.hasPrefix(prefix), path.hasSuffix(".md"), !path.contains("\\") else { return nil }
             let name = String(path.dropFirst(prefix.count))
-            return name.contains("/") ? nil : name
-        }.prefix(6).map { $0 }
+            guard name.split(separator: "/", omittingEmptySubsequences: false)
+                .allSatisfy({ !$0.isEmpty && !$0.hasPrefix(".") }) else { return nil }
+            return (name, path)
+        }.prefix(6))
     }
+
+    var supplementNames: [String] { supplements.map(\.name) }
 
     /// A cloud selection grants access to the main entry only.
     func read(using registry: ComponentRegistry, supplement: String? = nil, local: Bool) throws -> String {
         let path: String
         if let supplement {
-            guard local, supplementNames.contains(supplement) else {
+            guard local, let file = supplements.first(where: { $0.name == supplement }) else {
                 throw StorageError("The selected supplement is unavailable.")
             }
-            path = "skills/" + entry.id + "/references/" + supplement
+            path = file.path
         } else {
             path = entry.entry
         }

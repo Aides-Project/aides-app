@@ -3,17 +3,9 @@ import Foundation
 import Vapor
 
 struct TurnCatalog: Sendable {
-    struct Skill: Sendable {
-        let binding: ComponentBinding
-        let package: InstalledComponent
-        let entry: ComponentEntry
-        let handle: String
-    }
-    struct Resource: Sendable {
-        let binding: ComponentBinding
-        let document: LibraryDocument
-        let handle: String
-    }
+    typealias Skill = BoundSkill
+    typealias Resource = BoundDocument
+
     /// nil means discovery. A dispatch check or citation resolves only its own
     /// metadata, including the connectors required by its selected methods.
     struct Filter {
