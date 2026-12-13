@@ -2,6 +2,7 @@ import AidesCore
 @testable import AidesExecution
 import Foundation
 import Testing
+import Synchronization
 @testable import AidesServer
 
 @Suite struct CloudContextTests {
@@ -28,7 +29,11 @@ import Testing
         }
     }
 
-    @Test(arguments: ["approved", "revoked", "cancelled", "changedKey", "lateCancellation", "unrelated", "unusedMissing", "requiredMissing", "replaced"])
+    @Test(arguments: [
+        "approved", "revoked", "cancelled", "changedKey", "lateCancellation", "unrelated",
+        "unusedMissing", "requiredMissing", "replaced", "blockedDirectory", "deviceRevoked",
+        "finalRevocation", "uncertainDelivery"
+    ])
     func checksActualPayloadOnEachDispatch(_ mode: String) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -42,7 +47,10 @@ import Testing
         let learning = Area(name: "Learning", icon: .book, sortOrder: 1)
         let area = Area(name: "Coding", icon: .book, sortOrder: 0)
         let chat = Chat(title: "Test", role: .task, areaID: area.id)
-        let registry = ComponentRegistry(workspace: host.directory)
+        let opened = Mutex<[UUID]>([])
+        let registry = ComponentRegistry(workspace: host.directory, onDocumentRead: { id in
+            opened.withLock { $0.append(id) }
+        })
         let bytes = Data("Offline evidence".utf8)
         let doc = try await service.store.update { state -> LibraryDocument in
             state.app.areas = [area, learning]
@@ -51,7 +59,8 @@ import Testing
             var binding = ComponentBinding(area: area.id, component: "library", kind: .connector, entry: "documents")
             binding.eligible = true
             try state.bind(binding)
-            let doc = LibraryDocument(binding: binding.id, name: "Standard.md", digest: LocalImport.digest(bytes), version: 1)
+            let name = mode == "blockedDirectory" ? "sk-" + String(repeating: "x", count: 22) : "Standard.md"
+            let doc = LibraryDocument(binding: binding.id, name: name, digest: LocalImport.digest(bytes), version: 1)
             try LocalImport.makeDirectory(registry.file(doc.id).deletingLastPathComponent())
             try bytes.write(to: registry.file(doc.id))
             state.documents = [doc]
@@ -91,6 +100,17 @@ import Testing
         let client = ModelClient(exchange: { request in
             let payload = try await recorder.receive(request)
             switch mode {
+            case "deviceRevoked":
+                _ = try await service.revoke(device)
+            case "uncertainDelivery":
+                throw ModelExecutionError.unavailable
+            case "finalRevocation":
+                if await recorder.bodies.count == 3 {
+                    try await service.store.update { state in
+                        state.documents = []
+                        try state.editContext(1, device: device)
+                    }
+                }
             case "replaced":
                 if await recorder.bodies.count == 2 {
                     try Data("Replacement".utf8).write(to: registry.file(doc.id))
@@ -119,7 +139,7 @@ import Testing
             }
             return payload
         }, exchangeLines: { _, _ in throw ModelExecutionError.unavailable })
-        let runner = JobRunner(host: host, store: service.store, chatGPT: service.chatGPT, localModels: service.localModels, client: client)
+        let runner = JobRunner(host: host, store: service.store, chatGPT: service.chatGPT, localModels: service.localModels, client: client, registry: registry)
         let queue = Task { await runner.start() }
         for _ in 0..<200 {
             if let status = await service.store.snapshot().app.tasks.first?.status, status != .running && status != .queued { break }
@@ -129,7 +149,17 @@ import Testing
         await queue.value
         let final = await service.store.snapshot()
         let bodies = await recorder.bodies
+        let calls = final.context.calls.values.filter { $0.taskID == work.id }
+        #expect(calls.count == bodies.count)
+        #expect(calls.allSatisfy { $0.attemptID == final.context.requests[work.id]?.attemptID && $0.dispatchedAt != nil })
+        let reads = opened.withLock { $0 }
+        #expect(reads.allSatisfy { $0 == doc.id })
         if ["approved", "unrelated", "unusedMissing"].contains(mode) {
+            #expect(!reads.isEmpty)
+            #expect(calls.filter { $0.purpose == .lookup }.count == 2)
+            #expect(calls.filter { $0.purpose == .reply }.count == 1)
+            #expect(calls.allSatisfy { $0.receivedAt != nil && $0.inputTokens == 101 })
+            #expect(!bodies.contains { $0.contains("OTHER-AREA") || $0.contains("SIBLING-") })
             #expect(final.app.tasks.first?.status == .completed)
             #expect(!bodies.contains { $0.contains("Lecture notes") })
             #expect(bodies.count == 3)
@@ -143,10 +173,20 @@ import Testing
             #expect(final.app.metrics.inputTokens == 303)
             #expect(final.app.metrics.outputTokens == 9)
         } else {
-            let expected = ["lateCancellation": 3, "requiredMissing": 0, "replaced": 2][mode] ?? 1
+            let expected = ["lateCancellation": 3, "finalRevocation": 3, "requiredMissing": 0,
+                            "blockedDirectory": 0, "replaced": 2][mode] ?? 1
+            if expected <= 1 && mode != "requiredMissing" { #expect(reads.isEmpty) }
+            if mode == "requiredMissing" { #expect(reads == [doc.id]) }
+            if mode == "uncertainDelivery" {
+                #expect(calls.first?.receivedAt == nil && final.app.metrics.requests == 0)
+            }
+            if ["revoked", "changedKey", "requiredMissing", "blockedDirectory", "replaced", "finalRevocation"].contains(mode) {
+                await #expect(throws: (any Error).self) { try await service.resumeTask(work.id) }
+                #expect(await service.store.snapshot().app.tasks.first?.status == .waiting)
+            }
             #expect(bodies.count == expected)
             #expect((final.context.requests[work.id]?.lookupCount ?? 0) == min(2, expected))
-            #expect(final.app.tasks.first?.status == (["lateCancellation", "cancelled"].contains(mode) ? .cancelled : .waiting))
+            #expect(final.app.tasks.first?.status == (["lateCancellation", "cancelled", "deviceRevoked"].contains(mode) ? .cancelled : .waiting))
             if mode == "lateCancellation" {
                 #expect(final.app.tasks.first?.status == .cancelled)
                 #expect(final.context.requests[work.id]?.lookupCount == 2)

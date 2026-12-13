@@ -181,6 +181,7 @@ extension ComponentRegistry {
     func file(_ id: UUID) -> URL { data.appending(path: "Libraries/" + id.uuidString) }
 
     func verified(_ document: LibraryDocument) throws -> Data {
+        onDocumentRead?(document.id)
         let raw = try LocalImport.read(file(document.id), limit: 2_097_152)
         guard LocalImport.digest(raw) == document.digest else { throw StorageError("The library copy changed. Import it again.") }
         return raw

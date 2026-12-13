@@ -13,11 +13,11 @@ actor JobRunner {
     private var started = false
 
     init(host: Host, store: StateStore<ServerState>, chatGPT: ChatGPTConnection, localModels: LocalModelLibrary,
-         client: ModelClient = ModelClient()) {
+         client: ModelClient = ModelClient(), registry: ComponentRegistry? = nil) {
         self.store = store
         gateway = ModelGateway(host: host, store: store, chatGPT: chatGPT, localModels: localModels, client: client)
-        registry = ComponentRegistry(workspace: host.directory)
-        followUp = ReplyFollowUp(gateway: gateway, registry: registry)
+        self.registry = registry ?? ComponentRegistry(workspace: host.directory)
+        followUp = ReplyFollowUp(gateway: gateway, registry: self.registry)
     }
 
     func start() async {
