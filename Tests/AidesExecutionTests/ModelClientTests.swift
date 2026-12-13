@@ -3,6 +3,27 @@ import Testing
 @testable import AidesExecution
 
 struct ModelClientTests {
+    @Test func dispatchGuardRunsOnlyAfterValidationAndCanStopTransport() async {
+        let checks = RecordedChunks()
+        let client = ModelClient(exchange: { _ in throw TestError.unexpectedRequest },
+                                 exchangeLines: { _, _ in throw TestError.unexpectedRequest })
+            .checkingDispatch {
+                await checks.append("checked")
+                throw ModelExecutionError.rejected
+            }
+        await #expect(throws: ModelExecutionError.invalidConfiguration) {
+            try await client.generate(request(.openAI, "https://api.openai.com", model: ""))
+        }
+        #expect(await checks.values.isEmpty)
+        await #expect(throws: ModelExecutionError.rejected) {
+            try await client.generate(request(.openAI, "https://api.openai.com", apiKey: "example-key"))
+        }
+        await #expect(throws: ModelExecutionError.rejected) {
+            try await client.generateStreaming(request(.stub, "http://127.0.0.1")) { _ in }
+        }
+        #expect(await checks.values.count == 2)
+    }
+
     @Test func stubCompletesWithoutHTTP() async throws {
         let client = ModelClient { _ in throw TestError.unexpectedRequest }
         let output = try await client.generate(request(.stub, "http://127.0.0.1", maxOutputTokens: 8))

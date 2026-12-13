@@ -10,7 +10,21 @@ public struct ModelClient: Sendable {
 
     let exchange: Exchange
     let exchangeLines: LineExchange
-    private let localGenerate: LocalGenerate
+    private let localGenerate: LocalGenerate?
+    private var beforeDispatch: @Sendable () async throws -> Void = {}
+
+    /// The caller owns policy. Run its check after HTTP encoding or MLX template fitting.
+    public func checkingDispatch(_ check: @escaping @Sendable () async throws -> Void) -> Self {
+        var guarded = Self(exchange: { request in
+            try await check()
+            return try await exchange(request)
+        }, exchangeLines: { request, receive in
+            try await check()
+            return try await exchangeLines(request, receive)
+        }, localGenerate: localGenerate)
+        guarded.beforeDispatch = check
+        return guarded
+    }
 
     public init() {
         self.init(exchange: ModelTransport.exchange)
@@ -21,12 +35,10 @@ public struct ModelClient: Sendable {
     }
 
     init(exchange: @escaping Exchange, exchangeLines: @escaping LineExchange) {
-        self.init(exchange: exchange, exchangeLines: exchangeLines) {
-            try await MLXRuntime.shared.generate($0, local: $1, onText: $2)
-        }
+        self.init(exchange: exchange, exchangeLines: exchangeLines, localGenerate: nil)
     }
 
-    init(exchange: @escaping Exchange, exchangeLines: @escaping LineExchange, localGenerate: @escaping LocalGenerate) {
+    init(exchange: @escaping Exchange, exchangeLines: @escaping LineExchange, localGenerate: LocalGenerate?) {
         self.exchange = exchange
         self.exchangeLines = exchangeLines
         self.localGenerate = localGenerate
@@ -35,6 +47,7 @@ public struct ModelClient: Sendable {
     public func generate(_ request: ModelRequest) async throws -> ModelOutput {
         try Task.checkCancellation()
         try request.validate()
+        if request.provider == .stub { try await beforeDispatch() }
         return switch request.provider {
         case .stub:
             stubResponse(request)
@@ -75,7 +88,11 @@ public struct ModelClient: Sendable {
         _ request: ModelRequest, onText: @escaping @Sendable (String) async -> Void
     ) async throws -> ModelOutput {
         guard let location = request.localModel else { throw ModelExecutionError.invalidConfiguration }
-        return try await localGenerate(request, location, onText)
+        if let localGenerate {
+            try await beforeDispatch()
+            return try await localGenerate(request, location, onText)
+        }
+        return try await MLXRuntime.shared.generate(request, local: location, beforeInference: beforeDispatch, onText: onText)
     }
 
     private func stubResponse(_ request: ModelRequest) -> ModelOutput {

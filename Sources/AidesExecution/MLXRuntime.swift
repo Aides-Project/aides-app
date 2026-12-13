@@ -153,6 +153,7 @@ public actor MLXRuntime {
 
     public func generate(
         _ request: ModelRequest, local: MLXModelLocation,
+        beforeInference: @escaping @Sendable () async throws -> Void = {},
         onText: @escaping @Sendable (String) async -> Void
     ) async throws -> ModelOutput {
         #if canImport(MLX)
@@ -204,6 +205,7 @@ public actor MLXRuntime {
                     config: reasoning, tokenizer: context.tokenizer
                 )
             } ?? false
+            try await beforeInference()
             let iterator = try TokenIterator(input: input, model: context.model, parameters: parameters)
             let (events, worker) = generateTask(
                 promptTokenCount: promptTokens, modelConfiguration: context.configuration,
