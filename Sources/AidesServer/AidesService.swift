@@ -55,6 +55,7 @@ struct AidesService: Sendable {
                 state.revise()
             }
         }
+        try await ComponentRegistry(workspace: host.directory).bootstrap(store)
         try await localModels.restoreProfiles()
         let snapshot = await store.snapshot()
         if snapshot.app.tasks.contains(where: { !$0.status.isTerminal && (!snapshot.isReply($0) || $0.status == .running) }) {

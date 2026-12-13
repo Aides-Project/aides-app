@@ -62,6 +62,7 @@ plutil -insert CFBundleShortVersionString -string "$version" "$contents/Info.pli
 plutil -insert CFBundleVersion -string "$build_number" "$contents/Info.plist"
 install -m 755 "$bin_dir/AidesDesktop" "$contents/MacOS/AidesDesktop"
 install -m 755 "$bin_dir/AidesServer" "$contents/Helpers/AidesServer"
+ditto "$repo/Components/library" "$contents/Resources/Components/library"
 ditto "$bin_dir/swift-transformers_Hub.bundle" "$contents/Resources/swift-transformers_Hub.bundle"
 bash "$script_dir/prepare-mlx-metal.sh" "$swiftpm_dir/checkouts/mlx-swift" "$contents/Resources/mlx.metallib"
 # The helper loader looks next to its executable. Keep signed data in Resources.

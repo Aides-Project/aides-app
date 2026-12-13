@@ -11,6 +11,9 @@ struct PendingChatAttachments: Codable, Sendable {
 struct ServerState: Codable, Sendable {
     var app = AppState()
     var workspaceID: UUID?
+    var installed: [String: InstalledComponent]?
+    var bindings: [ComponentBinding]?
+    var documents: [LibraryDocument]?
     var disabledMemory: Set<ContextScope>?
     var contextRevision: Int?
     @PrivateRows var context = ContextRows()
@@ -52,7 +55,8 @@ struct ServerState: Codable, Sendable {
             toolkitMailArchives, toolkitMailRetiredArchiveIDs, toolkitMailDrafts, toolkitMailRetiredDraftIDs,
             acceptedScheduleSuggestions
         ]
-        return hasWorkspaceContent || hasPairingsOrActivity || retiredRecords.contains { $0?.hasContent == true }
+        return installed?.isEmpty == false || bindings?.isEmpty == false || documents?.isEmpty == false ||
+            hasWorkspaceContent || hasPairingsOrActivity || retiredRecords.contains { $0?.hasContent == true }
     }
 
     func isReply(_ item: WorkItem) -> Bool {
