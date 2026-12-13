@@ -1,0 +1,70 @@
+import Foundation
+
+public enum MemoryStatus: String, Codable, Sendable { case candidate, confirmed, superseded }
+public enum NoteType: String, Codable, Sendable { case instruction, fact, goal, decision }
+
+public struct ContextNote: Codable, Identifiable, Sendable {
+    public var id: UUID
+    public var scope: ContextScope
+    public var type: NoteType
+    public var topic: String
+    public var value: String
+    public var status: MemoryStatus
+    public var source: UUID?
+    public var automatic = false
+    public var eligible = false
+    public var version = 0
+    public var revision = 0
+    public var updated = Date()
+    public var expires: Date?
+    public var replaces: UUID?
+
+    public init(scope: ContextScope, type: NoteType = .fact, topic: String = "", value: String, source: UUID? = nil) {
+        id = UUID()
+        self.scope = scope
+        self.type = type
+        self.topic = topic
+        self.value = value
+        self.source = source
+        status = .confirmed
+    }
+}
+
+public struct MemorySettings: Codable, Sendable {
+    public let revision: Int
+    public let notes: [ContextNote]
+    public let disabled: Set<ContextScope>
+    public init(revision: Int, notes: [ContextNote], disabled: Set<ContextScope>) {
+        self.revision = revision
+        self.notes = notes
+        self.disabled = disabled
+    }
+}
+
+public enum MemoryChange: Codable, Sendable {
+    case save(ContextNote)
+    case forget(UUID)
+    case automatic(ContextScope, Bool)
+}
+
+public struct MemoryEdit: Codable, Sendable {
+    public let revision: Int
+    public let change: MemoryChange
+    public init(_ revision: Int, _ change: MemoryChange) {
+        self.revision = revision
+        self.change = change
+    }
+}
+
+public struct TurnSelection: Codable, Sendable {
+    public var revision: Int
+    public var skill: UUID?
+    public var reference: UUID?
+    public var documents: [UUID] = []
+    public var approved: [UUID] = []
+    public var lookup = false
+    public var modelID: UUID?
+    public var connectionID: UUID?
+    public var credentialRevision: Int?
+    public init(revision: Int) { self.revision = revision }
+}

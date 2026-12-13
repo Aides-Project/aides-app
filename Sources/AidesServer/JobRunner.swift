@@ -348,6 +348,7 @@ actor JobRunner {
                 trace.restricted = state.pendingChatAttachments?[work.id] != nil
                 state.context.traces[work.id] = trace
                 state.indexCompletedTurn(work)
+                state.maintainMemory(work)
             }
             if status.isTerminal { state.discardChatAttachments(for: work.id) }
             state.revise()

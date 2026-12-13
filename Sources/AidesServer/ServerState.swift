@@ -11,6 +11,7 @@ struct PendingChatAttachments: Codable, Sendable {
 struct ServerState: Codable, Sendable {
     var app = AppState()
     var workspaceID: UUID?
+    var disabledMemory: Set<ContextScope>?
     var contextRevision: Int?
     @PrivateRows var context = ContextRows()
     var tokenOwners: [String: UUID] = [:]
@@ -36,7 +37,7 @@ struct ServerState: Codable, Sendable {
     var cloudCredentialIDs: [UUID: UUID]?
 
     func containsUserData(ignoringLocalDevice deviceID: UUID?) -> Bool {
-        let hasWorkspaceContent = !context.isEmpty || !app.areas.isEmpty || app.chats.contains { !isEmptySecretary($0) } ||
+        let hasWorkspaceContent = disabledMemory?.isEmpty == false || !context.isEmpty || !app.areas.isEmpty || app.chats.contains { !isEmptySecretary($0) } ||
             !app.projects.isEmpty || !app.tasks.isEmpty ||
             !app.models.isEmpty || app.chatGPTAccount != nil || app.cloudConnections?.isEmpty == false ||
             !app.schedules.isEmpty || !memory.isEmpty || !replyMessages.isEmpty ||

@@ -64,3 +64,28 @@ extension ContextScopeTests {
         #expect(!String(decoding: try AppJSON.encoder().encode(restored), as: UTF8.self).contains("PRIVATE-TRACE"))
     }
 }
+
+extension ContextScopeTests {
+    @Test func confirmCorrectForgetAndRejectStaleEdits() throws {
+        var state = ServerState()
+        let device = PairedDevice(name: "Owner")
+        state.app.devices = [device]
+        state.contextRevision = 0
+        var note = ContextNote(scope: .global, topic: "offline", value: "offline launch")
+        note.status = .candidate
+        try state.editMemory(.init(0, .save(note)), device: device.id)
+        note = try #require(state.memorySettings.notes.first)
+        note.status = .confirmed
+        try state.editMemory(.init(1, .save(note)), device: device.id)
+        var stale = state
+        #expect(throws: (any Error).self) { try stale.editMemory(.init(1, .forget(note.id)), device: device.id) }
+        note = try #require(state.memorySettings.notes.first)
+        note.value = "offline restart"
+        try state.editMemory(.init(2, .save(note)), device: device.id)
+        #expect(state.memorySettings.notes.first?.value == "offline restart")
+        try state.editMemory(.init(3, .forget(note.id)), device: device.id)
+        #expect(state.memorySettings.notes.isEmpty)
+        let secret = ContextNote(scope: .global, value: "password: do not store")
+        #expect(throws: (any Error).self) { try state.editMemory(.init(4, .save(secret)), device: device.id) }
+    }
+}

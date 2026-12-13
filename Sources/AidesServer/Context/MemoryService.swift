@@ -1,0 +1,161 @@
+import AidesCore
+import Foundation
+import Vapor
+
+extension ServerState {
+    var memorySettings: MemorySettings {
+        MemorySettings(revision: contextRevision ?? 0,
+            notes: context.notes.values.filter { $0.status != .superseded }.sorted { $0.updated > $1.updated },
+            disabled: disabledMemory ?? [])
+    }
+
+    func validateScope(_ scope: ContextScope) throws {
+        switch scope {
+        case .global: return
+        case .area(let id): try requireArea(id)
+        case .chat(let id): guard app.chats.contains(where: { $0.id == id }) else { throw Abort(.notFound) }
+        case .project(let id): guard app.projects.contains(where: { $0.id == id }) else { throw Abort(.notFound) }
+        }
+    }
+
+    mutating func editContext(_ revision: Int, device: UUID) throws {
+        try requirePairedDevice(device)
+        guard contextRevision == revision else { throw Abort(.conflict, reason: "Context changed. Reload and retry.") }
+        contextRevision = revision + 1
+        revise()
+    }
+
+    mutating func editMemory(_ edit: MemoryEdit, device: UUID) throws {
+        try editContext(edit.revision, device: device)
+        switch edit.change {
+        case .automatic(let scope, let enabled):
+            try validateScope(scope)
+            var disabled = disabledMemory ?? []
+            if enabled { disabled.remove(scope) } else { disabled.insert(scope) }
+            disabledMemory = disabled
+        case .forget(let id):
+            guard let old = context.notes.removeValue(forKey: id) else { throw Abort(.notFound) }
+            if let source = old.source {
+                context.forgotten[source] = true
+                context.notes = context.notes.filter { $0.value.source != source || !$0.value.automatic }
+                context.summaries = context.summaries.filter { $0.value.user != source }
+            }
+        case .save(let proposal):
+            try validateScope(proposal.scope)
+            let prior = context.notes[proposal.id]
+            guard (prior?.version ?? 0) == proposal.version, proposal.status != .superseded,
+                  prior?.status != .superseded else { throw Abort(.conflict) }
+            var record = proposal
+            record.value = try AidesService.required(record.value, max: 2000)
+            record.topic = try AidesService.optional(record.topic, max: 100)
+            guard Self.safeNote(record.value + " " + record.topic) else {
+                throw Abort(.badRequest, reason: "Remove credentials before saving memory.")
+            }
+            if record.type == .instruction {
+                switch record.scope {
+                case .area, .project: break
+                default: throw Abort(.badRequest)
+                }
+                record.topic = "defaults"
+            }
+            if let source = record.source {
+                guard let chat = app.chats.first(where: { $0.messages.contains { $0.id == source } }),
+                      let message = chat.messages.first(where: { $0.id == source }),
+                      try resolve(chat).path.contains(record.scope), record.type != .instruction,
+                      message.role == .user || (record.scope == .chat(chat.id) && context.traces[source]?.restricted != true)
+                else { throw Abort(.forbidden) }
+                // Sharing an explicit fact does not grant replay or export permission to its chat.
+                record.eligible = false
+            }
+            if let prior {
+                guard prior.source == record.source, prior.type == record.type else { throw Abort(.forbidden) }
+            }
+            record.automatic = false
+            record.updated = .now
+            record.version = (prior?.version ?? 0) + 1
+            record.revision = app.revision
+            record.replaces = nil
+            if !record.topic.isEmpty && record.status == .confirmed {
+                supersede(&record)
+            }
+            context.notes[record.id] = record
+        }
+    }
+
+    private mutating func supersede(_ record: inout ContextNote) {
+        for old in context.notes.values where old.id != record.id && old.scope == record.scope &&
+            old.status == .confirmed && old.type == record.type && old.topic == record.topic {
+            context.notes[old.id]?.status = .superseded
+            record.replaces = old.id
+        }
+    }
+
+    private static func safeNote(_ text: String) -> Bool {
+        (try? CloudBoundary.validate(text)) != nil &&
+        text.range(of: #"(?i)(password|secret|token|api[_ -]?key|密码|密钥)\s*[:=：]|bearer\s+\S+|[A-Za-z0-9_\-]{40,}"#,
+                   options: .regularExpression) == nil
+    }
+
+    mutating func maintainMemory(_ work: WorkItem) {
+        guard let turn = context.summaries[work.id], context.forgotten[turn.user] == nil,
+              let request = context.requests[work.id], context.notes[work.id] == nil,
+              request.scope.path.allSatisfy({ disabledMemory?.contains($0) != true }),
+              let message = app.chats.first(where: { $0.id == turn.chatID })?.messages.first(where: { $0.id == turn.user }),
+              Self.safeNote(message.text) else { return }
+        let candidate = message.text.range(of: #"(?i)^(记住|请记住|remember\b|以后这个项目)"#, options: .regularExpression) != nil
+        var note = ContextNote(scope: .chat(turn.chatID), type: candidate ? .decision : .goal,
+                               topic: candidate ? "" : "latest", value: turn.excerpt, source: turn.user)
+        note.id = work.id
+        note.version = 1
+        note.revision = turn.revision
+        note.automatic = true
+        if candidate { note.status = .candidate } else { supersede(&note) }
+        context.notes[note.id] = note
+    }
+}
+
+struct NoteSource: ContextSource {
+    let notes: [ContextNote]
+    let question: String
+    let cutoff: Int
+    let excluded: Set<UUID>
+
+    func items(in scope: ResolvedScope, purpose: ContextPurpose, budget: Int) throws -> [ContextItem] {
+        guard purpose == .reply else { return [] }
+        var result: [ContextItem] = []
+        for level in scope.path {
+            for note in notes where note.scope == level && note.revision <= cutoff && note.status == .confirmed &&
+                (note.expires ?? .distantFuture) > .now {
+                if note.type == .instruction {
+                    result += try StandingRequirement(scope: level, id: note.id, revision: note.version,
+                        text: note.value, eligible: note.eligible).items(in: scope, purpose: purpose, budget: budget)
+                    continue
+                }
+                if let source = note.source, excluded.contains(source) && note.automatic { continue }
+                let score = ContextBuilder.score(question, in: note.topic + " " + note.value)
+                guard score > 0 else { continue }
+                result.append(.init(kind: .memory, source: .init(note.id, version: note.version), scope: level,
+                    label: note.topic.isEmpty ? "Saved fact" : note.topic, text: note.value,
+                    score: score, localOnly: !note.eligible, expires: note.expires))
+            }
+        }
+        return result
+    }
+}
+
+func registerMemoryRoutes(_ api: RoutesBuilder, service: AidesService) {
+    api.get("context", "memory") { request in
+        let device = try await service.authenticatedDevice(request)
+        let state = await service.store.snapshot()
+        try state.requirePairedDevice(device)
+        return try json(state.memorySettings)
+    }
+    api.post("context", "memory") { request in
+        let device = try await service.authenticatedDevice(request)
+        let edit = try decode(MemoryEdit.self, request)
+        return try await json(service.store.update { state in
+            try state.editMemory(edit, device: device)
+            return state.memorySettings
+        })
+    }
+}
