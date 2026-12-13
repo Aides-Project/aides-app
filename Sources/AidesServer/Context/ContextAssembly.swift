@@ -12,7 +12,8 @@ extension TurnSession {
         var candidates = lookup ? try planningItems() : items
         trace.calls = calls + (lookup ? 0 : 1)
         var dependencies = PlanDependencies(local: local, scopeRevision: request.scope.revision,
-            taskID: request.taskID, attemptID: request.attemptID, explicitReference: request.selection?.reference != nil, inherited: history.restrictedIDs, lookup: consulted)
+            taskID: request.taskID, attemptID: request.attemptID, explicitReference: request.selection?.reference,
+            inherited: history.restrictedIDs, lookup: consulted)
         // A selected file may contain more sections than the six short planning previews.
         // Essential source checks must not depend on whether they fit in that preview.
         for item in items where item.required && (item.kind == .reference || item.kind == .skill) {
@@ -47,8 +48,8 @@ extension TurnSession {
         }
         let order: [ContextKind] = [.instruction, .skill, .progress, .history, .memory, .reference]
         var selected = [ContextItem]()
-        var seen = Set<SourceLocation>()
         for kind in order where purpose.allowed.contains(kind) {
+            var seen = Set<SourceLocation>()
             for item in candidates where item.kind == kind {
                 guard request.scope.path.contains(item.scope), local || !item.localOnly,
                       (item.expires ?? .distantFuture) > .now else {
@@ -80,8 +81,8 @@ extension TurnSession {
             dependencies.history[id] = .history(id, message.role == .user ? .user : .assistant, message.text)
         }
         if fitted.history.count < input.history.count { trace.omissions.append("Older turns trimmed to fit.") }
-        var result = ContextPlan(purpose: purpose, input: fitted, trace: trace, dependencies: dependencies)
-        try result.refit(fitted)
-        return result
+        guard lookup || dependencies.keepsReference(in: fitted) else { throw ModelExecutionError.inputLimit }
+        try dependencies.fit(fitted, trace: &trace)
+        return ContextPlan(purpose: purpose, input: fitted, trace: trace, dependencies: dependencies)
     }
 }

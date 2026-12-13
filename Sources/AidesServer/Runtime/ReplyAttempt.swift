@@ -1,0 +1,176 @@
+import AidesCore
+import AidesExecution
+import Foundation
+
+private struct LookupTimedOut: Error {}
+
+/// No mutable state is reused between claims, including retries of the same task.
+actor ReplyAttempt {
+    let claim: ClaimedReply
+    private let gateway: ModelGateway
+    private let notifications: ReplyNotifications
+    private let registry: ComponentRegistry
+    private let started = ContinuousClock.now
+    private var firstText: Int?
+    private var inputTokens = 0
+    private var lookups = 0
+    private var streamID: UUID?
+
+    init(_ claim: ClaimedReply, gateway: ModelGateway, notifications: ReplyNotifications, registry: ComponentRegistry) {
+        self.claim = claim
+        self.gateway = gateway
+        self.notifications = notifications
+        self.registry = registry
+    }
+
+    func run() async -> WorkStatus {
+        await notifications.begin(claim.owner, chatID: claim.chatID, origin: claim.origin)
+        let outcome: WorkStatus
+        do {
+            try Task.checkCancellation()
+            let state = await gateway.store.snapshot()
+            guard let model = state.app.models.first(where: { $0.id == claim.work.modelID }),
+                  state.app.canUse(model, interactively: true) else { throw ModelExecutionError.unavailable }
+            try claim.validate(in: state, model: model)
+            let plan = try await prepare(model, state: state)
+            try await reply(model, plan: plan)
+            outcome = .completed
+        } catch is CancellationError {
+            // User cancellation already committed. Interrupted claims are recovered at startup.
+            outcome = .cancelled
+        } catch is ObsoleteAttempt {
+            outcome = .cancelled
+        } catch {
+            outcome = await fail(error)
+        }
+        streamID = nil
+        await notifications.end(claim.owner, status: outcome)
+        return outcome
+    }
+
+    private func prepare(_ model: ModelProfile, state: ServerState) async throws -> ContextPlan {
+        let base = try ChatContextPreparation.prepare(work: claim.work, model: model, snapshot: state)
+        guard let pin = state.context.requests[claim.work.id] else {
+            return ContextPlan(purpose: .reply, input: base, trace: .init())
+        }
+        var turn: TurnSession
+        do {
+            turn = try TurnSession(pin, state: state, work: claim.work, model: model, registry: registry, base: base)
+        } catch let error as StorageError { throw ApprovalExpired(error) }
+        while turn.needsLookup {
+            try Task.checkCancellation()
+            let plan = try turn.plan(.lookup, model: model)
+            let policy = DispatchPolicy(claim: claim, model: model, plan: plan, registry: registry)
+            do {
+                let result = try await lookup(policy, deadline: min(turn.deadline, .now + .seconds(12)))
+                try await gateway.account(result, owner: claim.owner)
+                inputTokens += result.output.inputTokens ?? 0
+                lookups += 1
+                let latest = await gateway.store.snapshot()
+                try policy.validate(latest)
+                if try !turn.consume(result.output.text, state: latest) { break }
+            } catch let error where error is LookupFailure || error is LookupTimedOut {
+                let latest = await gateway.store.snapshot()
+                try policy.validate(latest)
+                try turn.fallback(state: latest)
+                if error is LookupTimedOut {
+                    lookups = latest.context.calls.values.filter {
+                        $0.attemptID == claim.owner.attemptID && $0.purpose == .lookup && $0.dispatchedAt != nil
+                    }.count
+                }
+                break
+            }
+        }
+        var final = try turn.plan(.reply, model: model)
+        final.trace.inputTokens = inputTokens
+        final.trace.calls = lookups + 1
+        return final
+    }
+
+    private func lookup(_ policy: DispatchPolicy, deadline: ContinuousClock.Instant) async throws -> CallResult {
+        let gateway = self.gateway
+        return try await withThrowingTaskGroup(of: CallResult.self) { group in
+            group.addTask { try await gateway.invoke(policy) }
+            group.addTask {
+                try await Task.sleep(until: deadline, clock: .continuous)
+                throw LookupTimedOut()
+            }
+            defer { group.cancelAll() }
+            guard let result = try await group.next() else { throw CancellationError() }
+            return result
+        }
+    }
+
+    private func reply(_ model: ModelProfile, plan initial: ContextPlan) async throws {
+        var plan = initial
+        while true {
+            let stream = try await notifications.openStream(claim.owner)
+            streamID = stream
+            let policy = DispatchPolicy(claim: claim, model: model, plan: plan, registry: registry)
+            let result: CallResult
+            do {
+                result = try await gateway.invoke(policy) { [weak self] delta in
+                    await self?.append(delta, stream: stream)
+                }
+            } catch MLXRuntimeError.contextExceeded {
+                streamID = nil
+                firstText = nil
+                guard try plan.trimOptional() else { throw MLXRuntimeError.contextExceeded }
+                continue
+            }
+            streamID = nil
+            var trace = plan.trace
+            trace.firstTextMilliseconds = firstText ?? elapsedMilliseconds
+            trace.calls = lookups + 1
+            let saved = trace
+            do {
+                try policy.validate(await gateway.store.snapshot())
+                try await gateway.store.update { state in
+                    try policy.validate(state, verifyFiles: false)
+                    try state.completeReply(policy.claim, model: model, result: result, trace: saved)
+                }
+            } catch {
+                // Account for a known model result without committing its text to a superseding attempt.
+                if error is ObsoleteAttempt || error is ApprovalExpired || error is CancellationError {
+                    try? await gateway.account(result, owner: claim.owner)
+                }
+                throw error
+            }
+            return
+        }
+    }
+
+    private var elapsedMilliseconds: Int {
+        let d = started.duration(to: .now).components
+        return Int(d.seconds * 1000 + d.attoseconds / 1_000_000_000_000_000)
+    }
+
+    private func append(_ delta: String, stream: UUID) async {
+        guard !Task.isCancelled, !delta.isEmpty, stream == streamID else { return }
+        if firstText == nil { firstText = elapsedMilliseconds }
+        await notifications.append(delta, owner: claim.owner, stream: stream)
+    }
+
+    private func fail(_ error: any Error) async -> WorkStatus {
+        let status: WorkStatus
+        let message: String
+        if let failure = error as? ModelExecutionError {
+            status = [.rateLimited, .unavailable, .unauthorized].contains(failure) ? .waiting : .failed
+            message = failure.errorDescription ?? "The model could not complete the request."
+        } else if let local = error as? MLXRuntimeError {
+            if case .contextExceeded = local { status = .failed } else { status = .waiting }
+            message = local.errorDescription ?? "Local inference failed."
+        } else {
+            status = .waiting
+            message = (error as? ApprovalExpired)?.errorDescription ?? (error as? StorageError)?.errorDescription ??
+                "The task could not complete. Check the connection and retry."
+        }
+        let requiresApproval = error is ApprovalExpired
+        do {
+            try await gateway.store.update { state in
+                try state.stopReply(self.claim, status: status, reason: message, needsApproval: requiresApproval)
+            }
+            return status
+        } catch { return .cancelled }
+    }
+}

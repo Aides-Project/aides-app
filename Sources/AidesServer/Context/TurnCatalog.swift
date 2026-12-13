@@ -254,11 +254,22 @@ func registerTurnRoutes(_ api: RoutesBuilder, service: AidesService) {
         guard request.parameters.get("revision") == String(scope.revision) else {
             throw Abort(.conflict, reason: "Context changed. Reload and retry.")
         }
-        let catalog = try TurnCatalog(state: state, scope: scope, registry: registry, browsing: true)
-        let text = try catalog.preview(id(request))
+        let key = try id(request)
+        var filter = TurnCatalog.Filter([])
+        filter.notes?.insert(key)
+        filter.documents.insert(key)
+        filter.skills.insert(key)
+        let catalog = try TurnCatalog(state: state, scope: scope, registry: registry, browsing: true, checking: filter)
+        let text = try catalog.preview(key)
         let latest = await service.store.snapshot()
         try latest.requirePairedDevice(device)
-        guard latest.contextRevision == scope.revision else { throw Abort(.conflict) }
+        let active = latest.app.chats.first(where: { $0.id == draft.id })
+        let persisted = state.app.chats.contains { $0.id == draft.id }
+        guard !persisted || active != nil, try latest.resolve(active ?? chat) == scope,
+              try TurnCatalog(state: latest, scope: scope, registry: registry, browsing: true, checking: filter)
+                .options().contains(where: { $0.id == key }) else {
+            throw Abort(.conflict, reason: "Context changed. Reload and retry.")
+        }
         return try json(ContextEvidence(text))
     }
     api.get("context", "source", ":id", ":key") { request in

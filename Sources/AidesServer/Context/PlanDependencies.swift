@@ -34,7 +34,7 @@ struct PlanDependencies: Sendable {
     var scopeRevision: Int?
     var taskID: UUID?
     var attemptID: UUID?
-    var explicitReference = false
+    var explicitReference: UUID?
     var inherited = Set<UUID>()
     var standing = Set<String>()
     var lookup = Set<SourceUse>()
@@ -46,6 +46,15 @@ struct PlanDependencies: Sendable {
         blocks.values.reduce(into: lookup.union(mandatory).union(history.values)) { $0.formUnion($1) }
     }
 
+    /// An explicit selection already in recent history is included once.
+    /// Its entire pair must survive both initial and template-based fitting.
+    func keepsReference(in input: ModelContext) -> Bool {
+        guard let id = explicitReference else { return true }
+        return input.history.contains { $0.sourceMessageID == id } || input.blocks.contains {
+            $0.kind == .reference && blocks[$0.citation]?.contains(.selectedMessage(id)) == true
+        }
+    }
+
     /// Retain effects of previous lookups, but remove any *unused* optional input
     /// and its replay restriction when a budget or template drops it.
     mutating func fit(_ input: ModelContext, trace: inout ContextTrace) throws {
@@ -54,7 +63,7 @@ struct PlanDependencies: Sendable {
         blocks = blocks.filter { keys.contains($0.key) }
         history = history.filter { messages.contains($0.key) }
         let inheritedRestriction = !inherited.isDisjoint(with: messages)
-        let oneTurn = explicitReference || !lookup.isEmpty || !input.attachments.isEmpty
+        let oneTurn = explicitReference != nil || !lookup.isEmpty || !input.attachments.isEmpty
         trace.restricted = oneTurn || !keys.isEmpty || inheritedRestriction
         let onlyStanding = !keys.isEmpty && keys.isSubset(of: standing)
         trace.localReplayRevision = local && !oneTurn && onlyStanding ? scopeRevision : nil
@@ -77,13 +86,6 @@ struct PlanDependencies: Sendable {
         let access = try TurnAccess(request, state: state, registry: registry, local: local,
                                     validating: needed)
         try access.validate(needed, verifyFiles: verifyFiles)
-    }
-}
-
-extension ContextPlan {
-    mutating func refit(_ context: ModelContext) throws {
-        try dependencies.fit(context, trace: &trace)
-        input = context
     }
 }
 

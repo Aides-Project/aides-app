@@ -57,7 +57,25 @@ protocol ContextSource: Sendable {
 
 struct ContextPlan: Sendable {
     let purpose: ContextPurpose
-    var input: ModelContext
+    private(set) var input: ModelContext
     var trace: ContextTrace
-    var dependencies = PlanDependencies()
+    private(set) var dependencies: PlanDependencies
+
+    init(purpose: ContextPurpose, input: ModelContext, trace: ContextTrace,
+         dependencies: PlanDependencies = PlanDependencies()) {
+        self.purpose = purpose
+        self.input = input
+        self.trace = trace
+        self.dependencies = dependencies
+    }
+
+    /// A template overflow permits removing optional content, never replacing
+    /// approved input or attaching new evidence after review.
+    mutating func trimOptional() throws -> Bool {
+        guard let smaller = input.discardingOldestOptionalContent(),
+              purpose != .reply || dependencies.keepsReference(in: smaller) else { return false }
+        try dependencies.fit(smaller, trace: &trace)
+        input = smaller
+        return true
+    }
 }

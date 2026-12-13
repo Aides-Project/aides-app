@@ -20,7 +20,7 @@ func configureRoutes(_ app: Application, service: AidesService) {
     }
     api.get("reply-preview") { request in
         _ = try await service.authenticatedDevice(request)
-        let update = try await service.jobs.replyPreview(
+        let update = try await service.jobs.notifications.preview(
             after: request.query[UUID.self, at: "after"],
             byteCount: request.query[Int.self, at: "bytes"] ?? 0
         )

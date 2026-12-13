@@ -33,7 +33,8 @@ private struct LookupFixture {
     let model = ModelProfile(name: "Fixture", kind: .mlx, endpoint: "", model: "fixture", downloadAvailable: true)
     var registry: ComponentRegistry { audit.registry }
 
-    init(_ root: URL, question: String = "Review the fixture", required: Bool = false, note: ContextNote? = nil) throws {
+    init(_ root: URL, question: String = "Review the fixture", required: Bool = false,
+         note: ContextNote? = nil, selected: Message? = nil) throws {
         let registry = ComponentRegistry(workspace: root)
         audit = ReadAudit(registry)
         let owner = PairedDevice(name: "Fixture")
@@ -58,7 +59,8 @@ private struct LookupFixture {
         if let note { try state.editMemory(.init(0, .save(note)), device: owner.id) }
         let user = Message(question, role: .user)
         var chat = Chat(title: "Review", role: .task, areaID: area.id)
-        chat.messages = [user]
+        if let selected { chat.messages = [selected, Message("Prior answer", role: .assistant)] }
+        chat.messages.append(user)
         state.app.chats = [chat]
         var task = WorkItem(title: "Test", instruction: user.text, chatID: chat.id, modelID: model.id, kind: .chat)
         task.status = .running
@@ -67,10 +69,11 @@ private struct LookupFixture {
         state.replyMessages[task.id] = user.id
         var request = ContextRequest(scope: try state.resolve(chat), deviceID: owner.id, taskID: task.id, origin: user.id,
             modelID: model.id, connectionID: nil, credentialRevision: nil, preferenceRevision: 0, cutoff: state.app.revision)
-        if required {
+        if required || selected != nil {
             var selection = TurnSelection(revision: 0)
             selection.modelID = model.id
-            selection.documents = [missing.id]
+            selection.documents = required ? [missing.id] : []
+            selection.reference = selected?.id
             request.selection = selection
         }
         request.attemptID = UUID()
@@ -107,8 +110,7 @@ extension LookupTests {
         #expect(lookup.dependencies.uses.contains(.document(f.missing.id, 1, .directory)))
         #expect(!lookup.dependencies.uses.contains(.document(f.missing.id, 1, .excerpt)))
         var final = try session.plan(.reply, model: f.model)
-        let reduced = try #require(final.input.discardingOldestOptionalContent())
-        try final.refit(reduced)
+        #expect(try final.trimOptional())
         #expect(final.trace.sources.isEmpty && final.trace.restricted)
         #expect(final.dependencies.uses.contains(.document(f.first.id, 1, .excerpt)))
         let read = #"{"requests":[{"op":"read_resource","handle":"p1"}]}"#
@@ -150,6 +152,27 @@ extension LookupTests {
         #expect(greeting.audit.opened.isEmpty)
     }
 
+    @Test func selectedRecentMessageIsNotRepeatedPlannedOrSilentlyTrimmed() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let selected = Message("ONLY-THIS-REFERENCE", role: .user)
+        let f = try LookupFixture(root, selected: selected)
+        var session = try f.session()
+        let lookup = try session.plan(.lookup, model: f.model)
+        #expect(lookup.input.history.isEmpty)
+        let planningText = try lookup.input.reviewableText()
+        #expect(!planningText.contains(selected.text))
+        var final = try session.plan(.reply, model: f.model)
+        let answerText = try final.input.reviewableText()
+        #expect(answerText.components(separatedBy: selected.text).count == 2)
+        #expect(try !final.trimOptional())
+        #expect(final.input.history.count == 2)
+        #expect(final.trace.restricted && final.trace.localReplayRevision == nil)
+        var changed = f.state
+        changed.app.chats[0].messages[0] = Message("Replacement", role: .user, id: selected.id)
+        #expect(throws: StorageError.self) { try final.dependencies.validate(f.pin, state: changed, registry: f.registry) }
+    }
+
     @Test func trimmingUnusedMemoryRemovesOnlyItsDependencyAndRestriction() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -161,8 +184,7 @@ extension LookupTests {
         #expect(reply.trace.restricted && reply.trace.sources.count == 1)
         f.state.context.notes[note.id] = nil
         #expect(throws: StorageError.self) { try reply.dependencies.validate(f.pin, state: f.state, registry: f.registry) }
-        let smaller = try #require(reply.input.discardingOldestOptionalContent())
-        try reply.refit(smaller)
+        #expect(try reply.trimOptional())
         #expect(reply.trace.sources.isEmpty && !reply.trace.restricted)
         #expect(reply.dependencies.uses.isEmpty)
         try reply.dependencies.validate(f.pin, state: f.state, registry: f.registry)

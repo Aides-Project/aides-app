@@ -107,7 +107,8 @@ struct AidesService: Sendable {
         var snapshot = await store.snapshot()
         for _ in 0..<100 {
             guard revision == snapshot.app.revision else { break }
-            try await Task.sleep(for: .milliseconds(150))
+            try Task.checkCancellation()
+            await jobs.notifications.waitForTransition()
             snapshot = await store.snapshot()
         }
         guard snapshot.app.devices.contains(where: { $0.id == deviceID }) else { throw Abort(.unauthorized) }

@@ -27,7 +27,7 @@ struct TurnSession: Sendable {
     private var issued = Set<String>()
     private var reads = 0
     private(set) var calls = 0
-    private let deadline = ContinuousClock.now + .seconds(35)
+    let deadline = ContinuousClock.now + .seconds(35)
     private var selection: TurnSelection? { request.selection }
     private var question: String { base.currentMessage.text }
 
@@ -50,11 +50,11 @@ struct TurnSession: Sendable {
         items = try NoteSource(notes: catalog.notes, question: clues, cutoff: request.cutoff,
                                excluded: recent).items(in: request.scope, purpose: .reply, budget: 4096)
         let used = Set(items.compactMap { state.context.notes[$0.source.id]?.source })
-        for message in history.search(question) where !used.contains(message.id) {
+        for message in history.search(question) where !used.contains(message.id) && message.id != selection?.reference {
             addHistory(message, full: false)
         }
         for turn in access.summaries.values.sorted(by: { $0.revision > $1.revision })
-            .filter({ !used.contains($0.user) }).prefix(3) {
+            .filter({ !used.contains($0.user) && $0.user != selection?.reference }).prefix(3) {
             add(.history, .init(turn.user), "Earlier user goal", turn.excerpt,
                 use: .summary(turn.reply, turn.revision))
         }
@@ -304,7 +304,7 @@ struct TurnSession: Sendable {
                     addPassage(hit)
                 }
             case .search_history:
-                for message in access.history?.search(query) ?? [] {
+                for message in access.history?.search(query) ?? [] where message.id != selection?.reference {
                     if historyHandles.values.contains(where: { $0.id == message.id }) { continue }
                     let key = "h\(historyHandles.count + 1)"
                     historyHandles[key] = message
