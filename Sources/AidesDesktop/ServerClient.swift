@@ -89,6 +89,40 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate {
     }
 }
 
+/// A fresh lease for each pairing, even when reconnecting to the same URL.
+/// Cancelling transport alone isn't sufficient: a late successful POST or 401
+/// must be discarded before any caller can apply it to the next workspace.
+@MainActor
+final class ConnectionRequests {
+    private var pending: [UUID: () -> Void] = [:]
+    private var revoked: (() -> Void)?
+
+    init(revoked: @escaping () -> Void) { self.revoked = revoked }
+
+    func invalidate() {
+        revoked = nil
+        for cancel in pending.values { cancel() }
+        pending.removeAll()
+    }
+
+    func run<Value: Sendable>(_ operation: @escaping @Sendable () async throws -> Value) async throws -> Value {
+        guard revoked != nil else { throw CancellationError() }
+        try Task.checkCancellation()
+        let id = UUID()
+        let work = Task { try await operation() }
+        pending[id] = { work.cancel() }
+        defer { pending[id] = nil }
+        let result = await withTaskCancellationHandler { await work.result } onCancel: { work.cancel() }
+        guard let revoked, !Task.isCancelled else { throw CancellationError() }
+        if case .failure(let error) = result, (error as? ServerError)?.isUnauthorized == true {
+            invalidate()
+            revoked()
+            throw CancellationError()
+        }
+        return try result.get()
+    }
+}
+
 struct ServerClient: Sendable {
     private static let session: URLSession = {
         let configuration = URLSessionConfiguration.ephemeral
@@ -102,14 +136,15 @@ struct ServerClient: Sendable {
 
     let endpoint: ServerEndpoint
     var credential: AccountCredential? = nil
+    var requests: ConnectionRequests?
 
-    func get<Response: Decodable & Sendable>(
+    @MainActor func get<Response: Decodable & Sendable>(
         _ route: [String], query: [URLQueryItem] = []
     ) async throws -> Response {
         try await request("GET", route: route, query: query)
     }
 
-    func post<Body: Encodable & Sendable, Response: Decodable & Sendable>(
+    @MainActor func post<Body: Encodable & Sendable, Response: Decodable & Sendable>(
         _ route: [String], body: Body, query: [URLQueryItem] = []
     ) async throws -> Response {
         let encoder = JSONEncoder()
@@ -117,12 +152,23 @@ struct ServerClient: Sendable {
         return try await request("POST", route: route, query: query, body: encoder.encode(body))
     }
 
-    func delete<Response: Decodable & Sendable>(_ route: [String], query: [URLQueryItem] = []) async throws -> Response {
+    @MainActor func delete<Response: Decodable & Sendable>(_ route: [String], query: [URLQueryItem] = []) async throws -> Response {
         try await request("DELETE", route: route, query: query)
     }
 
-    private func request<Response: Decodable & Sendable>(
+    @MainActor private func request<Response: Decodable & Sendable>(
         _ method: String, route: [String], query: [URLQueryItem] = [], body: Data? = nil
+    ) async throws -> Response {
+        if let requests {
+            return try await requests.run {
+                try await send(method, route: route, query: query, body: body)
+            }
+        }
+        return try await send(method, route: route, query: query, body: body)
+    }
+
+    private func send<Response: Decodable & Sendable>(
+        _ method: String, route: [String], query: [URLQueryItem], body: Data?
     ) async throws -> Response {
         let url = (["api", "v1"] + route).reduce(endpoint.url) {
             $0.appendingPathComponent($1)

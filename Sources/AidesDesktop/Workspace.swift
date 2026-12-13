@@ -35,7 +35,12 @@ final class Workspace {
     var isLocalMode: Bool { connection.mode.isLocal }
     var hasPendingTransition: Bool { connection.transition != nil }
 
-    private var activeReplyPreview: ReplyPreview?
+    private var drafts = ReplyDrafts()
+    private(set) var taskProgress: [UUID: TaskProgress]?
+    // The transcript subscribes to changes in drafts and durable messages.
+    // Only individual progress rows observe taskProgress on a pure step.
+    private var draftOwners: [UUID: TaskProgress]?
+    @ObservationIgnored private var syncCursor: SyncCursor?
     private let subscriptions = WorkspaceSubscriptions()
     @ObservationIgnored private var client: ServerClient?
     @ObservationIgnored private var hasRestored = false
@@ -350,7 +355,7 @@ final class Workspace {
     private func verifyPairing(
         _ code: String, name: String, endpoint: ServerEndpoint,
         save: (AccountCredential) throws -> Void
-    ) async throws -> (AccountCredential, AppState) {
+    ) async throws -> (AccountCredential, WorkspaceSubscriptions.Baseline) {
         let service = ServerClient(endpoint: endpoint)
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let credential: AccountCredential = try await service.post(
@@ -358,7 +363,7 @@ final class Workspace {
         )
         let authenticated = ServerClient(endpoint: endpoint, credential: credential)
         do {
-            let initial: AppState = try await authenticated.get(["state"])
+            let initial = try await WorkspaceSubscriptions.Source.server(authenticated).connect()
             try save(credential)
             return (credential, initial)
         } catch {
@@ -369,23 +374,42 @@ final class Workspace {
 
     private func connect(_ endpoint: ServerEndpoint, credential: AccountCredential) async throws {
         let service = ServerClient(endpoint: endpoint, credential: credential)
-        let initial: AppState = try await service.get(["state"])
+        let initial = try await WorkspaceSubscriptions.Source.server(service).connect()
         activate(endpoint, credential: credential, state: initial)
     }
 
-    private func activate(_ endpoint: ServerEndpoint, credential: AccountCredential, state initial: AppState) {
+    private func activate(_ endpoint: ServerEndpoint, credential: AccountCredential,
+                          state initial: WorkspaceSubscriptions.Baseline) {
         let service = ServerClient(endpoint: endpoint, credential: credential)
-        chatGPTStatusTask?.cancel()
-        activeReplyPreview = nil
-        state = initial
-        client = service
+        replaceSession(service, with: initial)
         deviceID = credential.deviceID
         address = endpoint.url.absoluteString
         isConnected = true
         connectionError = nil
-        subscriptions.start(using: .server(service), revision: { [weak self] in self?.state.revision }) { [weak self] in
+        subscribe(service, after: initial.sync)
+    }
+
+    private func subscribe(_ service: ServerClient, after sync: WorkspaceSync?) {
+        subscriptions.start(using: .server(service), after: sync,
+                            state: { [weak self] in self?.state },
+                            revision: { [weak self] in self?.state.revision }) { [weak self] in
             self?.receive($0)
         }
+    }
+
+    private func replaceSession(_ service: ServerClient, with initial: WorkspaceSubscriptions.Baseline) {
+        client?.requests?.invalidate()
+        var next = service
+        next.requests = ConnectionRequests { [weak self] in self?.receive(.revoked) }
+        client = next
+        chatGPTStatusTask?.cancel()
+        turnSelections.removeAll()
+        newInvite = nil
+        drafts = ReplyDrafts()
+        taskProgress = initial.sync?.progress
+        syncCursor = initial.sync?.cursor
+        draftOwners = taskProgress?.filter { $0.value.status == .running }
+        state = initial.state
     }
 
     private func disconnect() {
@@ -394,8 +418,12 @@ final class Workspace {
         chatGPTStatusTask = nil
         cloudError = nil
         subscriptions.stop()
+        client?.requests?.invalidate()
         client = nil
-        activeReplyPreview = nil
+        drafts = ReplyDrafts()
+        taskProgress = nil
+        syncCursor = nil
+        draftOwners = nil
         deviceID = nil
         state = AppState()
         newInvite = nil
@@ -405,11 +433,36 @@ final class Workspace {
 
     private func receive(_ update: WorkspaceSubscriptions.Update) {
         switch update {
+        case .baseline(let initial):
+            guard let client else { return }
+            if let previous = syncCursor, let next = initial.sync?.cursor,
+               previous.workspaceID == next.workspaceID, previous.generation == next.generation,
+               next.position >= previous.position {
+                apply(initial.state)
+                syncCursor = next
+                taskProgress = initial.sync?.progress
+                draftOwners = taskProgress?.filter { $0.value.status == .running }
+            } else {
+                // Restart the draft cursor as well on rollback or a new log.
+                var service = client
+                service.requests = nil
+                replaceSession(service, with: initial)
+                subscribe(service, after: initial.sync)
+            }
+            connectionError = nil
+        case .merged(let merge):
+            if let next = merge.state { apply(next) }
+            syncCursor = merge.sync.cursor
+            if !merge.events.isEmpty { taskProgress = merge.sync.progress }
+            for item in merge.events where item.phase == .started || item.status != .running {
+                draftOwners?[item.taskID] = item.status == .running ? item : nil
+            }
+            if connectionError != nil { connectionError = nil }
         case .snapshot(let next):
             apply(next)
             connectionError = nil
         case .draft(let preview):
-            activeReplyPreview = preview
+            drafts.receive(preview)
         case .interrupted:
             connectionError = "Connection interrupted. Reconnecting to the server…"
         case .revoked:
@@ -419,18 +472,12 @@ final class Workspace {
     }
 
     func replyPreview(for chatID: UUID) -> ReplyPreview? {
-        guard let preview = activeReplyPreview, preview.chatID == chatID,
-              state.tasks.contains(where: { $0.id == preview.id && $0.status == .running }) else { return nil }
-        return preview
+        drafts.preview(for: chatID, in: state, progress: draftOwners)
     }
 
     private func apply(_ newState: AppState) {
         guard newState.revision >= state.revision else { return }
-        if let id = activeReplyPreview?.id,
-           let task = newState.tasks.first(where: { $0.id == id }),
-           task.status != .running && task.status != .queued {
-            activeReplyPreview = nil
-        }
+        drafts.discardStopped(in: newState)
         state = newState
     }
 
@@ -451,8 +498,9 @@ final class Workspace {
         return client
     }
 
-    private func update<Body: Encodable & Sendable>(_ route: [String], _ body: Body) async throws {
-        let newState: AppState = try await authenticated().post(route, body: body)
+    private func update<Body: Encodable & Sendable>(_ route: [String], _ body: Body,
+                                                   query: [URLQueryItem] = []) async throws {
+        let newState: AppState = try await authenticated().post(route, body: body, query: query)
         apply(newState)
     }
 
@@ -729,8 +777,12 @@ final class Workspace {
         return archived
     }
 
-    func resume(_ id: UUID) async {
-        await perform { try await update(["tasks", id.uuidString, "resume"], EmptyRequest()) }
+    func resume(_ id: UUID, after sequence: Int? = nil) async {
+        let waiting = sequence ?? taskProgress?[id]?.sequence
+        await perform {
+            let query = waiting.map { [URLQueryItem(name: "after", value: String($0))] } ?? []
+            try await update(["tasks", id.uuidString, "resume"], EmptyRequest(), query: query)
+        }
     }
 
     func rebindReplyModel(_ id: UUID, to modelID: UUID) async {

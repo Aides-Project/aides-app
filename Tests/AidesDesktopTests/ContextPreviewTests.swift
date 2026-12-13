@@ -39,7 +39,10 @@ struct ContextPreviewTests {
         try #require(host.port > 1024 && host.port != 8317)
         let endpoint = try ServerEndpoint("http://127.0.0.1:\(host.port)")
         let client = ServerClient(endpoint: endpoint, credential: host.credential)
-        let state: AppState = try await client.get(["state"])
+        let source = WorkspaceSubscriptions.Source.server(client)
+        let baseline = try await source.connect()
+        let sync = try #require(baseline.sync)
+        let state = baseline.state
         let chat = try #require(state.chats.first { $0.title == "验收核对" })
         let message = try #require(chat.messages.last { $0.role == .assistant })
         let options: ContextOptions = try await client.post(["context","options"], body: OptionsRequest(chat))
@@ -48,8 +51,8 @@ struct ContextPreviewTests {
             String(options.revision)], body: OptionsRequest(chat))
         let trace: ContextTrace = try await client.get(["context","trace", message.id.uuidString])
         let citation = try #require(trace.sources.first { $0.location.id == doc.id })
-        let source: ContextEvidence = try await client.get(["context","source", message.id.uuidString, citation.id])
-        #expect(preview.text.contains("断网恢复") && source.text.contains("断网恢复"))
+        let evidence: ContextEvidence = try await client.get(["context","source", message.id.uuidString, citation.id])
+        #expect(preview.text.contains("断网恢复") && evidence.text.contains("断网恢复"))
         if let approval = state.chats.first(where: { $0.title == "Approval sample" }) {
             let choices: ContextOptions = try await client.post(["context","options"], body: OptionsRequest(approval))
             let eligible = try #require(choices.items.first { $0.kind == .reference && $0.eligible })
@@ -64,13 +67,51 @@ struct ContextPreviewTests {
         let work = try #require(state.tasks.first { $0.chatID == interrupted.id && $0.status == .waiting })
         try #require(state.models.contains { $0.id == work.modelID && $0.kind == .mock && $0.model == "context-pause-fixture" })
         let pathToTask = ["tasks", work.id.uuidString]
-        let _: AppState = try await client.post(pathToTask + ["resume"], body: Empty())
-        let polls = WorkspaceSubscriptions.Source.server(client)
-        let draft = try await polls.preview(nil)
-        let active = try #require(draft.preview)
+        let waiting = try #require(sync.progress[work.id])
+        try #require(waiting.status == .waiting)
+        let subscriptions = WorkspaceSubscriptions()
+        var visible = state
+        var received = [TaskProgress]()
+        let drafts = AsyncStream<ReplyPreview>.makeStream()
+        var nextDraft = drafts.stream.makeAsyncIterator()
+        let polling = subscriptions.start(using: source, after: sync, state: { visible },
+                                          revision: { visible.revision }) { update in
+            switch update {
+            case .merged(let merge):
+                if let changed = merge.state { visible = changed }
+                received += merge.events.filter { $0.taskID == work.id }
+                if received.last?.status == .cancelled { subscriptions.stop() }
+            case .draft(let value):
+                drafts.continuation.yield(value)
+            default:
+                Issue.record("Unexpected fallback or resnapshot during a reply")
+                subscriptions.stop()
+                drafts.continuation.finish()
+            }
+        }
+        let deadline = Task {
+            try await Task.sleep(for: .seconds(30))
+            Issue.record("Timed out waiting for the isolated subscription")
+            subscriptions.stop()
+            drafts.continuation.finish()
+        }
+        defer {
+            subscriptions.stop()
+            deadline.cancel()
+        }
+        let _: AppState = try await client.post(pathToTask + ["resume"], body: Empty(),
+            query: [URLQueryItem(name: "after", value: String(waiting.sequence))])
+        let active = try #require(await nextDraft.next())
         #expect(active.text == "Pending fixture draft" && active.id == work.id)
         let stopped: AppState = try await client.post(pathToTask + ["cancel"], body: Empty())
-        let cleared = try await polls.preview(active)
+        await polling.value
+        let claimed = try #require(received.first { $0.phase == .started })
+        #expect(claimed.attemptID != waiting.attemptID && claimed.attemptID == active.ownerAttemptID)
+        #expect(received.first?.phase == .resumed && received.last?.phase == .cancelled)
+        #expect(received.map(\.sequence) == (1...received.count).map { waiting.sequence + $0 })
+        #expect(visible.tasks.first { $0.id == work.id }?.status == .cancelled)
+        #expect(visible.chats.first { $0.id == interrupted.id }?.messages.count == 1)
+        let cleared = try await source.preview(active)
         #expect(cleared.preview == nil)
         #expect(stopped.tasks.first { $0.id == work.id }?.status == .cancelled)
         #expect(stopped.chats.first { $0.id == interrupted.id }?.messages.count == 1)
