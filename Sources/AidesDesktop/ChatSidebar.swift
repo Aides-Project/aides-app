@@ -61,7 +61,7 @@ struct ChatSidebar: View {
                     .keyboardShortcut("n", modifiers: [.command, .shift])
                 ChatSidebarRows(
                     chats: area == nil ? chats : chats.filter { $0.projectID == nil }, selection: selection,
-                    showsRecent: true, canArchive: canEdit, archiveChat: archiveChat, openChat: openChat
+                    canArchive: canEdit, archiveChat: archiveChat, openChat: openChat
                 )
             }
         }
@@ -139,7 +139,6 @@ struct ChatSidebarAction: View {
 struct ChatSidebarRows: View {
     let chats: [Chat]
     let selection: UUID?
-    var showsRecent = false
     let canArchive: Bool
     let archiveChat: (UUID) -> Void
     let openChat: (UUID) -> Void
@@ -148,21 +147,7 @@ struct ChatSidebarRows: View {
         let active = chats.filter { $0.archivedAt == nil }
         LazyVStack(alignment: .leading, spacing: 4) {
             ForEach(active.reversed(), content: chatRow)
-            if showsRecent {
-                let recent = recentChats(in: active)
-                if !recent.isEmpty {
-                    ChatSidebarSection(title: L10n.text("Recent")) {
-                        ForEach(recent, content: chatRow)
-                    }
-                }
-            }
         }
-    }
-
-    private func recentChats(in active: [Chat]) -> [Chat] {
-        Array(active.filter { !$0.messages.isEmpty }
-            .sorted { ($0.messages.last?.createdAt ?? .distantPast) > ($1.messages.last?.createdAt ?? .distantPast) }
-            .prefix(6))
     }
 
     private func chatRow(_ chat: Chat) -> some View {
