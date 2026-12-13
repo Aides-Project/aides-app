@@ -40,7 +40,7 @@ struct TurnSession: Sendable {
          registry: ComponentRegistry, base: ModelContext, reader: (any DocumentReading)? = nil,
          recovering: Bool = false, now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) async throws {
         self.now = now
-        self.deadline = now() + .seconds(35)
+        self.deadline = now() + LookupLimits.attemptDuration
         let resuming = recovering || (request.lookupCount ?? 0) > 0
         suffix = resuming ? "-" + String((request.attemptID ?? UUID()).uuidString.prefix(8)) : ""
         let state = await latest()
@@ -48,7 +48,7 @@ struct TurnSession: Sendable {
         self.base = base
         local = model.kind.isLocal
         let discover = recovering || ((local || request.selection?.lookup == true) &&
-            (request.lookupCount ?? 0) < 3 && !Self.isGreeting(base.currentMessage.text))
+            LookupLimits.permitsCall(after: request.lookupCount ?? 0) && !Self.isGreeting(base.currentMessage.text))
         let access = try TurnAccess(request, state: state, registry: registry, local: local, discover: discover)
         catalog = access.catalog
         documents = DocumentSource(reader: reader ?? registry)
@@ -97,7 +97,8 @@ struct TurnSession: Sendable {
         }
         if needsLookup && !recovering {
             // Leave room for a full batch of directed lookups after bounded automatic recall.
-            for resource in catalog.resources.prefix(8) where reads < 3 && rank(resource.document.name) > 0 {
+            for resource in catalog.resources.prefix(8)
+                where reads < LookupLimits.prefetchReads && rank(resource.document.name) > 0 {
                 guard now() < deadline else { break }
                 let current = try currentAccess(await latest(), verifyFiles: true)
                 let active = try current.catalog.resource(resource.document.id, version: resource.document.version)
@@ -121,7 +122,8 @@ struct TurnSession: Sendable {
     }
 
     var needsLookup: Bool {
-        guard local || selection?.lookup == true, calls + (request.lookupCount ?? 0) < 3, reads < 6, now() < deadline else { return false }
+        guard local || selection?.lookup == true, LookupLimits.permitsCall(after: calls + (request.lookupCount ?? 0)),
+              LookupLimits.permitsRead(after: reads), now() < deadline else { return false }
         let hasSources = !supplements.isEmpty || !catalog.resources.isEmpty || catalog.skills.contains { !$0.binding.manual && !loaded.contains($0.binding.id) }
         let recalls = question.range(of: "上次|之前|回顾|earlier|last time|previous|recall|remember", options: [.regularExpression, .caseInsensitive]) != nil
         let short = question.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)).lowercased()
@@ -202,7 +204,8 @@ struct TurnSession: Sendable {
         }
         let status = lines.joined(separator: "\n")
         return [.init(kind: .progress, source: .init(request.taskID), scope: .chat(request.scope.chatID),
-                      label: "Lookup \(calls)/3 · read-only catalog", text: status, required: true, localOnly: local)]
+                      label: "Lookup \(calls)/\(LookupLimits.callsPerRun) · read-only catalog",
+                      text: status, required: true, localOnly: local)]
     }
 
     private mutating func add(_ kind: ContextKind, _ source: SourceLocation, _ label: String, _ text: String,
@@ -365,7 +368,8 @@ struct TurnSession: Sendable {
         let op = Lookup(op: .search_resources, handle: nil, query: question, filter: nil)
         let target = SourceLocation(active.document.id, version: active.document.version)
         let key = try Read.key(op, target: target)
-        guard now() < deadline, reads < 6, !checked.contains(where: { $0.fingerprint == key }) else { return }
+        guard now() < deadline, LookupLimits.permitsRead(after: reads),
+              !checked.contains(where: { $0.fingerprint == key }) else { return }
         reads += 1
         let read = try search(op, active, target, key, automatic: true)
         checked.append(read)
@@ -488,7 +492,9 @@ struct TurnSession: Sendable {
     }
 
     private mutating func runBatch(_ batch: [Lookup], latest: @Sendable () async -> ServerState) async throws -> BatchObservation {
-        guard calls > 0, calls + (request.lookupCount ?? 0) <= 3 else { throw LookupFailure.invalidResponse }
+        guard calls > 0, calls + (request.lookupCount ?? 0) <= LookupLimits.callsPerRun else {
+            throw LookupFailure.invalidResponse
+        }
         let access = try currentAccess(await latest())
         // No action may guess a handle created by an earlier action in this batch.
         let targets = try batch.map(resolve)
@@ -505,7 +511,7 @@ struct TurnSession: Sendable {
             // The model can ask for more than the remaining slots. Keep an unresolved
             // check rather than silently claiming coverage for an unexecuted read.
             let incomplete = Read(operation: op.op, target: target, fingerprint: key, outcome: .partial, points: [])
-            guard updated.reads < 6, now() < deadline else {
+            guard LookupLimits.permitsRead(after: updated.reads), now() < deadline else {
                 updated.checked.append(incomplete)
                 continue
             }
@@ -532,7 +538,7 @@ struct TurnSession: Sendable {
 
     mutating func fallback(latest: @Sendable () async -> ServerState) async throws {
         omissions.append("Lookup incomplete. Used available evidence.")
-        guard calls > 0, now() < deadline, reads < 6 else { return }
+        guard calls > 0, now() < deadline, LookupLimits.permitsRead(after: reads) else { return }
         let current = try currentAccess(await latest(), verifyFiles: true).catalog
         if let method = current.skills.first(where: { !$0.binding.manual && !loaded.contains($0.binding.id) && rank($0.entry.searchable) > 0 }) {
             let target = SourceLocation(method.binding.id, version: method.binding.version)
@@ -546,7 +552,8 @@ struct TurnSession: Sendable {
                 checked.append(read)
             }
         }
-        for resource in current.resources.prefix(8) where reads < 6 && rank(resource.document.name) > 0 {
+        for resource in current.resources.prefix(8)
+            where LookupLimits.permitsRead(after: reads) && rank(resource.document.name) > 0 {
             guard now() < deadline else { break }
             let renewed = try currentAccess(await latest(), verifyFiles: true).catalog
             let active = try renewed.resource(resource.document.id, version: resource.document.version)
@@ -578,7 +585,9 @@ extension TurnSession {
                 !(read.outcome == .partial && read.points.isEmpty) &&
                 (!read.points.isEmpty || read.operation == .search_resources || read.operation == .query_records) {
                 let current = try restored.currentAccess(await latest())
-                guard restored.reads < 6, now() < deadline else { throw StorageError("Evidence could not be restored within the lookup limit.") }
+                guard LookupLimits.permitsRead(after: restored.reads), now() < deadline else {
+                    throw StorageError("Evidence could not be restored within the lookup limit.")
+                }
                 restored.reads += 1
                 try restored.reopen(read, access: current)
             }

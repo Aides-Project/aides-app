@@ -56,8 +56,12 @@ struct ReplyLifecycleTests {
         try latest.reserveCall(UUID(), for: active, purpose: .lookup, modelID: model.id)
         #expect(throws: StorageError.self) { try latest.reserveCall(UUID(), for: active, purpose: .lookup, modelID: model.id) }
         #expect(latest.context.requests[id]?.lookupCount == 3)
+        // The third reservation still counts before a transport timestamp exists.
+        #expect(latest.consumedLookups(for: id) == 3)
         var corrupt = latest
         corrupt.context.requests[id]?.lookupCount = nil
+        // Losing the counter must not release the two prior dispatched calls.
+        #expect(corrupt.consumedLookups(for: id) == 2)
         var loaded = ServerState()
         let rows = try corrupt.workspaceRows()
         #expect(throws: StorageError.self) { try loaded.restoreRows(rows) }

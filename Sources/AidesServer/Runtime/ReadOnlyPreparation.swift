@@ -85,7 +85,7 @@ struct ReadOnlyPreparation: Sendable {
             }
             if enabled {
                 let consumed = await gateway.store.snapshot().consumedLookups(for: pin.taskID)
-                if !turn.needsLookup || consumed >= 3 || turn.reads >= 6 { decision.finish() }
+                if !turn.needsLookup || !LookupLimits.permitsCall(after: consumed) { decision.finish() }
                 var saved = TaskCheckpoint(claim: claim, step: step + 1)
                 saved.evidence = try turn.evidence()
                 saved.decision = decision

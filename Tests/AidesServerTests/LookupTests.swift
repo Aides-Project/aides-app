@@ -158,7 +158,7 @@ extension LookupTests {
         let base = ModelContext(applicationInstructions: "Only instructions", currentMessage: .init(role: .user, text: "Question"))
         let required = ContextBlock(.skill, citation: "R1", label: "Chosen", text: "Keep")
         let long = ContextBlock(.reference, citation: "R2", label: "Long", text: String(repeating: "文", count: 5000))
-        let budget = ContextBudget(model: model, lookup: false)
+        let budget = ContextBudget(model: model, purpose: .reply)
         let fitted = try budget.fit(base, blocks: [required,long], scores: ["R2": 1])
         #expect(fitted.blocks == [required])
         #expect(throws: ModelExecutionError.inputLimit) { try budget.fit(base, blocks: [required,long], scores: [:]) }

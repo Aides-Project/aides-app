@@ -130,7 +130,9 @@ extension ContextRequest {
     }
 
     func validateFormat() throws {
-        guard (0...3).contains(lookupCount ?? 0) else { throw StorageError("Invalid lookup count.") }
+        guard (0...LookupLimits.callsPerRun).contains(lookupCount ?? 0) else {
+            throw StorageError("Invalid lookup count.")
+        }
         switch (basisVersion, basis) {
         case (nil, nil): return // The old format has no task-specific source ceiling.
         case (1, let basis?):

@@ -81,7 +81,7 @@ extension TurnSession {
         let input = ModelContext(applicationInstructions: lookup ? Lookup.rules : base.applicationInstructions,
             preference: lookup ? nil : base.preference, history: lookup ? [] : base.history,
             currentMessage: base.currentMessage, attachments: lookup ? [] : base.attachments)
-        let fitted = try ContextBudget(model: model, lookup: lookup)
+        let fitted = try ContextBudget(model: model, purpose: purpose)
             .fit(input, blocks: blocks, scores: Dictionary(uniqueKeysWithValues: optional))
         for message in fitted.history {
             guard let id = message.sourceMessageID else { throw StorageError("History lost its original message.") }

@@ -8,11 +8,11 @@ struct ContextBudget {
     let limit: Int
     let local: Bool
 
-    init(model: ModelProfile, lookup: Bool) {
+    init(model: ModelProfile, purpose: ContextPurpose) {
         local = model.kind.isLocal
         let cap = local ? 65536 : 32768
         let window = max(512, min(model.contextLength ?? cap, local ? 262144 : cap))
-        limit = window - min(window / 4, lookup ? 512 : 2048) - min(512, window / 16)
+        limit = window - min(window / 4, purpose.outputLimit) - min(512, window / 16)
     }
 
     private enum Bucket: Int, CaseIterable {

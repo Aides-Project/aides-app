@@ -30,9 +30,9 @@ struct ReadOnlyLoop: Codable, Sendable {
 
     func next(eligible: Bool, consumed: Int, reads: Int, now: ContinuousClock.Instant,
               deadline: ContinuousClock.Instant) -> Action {
-        guard eligible, !finished, (0..<3).contains(consumed), (0..<6).contains(reads),
-              now < deadline else { return .answer }
-        return .lookup(until: min(deadline, now + .seconds(12)))
+        guard eligible, !finished, LookupLimits.permitsCall(after: consumed),
+              LookupLimits.permitsRead(after: reads), now < deadline else { return .answer }
+        return .lookup(until: min(deadline, now + LookupLimits.callDuration))
     }
 
     mutating func observe(_ facts: BatchObservation) -> TaskPhase {
