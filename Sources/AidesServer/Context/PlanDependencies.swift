@@ -32,15 +32,18 @@ extension TurnCatalog.Resource {
 struct PlanDependencies: Sendable {
     var local = true
     var scopeRevision: Int?
+    var taskID: UUID?
+    var attemptID: UUID?
     var explicitReference = false
     var inherited = Set<UUID>()
     var standing = Set<String>()
     var lookup = Set<SourceUse>()
+    var mandatory = Set<SourceUse>()
     var blocks = [String: Set<SourceUse>]()
     var history = [UUID: SourceUse]()
 
     var uses: Set<SourceUse> {
-        blocks.values.reduce(into: lookup.union(history.values)) { $0.formUnion($1) }
+        blocks.values.reduce(into: lookup.union(mandatory).union(history.values)) { $0.formUnion($1) }
     }
 
     /// Retain effects of previous lookups, but remove any *unused* optional input
@@ -66,11 +69,13 @@ struct PlanDependencies: Sendable {
     /// No PDF/CSV parsing, file hash checks or dependent catalog traversal for a greeting.
     func validate(_ request: ContextRequest, state: ServerState, registry: ComponentRegistry,
                   verifyFiles: Bool = true) throws {
-        guard scopeRevision != nil else { return } // Auxiliary calls have their own policy.
+        guard let scopeRevision else { return } // Auxiliary calls have their own policy.
+        guard request.taskID == taskID, request.attemptID == attemptID, attemptID != nil,
+              scopeRevision == request.scope.revision else { throw StorageError("This plan belongs to another attempt.") }
         let needed = uses
         guard !needed.isEmpty else { return }
         let access = try TurnAccess(request, state: state, registry: registry, local: local,
-                                    includeHistory: needed.contains(where: \.usesHistory))
+                                    validating: needed)
         try access.validate(needed, verifyFiles: verifyFiles)
     }
 }
@@ -98,29 +103,56 @@ struct TurnAccess {
     let history: ChatHistory?
     let reference: Message?
     let summaries: [UUID: TurnSummary]
-    let priorAttachments: Set<UUID>
+    let priorAttachment: UUID?
+    let fullDocuments: Set<UUID>
     let local: Bool
 
     init(_ request: ContextRequest, state: ServerState, registry: ComponentRegistry, local: Bool,
-         includeHistory: Bool = true) throws {
+         validating uses: Set<SourceUse>? = nil, discover: Bool = true) throws {
         try Task.checkCancellation()
         try state.requirePairedDevice(request.deviceID)
         guard let work = state.app.tasks.first(where: { $0.id == request.taskID && $0.status == .running }),
-              state.context.requests[request.taskID]?.attemptID == request.attemptID,
+              let current = state.context.requests[request.taskID],
+              let attemptID = current.attemptID, attemptID == request.attemptID, current.scope == request.scope,
+              current.deviceID == request.deviceID, current.origin == request.origin,
+              current.basisVersion == request.basisVersion, current.basis?.selectionDigest == request.basis?.selectionDigest,
+              let model = state.app.models.first(where: { $0.id == request.modelID }), model.kind.isLocal == local,
+              local || work.approvedCloud,
               let chat = state.app.chats.first(where: { $0.id == request.scope.chatID && $0.archivedAt == nil }),
-              request.accepts(try state.resolve(chat)),
-              let index = chat.messages.firstIndex(where: { $0.id == request.origin && $0.role == .user }) else {
+              request.accepts(try state.resolve(chat)) else {
             throw StorageError("This attempt or its scope has changed. Send a new message.")
         }
+        try request.validateFormat()
+        try state.validateRequest(work, model: model)
         self.local = local
+        fullDocuments = Set(request.selection?.documents ?? [])
+        var filter = uses.map(TurnCatalog.Filter.init)
+        if !discover {
+            filter = TurnCatalog.Filter([])
+            filter?.notes = nil
+        }
         catalog = try TurnCatalog(state: state, scope: request.scope, registry: registry,
-                                  selection: request.selection, local: local, basis: request.basis)
+                                  selection: request.selection, local: local, basis: request.basis, checking: filter)
         reference = try state.selectedReference(request, local: local)
-        priorAttachments = Set(chat.messages.prefix(index).filter { $0.attachments?.isEmpty == false }.map(\.id))
+        let includeHistory = uses?.contains(where: \.usesHistory) != false
+        let includeAttachments = uses?.contains(where: {
+            if case .attachmentStatus = $0 { return true }
+            return false
+        }) != false
+        if !includeHistory && !includeAttachments {
+            priorAttachment = nil
+            history = nil
+            summaries = [:]
+            return
+        }
+        guard let index = chat.messages.firstIndex(where: { $0.id == request.origin && $0.role == .user }) else {
+            throw StorageError("Missing original message.")
+        }
+        priorAttachment = includeAttachments ? chat.messages.prefix(index).last { $0.attachments?.isEmpty == false }?.id : nil
         if includeHistory {
             history = ChatHistory(state, chat: chat, before: index, work: work, local: local)
             let old = Set(history?.earlier.map(\.id) ?? [])
-            summaries = state.context.summaries.filter {
+            summaries = old.isEmpty ? [:] : state.context.summaries.filter {
                 local && $0.value.chatID == chat.id && old.contains($0.value.user) &&
                     $0.value.revision <= request.cutoff && state.context.forgotten[$0.value.user] == nil
             }
@@ -141,6 +173,7 @@ struct TurnAccess {
             try Task.checkCancellation()
             switch use {
             case let .document(id, version, access):
+                guard access != .full || fullDocuments.contains(id) else { throw changed }
                 let doc = try catalog.resource(id, version: version)
                 if verifyFiles, access != .directory, verified.insert(id).inserted {
                     _ = try catalog.registry.verified(doc.document)
@@ -164,9 +197,9 @@ struct TurnAccess {
             case let .selectedMessage(id):
                 guard reference?.id == id else { throw changed }
             case let .attachmentStatus(id):
-                guard local, priorAttachments.contains(id) else { throw changed }
+                guard local, priorAttachment == id else { throw changed }
             case .memoryAvailable:
-                guard !catalog.notes.isEmpty else { throw changed }
+                guard catalog.notes.contains(where: { $0.type != .instruction }) else { throw changed }
             case .historyAvailable:
                 guard history?.earlier.isEmpty == false else { throw changed }
             }

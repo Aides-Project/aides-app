@@ -14,6 +14,31 @@ struct TurnCatalog: Sendable {
         let document: LibraryDocument
         let handle: String
     }
+    /// nil means discovery. A dispatch check or citation resolves only its own
+    /// metadata, including the connectors required by its selected methods.
+    struct Filter {
+        var documents = Set<UUID>()
+        var skills = Set<UUID>()
+        var notes: Set<UUID>? = []
+
+        init(_ uses: Set<SourceUse>) {
+            for use in uses {
+                switch use {
+                case .document(let id, _, _): documents.insert(id)
+                case .skill(let id, _, _): skills.insert(id)
+                case .note(let id, _): notes?.insert(id)
+                case .memoryAvailable: notes = nil
+                default: break
+                }
+            }
+        }
+
+        mutating func include(_ selection: TurnSelection?) {
+            if let skill = selection?.skill { skills.insert(skill) }
+            documents.formUnion(selection?.documents ?? [])
+        }
+    }
+
     let scope: ResolvedScope
     let registry: ComponentRegistry
     let skills: [Skill]
@@ -23,14 +48,28 @@ struct TurnCatalog: Sendable {
 
     init(state: ServerState, scope: ResolvedScope, registry: ComponentRegistry,
          selection: TurnSelection? = nil, local: Bool = true, browsing: Bool = false,
-         basis: TaskBasis? = nil, requireSelections: Bool = true) throws {
+         basis: TaskBasis? = nil, requireSelections: Bool = true, checking: Filter? = nil) throws {
         self.scope = scope
         self.registry = registry
         let allowed = Set(selection?.approved ?? [])
-        let bindings = (state.bindings ?? []).filter { binding in
-            guard let package = state.installed?[binding.component], basis?.allows(binding, package: package) != false else { return false }
-            return binding.enabled && binding.area == scope.areaID &&
-            (binding.projects.isEmpty || binding.projects.contains(where: { $0 == scope.projectID }))
+        var filter = checking
+        if requireSelections { filter?.include(selection) }
+        let includeDocuments = scope.areaID != nil && filter?.documents.isEmpty != true
+        let includeSkills = scope.areaID != nil && filter?.skills.isEmpty != true
+        let documentsInScope = includeDocuments ? (state.documents ?? []).filter {
+            filter?.documents.contains($0.id) != false
+        } : []
+        let byBinding = Dictionary(grouping: documentsInScope, by: \.binding)
+        let bindings = (includeSkills || includeDocuments ? state.bindings ?? [] : []).filter { binding in
+            guard binding.enabled, binding.area == scope.areaID,
+                  binding.projects.isEmpty || binding.projects.contains(where: { $0 == scope.projectID }) else { return false }
+            switch binding.kind {
+            case .skill: guard filter?.skills.contains(binding.id) != false else { return false }
+            case .connector: guard includeSkills || byBinding[binding.id] != nil else { return false }
+            default: return false
+            }
+            guard let package = state.installed?[binding.component] else { return false }
+            return basis?.allows(binding, package: package) != false
         }
         var methods = [Skill]()
         var documents = [Resource]()
@@ -38,7 +77,7 @@ struct TurnCatalog: Sendable {
             guard let package = state.installed?[binding.component],
                   let (_, entry) = package.manifest.entries.first(where: { $0.0 == binding.kind && $0.1.id == binding.entry }) else { continue }
             if binding.kind == .connector {
-                for doc in state.documents ?? [] where doc.binding == binding.id {
+                for doc in byBinding[binding.id] ?? [] {
                     guard basis?.allows(doc) != false, local || (binding.eligible && allowed.contains(doc.id)) else { continue }
                     documents.append(Resource(binding: binding, document: doc, handle: "r\(documents.count + 1)"))
                 }
@@ -60,7 +99,8 @@ struct TurnCatalog: Sendable {
         }
         skills = methods
         resources = documents
-        let visible = state.context.notes.values.filter {
+        let candidates = filter?.notes?.compactMap { state.context.notes[$0] } ?? Array(state.context.notes.values)
+        let visible = candidates.filter {
             scope.path.contains($0.scope) && $0.status == .confirmed && ($0.expires ?? .distantFuture) > Date()
         }
         excludedRequirements = !local && visible.contains { $0.type == .instruction && (!$0.eligible || !allowed.contains($0.id)) }
@@ -118,7 +158,7 @@ extension ServerState {
         else { throw Abort(.conflict, reason: "Context changed. Review this selection again.") }
         if let id = selection.reference {
             guard model.kind.isLocal, app.chats.contains(where: { source in
-                source.messages.contains { $0.id == id && $0.role != .system && context.traces[id]?.restricted != true }
+                source.archivedAt == nil && source.messages.contains { $0.id == id && $0.role != .system && context.traces[id]?.restricted != true }
             }) else { throw Abort(.forbidden, reason: "Message references require a local model.") }
         }
     }
@@ -153,8 +193,17 @@ extension ServerState {
         try requirePairedDevice(pin.deviceID)
         let location = source.location
         let local = provider.isLocal
+        var filter = TurnCatalog.Filter([])
+        switch source.kind {
+        case .memory, .instruction: filter.notes?.insert(location.id)
+        case .skill: filter.skills.insert(location.id)
+        case .reference:
+            filter.documents.insert(location.id)
+            filter.skills.insert(location.id)
+        default: break
+        }
         let catalog = try TurnCatalog(state: self, scope: pin.scope, registry: registry, selection: pin.selection,
-                                      local: local, basis: pin.basis, requireSelections: false)
+                                      local: local, basis: pin.basis, requireSelections: false, checking: filter)
         switch source.kind {
         case .instruction, .memory:
             guard let note = catalog.notes.first(where: { $0.id == location.id && $0.version == location.version }),

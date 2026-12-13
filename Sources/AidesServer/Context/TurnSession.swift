@@ -36,7 +36,9 @@ struct TurnSession: Sendable {
         self.request = request
         self.base = base
         local = model.kind.isLocal
-        let access = try TurnAccess(request, state: state, registry: registry, local: local)
+        let discover = (local || request.selection?.lookup == true) && (request.lookupCount ?? 0) < 3 &&
+            !Self.isGreeting(base.currentMessage.text)
+        let access = try TurnAccess(request, state: state, registry: registry, local: local, discover: discover)
         catalog = access.catalog
         documents = DocumentSource(reader: reader ?? registry)
         guard let history = access.history, request.taskID == work.id else { throw StorageError("Missing message.") }
@@ -69,7 +71,7 @@ struct TurnSession: Sendable {
             }
             for part in parts { addPassage(part, required: true) }
         }
-        if let last = access.priorAttachments.first, base.attachments.isEmpty,
+        if let last = access.priorAttachment, base.attachments.isEmpty,
            question.range(of: "附件|稿子|attach|previous file", options: [.regularExpression, .caseInsensitive]) != nil {
             omissions.append("Previous attachments expired. Attach them again.")
             if local {
@@ -93,12 +95,17 @@ struct TurnSession: Sendable {
         }
     }
 
+    private static func isGreeting(_ text: String) -> Bool {
+        let short = text.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)).lowercased()
+        return ["hi", "hello", "hey", "你好", "嗨", "谢谢", "thanks", "thank you"].contains(short)
+    }
+
     var needsLookup: Bool {
         guard local || selection?.lookup == true, calls + (request.lookupCount ?? 0) < 3, reads < 6, .now < deadline else { return false }
         let hasSources = !supplements.isEmpty || !catalog.resources.isEmpty || catalog.skills.contains { !$0.binding.manual && !loaded.contains($0.binding.id) }
         let recalls = question.range(of: "上次|之前|回顾|earlier|last time|previous|recall|remember", options: [.regularExpression, .caseInsensitive]) != nil
         let short = question.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)).lowercased()
-        guard !["hi","hello","hey","你好","嗨","谢谢","thanks","thank you"].contains(short) else { return false }
+        guard !Self.isGreeting(question) else { return false }
         if base.attachments.isEmpty && short.range(of: "^(只检查|仅限|限于|只看|only (check|consider)|scope:|limit to)\\s*[a-z0-9 ._-]+$",
             options: .regularExpression) != nil { return false }
         let asks = question.range(of: "核对|查阅|对照|规范|参考|检索|根据|要求|标准|review|compare|check|verify|according to|look up|[?？]",
@@ -135,6 +142,7 @@ struct TurnSession: Sendable {
     }
 
     mutating func planningItems() throws -> [ContextItem] {
+        guard needsLookup else { throw StorageError("Lookup is unavailable or exhausted.") }
         calls += 1
         var ops = [String]()
         if catalog.skills.contains(where: { !$0.binding.manual }) { ops += ["search_skills(query)", "load_skill(handle)"] }
@@ -149,7 +157,7 @@ struct TurnSession: Sendable {
             ops += ["search_history(query)", "read_history(handle)"]
             displayed.insert(.historyAvailable)
         }
-        if !catalog.notes.isEmpty {
+        if catalog.notes.contains(where: { $0.type != .instruction }) {
             ops.append("search_memory(query)")
             displayed.insert(.memoryAvailable)
         }
@@ -228,6 +236,7 @@ struct TurnSession: Sendable {
     }
 
     private func currentAccess(_ state: ServerState) throws -> TurnAccess {
+        guard calls > 0, local || selection?.lookup == true else { throw StorageError("Lookup is not authorized.") }
         let access = try TurnAccess(request, state: state, registry: catalog.registry, local: local)
         try access.validate(consulted, verifyFiles: false)
         return access

@@ -12,7 +12,13 @@ extension TurnSession {
         var candidates = lookup ? try planningItems() : items
         trace.calls = calls + (lookup ? 0 : 1)
         var dependencies = PlanDependencies(local: local, scopeRevision: request.scope.revision,
-            explicitReference: request.selection?.reference != nil, inherited: history.restrictedIDs, lookup: consulted)
+            taskID: request.taskID, attemptID: request.attemptID, explicitReference: request.selection?.reference != nil, inherited: history.restrictedIDs, lookup: consulted)
+        // A selected file may contain more sections than the six short planning previews.
+        // Essential source checks must not depend on whether they fit in that preview.
+        for item in items where item.required && (item.kind == .reference || item.kind == .skill) {
+            dependencies.mandatory.insert(try dependency(of: item))
+        }
+        if let id = request.selection?.reference { dependencies.mandatory.insert(.selectedMessage(id)) }
         var derived = [SourceLocation: Set<SourceUse>]()
         if !lookup {
             let references = items.filter { $0.kind == .reference }.prefix(3)

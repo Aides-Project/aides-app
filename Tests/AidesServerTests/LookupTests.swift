@@ -64,6 +64,7 @@ extension LookupTests {
         state.app.models = [model]
         var pin = ContextRequest(scope: try state.resolve(chat), deviceID: device.id, taskID: reply.id, origin: user.id,
             modelID: model.id, connectionID: nil, credentialRevision: nil, preferenceRevision: 0, cutoff: state.app.revision)
+        pin.attemptID = UUID()
         try pin.freeze(work: reply, model: model, in: state)
         state.context.requests[reply.id] = pin
         let base = try ChatContextPreparation.prepare(work: reply, model: model, snapshot: state)
@@ -110,15 +111,29 @@ extension LookupTests {
                                       selection: choiceForCloud, local: false)
         #expect(limited.resources.map(\.document.id) == [docs[0].id])
         #expect(limited.skills.isEmpty && limited.notes.isEmpty)
-        var cloudPin = pin
-        cloudPin.basis = nil
-        cloudPin.basisVersion = nil
-        cloudPin.selection = choiceForCloud
-        export.context.requests[reply.id] = cloudPin
-        let cloudModel = ModelProfile(name: "cloud", kind: .openAI, endpoint: "", model: "fixture")
-        let cloudInput = ModelContext(applicationInstructions: "Fixture",
-            currentMessage: .init(role: .user, text: "Check against acceptance criteria"))
-        var cloudSession = try TurnSession(cloudPin, state: export, work: reply, model: cloudModel,
+        let connection = CloudConnection(method: .openAIKey, isEnabled: true)
+        let cloudModel = ModelProfile(name: "cloud", kind: .openAI, endpoint: "", model: "fixture",
+                                      hasCredential: true, connectionID: connection.id)
+        choiceForCloud.modelID = cloudModel.id
+        choiceForCloud.connectionID = connection.id
+        export.app.cloudConnections = [connection]
+        export.app.models = [cloudModel]
+        let current = Message("Check against acceptance criteria", role: .user)
+        export.app.chats[0].messages = [current]
+        var cloudTask = WorkItem(title: "Cloud", instruction: current.text, chatID: chat.id, modelID: cloudModel.id,
+                                 kind: .chat, approvedCloud: true)
+        cloudTask.status = .running
+        export.app.tasks = [cloudTask]
+        export.replyMessages = [cloudTask.id: current.id]
+        export.pendingChatAttachments = nil
+        var cloudPin = ContextRequest(scope: pin.scope, deviceID: device.id, taskID: cloudTask.id, origin: current.id,
+            modelID: cloudModel.id, connectionID: connection.id, credentialRevision: nil, preferenceRevision: 0,
+            cutoff: export.app.revision, selection: choiceForCloud)
+        cloudPin.attemptID = UUID()
+        try cloudPin.freeze(work: cloudTask, model: cloudModel, in: export)
+        export.context.requests = [cloudTask.id: cloudPin]
+        let cloudInput = try ChatContextPreparation.prepare(work: cloudTask, model: cloudModel, snapshot: export)
+        var cloudSession = try TurnSession(cloudPin, state: export, work: cloudTask, model: cloudModel,
                                            registry: registry, base: cloudInput)
         let directory = try cloudSession.plan(.lookup, model: cloudModel).input.reviewableText()
         #expect(directory.contains("验收标准") && !directory.contains("OTHER-AREA-83"))
