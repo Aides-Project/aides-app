@@ -43,6 +43,10 @@ PLIST
 if [[ "${AIDES_PREVIEW_WORKSPACE:-0}" == 1 ]]; then
     plutil -insert AidesPreviewStartsInWorkspace -bool YES "$contents/Info.plist"
 fi
+if [[ "${AIDES_CONTEXT_PREVIEW:-0}" == 1 ]]; then
+    [[ -f "$output/data/preview.json" ]] || { echo "Missing isolated host descriptor" >&2; exit 1; }
+    plutil -insert AidesContextPreview -bool YES "$contents/Info.plist"
+fi
 install -m 755 "$products/AidesDesktop" "$contents/MacOS/AidesDesktop"
 install -m 644 "$script_dir/Resources/AppIcon.icns" "$contents/Resources/AppIcon.icns"
 ditto "$products/Aides_AidesDesktop.bundle" "$contents/Resources/Aides_AidesDesktop.bundle"

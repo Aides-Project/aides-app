@@ -273,7 +273,12 @@ public struct ModelProfile: Codable, Identifiable, Sendable {
         }
     }
     public var supportsLocalReview: Bool { kind == .mlx && canRun }
-    public var supportsLocalFiles: Bool { kind == .mlx && canRun }
+    public var supportsLocalFiles: Bool {
+        #if DEBUG
+        if kind == .mock && model == "context-fixture" { return true }
+        #endif
+        return kind == .mlx && canRun
+    }
     public var acceptsLocalImages: Bool { supportsLocalFiles && supportsVision == true }
 
     public init(

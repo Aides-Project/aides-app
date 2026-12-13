@@ -80,6 +80,27 @@ public struct ModelClient: Sendable {
 
     private func stubResponse(_ request: ModelRequest) -> ModelOutput {
         let input = request.messages.last(where: { $0.role == .user })?.text ?? ""
+        #if DEBUG
+        if request.model == "context-fixture", let context = request.context {
+            let text: String
+            if let catalog = context.blocks.first(where: { $0.kind == .progress && $0.label.hasPrefix("Lookup ") }) {
+                var reads: [String] = []
+                if catalog.label.contains("1/3") {
+                    if catalog.text.contains("s1 ") { reads.append(#"{"op":"load_skill","handle":"s1"}"#) }
+                    if catalog.text.contains("r1 ") {
+                        reads.append(#"{"op":"search_resources","handle":"r1","query":"验收标准"}"#)
+                    }
+                }
+                text = reads.isEmpty ? #"{"action":"answer"}"# : "{\"requests\":[" + reads.joined(separator: ",") + "]}"
+            } else if let source = context.blocks.first(where: { $0.kind == .reference }) {
+                let draft = context.attachments.compactMap(\.text).joined()
+                let missing = source.text.split(separator: "、").filter { !draft.contains($0) }.joined(separator: "、")
+                text = "模拟核对 [\(source.citation)] · " + source.text + (draft.isEmpty || missing.isEmpty ? "" :
+                    "\n\n稿件未记录「" + missing + "」的验证，不能据此判断测试失败。")
+            } else { text = "模拟回复 · " + input }
+            return ModelOutput(text: text, inputTokens: nil, outputTokens: nil)
+        }
+        #endif
         let text = String("Test model received: \(input)".prefix(request.maxOutputTokens))
         return ModelOutput(text: text, inputTokens: nil, outputTokens: nil)
     }
