@@ -4,6 +4,7 @@ import Foundation
 struct ChatHistory {
     let recent: [Message]
     let earlier: [Message]
+    let inheritsRestrictions: Bool
 
     init(_ state: ServerState, chat: Chat, before index: Int, work: WorkItem, local: Bool) {
         let request = state.context.requests[work.id]
@@ -13,15 +14,22 @@ struct ChatHistory {
         for task in replies {
             if let id = state.replyMessages[task.id] { byUser[id] = task }
         }
+        let knownOrigins = Set(state.replyMessages.values)
+        let taskIDs = Set(state.app.tasks.map(\.id))
+        var restricted = Set<UUID>()
         var turns = [[Message]]()
         var legacy: [Message] = []
         for i in messages.indices where messages[i].role == .user {
             let user = messages[i]
             let next = i + 1 < index ? messages[i + 1] : nil
             if let task = byUser[user.id] {
-                guard task.status == .completed, let next, next.role == .assistant, next.id == task.id,
-                      state.context.traces[task.id]?.restricted != true else { continue }
+                guard task.status == .completed, let next, next.role == .assistant, next.id == task.id else { continue }
                 let prior = state.context.requests[task.id]
+                if let trace = state.context.traces[task.id], trace.restricted {
+                    guard local, let request, trace.localReplayRevision == request.scope.revision,
+                          prior?.scope == request.scope else { continue }
+                    restricted.insert(task.id)
+                }
                 if let request, let end = state.context.traces[task.id]?.completedAtRevision, end > request.cutoff { continue }
                 if !local {
                     guard task.approvedCloud, task.modelID == work.modelID,
@@ -29,9 +37,9 @@ struct ChatHistory {
                           prior?.connectionID == request?.connectionID else { continue }
                 }
                 turns.append([user, next])
-            } else if local && !state.replyMessages.values.contains(user.id) {
+            } else if local && !knownOrigins.contains(user.id) {
                 // Older imports have no work IDs. Never use these for cloud replay.
-                if let next, next.role == .assistant, !state.app.tasks.contains(where: { $0.id == next.id }) {
+                if let next, next.role == .assistant, !taskIDs.contains(next.id) {
                     turns.append([user, next])
                 } else { legacy.append(user) }
             }
@@ -45,6 +53,7 @@ struct ChatHistory {
             count += 1
             cost += size
         }
+        inheritsRestrictions = !restricted.isEmpty
         recent = turns.suffix(count).flatMap { $0 }
         earlier = local ? legacy + turns.dropLast(count).flatMap { $0 } : []
     }
@@ -89,7 +98,8 @@ struct TurnSummary: Codable, Sendable {
 extension ServerState {
     mutating func indexCompletedTurn(_ work: WorkItem) {
         guard let chatID = work.chatID, let id = replyMessages[work.id],
-              context.traces[work.id]?.restricted != true, context.summaries[work.id] == nil,
+              (context.traces[work.id]?.restricted != true || context.traces[work.id]?.localReplayRevision != nil),
+              context.summaries[work.id] == nil,
               app.tasks.contains(where: { $0.id == work.id && $0.status == .completed }),
               let message = app.chats.first(where: { $0.id == chatID })?.messages.first(where: { $0.id == id }),
               (try? CloudBoundary.validate(message.text)) != nil else { return }

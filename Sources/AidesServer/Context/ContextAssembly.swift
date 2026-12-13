@@ -53,7 +53,12 @@ extension TurnSession {
                 fitted = reduced
             }
         }
-        trace.restricted = !blocks.isEmpty || !input.attachments.isEmpty || request.selection?.reference != nil
+        trace.restricted = history.inheritsRestrictions || !blocks.isEmpty || !input.attachments.isEmpty || request.selection?.reference != nil
+        // Standing rules have the same access lifetime as the pinned path. One-time sources never replay.
+        if local && input.attachments.isEmpty && request.selection?.reference == nil &&
+            selected.allSatisfy({ $0.kind == .instruction && $0.expires == nil }) {
+            trace.localReplayRevision = request.scope.revision
+        }
         trace = try Self.finalTrace(trace, for: fitted)
         return ContextPlan(purpose: purpose, input: fitted, trace: trace)
     }

@@ -97,7 +97,13 @@ struct TurnSession: Sendable {
         let recalls = question.range(of: "上次|之前|回顾|earlier|last time|previous|recall|remember", options: [.regularExpression, .caseInsensitive]) != nil
         let short = question.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)).lowercased()
         guard !["hi","hello","hey","你好","嗨","谢谢","thanks","thank you"].contains(short) else { return false }
-        return (hasSources && (question.count >= 5 || !base.attachments.isEmpty || catalog.skills.contains { rank($0.entry.searchable) > 0 }))
+        if base.attachments.isEmpty && short.range(of: "^(只检查|仅限|限于|只看|only (check|consider)|scope:|limit to)\\s*[a-z0-9 ._-]+$",
+            options: .regularExpression) != nil { return false }
+        let asks = question.range(of: "核对|查阅|对照|规范|参考|检索|根据|要求|标准|review|compare|check|verify|according to|look up|[?？]",
+                                  options: [.regularExpression, .caseInsensitive]) != nil
+        let relevant = catalog.resources.contains { rank($0.document.name) > 0 }
+            || catalog.skills.contains { !$0.binding.manual && rank($0.entry.searchable) > 0 }
+        return (hasSources && (recalls || asks || relevant || !base.attachments.isEmpty))
             || (recalls && (!history.earlier.isEmpty || !catalog.notes.isEmpty))
     }
 
