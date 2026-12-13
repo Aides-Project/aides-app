@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "id": "library",
+  "name": "Library",
+  "version": "1.0.0",
+  "connectors": [
+    {"id": "documents", "name": "Documents", "entry": "connector/documents.json"}
+  ],
+  "skills": [
+    {"id": "review-spec", "name": "Review a specification", "entry": "skills/review-spec/SKILL.md",
+     "description": "根据规范核对设计稿，检查验收标准，列出缺项并引用证据。Review a draft against acceptance criteria.",
+     "requires": ["connector:documents"]}
+  ]
+}
