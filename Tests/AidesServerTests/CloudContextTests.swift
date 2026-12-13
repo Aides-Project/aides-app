@@ -28,7 +28,7 @@ import Testing
         }
     }
 
-    @Test(arguments: ["approved", "revoked", "cancelled", "changedKey"])
+    @Test(arguments: ["approved", "revoked", "cancelled", "changedKey", "lateCancellation"])
     func checksActualPayloadOnEachDispatch(_ mode: String) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -76,6 +76,11 @@ import Testing
                     try state.editContext(1, device: device)
                     state.bindings?.removeAll()
                 }
+            case "lateCancellation":
+                // The transport can complete after a second client has cancelled an in-flight final call.
+                if await recorder.bodies.count == 3 {
+                    _ = try await service.cancelTask(work.id)
+                }
             case "cancelled": _ = try await service.cancelTask(work.id)
             case "changedKey":
                 _ = try await service.saveCloudKey(.init(apiKey: "rotated-key", replace: true), method: .openAIKey, deviceID: device)
@@ -101,8 +106,16 @@ import Testing
             #expect(final.app.chats.first?.messages.map(\.text) == ["Review the fixture", "Final [R1]"])
             #expect(final.context.traces[work.id]?.inputTokens == 303)
             #expect(final.app.metrics.requests == 3)
+            #expect(final.context.requests[work.id]?.lookupCount == 2)
+            #expect(final.app.metrics.inputTokens == 303)
+            #expect(final.app.metrics.outputTokens == 9)
         } else {
-            #expect(bodies.count == 1)
+            #expect(bodies.count == (mode == "lateCancellation" ? 3 : 1))
+            if mode == "lateCancellation" {
+                #expect(final.app.tasks.first?.status == .cancelled)
+                #expect(final.context.requests[work.id]?.lookupCount == 2)
+                #expect(final.context.traces[work.id] == nil)
+            }
             #expect(final.app.chats.first?.messages.count == 1)
             #expect(final.context.summaries[work.id] == nil)
         }
