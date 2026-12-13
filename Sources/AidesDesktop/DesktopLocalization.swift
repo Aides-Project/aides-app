@@ -57,14 +57,18 @@ enum L10n {
 
     static func lookup(_ key: String, language: AppLanguage) -> String {
         guard language.resolved == .simplifiedChinese else { return key }
-        return chineseModels[key] ?? chinese[key] ?? chineseErrors[key] ?? key
+        return translation(for: key) ?? key
+    }
+
+    private static func translation(for key: String) -> String? {
+        chineseModels[key] ?? chinese[key] ?? chineseErrors[key]
     }
 
     /// Translates app-defined errors from current and older servers. Unrecognized
     /// provider messages and other data remain available in their original form.
-    static func error(_ message: String) -> String {
-        guard DesktopLocalization.shared.language.resolved == .simplifiedChinese else { return message }
-        if let translated = chineseModels[message] ?? chineseErrors[message] ?? chinese[message] { return translated }
+    static func error(_ message: String, language: AppLanguage = DesktopLocalization.shared.language) -> String {
+        guard language.resolved == .simplifiedChinese else { return message }
+        if let translated = translation(for: message) { return translated }
         let range = NSRange(message.startIndex..., in: message)
         for template in errorTemplates {
             guard let match = template.pattern.firstMatch(in: message, range: range) else { continue }
