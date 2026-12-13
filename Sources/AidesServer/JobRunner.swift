@@ -342,6 +342,13 @@ actor JobRunner {
                     )
                 }
             }
+            if status == .completed {
+                var trace = ContextTrace()
+                trace.completedAtRevision = state.app.revision + 1
+                trace.restricted = state.pendingChatAttachments?[work.id] != nil
+                state.context.traces[work.id] = trace
+                state.indexCompletedTurn(work)
+            }
             if status.isTerminal { state.discardChatAttachments(for: work.id) }
             state.revise()
         }

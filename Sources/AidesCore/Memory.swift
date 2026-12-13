@@ -55,7 +55,7 @@ public enum ContextBuilder {
         let live = Array(history.suffix(10))
         let terms = Set(words(question))
         let earlier = history.dropLast(live.count)
-        let ranked = earlier.enumerated().filter { _, item in item.role == .user }.sorted { left, right in
+        let ranked = earlier.enumerated().filter { _, item in item.role == .user && score(terms, in: item.text, query: question) > 0 }.sorted { left, right in
             let first = score(terms, in: left.element.text, query: question)
             let second = score(terms, in: right.element.text, query: question)
             if first == second { return left.offset > right.offset }
@@ -79,6 +79,11 @@ public enum ContextBuilder {
             remaining -= item.text.count
         }
         return ContextExcerpt(excerpts: excerpts, recentMessages: Array(retained.reversed()))
+    }
+
+    public static func score(_ query: String, in text: String) -> Int {
+        let terms = Set(words(query).filter { $0.count > 1 || query.count == 1 })
+        return score(terms, in: text, query: query)
     }
 
     private static func words(_ input: String) -> [String] {

@@ -22,7 +22,8 @@ extension KeyedEncodingContainer {
 struct ContextRows: Sendable {
     var requests: [UUID: ContextRequest] = [:]
     var traces: [UUID: ContextTrace] = [:]
-    var isEmpty: Bool { requests.isEmpty && traces.isEmpty }
+    var summaries: [UUID: TurnSummary] = [:]
+    var isEmpty: Bool { summaries.isEmpty && requests.isEmpty && traces.isEmpty }
 }
 
 extension ServerState: WorkspaceRows {
@@ -34,6 +35,7 @@ extension ServerState: WorkspaceRows {
             for (id, value) in rows { result[key + ":" + id.uuidString] = try encoder.encode(value) }
         }
         try put("request", context.requests)
+        try put("summary", context.summaries)
         try put("trace", context.traces)
         return result
     }
@@ -45,6 +47,7 @@ extension ServerState: WorkspaceRows {
             guard parts.count == 2, let id = UUID(uuidString: String(parts[1])) else { throw StorageError("Invalid context row") }
             switch parts[0] {
             case "request": context.requests[id] = try decoder.decode(ContextRequest.self, from: data)
+            case "summary": context.summaries[id] = try decoder.decode(TurnSummary.self, from: data)
             case "trace": context.traces[id] = try decoder.decode(ContextTrace.self, from: data)
             default: throw StorageError("Unsupported context schema")
             }

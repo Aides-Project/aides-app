@@ -139,3 +139,26 @@ struct ChatContextPreparationTests {
         WorkItem(title: "Fixture reply", instruction: message.text, chatID: chat.id, modelID: model.id, kind: .chat)
     }
 }
+
+extension ChatContextPreparationTests {
+    @Test func onlyCompletePastTurnsAndMatchingExcerpts() throws {
+        var chat = Chat(title: "History", role: .task)
+        let model = ModelProfile(name: "mock", kind: .mock, endpoint: "", model: "mock")
+        var state = ServerState()
+        for i in 0..<9 {
+            let user = Message("离线启动 \(i)" + String(repeating: "x", count: 6100), role: .user)
+            var task = reply(for: user, in: chat, model: model)
+            task.status = i == 6 ? .cancelled : .completed
+            chat.messages += [user, Message("Answer \(i)", role: .assistant, id: task.id)]
+            state.app.tasks.append(task)
+            state.replyMessages[task.id] = user.id
+        }
+        let last = Message("离线启动", role: .user)
+        let work = reply(for: last, in: chat, model: model)
+        let history = ChatHistory(state, chat: chat, before: chat.messages.count, work: work, local: true)
+        #expect(history.recent.count == 8)
+        #expect(!history.recent.contains { $0.text == "Answer 6" })
+        #expect(history.search("离线启动").count == 4)
+        #expect(history.search("unrelated").isEmpty)
+    }
+}

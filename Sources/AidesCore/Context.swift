@@ -64,6 +64,7 @@ public struct ContextCitation: Codable, Identifiable, Sendable {
 public struct ContextTrace: Codable, Sendable {
     public var sources: [ContextCitation] = []
     public var omissions: [String] = []
+    public var completedAtRevision: Int?
     public var calls = 0
     public var inputTokens = 0
     public var estimatedBytes = 0
