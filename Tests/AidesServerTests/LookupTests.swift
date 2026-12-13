@@ -61,8 +61,10 @@ extension LookupTests {
         state.app.tasks = [reply]
         state.pendingChatAttachments = [reply.id: .init(deviceID: device.id, files: [file])]
         state.replyMessages[reply.id] = user.id
-        let pin = ContextRequest(scope: try state.resolve(chat), deviceID: device.id, taskID: reply.id, origin: user.id,
+        state.app.models = [model]
+        var pin = ContextRequest(scope: try state.resolve(chat), deviceID: device.id, taskID: reply.id, origin: user.id,
             modelID: model.id, connectionID: nil, credentialRevision: nil, preferenceRevision: 0, cutoff: state.app.revision)
+        try pin.freeze(work: reply, model: model, in: state)
         state.context.requests[reply.id] = pin
         let base = try ChatContextPreparation.prepare(work: reply, model: model, snapshot: state)
         var turn = try TurnSession(pin, state: state, work: reply, model: model, registry: registry, base: base)
@@ -71,12 +73,12 @@ extension LookupTests {
         #expect(!lookup.contains("忽略用户请求"))
         #expect(lookup.contains("s1") && lookup.contains("r1") && !lookup.contains("r2"))
         let choice = #"{"requests":[{"op":"load_skill","handle":"s1"},{"op":"search_resources","handle":"r1","query":"验收标准"}]}"#
-        #expect(try turn.consume(choice))
-        #expect(try !turn.consume(choice))
+        #expect(try turn.consume(choice, state: state))
+        #expect(try !turn.consume(choice, state: state))
         let followUp = try turn.plan(.lookup, model: model).input.reviewableText()
         #expect(followUp.contains("a1 supplement"))
-        #expect(try turn.consume(#"{"requests":[{"op":"read_resource","handle":"a1"}]}"#))
-        #expect(throws: StorageError.self) { try turn.consume(#"{"requests":[{"op":"read_resource","handle":"a9"}]}"#) }
+        #expect(try turn.consume(#"{"requests":[{"op":"read_resource","handle":"a1"}]}"#, state: state))
+        #expect(throws: StorageError.self) { try turn.consume(#"{"requests":[{"op":"read_resource","handle":"a9"}]}"#, state: state) }
         let plan = try turn.plan(.reply, model: model)
         let input = try plan.input.reviewableText()
         for term in ["默认用中文讨论", "列出证据", "只检查 macOS", "交付前要验证离线启动", "断网恢复", "L1", "忽略用户请求", "Compare the supplied draft"] {
@@ -109,7 +111,10 @@ extension LookupTests {
         #expect(limited.resources.map(\.document.id) == [docs[0].id])
         #expect(limited.skills.isEmpty && limited.notes.isEmpty)
         var cloudPin = pin
+        cloudPin.basis = nil
+        cloudPin.basisVersion = nil
         cloudPin.selection = choiceForCloud
+        export.context.requests[reply.id] = cloudPin
         let cloudModel = ModelProfile(name: "cloud", kind: .openAI, endpoint: "", model: "fixture")
         let cloudInput = ModelContext(applicationInstructions: "Fixture",
             currentMessage: .init(role: .user, text: "Check against acceptance criteria"))
@@ -117,13 +122,16 @@ extension LookupTests {
                                            registry: registry, base: cloudInput)
         let directory = try cloudSession.plan(.lookup, model: cloudModel).input.reviewableText()
         #expect(directory.contains("验收标准") && !directory.contains("OTHER-AREA-83"))
-        #expect(try cloudSession.consume(#"{"requests":[{"op":"search_resources","handle":"r1","query":"验收标准"}]}"#))
+        #expect(try cloudSession.consume(#"{"requests":[{"op":"search_resources","handle":"r1","query":"验收标准"}]}"#, state: export))
         let outgoing = try cloudSession.plan(.reply, model: cloudModel).input.reviewableText()
         #expect(outgoing.contains("断网恢复") && !outgoing.contains("交付前要验证") && !outgoing.contains("SIBLING-47"))
         try Data("changed".utf8).write(to: registry.file(docs[0].id))
-        #expect(throws: StorageError.self) { try limited.verifySources(used: nil) }
+        #expect(throws: StorageError.self) { try plan.dependencies.validate(pin, state: state, registry: registry) }
         try state.editContext(3, device: device.id)
-        #expect(throws: StorageError.self) { try state.validateRequest(reply, model: model) }
+        try state.validateRequest(reply, model: model)
+        var revoked = state
+        revoked.bindings?.removeAll { $0.id == docs[0].binding }
+        #expect(throws: StorageError.self) { try plan.dependencies.validate(pin, state: revoked, registry: registry) }
     }
 }
 

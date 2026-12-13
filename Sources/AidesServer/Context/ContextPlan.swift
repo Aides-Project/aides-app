@@ -58,4 +58,5 @@ struct ContextPlan: Sendable {
     let purpose: ContextPurpose
     var input: ModelContext
     var trace: ContextTrace
+    var dependencies = PlanDependencies()
 }

@@ -28,7 +28,7 @@ import Testing
         }
     }
 
-    @Test(arguments: ["approved", "revoked", "cancelled", "changedKey", "lateCancellation"])
+    @Test(arguments: ["approved", "revoked", "cancelled", "changedKey", "lateCancellation", "unusedMissing", "requiredMissing", "replaced"])
     func checksActualPayloadOnEachDispatch(_ mode: String) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -39,12 +39,13 @@ import Testing
         let id = try #require(saved.cloudConnections?.first?.id)
         let enabled = try await service.enableCloudConnection(id, deviceID: device)
         let model = try #require(enabled.chatModels.first)
+        let learning = Area(name: "Learning", icon: .book, sortOrder: 1)
         let area = Area(name: "Coding", icon: .book, sortOrder: 0)
         let chat = Chat(title: "Test", role: .task, areaID: area.id)
         let registry = ComponentRegistry(workspace: host.directory)
         let bytes = Data("Offline evidence".utf8)
         let doc = try await service.store.update { state -> LibraryDocument in
-            state.app.areas = [area]
+            state.app.areas = [area, learning]
             state.app.chats = [chat]
             try registry.install(LocalImport(at: ComponentTests.library), state: &state)
             var binding = ComponentBinding(area: area.id, component: "library", kind: .connector, entry: "documents")
@@ -59,6 +60,18 @@ import Testing
         }
         var consent = TurnSelection(revision: 1)
         consent.approved = [doc.id]
+        if mode == "unusedMissing" {
+            // Eligible and approved for discovery. Neither required nor read.
+            let unused = Data("unused".utf8)
+            let extra = LibraryDocument(binding: doc.binding, name: "Unrelated.md",
+                                        digest: LocalImport.digest(unused), version: 1)
+            try unused.write(to: registry.file(extra.id))
+            try await service.store.update { state in
+                state.documents?.append(extra)
+            }
+            consent.approved.append(extra.id)
+        }
+        if mode == "requiredMissing" { consent.documents = [doc.id] }
         consent.modelID = model.id
         consent.connectionID = id
         consent.credentialRevision = enabled.cloudConnection(for: model)?.credentialRevision
@@ -67,10 +80,21 @@ import Testing
             computerObservation: nil, attachments: nil, toolkitResourceID: nil, toolkitMailAccountID: nil, selection: consent)
         let queued = try await service.message(in: chat.id, input: input, deviceID: device)
         let work = try #require(queued.tasks.first)
+        if mode == "unusedMissing" {
+            let extraID = try #require(consent.approved.last)
+            try FileManager.default.moveItem(at: registry.file(extraID), to: root.appending(path: "offline-copy"))
+        }
+        if mode == "requiredMissing" {
+            try FileManager.default.moveItem(at: registry.file(doc.id), to: root.appending(path: "missing"))
+        }
         let recorder = Responses()
         let client = ModelClient(exchange: { request in
             let payload = try await recorder.receive(request)
             switch mode {
+            case "replaced":
+                if await recorder.bodies.count == 2 {
+                    try Data("Replacement".utf8).write(to: registry.file(doc.id))
+                }
             case "revoked":
                 try await service.store.update { state in
                     try state.editContext(1, device: device)
@@ -98,7 +122,9 @@ import Testing
         await queue.value
         let final = await service.store.snapshot()
         let bodies = await recorder.bodies
-        if mode == "approved" {
+        if ["approved", "unusedMissing"].contains(mode) {
+            #expect(final.app.tasks.first?.status == .completed)
+            #expect(!bodies.contains { $0.contains("Lecture notes") })
             #expect(bodies.count == 3)
             #expect(bodies.first?.contains("Standard.md") == true)
             #expect(bodies.last?.contains("Offline evidence") == true)
@@ -110,7 +136,10 @@ import Testing
             #expect(final.app.metrics.inputTokens == 303)
             #expect(final.app.metrics.outputTokens == 9)
         } else {
-            #expect(bodies.count == (mode == "lateCancellation" ? 3 : 1))
+            let expected = ["lateCancellation": 3, "requiredMissing": 0, "replaced": 2][mode] ?? 1
+            #expect(bodies.count == expected)
+            #expect((final.context.requests[work.id]?.lookupCount ?? 0) == min(2, expected))
+            #expect(final.app.tasks.first?.status == (["lateCancellation", "cancelled"].contains(mode) ? .cancelled : .waiting))
             if mode == "lateCancellation" {
                 #expect(final.app.tasks.first?.status == .cancelled)
                 #expect(final.context.requests[work.id]?.lookupCount == 2)

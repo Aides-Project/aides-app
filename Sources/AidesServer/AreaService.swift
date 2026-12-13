@@ -51,6 +51,9 @@ extension AidesService {
             if let currentArea = state.app.projects[project].areaID, currentArea != areaID {
                 throw Abort(.conflict, reason: "This project already belongs to another Area.")
             }
+            if state.app.projects[project].areaID == nil {
+                state.contextRevision = (state.contextRevision ?? 0) + 1
+            }
             state.app.projects[project].areaID = areaID
             for index in state.app.chats.indices where state.app.chats[index].projectID == id {
                 state.app.chats[index].areaID = areaID

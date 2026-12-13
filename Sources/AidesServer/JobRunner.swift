@@ -181,6 +181,7 @@ actor JobRunner {
         var context = try ChatContextPreparation.prepare(
             work: work, model: model, snapshot: snapshot, attachmentState: await store.snapshot()
         )
+        var final = ContextPlan(purpose: .reply, input: context, trace: ContextTrace())
         if let pinned = snapshot.context.requests[work.id] {
             guard pinned.scope.revision == snapshot.contextRevision else { throw StorageError("Context changed.") }
             var session = try TurnSession(pinned, state: snapshot, work: work, model: model,
@@ -191,7 +192,7 @@ actor JobRunner {
                 try Task.checkCancellation()
                 let plan = try session.plan(.lookup, model: model)
                 let (request, active) = try await prepareRequest(
-                    for: work, model: model, snapshot: snapshot, context: plan.input, purpose: .lookup
+                    for: work, model: model, snapshot: snapshot, context: plan.input, purpose: .lookup, dependencies: plan.dependencies
                 )
                 attempts += 1
                 do {
@@ -202,17 +203,20 @@ actor JobRunner {
                         Self.record(output, in: &state)
                         state.revise()
                     }
-                    try (await store.snapshot()).validateRequest(work, model: model)
-                    if try !session.consume(output.text) { break }
-                } catch is CancellationError { throw CancellationError() }
-                catch {
-                    try Task.checkCancellation()
-                    try (await store.snapshot()).validateRequest(work, model: model)
-                    try session.fallback()
+                    let latest = await store.snapshot()
+                    try latest.validateRequest(work, model: model)
+                    try plan.dependencies.validate(pinned, state: latest, registry: session.catalog.registry)
+                    if try !session.consume(output.text, state: latest) { break }
+                } catch LookupFailure.invalidResponse {
+                    let latest = await store.snapshot()
+                    try latest.validateRequest(work, model: model)
+                    try plan.dependencies.validate(pinned, state: latest, registry: session.catalog.registry)
+                    try session.fallback(state: latest)
                     break
                 }
             }
             let plan = try session.plan(.reply, model: model)
+            final = plan
             context = plan.input
             activeTrace = plan.trace
             activeTrace?.calls = attempts + 1
@@ -220,8 +224,12 @@ actor JobRunner {
         }
         while true {
             do {
-                if let trace = activeTrace { activeTrace = try TurnSession.finalTrace(trace, for: context) }
-                return try await deliver(work, model: model, snapshot: snapshot, context: context)
+                if let trace = activeTrace {
+                    final.trace = trace
+                    try final.refit(context)
+                    activeTrace = final.trace
+                }
+                return try await deliver(work, model: model, snapshot: snapshot, plan: final)
             } catch MLXRuntimeError.contextExceeded {
                 guard let smaller = context.discardingOldestOptionalContent() else { throw MLXRuntimeError.contextExceeded }
                 context = smaller
@@ -251,9 +259,9 @@ actor JobRunner {
         }
     }
 
-    private func deliver(_ work: WorkItem, model: ModelProfile, snapshot: ServerState, context: ModelContext) async throws -> ModelOutput {
+    private func deliver(_ work: WorkItem, model: ModelProfile, snapshot: ServerState, plan: ContextPlan) async throws -> ModelOutput {
         let (request, activeModel) = try await prepareRequest(
-            for: work, model: model, snapshot: snapshot, context: context, purpose: .reply
+            for: work, model: model, snapshot: snapshot, context: plan.input, purpose: .reply, dependencies: plan.dependencies
         )
         guard let chatID = work.chatID, let origin = snapshot.replyMessages[work.id] else {
             throw StorageError("The original chat message is unavailable.")
@@ -274,7 +282,7 @@ actor JobRunner {
 
     private func prepareRequest(
         for work: WorkItem, model: ModelProfile, snapshot: ServerState, context: ModelContext,
-        purpose: GenerationPurpose
+        purpose: GenerationPurpose, dependencies: PlanDependencies = .init()
     ) async throws -> (ModelRequest, ModelProfile) {
         let dispatchState: ServerState
         if model.kind.isLocal {
@@ -335,24 +343,11 @@ actor JobRunner {
         }
 
         try Task.checkCancellation()
-        if purpose == .lookup {
-            try await store.update { state in
-                guard var pin = state.context.requests[work.id],
-                      pin.attemptID == snapshot.context.requests[work.id]?.attemptID,
-                      model.kind.isLocal || pin.selection?.lookup == true, (pin.lookupCount ?? 0) < 3 else {
-                    throw StorageError("Lookup authorization expired.")
-                }
-                pin.lookupCount = (pin.lookupCount ?? 0) + 1
-                state.context.requests[work.id] = pin
-            }
-        }
         let latest = await store.snapshot()
         try latest.validateRequest(work, model: activeModel)
         if purpose != .title, let pinned = latest.context.requests[work.id] {
             guard pinned.scope.revision == latest.contextRevision else { throw StorageError("Context changed.") }
-            try TurnCatalog(state: latest, scope: pinned.scope, registry: ComponentRegistry(workspace: host.directory),
-                            selection: pinned.selection, local: model.kind.isLocal)
-                .verifySources(used: purpose == .lookup ? nil : activeTrace?.sources ?? [])
+            try dependencies.validate(pinned, state: latest, registry: ComponentRegistry(workspace: host.directory))
         }
         guard latest.context.requests[work.id]?.attemptID == snapshot.context.requests[work.id]?.attemptID,
               latest.app.tasks.contains(where: { $0.id == work.id && purpose.canDispatch($0.status) }),
@@ -369,6 +364,17 @@ actor JobRunner {
             context: context, maxOutputTokens: purpose.outputLimit, cloudMethod: connection?.method,
             requiresCompleteOutput: purpose != .reply
         )
+        if purpose == .lookup {
+            try await store.update { state in
+                guard var pin = state.context.requests[work.id],
+                      pin.attemptID == snapshot.context.requests[work.id]?.attemptID,
+                      model.kind.isLocal || pin.selection?.lookup == true, (pin.lookupCount ?? 0) < 3 else {
+                    throw StorageError("Lookup authorization expired.")
+                }
+                pin.lookupCount = (pin.lookupCount ?? 0) + 1
+                state.context.requests[work.id] = pin
+            }
+        }
         return (request, activeModel)
     }
 

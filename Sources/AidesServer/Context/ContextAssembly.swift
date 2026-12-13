@@ -8,15 +8,23 @@ extension TurnSession {
         guard lookup || purpose == .reply else { throw StorageError("Unexpected chat purpose.") }
         var trace = ContextTrace()
         trace.omissions = omissions
-        trace.calls = calls + (lookup ? 0 : 1)
         trace.approved = !local
-        var candidates = lookup ? planningItems() : items
+        var candidates = lookup ? try planningItems() : items
+        trace.calls = calls + (lookup ? 0 : 1)
+        var dependencies = PlanDependencies(local: local, scopeRevision: request.scope.revision,
+            explicitReference: request.selection?.reference != nil, inherited: history.restrictedIDs, lookup: consulted)
+        var derived = [SourceLocation: Set<SourceUse>]()
         if !lookup {
-            let hints = items.filter { $0.kind == .reference }.prefix(3).map { String($0.text.prefix(500)) }
+            let references = items.filter { $0.kind == .reference }.prefix(3)
+            let hints = references.map { String($0.text.prefix(500)) }
             if !hints.isEmpty {
                 let memory = NoteSource(notes: catalog.notes.filter { $0.type != .instruction }, question: hints.joined(separator: " "),
                                         cutoff: request.cutoff, excluded: Set(base.history.compactMap(\.sourceMessageID)))
-                candidates += try memory.items(in: request.scope, purpose: .reply, budget: 2048)
+                let selected = try memory.items(in: request.scope, purpose: .reply, budget: 2048)
+                for item in selected where !candidates.contains(where: { $0.source == item.source }) {
+                    derived[item.source] = Set(try references.map { try dependency(of: $0) })
+                    candidates.append(item)
+                }
             }
         }
         if !lookup && calls > 0 && !candidates.contains(where: { $0.kind == .reference || $0.kind == .history || $0.kind == .memory }) {
@@ -48,6 +56,10 @@ extension TurnSession {
         var optional = [(String, Int)]()
         for item in selected {
             let key = "R\(blocks.count + 1)"
+            if item.kind != .progress || item.source.id != request.taskID {
+                dependencies.blocks[key] = try (derived[item.source] ?? []).union([dependency(of: item)])
+            }
+            if item.kind == .instruction, item.expires == nil { dependencies.standing.insert(key) }
             blocks.append(ContextBlock(item.kind, citation: key, label: item.label, text: item.text))
             trace.sources.append(.init(id: key, kind: item.kind, location: item.source, label: item.label))
             if !item.required { optional.append((key, item.score)) }
@@ -57,23 +69,13 @@ extension TurnSession {
             currentMessage: base.currentMessage, attachments: lookup ? [] : base.attachments)
         let fitted = try ContextBudget(model: model, lookup: lookup)
             .fit(input, blocks: blocks, scores: Dictionary(uniqueKeysWithValues: optional))
-        if fitted.history.count < input.history.count { trace.omissions.append("Older turns trimmed to fit.") }
-        trace.restricted = history.inheritsRestrictions || !blocks.isEmpty || !input.attachments.isEmpty || request.selection?.reference != nil
-        // Standing rules have the same access lifetime as the pinned path. One-time sources never replay.
-        if local && input.attachments.isEmpty && request.selection?.reference == nil &&
-            selected.allSatisfy({ $0.kind == .instruction && $0.expires == nil }) {
-            trace.localReplayRevision = request.scope.revision
+        for message in fitted.history {
+            guard let id = message.sourceMessageID else { throw StorageError("History lost its original message.") }
+            dependencies.history[id] = .history(id, message.role == .user ? .user : .assistant, message.text)
         }
-        trace = try Self.finalTrace(trace, for: fitted)
-        return ContextPlan(purpose: purpose, input: fitted, trace: trace)
-    }
-
-    static func finalTrace(_ original: ContextTrace, for input: ModelContext) throws -> ContextTrace {
-        var trace = original
-        let keys = Set(input.blocks.map(\.citation))
-        trace.sources.removeAll { !keys.contains($0.id) }
-        if trace.sources.count < original.sources.count { trace.omissions.append("Optional context trimmed to fit.") }
-        trace.estimatedBytes = try input.inputBytes()
-        return trace
+        if fitted.history.count < input.history.count { trace.omissions.append("Older turns trimmed to fit.") }
+        var result = ContextPlan(purpose: purpose, input: fitted, trace: trace, dependencies: dependencies)
+        try result.refit(fitted)
+        return result
     }
 }

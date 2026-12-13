@@ -22,12 +22,14 @@ struct TurnCatalog: Sendable {
     let excludedRequirements: Bool
 
     init(state: ServerState, scope: ResolvedScope, registry: ComponentRegistry,
-         selection: TurnSelection? = nil, local: Bool = true, browsing: Bool = false) throws {
+         selection: TurnSelection? = nil, local: Bool = true, browsing: Bool = false,
+         basis: TaskBasis? = nil, requireSelections: Bool = true) throws {
         self.scope = scope
         self.registry = registry
         let allowed = Set(selection?.approved ?? [])
         let bindings = (state.bindings ?? []).filter { binding in
-            binding.enabled && binding.area == scope.areaID &&
+            guard let package = state.installed?[binding.component], basis?.allows(binding, package: package) != false else { return false }
+            return binding.enabled && binding.area == scope.areaID &&
             (binding.projects.isEmpty || binding.projects.contains(where: { $0 == scope.projectID }))
         }
         var methods = [Skill]()
@@ -37,7 +39,7 @@ struct TurnCatalog: Sendable {
                   let (_, entry) = package.manifest.entries.first(where: { $0.0 == binding.kind && $0.1.id == binding.entry }) else { continue }
             if binding.kind == .connector {
                 for doc in state.documents ?? [] where doc.binding == binding.id {
-                    guard local || (binding.eligible && allowed.contains(doc.id)) else { continue }
+                    guard basis?.allows(doc) != false, local || (binding.eligible && allowed.contains(doc.id)) else { continue }
                     documents.append(Resource(binding: binding, document: doc, handle: "r\(documents.count + 1)"))
                 }
             } else if binding.kind == .skill {
@@ -50,10 +52,10 @@ struct TurnCatalog: Sendable {
                 methods.append(Skill(binding: binding, package: package, entry: entry, handle: "s\(methods.count + 1)"))
             }
         }
-        if let skill = selection?.skill, !methods.contains(where: { $0.binding.id == skill }) {
+        if requireSelections, let skill = selection?.skill, !methods.contains(where: { $0.binding.id == skill }) {
             throw StorageError("Selected skill is unavailable. Check dependencies and authorization.")
         }
-        guard Set(selection?.documents ?? []).isSubset(of: Set(documents.map { $0.document.id })) else {
+        guard !requireSelections || Set(selection?.documents ?? []).isSubset(of: Set(documents.map { $0.document.id })) else {
             throw StorageError("Selected material is unavailable or has not been approved.")
         }
         skills = methods
@@ -62,23 +64,23 @@ struct TurnCatalog: Sendable {
             scope.path.contains($0.scope) && $0.status == .confirmed && ($0.expires ?? .distantFuture) > Date()
         }
         excludedRequirements = !local && visible.contains { $0.type == .instruction && (!$0.eligible || !allowed.contains($0.id)) }
-        notes = visible.filter { local || ($0.eligible && allowed.contains($0.id)) }.sorted { $0.updated > $1.updated }
+        notes = visible.filter {
+            basis?.allows($0) != false && (local || ($0.eligible && allowed.contains($0.id)))
+        }.sorted { $0.updated > $1.updated }
     }
 
-    func verifySources(used: [ContextCitation]?) throws {
-        let ids = used.map { Set($0.map(\.location.id)) }
-        for item in used ?? [] where item.kind == .memory || item.kind == .instruction {
-            guard notes.contains(where: { $0.id == item.location.id && $0.version == item.location.version }) else {
-                throw StorageError("Context or authorization changed. Send a new message.")
-            }
+    func resource(_ id: UUID, version: Int) throws -> Resource {
+        guard let entry = resources.first(where: { $0.document.id == id && $0.document.version == version }) else {
+            throw StorageError("The document or its binding changed. Review the selection again.")
         }
-        for skill in skills where ids?.contains(skill.binding.id) != false {
-            _ = try registry.read(skill.package, path: "component.json")
-            if ids != nil { _ = try registry.read(skill.package, path: skill.entry.entry) }
+        return entry
+    }
+
+    func skill(_ id: UUID, version: Int) throws -> Skill {
+        guard let entry = skills.first(where: { $0.binding.id == id && $0.binding.version == version }) else {
+            throw StorageError("The skill or its binding changed. Review the selection again.")
         }
-        for resource in resources where ids?.contains(resource.document.id) != false {
-            _ = try registry.verified(resource.document)
-        }
+        return entry
     }
 
     func options() -> [TurnOption] {
@@ -122,6 +124,63 @@ extension ServerState {
     }
 }
 
+/// Resolve exactly the source attached to a persisted citation. Revocation of
+/// one citation must not authorize another, or invalidate unrelated evidence.
+enum CitationTarget {
+    case text(String)
+    case document(TurnCatalog.Resource, SourceLocation)
+    case method(TurnCatalog.Skill, String?, Bool)
+
+    func read(using registry: ComponentRegistry) throws -> String {
+        switch self {
+        case let .text(text): text
+        case let .document(doc, location): try doc.evidence(at: location, using: registry)
+        case let .method(skill, name, local): try skill.read(using: registry, supplement: name, local: local)
+        }
+    }
+}
+
+extension ServerState {
+    func citation(_ task: UUID, key: String, registry: ComponentRegistry) throws -> CitationTarget {
+        let invalid = StorageError("This source is no longer available.")
+        guard let source = context.traces[task]?.sources.first(where: { $0.id == key }),
+              let pin = context.requests[task], pin.taskID == task,
+              let work = app.tasks.first(where: { $0.id == task && $0.status == .completed }),
+              let chat = app.chats.first(where: { $0.id == pin.scope.chatID && $0.archivedAt == nil }),
+              let index = chat.messages.firstIndex(where: { $0.id == pin.origin }),
+              let provider = pin.basis?.target.provider ?? app.models.first(where: { $0.id == pin.modelID })?.kind,
+              pin.accepts(try resolve(chat)) else { throw invalid }
+        try requirePairedDevice(pin.deviceID)
+        let location = source.location
+        let local = provider.isLocal
+        let catalog = try TurnCatalog(state: self, scope: pin.scope, registry: registry, selection: pin.selection,
+                                      local: local, basis: pin.basis, requireSelections: false)
+        switch source.kind {
+        case .instruction, .memory:
+            guard let note = catalog.notes.first(where: { $0.id == location.id && $0.version == location.version }),
+                  (note.type == .instruction) == (source.kind == .instruction) else { throw invalid }
+            return .text(note.value)
+        case .skill:
+            return .method(try catalog.skill(location.id, version: location.version), nil, local)
+        case .reference:
+            if pin.selection?.reference == location.id, let reference = try selectedReference(pin, local: local) {
+                return .text(reference.text)
+            }
+            if local, let method = catalog.skills.first(where: { $0.binding.id == location.id }),
+               method.binding.version == location.version, method.supplementNames.contains(location.position) {
+                return .method(method, location.position, true)
+            }
+            return .document(try catalog.resource(location.id, version: location.version), location)
+        case .history:
+            let history = ChatHistory(self, chat: chat, before: index, work: work, local: local)
+            guard context.forgotten[location.id] == nil,
+                  let message = (history.earlier + history.recent).first(where: { $0.id == location.id }) else { throw invalid }
+            return .text(message.text)
+        default: throw invalid
+        }
+    }
+}
+
 func registerTurnRoutes(_ api: RoutesBuilder, service: AidesService) {
     let registry = ComponentRegistry(workspace: service.host.directory)
     api.post("context", "options") { request in
@@ -158,29 +217,17 @@ func registerTurnRoutes(_ api: RoutesBuilder, service: AidesService) {
         let state = await service.store.snapshot()
         try state.requirePairedDevice(device)
         let task = try id(request)
-        guard let key = request.parameters.get("key"), let source = state.context.traces[task]?.sources.first(where: { $0.id == key }),
-              let pin = state.context.requests[task],
-              let chat = state.app.chats.first(where: { $0.id == pin.scope.chatID }),
-              let scope = try? state.resolve(chat), scope.path == pin.scope.path else { throw Abort(.notFound) }
-        let location = source.location
-        let catalog = try TurnCatalog(state: state, scope: scope, registry: registry, browsing: true)
-        if let note = catalog.notes.first(where: { $0.id == location.id && $0.version == location.version }) {
-            return try json(ContextEvidence(note.value))
+        guard let key = request.parameters.get("key") else { throw Abort(.notFound) }
+        do {
+            let source = try state.citation(task, key: key, registry: registry)
+            let text = try source.read(using: registry)
+            let latest = await service.store.snapshot()
+            try latest.requirePairedDevice(device)
+            _ = try latest.citation(task, key: key, registry: registry)
+            return try json(ContextEvidence(text))
+        } catch {
+            throw Abort(.notFound, reason: "This source is no longer available.")
         }
-        if let method = catalog.skills.first(where: { $0.binding.id == location.id && $0.binding.version == location.version }) {
-            let path = location.position.isEmpty ? method.entry.entry :
-                "skills/" + method.entry.id + "/references/" + location.position
-            let bytes = try registry.read(method.package, path: path)
-            return try json(ContextEvidence(String(decoding: bytes, as: UTF8.self)))
-        }
-        if let doc = catalog.resources.first(where: { $0.document.id == location.id }),
-           let hit = try registry.passages(doc.document).first(where: { $0.location == location }) {
-            return try json(ContextEvidence(hit.text))
-        }
-        if let message = chat.messages.first(where: { $0.id == location.id }) {
-            return try json(ContextEvidence(message.text))
-        }
-        throw Abort(.notFound, reason: "This source is no longer available.")
     }
     api.get("context", "trace", ":id") { request in
         let device = try await service.authenticatedDevice(request)
