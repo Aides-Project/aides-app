@@ -125,9 +125,20 @@ struct TaskLedger {
         try install()
         let old = try? head()
         if let old, old.workspaceID == workspace, old.revision == state.app.revision,
+           old.floor >= 0, old.position >= old.floor,
            try tx.number("SELECT count(*) FROM sync_v1_log") == old.position - old.floor,
            try tx.number("SELECT coalesce(max(pos),0) FROM sync_v1_log") == old.position { return }
-        for table in ["events", "log"] { try tx.write("DELETE FROM sync_v1_\(table)") }
+        if tx.upgradingWorkspace {
+            // Creating an initial ledger is safe for pre-sync workspaces. Never
+            // rebuild an inconsistent journal as a side effect of upgrading.
+            for table in ["head", "log", "events", "summary", "checkpoint"] {
+                guard try tx.number("SELECT EXISTS(SELECT 1 FROM sync_v1_\(table))") == 0 else {
+                    throw StorageError("Cannot upgrade an inconsistent sync journal. The original workspace was preserved.")
+                }
+            }
+        } else {
+            for table in ["events", "log"] { try tx.write("DELETE FROM sync_v1_\(table)") }
+        }
         // A missing head can be a log rebuild. Preserve same-workspace
         // checkpoints and task sequences even if the journal was lost.
         let priorWorkspace: UUID?
@@ -202,7 +213,14 @@ struct TaskLedger {
 
 extension ServerState: WorkspaceLedger {
     func persist(after previous: (any WorkspaceLedger)?, in tx: StoreTransaction) throws {
-        guard let workspaceID else { return }
+        guard let workspaceID else {
+            if tx.upgradingWorkspace,
+               try tx.number("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='sync_v1_head'") == 1,
+               try tx.number("SELECT count(*) FROM sync_v1_head") != 0 {
+                throw StorageError("Missing workspace identity for an existing journal.")
+            }
+            return
+        }
         let ledger = TaskLedger(tx)
         guard let previous = previous as? ServerState, previous.workspaceID == workspaceID else {
             try ledger.start(self, workspace: workspaceID)

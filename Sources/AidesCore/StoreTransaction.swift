@@ -16,7 +16,12 @@ package final class StoreTransaction {
     private var handle: OpaquePointer?
     private(set) var writtenBytes = 0
 
-    init(_ db: OpaquePointer) { handle = db }
+    package let upgradingWorkspace: Bool
+
+    init(_ db: OpaquePointer, upgradingWorkspace: Bool = false) {
+        handle = db
+        self.upgradingWorkspace = upgradingWorkspace
+    }
     func close() { handle = nil }
 
     package func write(_ sql: String, _ arguments: [Parameter] = []) throws {

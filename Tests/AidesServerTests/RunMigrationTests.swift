@@ -129,6 +129,18 @@ struct RunMigrationTests {
         #expect(try db.sideTables() == auxiliary)
     }
 
+    @Test func inconsistentLegacyCursorCannotTriggerDestructiveRebuildDuringUpgrade() throws {
+        let db = try FrozenRuns()
+        defer { db.cleanup() }
+        try db.execute("UPDATE sync_v1_head SET payload=CAST(json_set(CAST(payload AS TEXT), '$.revision', 0) AS BLOB)")
+        let original = try db.mainBytes()
+        let auxiliary = try db.sideTables()
+        #expect(throws: StorageError.self) { _ = try db.open() }
+        #expect(try db.mainBytes() == original)
+        #expect(try db.sideTables() == auxiliary)
+        #expect(try db.read().runs.count == 6)
+    }
+
     @Test func migrationFailureLeavesOldDatabaseReadableAndRetryable() throws {
         let db = try FrozenRuns()
         defer { db.cleanup() }

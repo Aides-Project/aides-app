@@ -67,14 +67,16 @@ public actor StateStore<State: Codable & Sendable> {
             )
             return try Self.transaction(database) {
                 try Self.execute("CREATE TABLE IF NOT EXISTS context_v1 (key TEXT PRIMARY KEY, payload BLOB NOT NULL)", on: database)
-                let tx = StoreTransaction(database)
-                defer { tx.close() }
                 if let payload = try Self.readPayload(on: database) {
                     let (existing, migrated) = try Self.restore(payload, on: database)
+                    let tx = StoreTransaction(database, upgradingWorkspace: migrated)
+                    defer { tx.close() }
                     if migrated { _ = try Self.save(existing, on: database) }
                     try (existing as? any WorkspaceLedger)?.persist(after: nil, in: tx)
                     return existing
                 }
+                let tx = StoreTransaction(database)
+                defer { tx.close() }
                 let initial = defaultState()
                 _ = try Self.save(initial, on: database)
                 var ignored: StoreWriteTraffic?
