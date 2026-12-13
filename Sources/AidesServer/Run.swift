@@ -1,0 +1,73 @@
+import AidesCore
+import Foundation
+
+/// A single accepted user turn. Text lives exclusively in the chat. The private
+/// request owns the current attempt and the complete, frozen authorization.
+struct Run: Codable, Identifiable, Sendable {
+    enum Authority: Codable, Equatable, Sendable {
+        case historic
+        case revision(cutoff: Int)
+        case frozen(cutoff: Int)
+
+        init(_ request: ContextRequest?) {
+            guard let request else { self = .historic; return }
+            self = request.basis == nil ? .revision(cutoff: request.cutoff) : .frozen(cutoff: request.cutoff)
+        }
+    }
+
+    let id: UUID
+    let chatID: UUID
+    let inputMessageID: UUID
+    let inputDigest: String
+    let authority: Authority
+    var modelID: UUID?
+    var approvedCloud: Bool
+    var cloudCredentialRevision: Int?
+    var cloudPreferenceRevision: Int?
+    var status: WorkStatus = .queued
+    var error: String?
+    let createdAt: Date
+    var updatedAt: Date
+
+    init(chatID: UUID, input: Message, modelID: UUID?, authority: Authority = .historic,
+         approvedCloud: Bool = false, now: Date = .now, id: UUID = UUID()) {
+        self.id = id
+        self.chatID = chatID
+        self.inputMessageID = input.id
+        self.inputDigest = LocalImport.digest(Data(input.text.utf8))
+        self.modelID = modelID
+        self.authority = authority
+        self.approvedCloud = approvedCloud
+        self.createdAt = now
+        self.updatedAt = now
+    }
+
+    func matches(_ message: Message) -> Bool {
+        message.id == inputMessageID && message.role == .user &&
+            LocalImport.digest(Data(message.text.utf8)) == inputDigest
+    }
+
+    func checkAuthority(_ request: ContextRequest?) throws {
+        guard authority == Authority(request) else { throw StorageError("The original run authorization is missing or changed.") }
+        guard let request else { return }
+        try request.validateFormat()
+        guard request.origin == inputMessageID, request.taskID == id, request.scope.chatID == chatID,
+              request.modelID == modelID else { throw StorageError("The run does not match its original request.") }
+    }
+
+    /// Resolve before constructing any provider input, even for pre-context turns.
+    func acceptedInput(in chat: Chat, request: ContextRequest?) throws -> (message: Message, index: Int) {
+        try checkAuthority(request)
+        guard chat.id == chatID,
+              let index = chat.messages.firstIndex(where: { $0.id == inputMessageID }),
+              matches(chat.messages[index]),
+              !chat.messages.dropFirst(index + 1).contains(where: { $0.id == inputMessageID }) else {
+            throw StorageError("The original user message is unavailable or changed.")
+        }
+        let message = chat.messages[index]
+        if let basis = request?.basis, try TaskBasis.fingerprint(message) != basis.originDigest {
+            throw StorageError("The original message fingerprint changed.")
+        }
+        return (message, index)
+    }
+}

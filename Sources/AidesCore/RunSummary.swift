@@ -1,0 +1,94 @@
+import Foundation
+
+/// Public display metadata. No grant, user text, answer or attempt ownership.
+public struct RunSummary: Identifiable, Codable, Sendable {
+    public let id: UUID
+    public let title: String
+    public let chatID: UUID?
+    public let inputMessageID: UUID?
+    public var modelID: UUID?
+    public var status: WorkStatus
+    public var error: String?
+    public let createdAt: Date
+    public var updatedAt: Date
+    public let isChatReply: Bool
+
+    public init(title: String, chatID: UUID?, modelID: UUID? = nil, now: Date = .now, id: UUID = UUID(),
+                inputMessageID: UUID? = nil) {
+        self.id = id
+        self.title = title
+        self.chatID = chatID
+        self.inputMessageID = inputMessageID
+        self.modelID = modelID
+        self.status = .queued
+        self.createdAt = now
+        self.updatedAt = now
+        self.isChatReply = chatID != nil
+    }
+
+    enum Keys: String, CodingKey {
+        case id, title, chatID = "threadID", inputMessageID, modelID, status, error, createdAt, updatedAt, kind
+        case parentID, scheduledAt, scheduleID, computerObservationID, toolkitGrant, toolkitMailGrant, toolkitReceipt
+        case toolkitLocalSelection, toolkitMailSuggestion, toolkitSuggestion, toolkitSuggestionMessageID
+        case toolkitLocalDeviceID, sharedMemories
+    }
+
+    public init(from decoder: Decoder) throws {
+        let box = try decoder.container(keyedBy: Keys.self)
+        id = try box.decode(UUID.self, forKey: .id)
+        title = try box.decode(String.self, forKey: .title)
+        chatID = try box.decodeIfPresent(UUID.self, forKey: .chatID)
+        inputMessageID = try box.decodeIfPresent(UUID.self, forKey: .inputMessageID)
+        modelID = try box.decodeIfPresent(UUID.self, forKey: .modelID)
+        status = try box.decode(WorkStatus.self, forKey: .status)
+        error = try box.decodeIfPresent(String.self, forKey: .error)
+        createdAt = try box.decode(Date.self, forKey: .createdAt)
+        updatedAt = try box.decode(Date.self, forKey: .updatedAt)
+        let retired: [Keys] = [.parentID, .scheduleID, .scheduledAt, .computerObservationID, .toolkitGrant,
+            .toolkitMailGrant, .toolkitReceipt, .toolkitLocalSelection, .toolkitMailSuggestion, .toolkitSuggestion,
+            .toolkitSuggestionMessageID, .toolkitLocalDeviceID]
+        let legacy = try retired.contains { key in
+            guard box.contains(key) else { return false }
+            return try !box.decodeNil(forKey: key)
+        }
+        let shared = try box.decodeIfPresent([LegacyWorkspaceValue].self, forKey: .sharedMemories)
+        let kind = try box.decode(String.self, forKey: .kind)
+        isChatReply = chatID != nil && kind == "conversation" && !legacy && shared?.isEmpty != false &&
+            status != .scheduled && status != .waitingApproval
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var box = encoder.container(keyedBy: Keys.self)
+        try box.encode(id, forKey: .id)
+        try box.encode(title, forKey: .title)
+        try box.encodeIfPresent(chatID, forKey: .chatID)
+        try box.encodeIfPresent(inputMessageID, forKey: .inputMessageID)
+        try box.encodeIfPresent(modelID, forKey: .modelID)
+        try box.encode(status, forKey: .status)
+        try box.encodeIfPresent(error, forKey: .error)
+        try box.encode(createdAt, forKey: .createdAt)
+        try box.encode(updatedAt, forKey: .updatedAt)
+        try box.encode(isChatReply ? "conversation" : "analysis", forKey: .kind)
+    }
+}
+
+/// v1 readers require instruction and approvedCloud even on a body-free delta.
+/// Only the authorized full snapshot supplies a message index.
+struct V1ReplyProjection: Encodable {
+    let summary: RunSummary
+    var input: Message?
+    var output: Message?
+
+    enum Keys: String, CodingKey { case instruction, approvedCloud, result }
+
+    func encode(to encoder: Encoder) throws {
+        try summary.encode(to: encoder)
+        var fields = encoder.container(keyedBy: Keys.self)
+        try fields.encode(false, forKey: .approvedCloud)
+        let text = input?.role == .user && input?.id == summary.inputMessageID ? input?.text : nil
+        try fields.encode(text ?? "", forKey: .instruction)
+        if summary.status == .completed, output?.id == summary.id, output?.role == .assistant {
+            try fields.encodeIfPresent(output?.text, forKey: .result)
+        }
+    }
+}
