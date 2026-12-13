@@ -88,6 +88,11 @@ extension ComponentTests {
         let file = registry.file(doc.id)
         try LocalImport.makeDirectory(file.deletingLastPathComponent())
         try (output as Data).write(to: file)
+        let attachmentURL = root.appending(path: "small.pdf")
+        try (output as Data).write(to: attachmentURL)
+        let snapshot = try ChatFileSnapshot.read(attachmentURL)
+        #expect(snapshot.text?.contains("Page 2") == true)
+        #expect(snapshot.text?.contains("Offline recovery") == true)
         let search = LibrarySearch("recovery", in: try registry.passages(doc))
         #expect(search.hits.first?.location.position.hasPrefix("p. 2 ") == true)
     }

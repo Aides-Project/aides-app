@@ -1,4 +1,5 @@
 import Foundation
+import PDFKit
 
 public enum ChatFileSnapshot {
     public static func read(_ url: URL) throws -> ChatFileAttachment {
@@ -31,10 +32,26 @@ public enum ChatFileSnapshot {
             do {
                 bytes = try ChatAttachmentFiles.read(name, in: url.deletingLastPathComponent(), maximumBytes: limit)
             } catch ChatAttachmentFileError.tooLarge {
+                if url.pathExtension.lowercased() == "pdf" { throw StorageError("Import large PDFs through a library.") }
                 throw isImage ? ChatAttachmentError.image : ChatAttachmentError.text
             }
             if isImage {
                 attachment = ChatFileAttachment(name: name, image: try ChatImageSnapshot.make(from: bytes))
+            } else if url.pathExtension.lowercased() == "pdf" {
+                guard let pdf = PDFDocument(data: bytes), !pdf.isLocked, (1...100).contains(pdf.pageCount) else {
+                    throw StorageError("Unreadable or oversized PDF.")
+                }
+                var extracted = ""
+                for page in 0..<pdf.pageCount {
+                    guard let text = pdf.page(at: page)?.string, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                        throw StorageError("No readable text. Scanned pages need text recognition.")
+                    }
+                    extracted += "Page \(page + 1) · PDF text layer\n" + text + "\n"
+                    guard extracted.utf8.count <= ChatFileAttachment.maximumFileBytes else {
+                        throw StorageError("Import large PDFs through a library.")
+                    }
+                }
+                attachment = ChatFileAttachment(name: name, text: extracted)
             } else {
                 guard let text = String(data: bytes, encoding: .utf8) else { throw ChatAttachmentError.text }
                 attachment = ChatFileAttachment(name: name, text: text)

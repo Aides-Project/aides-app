@@ -1,4 +1,11 @@
 {
+  "Import large PDFs through a library.": "请通过资料库导入较大的 PDF。",
+  "Unreadable or oversized PDF.": "无法读取 PDF，或文件过大。",
+  "Choose text files, small PDFs, or folders. You can review recognized image text before attaching it.": "请选择文本文件、小型 PDF 或文件夹。选择图片后可先检查识别文字。",
+  "Review recognized text": "检查识别文字",
+  "This text-only model will receive the text below. Recognition may miss details. The image stays on this Mac.": "此文本模型只会收到以下文字。识别可能遗漏细节，原图保留在这台 Mac 上。",
+  "No readable text was recognized.": "没有识别到可读文字。",
+  "Attach text": "附加文字",
   "Local refinement": "本地提炼",
   "When idle, use the local model to suggest quotes for review.": "空闲时用本地模型提取原文候选，供你确认。",
   "No matching evidence found.": "没有找到匹配的证据。",
