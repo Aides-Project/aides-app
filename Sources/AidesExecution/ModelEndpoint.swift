@@ -4,28 +4,17 @@ extension ModelRequest {
     func modelEndpoint(
         route: String,
         acceptedBases: [String],
-        officialHost: String? = nil
+        officialHost: String
     ) throws -> URL {
         guard var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false),
-              let scheme = components.scheme?.lowercased(),
-              let host = components.host?.lowercased(),
+              components.scheme?.lowercased() == "https",
+              components.host?.lowercased() == officialHost,
+              components.port == nil || components.port == 443,
               components.user == nil,
               components.password == nil,
               components.query == nil,
               components.fragment == nil else {
             throw ModelExecutionError.invalidConfiguration
-        }
-
-        if let officialHost {
-            guard scheme == "https", host == officialHost,
-                  components.port == nil || components.port == 443 else {
-                throw ModelExecutionError.invalidConfiguration
-            }
-        } else {
-            guard scheme == "http" || scheme == "https",
-                  ["localhost", "127.0.0.1", "::1", "[::1]"].contains(host) else {
-                throw ModelExecutionError.invalidConfiguration
-            }
         }
 
         let path = components.percentEncodedPath
@@ -35,7 +24,6 @@ extension ModelRequest {
         }
 
         components.path = route
-        if host == "localhost" { components.host = "127.0.0.1" }
         guard let url = components.url else { throw ModelExecutionError.invalidConfiguration }
         return url
     }

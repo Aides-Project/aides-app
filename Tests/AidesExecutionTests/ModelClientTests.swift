@@ -235,6 +235,7 @@ struct ModelClientTests {
     }
 
     @Test(arguments: [
+        "http://localhost/v1", "https://127.0.0.1/v1", "http://[::1]/v1",
         "https://api.openai.com.example/v1", "http://api.openai.com/v1",
         "https://api.openai.com:8080/v1", "https://operator@api.openai.com/v1",
         "https://api.openai.com/v1?leak=true", "https://api.openai.com//v1"
