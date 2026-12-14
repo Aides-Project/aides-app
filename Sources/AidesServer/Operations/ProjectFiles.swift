@@ -119,3 +119,178 @@ struct OperationPermit: Sendable {
               LocalImport.digest(process) == digest else { throw ProjectIO.changed }
     }
 }
+
+struct ProjectProposal: Sendable {
+    let scope: OperationScope
+    let binding: ProjectGrant
+    let target: String
+    let payload: Data
+    let record: OperationEntry
+    let rule: OperationRule
+    var id: UUID { record.operation.id }
+    var fingerprint: String { record.fingerprint }
+}
+
+extension OperationGateway {
+    /// Resolve all parameters from the frozen plan and earlier receipts. No
+    /// arbitrary command, path or report content is accepted from the planner.
+    func proposal(_ op: PlannedOperation, pin: ContextRequest, book: OperationBook, state: ServerState,
+                  checkingApproval: UUID? = nil) throws -> ProjectProposal {
+        let scope: OperationScope
+        if let device = checkingApproval {
+            _ = try policy.page(device, in: state)
+            guard let task = state.runs.first(where: { $0.id == pin.taskID && $0.status == .waiting }),
+                  let model = state.app.models.first(where: { $0.id == pin.modelID }) else { throw ObsoleteAttempt() }
+            try state.validateRequest(task, model: model)
+            scope = OperationScope(workspace: pin.scope.workspaceID, device: device, area: pin.scope.areaID,
+                project: pin.scope.projectID, chat: pin.scope.chatID, run: task.id, origin: pin.origin, attempt: pin.attemptID)
+        } else {
+            scope = try policy.scope(for: pin, in: state)
+        }
+        let binding = try policy.current(pin, in: state)
+        guard let plan = pin.projectWork, let attempt = pin.attemptID, book.run == pin.taskID,
+              book.seal == (try TaskBasis.fingerprint(plan)), plan.operations.indices.contains(book.completed),
+              plan.operations[book.completed] == op else { throw ProjectIO.changed }
+        let rule = policy.rule(op, plan: plan, binding: binding.binding)
+        guard rule != .blocked else { throw ProjectIO.unavailable }
+        let target = try op.target(in: plan)
+        let data = try observed("project.prepare", scope: scope, target: plan.project, key: op.id.uuidString) {
+            try ProjectFiles.bound(binding) { directory, script -> Data in
+                switch op.action {
+                case .inspect, .validate: return script
+                case .createReport, .verifyReport:
+                    if op.action == .createReport, book.current?.status != .dispatched && book.current?.status != .unknown {
+                        var info = stat()
+                        guard fstatat(directory, target, &info, AT_SYMLINK_NOFOLLOW) != 0, errno == ENOENT else {
+                            throw ProjectIO.collision
+                        }
+                    }
+                    return try Self.report(plan: plan, book: book, script: binding.digest)
+                }
+            }
+        }
+        let digest = LocalImport.digest(data)
+        let key = try TaskBasis.fingerprint([pin.scope.workspaceID.uuidString, pin.scope.chatID.uuidString,
+            pin.taskID.uuidString, pin.origin.uuidString, pin.deviceID.uuidString, book.seal, op.id.uuidString,
+            op.action.rawValue, target, op.environment.rawValue, digest, "project-check", "offline"])
+        let entry = OperationEntry(operation: op, fingerprint: key, payloadDigest: digest, payloadBytes: data.count,
+                                   status: .dispatched, reason: "dispatched", attempt: attempt)
+        return ProjectProposal(scope: scope, binding: binding, target: target, payload: data, record: entry, rule: rule)
+    }
+
+    static func report(plan: ProjectAuthority, book: OperationBook, script: String) throws -> Data {
+        guard let result = book.entries.first(where: { $0.operation.action == .validate && $0.status == .verified }),
+              let code = result.exitCode, let output = result.outputDigest, let count = result.outputBytes,
+              let creation = plan.operations.first(where: { $0.action == .createReport }) else { throw CheckpointError() }
+        // Output is untrusted. Report only observed facts, never shell output or paths.
+        return Data("""
+        # Project check
+
+        Result \(code == 0 ? "PASS" : "FAIL")
+        Exit status \(code)
+        Script SHA-256 \(script)
+        Captured output \(count) bytes
+        Output SHA-256 \(output)
+        Operation \(creation.id.uuidString)
+
+        """.utf8)
+    }
+
+    func validateProject(_ proposal: ProjectProposal, claim: ClaimedReply, model: ModelProfile,
+                         in state: ServerState, files: Bool = true) throws {
+        try claim.validate(in: state, model: model)
+        guard let pin = state.context.requests[claim.run.id],
+              try policy.scope(for: pin, in: state) == proposal.scope,
+              try policy.current(pin, in: state) == proposal.binding,
+              let plan = pin.projectWork, plan.operations.contains(proposal.record.operation),
+              plan.mode != .delegate || plan.reviewer == state.operationReviewer?.id else { throw ProjectIO.changed }
+        if files { try ProjectFiles.bound(proposal.binding) { _, _ in } }
+    }
+
+    func executeProject(_ proposal: ProjectProposal, claim: ClaimedReply, model: ModelProfile,
+                        store: StateStore<ServerState>, manager: SandboxManager,
+                        dispatched: OperationEntry) async throws -> OperationEntry {
+        let op = proposal.record.operation
+        guard dispatched.status == .dispatched, dispatched.fingerprint == proposal.fingerprint,
+              dispatched.attempt == claim.owner.attemptID, dispatched.operation == op else { throw ObsoleteAttempt() }
+        let validate: @Sendable () async throws -> Void = {
+            let state = await store.snapshot()
+            try validateProject(proposal, claim: claim, model: model, in: state)
+            guard let live = try await store.operationBook(claim).current,
+                  live.status == .dispatched, live.fingerprint == proposal.fingerprint, live.attempt == dispatched.attempt,
+                  live.approver.map({ actor in state.app.devices.contains { $0.id == actor } }) ?? true
+            else { throw ObsoleteAttempt() }
+        }
+        try await validate()
+        let permit = OperationPermit(owner: claim.owner, operation: op.id, fingerprint: proposal.fingerprint,
+                                     environment: op.environment, digest: dispatched.payloadDigest, until: .now + .seconds(12))
+        var result = dispatched
+        if op.action == .validate {
+            let value = try await manager.run(proposal.payload, linux: op.environment == .linuxVM,
+                                              permit: permit, validate: validate)
+            result.exitCode = value.exitCode
+            result.outputBytes = value.output.count
+            result.outputDigest = LocalImport.digest(value.output)
+        } else {
+            result.artifact = try await store.performNative(proposal, permit: permit, claim: claim, model: model,
+                                                            gateway: self)
+        }
+        try await validate()
+        result.finish(.verified, reason: "verified")
+        return result
+    }
+
+    /// A lost create receipt can be recovered only from the exact artifact,
+    /// including the embedded operation ID. A missing artifact proves nothing.
+    func reconcile(_ proposal: ProjectProposal, prior: OperationEntry) throws -> OperationEntry {
+        guard prior.operation.action == .createReport, prior.fingerprint == proposal.fingerprint,
+              prior.status == .dispatched || prior.status == .unknown else { throw ProjectIO.uncertain }
+        return try ProjectFiles.bound(proposal.binding) { directory, _ in
+            let (bytes, identity) = try ProjectFiles.read(proposal.target, at: directory)
+            guard bytes == proposal.payload else { throw ProjectIO.uncertain }
+            var result = prior
+            result.attempt = proposal.record.attempt
+            result.artifact = identity
+            result.finish(.verified, reason: "verified")
+            return result
+        }
+    }
+}
+
+private extension StateStore where State == ServerState {
+    /// Serialize the final authorization check and bounded native file access
+    /// with revocation. No SQLite transaction is held during the file operation.
+    func performNative(_ proposal: ProjectProposal, permit: OperationPermit, claim: ClaimedReply, model: ModelProfile,
+                       gateway: OperationGateway) throws -> FileIdentity {
+        try gateway.validateProject(proposal, claim: claim, model: model, in: snapshot(), files: false)
+        let book = try operationBook(claim)
+        guard let current = book.current, current.status == .dispatched,
+              permit.environment == .native, permit.owner == claim.owner, permit.until > .now,
+              permit.operation == proposal.id, permit.fingerprint == current.fingerprint,
+              permit.digest == LocalImport.digest(proposal.payload) else { throw ProjectIO.changed }
+        if let actor = current.approver { try snapshot().requirePairedDevice(actor) }
+        return try ProjectFiles.bound(proposal.binding) { directory, _ in
+            try Task.checkCancellation()
+            let op = current.operation
+            if op.action == .inspect { return proposal.binding.script }
+            guard ProjectAuthority.validName(proposal.target), proposal.binding.binding.canReport,
+                  op.action == .createReport || op.action == .verifyReport else { throw ProjectIO.changed }
+            let expected: FileIdentity
+            if op.action == .createReport {
+                let fd = openat(directory, proposal.target, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+                guard fd >= 0 else { throw ProjectIO.collision }
+                defer { close(fd) }
+                expected = try FileIdentity(fd, directory: false)
+                let count = proposal.payload.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
+                guard count == proposal.payload.count, fsync(fd) == 0 else { throw ProjectIO.uncertain }
+            } else {
+                guard let created = book.entries.first(where: { $0.operation.action == .createReport }),
+                      created.status == .verified, let artifact = created.artifact else { throw CheckpointError() }
+                expected = artifact
+            }
+            let (actual, identity) = try ProjectFiles.read(proposal.target, at: directory)
+            guard actual == proposal.payload, expected == identity else { throw ProjectIO.uncertain }
+            return identity
+        }
+    }
+}
