@@ -102,8 +102,8 @@ transport or inference. A missing, unused library file cannot block a greeting
 or an unrelated search. An explicitly selected missing source stops the turn.
 
 JobRunner claims work serially. AgentRuntime is scoped to that claim.
-ReadOnlyPreparation builds the direct or evidence-backed plan, without
-a classification call. TurnSession manages evidence and ReadOnlyLoop
+TurnPreparation builds the direct or evidence-backed plan, without
+a classification call. TurnSession manages evidence and AgentLoop
 chooses the next step. ModelGateway and DispatchPolicy check authority
 before delivery. Providers receive ModelContext only. If the measured
 MLX template overflows, the server reselects optional inputs and
@@ -141,7 +141,17 @@ tables. The public event schema has no free-form evidence or error payload.
 The server reads new message bodies from current authorized messages. It
 removes private checkpoints at terminal status and keeps usage receipts.
 
-## Read-only task loop
+## The agent loop and project actions
+
+The same Run can answer directly, use typed lookups or carry an explicit
+one-message project check. The App Server owns the plan. Free-form replies,
+imported text and historic requests never create process or write authority.
+Read [operation boundaries](operation-boundaries.md) for the permission
+matrix, UI, private receipts, failure states and test instructions. The
+[review evaluation](operation-review.md) covers local model choice and
+[Linux verification](../Helpers/LinuxVM/README.md) covers the optional helper.
+
+### Read-only lookup
 
 The existing reply queue runs one attempt at a time. A greeting, a turn
 without relevant sources, or a cloud turn without lookup approval needs
@@ -149,7 +159,7 @@ no planner. When authorized, the server lets the model propose up to three
 strictly parsed reads per batch. Automatic recall, fallback and recovery
 share six supplemental reads per attempt. The lookup stage has 35 seconds,
 each inference at most 12 seconds within that deadline. The final reply
-has its own limits. No new tool, worker, model or billing route is enabled.
+has its own limits. Lookup approval cannot authorize writes, workers or additional paid planning.
 
 A directory entry alone cannot verify evidence. A search miss can lead to a
 different authorized query. Duplicate operations, two batches without new
@@ -234,8 +244,8 @@ interrupted reply. Use a fresh fixture for the next run.
   stay in memory and use a separate preview endpoint. Initial sync, low
   frequency invalidations, reservations and final commits remain candidates
   for pagination or targeted persistence.
-- Live approval changes during a turn and richer cross-chat selection
-  and revocation controls remain open.
+- Changing a project approval setting invalidates the earlier selection.
+  Richer cross-chat source selection and revocation controls remain open.
 - History uses complete exchanges and extractive turn summaries. A richer
   multi-turn state summary, structured preference keys, additional low-risk
   auto-save policies, and broad sensitivity detection need more work.
@@ -250,8 +260,9 @@ interrupted reply. Use a fresh fixture for the next run.
   boundaries. After a crash, mismatched content fails closed. Reinstall from
   the original folder if verification fails. Further work includes crash
   recovery for staged files and atomic rollback across both stores.
-- Views and Dashboard widgets are discoverable only. No marketplace, scripts,
-  external connector calls, remote writes or new background workers are enabled.
+- Views and Dashboard widgets are discoverable only. The built-in project
+  check supports one reviewed script copy and an optional create-only report.
+  Marketplace code, hosted tools and background workers remain unavailable.
 
 ## First-round verification record
 
