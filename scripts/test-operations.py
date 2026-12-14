@@ -7,7 +7,11 @@ import json
 import os
 from pathlib import Path
 import runpy
+import sqlite3
+import subprocess
 import tempfile
+import threading
+from contextlib import closing
 import time
 
 context = runpy.run_path(str(Path(__file__).with_name("test-context.py")))
@@ -16,7 +20,57 @@ find, wait = fixtures["find"], fixtures["wait_for_task"]
 script = 'test 4 -eq $((2 + 2))\nprintf "OUTPUT-SENTINEL\\n"\n'
 
 
-def exercise(server, root, preview, linux, reviewer):
+class VMObserver:
+    """Sample only children of this throwaway host. Never inspect arguments."""
+    def __init__(self, pid):
+        self.pid = pid
+        self.seen = set()
+        self.done = threading.Event()
+        self.thread = threading.Thread(target=self.observe, daemon=True)
+        self.thread.start()
+
+    def observe(self):
+        while not self.done.wait(0.025):
+            rows = subprocess.run(["/usr/bin/pgrep", "-P", str(self.pid), "-x", "AidesLinuxVM"],
+                                  capture_output=True, text=True, timeout=2)
+            self.seen.update(rows.stdout.splitlines())
+
+    def stop(self):
+        self.done.set()
+        self.thread.join(timeout=3)
+        require(not self.thread.is_alive(), "VM observation did not stop")
+
+
+def reject_old_writer(server, previous):
+    # A disposable database copy preserves the private request and checkpoint.
+    # Only the synthetic SQLite database is copied, without the project folder.
+    with tempfile.TemporaryDirectory() as base:
+        old = Server(previous.resolve(), Path(base))
+        old.data.mkdir()
+        copy = old.data / "aides.sqlite3"
+        with closing(sqlite3.connect((server.data / copy.name).as_uri() + "?mode=ro", uri=True)) as src:
+            with closing(sqlite3.connect(copy)) as dest:
+                src.backup(dest)
+
+        def dump():
+            with closing(sqlite3.connect(copy)) as db:
+                return sorted(db.iterdump())
+
+        before = dump()
+        try:
+            old.start()
+        except fixtures["SmokeFailure"]:
+            require(old.process.poll() not in (None, 0) and "context authorization" in old.log_path.read_text().lower(),
+                    "Older server failed for an unrelated reason")
+        else:
+            raise AssertionError("Old server accepted operation-bearing workspace")
+        finally:
+            old.stop()
+        require(before == dump(), "Older server changed the isolated copy")
+        print("PASS pre-operation server rejects versioned approval and leaves the copy unchanged")
+
+
+def exercise(server, root, preview, linux, reviewer, previous):
     public = server.start()
     owner, guest = (public.post("/pair", {"code": server.invite(), "name": name})
                     for name in ("Operation Preview", "Paired reviewer"))
@@ -89,6 +143,7 @@ def exercise(server, root, preview, linux, reviewer):
                 "Extra inference or checkpoint")
         return entries
 
+    observer = VMObserver(server.process.pid) if linux else None
     local = bind()
     if reviewer:
         route = "/local-models/operation-reviewer"
@@ -138,6 +193,15 @@ def exercise(server, root, preview, linux, reviewer):
         (server.data / "preview.json").write_text(json.dumps({"port": server.port, "credential": owner}))
         print("Preview ready", root, flush=True)
         return
+    if previous:
+        reject_old_writer(server, previous)
+    # Waiting releases the serial queue. A greeting needs no capabilities.
+    greeting = uid()
+    client.post("/chats", {"id": greeting, "title": "Hello", "role": "task"})
+    reply = client.post(f"/chats/{greeting}/messages", {"modelID": model, "text": "Hello"})["tasks"][-1]["id"]
+    wait(client, reply, "completed")
+    require(not details(reply)["entries"] and len(context["task_records"](server, reply)[0]) == 1,
+            "Plain greeting used a planner or project capability")
     client.post(f'/tasks/{task}/resume?after={first["sequence"]}', {}, 409)
     client.post(decision, {**first, "fingerprint": "0" * 64}, 409)
     require(not target.exists(), "Effects before consent")
@@ -167,6 +231,16 @@ def exercise(server, root, preview, linux, reviewer):
     require(not target.exists() and details(task)["entries"][-1]["status"] == "denied", "Denial lost")
     print("PASS missing local reviewer requires manual approval, denial has no effect")
     start("../escape.md", bad=400)
+    victim = local[1] / "existing.md"
+    victim.write_text("ORIGINAL")
+    alias = local[1] / "alias.md"
+    alias.symlink_to(victim)
+    for name in (victim.name, alias.name):
+        conflict = start(name, "full")[0]
+        wait(client, conflict, "waiting")
+        require(victim.read_text() == "ORIGINAL" and alias.is_symlink(), "Existing report or link was changed")
+        client.post(f"/tasks/{conflict}/cancel", {})
+    print("PASS existing report and symlink cannot be overwritten")
     other = bind()
     task, _, target = start("changed.md", source=other)
     decision = pending(task, "validate")
@@ -190,9 +264,14 @@ def exercise(server, root, preview, linux, reviewer):
     task = vm_turn[0]
     approval = pending(task, "validate")
     require(details(task)["entries"][-1]["environment"] == "linuxVM", "Linux lost its isolation floor")
+    if observer:
+        require(not observer.seen, "Linux helper launched before approval")
     peer.post(f"/tasks/{task}/operations/decision", approval)
     if linux:
         completed(*vm_turn, code=13)
+        observer.stop()
+        require(len(observer.seen) == 1, "Expected exactly one isolated guest helper")
+        print("PASS observed zero helpers before Linux approval and one for the Linux operation")
         require(hashlib.sha256(b"guest-only").hexdigest() in vm_turn[2].read_text(), "Wrong guest output")
         print("PASS real Linux guest → bounded exit and digest → separately verified host report")
     else:
@@ -271,6 +350,7 @@ if __name__ == "__main__":
     parser.add_argument("binary", type=Path)
     parser.add_argument("--preview", action="store_true")
     parser.add_argument("--linux", action="store_true")
+    parser.add_argument("--previous-server", type=Path, help="Test refusal by the signed pre-operation v2 server")
     parser.add_argument("--review-cache", type=Path, help="Existing isolated temporary MLX model cache")
     parser.add_argument("--reviewer", choices=["qwen3.5-4b-4bit", "qwen3.5-9b-4bit"])
     args = parser.parse_args()
@@ -288,7 +368,7 @@ if __name__ == "__main__":
     try:
         if args.reviewer:
             server.environment["AIDES_MODEL_CACHE_DIR"] = str(cache)
-        exercise(server, root, args.preview, args.linux, args.reviewer)
+        exercise(server, root, args.preview, args.linux, args.reviewer, args.previous_server)
     finally:
         server.stop()
         if tmp:
