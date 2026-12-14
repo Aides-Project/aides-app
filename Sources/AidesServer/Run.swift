@@ -77,8 +77,10 @@ struct Run: Codable, Identifiable, Sendable {
 
 extension Run {
     func summary() -> RunSummary {
-        RunSummary(replyID: id, chat: chatID, input: inputMessageID, model: modelID,
+        var result = RunSummary(replyID: id, chat: chatID, input: inputMessageID, model: modelID,
                    created: createdAt, updated: updatedAt, status: status)
+        result.hasOperations = operationSeal == nil ? nil : true
+        return result
     }
 }
 
@@ -100,7 +102,9 @@ extension RunSummary {
     func projected(for event: TaskProgress) -> RunSummary? {
         guard isChatReply, event.taskID == id, event.chatID == chatID, status == event.status,
               inputMessageID == nil || inputMessageID == event.originMessageID else { return nil }
-        return RunSummary(replyID: id, chat: event.chatID, input: event.originMessageID, model: modelID,
+        var result = RunSummary(replyID: id, chat: event.chatID, input: event.originMessageID, model: modelID,
                           created: createdAt, updated: updatedAt, status: status)
+        result.hasOperations = hasOperations
+        return result
     }
 }

@@ -169,7 +169,11 @@ public struct OperationDetail: Codable, Sendable {
 
 public struct OperationDetails: Codable, Sendable {
     public let entries: [OperationDetail]
-    public init(entries: [OperationDetail]) { self.entries = entries }
+    public let sequence: Int?
+    public init(entries: [OperationDetail], sequence: Int? = nil) {
+        self.entries = entries
+        self.sequence = sequence
+    }
 }
 
 public struct OperationDecision: Codable, Sendable {

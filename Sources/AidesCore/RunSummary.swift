@@ -7,6 +7,7 @@ public struct RunSummary: Identifiable, Codable, Sendable {
     public let chatID: UUID?
     public let inputMessageID: UUID?
     public var modelID: UUID?
+    public var hasOperations: Bool?
     public var status: WorkStatus
     public var error: String?
     public let createdAt: Date
@@ -27,7 +28,7 @@ public struct RunSummary: Identifiable, Codable, Sendable {
     }
 
     enum Keys: String, CodingKey {
-        case id, title, chatID = "threadID", inputMessageID, modelID, status, error, createdAt, updatedAt, kind
+        case id, title, chatID = "threadID", inputMessageID, modelID, hasOperations, status, error, createdAt, updatedAt, kind
         case parentID, scheduledAt, scheduleID, computerObservationID, toolkitGrant, toolkitMailGrant, toolkitReceipt
         case toolkitLocalSelection, toolkitMailSuggestion, toolkitSuggestion, toolkitSuggestionMessageID
         case toolkitLocalDeviceID, sharedMemories
@@ -39,6 +40,7 @@ public struct RunSummary: Identifiable, Codable, Sendable {
         title = try box.decode(String.self, forKey: .title)
         chatID = try box.decodeIfPresent(UUID.self, forKey: .chatID)
         inputMessageID = try box.decodeIfPresent(UUID.self, forKey: .inputMessageID)
+        hasOperations = try box.decodeIfPresent(Bool.self, forKey: .hasOperations)
         modelID = try box.decodeIfPresent(UUID.self, forKey: .modelID)
         status = try box.decode(WorkStatus.self, forKey: .status)
         error = try box.decodeIfPresent(String.self, forKey: .error)
@@ -63,6 +65,7 @@ public struct RunSummary: Identifiable, Codable, Sendable {
         try box.encode(title, forKey: .title)
         try box.encodeIfPresent(chatID, forKey: .chatID)
         try box.encodeIfPresent(inputMessageID, forKey: .inputMessageID)
+        try box.encodeIfPresent(hasOperations, forKey: .hasOperations)
         try box.encodeIfPresent(modelID, forKey: .modelID)
         try box.encode(status, forKey: .status)
         try box.encodeIfPresent(error, forKey: .error)

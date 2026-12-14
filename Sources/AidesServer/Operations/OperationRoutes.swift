@@ -3,6 +3,16 @@ import Foundation
 import Vapor
 
 func registerProjectOperations(_ api: RoutesBuilder, service: AidesService) {
+    api.get("tasks", ":id", "operations") { req in
+        let device = try await service.authenticatedDevice(req)
+        let details = try await service.operationDetails(id(req), device: device)
+        _ = try await service.authenticatedDevice(req)
+        return try json(details)
+    }
+    api.post("tasks", ":id", "operations", "decision") { req in
+        let device = try await service.authenticatedDevice(req)
+        return try await json(service.decide(id(req), input: decode(OperationDecision.self, req), device: device))
+    }
     api.post("chats", ":id", "approval") { req in
         let device = try await service.authenticatedDevice(req)
         return try await json(service.setApproval(id(req), change: decode(ChangeApproval.self, req), device: device))
