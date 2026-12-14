@@ -5,25 +5,29 @@ import Synchronization
 import Testing
 @testable import AidesServer
 
-/// Records the order of actual document opens, including revalidation on a cache hit.
-private final class ReadAudit: DocumentReading {
-    let registry: ComponentRegistry
-    private let reads = Mutex<[UUID]>([])
+/// Observe real reads and gateway results independently. No test can
+/// substitute an executor or use a raw registry to read arbitrary files.
+final class ReadAudit: Sendable {
+    private let events = Mutex<[OperationAudit]>([])
+    private let physical = Mutex<[UUID]>([])
+    private let source: ComponentRegistry
 
-    init(_ registry: ComponentRegistry) { self.registry = registry }
-    var opened: [UUID] { reads.withLock { $0 } }
-    func passages(_ doc: LibraryDocument) throws -> [Passage] {
-        reads.withLock { $0.append(doc.id) }
-        return try registry.passages(doc)
+    init(_ source: ComponentRegistry) { self.source = source }
+    var registry: ComponentRegistry {
+        var registry = source
+        registry.onDocumentRead = { [self] id in physical.withLock { $0.append(id) } }
+        registry.onOperation = { [self] audit in events.withLock { $0.append(audit) } }
+        return registry
     }
-    func verified(_ doc: LibraryDocument) throws -> Data {
-        reads.withLock { $0.append(doc.id) }
-        return try registry.verified(doc)
+    var recorded: [OperationAudit] { events.withLock { $0 } }
+    var physicalReads: [UUID] { physical.withLock { $0 } }
+    var opened: [UUID] {
+        recorded.filter { ["search_resources", "read_resource", "query_records", "selected_document"].contains($0.action) }
+            .compactMap(\.target)
     }
-    func indexURL(_ doc: LibraryDocument) -> URL { registry.indexURL(doc) }
 }
 
-private struct LookupFixture {
+struct LookupFixture {
     var state = ServerState()
     let audit: ReadAudit
     let pin: ContextRequest
@@ -35,7 +39,8 @@ private struct LookupFixture {
 
     init(_ root: URL, question: String = "Review the fixture", required: Bool = false,
          note: ContextNote? = nil, selected: Message? = nil,
-         file: String = "Standard.md", contents: String = "Offline evidence") throws {
+         file: String = "Standard.md", contents: String = "Offline evidence",
+         library: URL = ComponentTests.library, manual: Bool = true) throws {
         let registry = ComponentRegistry(workspace: root)
         audit = ReadAudit(registry)
         let owner = PairedDevice(name: "Fixture")
@@ -45,11 +50,11 @@ private struct LookupFixture {
         state.app.devices = [owner]
         state.app.areas = [area]
         state.app.models = [model]
-        try registry.install(LocalImport(at: ComponentTests.library), state: &state)
+        try registry.install(LocalImport(at: library), state: &state)
         let connector = ComponentBinding(area: area.id, component: "library", kind: .connector, entry: "documents")
         try state.bind(connector)
         var method = ComponentBinding(area: area.id, component: "library", kind: .skill, entry: "review-spec")
-        method.manual = true
+        method.manual = manual
         try state.bind(method)
         let bytes = Data(contents.utf8)
         first = LibraryDocument(binding: connector.id, name: file, digest: LocalImport.digest(bytes), version: 1)
@@ -85,7 +90,7 @@ private struct LookupFixture {
 
     func session() async throws -> TurnSession {
         let input = try ChatContextPreparation.prepare(work: work, model: model, snapshot: state)
-        return try await TurnSession(pin, latest: fixedState(state), work: work, model: model, registry: registry, base: input, reader: audit)
+        return try await TurnSession(pin, latest: fixedState(state), work: work, model: model, registry: registry, base: input)
     }
 }
 
@@ -225,32 +230,36 @@ extension LookupTests {
         f.state.context.traces[f.work.id] = plan.trace
         f.state.runs[0].status = .completed
         f.state.app.chats[0].messages.append(Message("Result [R1]", role: .assistant, id: f.work.id))
-        let source = try f.state.citation(f.work.id, key: "R1", registry: f.registry)
-        #expect(try source.read(using: f.registry) == "Offline evidence")
+        let gateway = OperationGateway(registry: f.registry)
+        #expect(try gateway.citation(f.work.id, key: "R1", device: f.pin.deviceID, in: f.state) == "Offline evidence")
         var binding = try #require(f.state.bindings?.first)
         binding.enabled = false
         try f.state.bind(binding)
         binding = try #require(f.state.bindings?.last)
         binding.enabled = true
         try f.state.bind(binding)
-        #expect(throws: StorageError.self) { try f.state.citation(f.work.id, key: "R1", registry: f.registry) }
+        #expect(throws: StorageError.self) { try gateway.citation(f.work.id, key: "R1", device: f.pin.deviceID, in: f.state) }
     }
 
-    @Test func reopenedRecordEvidenceUsesTheVerifiedDocumentWithoutRetainingTheQuery() throws {
+    @Test func reopenedRecordEvidenceUsesTheVerifiedDocumentWithoutRetainingTheQuery() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let f = try LookupFixture(root)
-        let data = Data("topic,level\nprivate,5\nother,2\nprivate,7".utf8)
-        let doc = LibraryDocument(binding: f.first.binding, name: "A.csv", digest: LocalImport.digest(data), version: 1)
-        try data.write(to: f.registry.file(doc.id))
-        let binding = try #require(f.state.bindings?.first)
-        let source = TurnCatalog.Resource(binding: binding, document: doc, handle: "r1")
-        let result = try source.query(.init(operation: .count, field: "topic", equals: "private"), using: f.audit)
-        #expect(!result.location.position.contains("private"))
-        #expect(result.text == "2")
-        #expect(try source.evidence(at: result.location, using: f.audit) == result.text)
-        try Data("broken".utf8).write(to: f.registry.file(doc.id))
-        #expect(throws: StorageError.self) { try source.evidence(at: result.location, using: f.audit) }
+        var f = try LookupFixture(root, file: "A.csv", contents: "topic,level\nprivate,5\nother,2\nprivate,7")
+        var turn = try await f.session()
+        _ = try turn.plan(.lookup, model: f.model)
+        let batch = #"{"requests":[{"op":"query_records","handle":"r1","filter":{"operation":"count","field":"topic","equals":"private"}}]}"#
+        #expect(try await turn.consume(batch, latest: fixedState(f.state)))
+        let plan = try turn.plan(.reply, model: f.model)
+        let source = try #require(plan.trace.sources.first)
+        #expect(!source.location.position.contains("private"))
+        f.state.context.traces[f.work.id] = plan.trace
+        f.state.runs[0].status = .completed
+        let gateway = OperationGateway(registry: f.registry)
+        #expect(try gateway.citation(f.work.id, key: source.id, device: f.pin.deviceID, in: f.state) == "2")
+        try Data("broken".utf8).write(to: f.registry.file(f.first.id))
+        #expect(throws: StorageError.self) {
+            try gateway.citation(f.work.id, key: source.id, device: f.pin.deviceID, in: f.state)
+        }
     }
 }
 
@@ -264,23 +273,33 @@ extension ComponentTests {
         let nested = folder.appending(path: "skills/review-spec/references/extra")
         try LocalImport.makeDirectory(nested)
         try Data("Nested guidance".utf8).write(to: nested.appending(path: "checklist.md"))
-        let registry = ComponentRegistry(workspace: root)
-        var state = ServerState()
-        try registry.install(LocalImport(at: folder), state: &state)
-        let package = try #require(state.installed?["library"])
-        let entry = try #require(package.manifest.skills?.first)
-        let binding = ComponentBinding(area: UUID(), component: "library", kind: .skill, entry: entry.id)
-        let method = BoundSkill(binding: binding, package: package, entry: entry, handle: "s1")
+        let fixture = try LookupFixture(root, library: folder, manual: false)
+        let gateway = OperationGateway(registry: fixture.registry)
+        let method = try #require(fixture.state.bindings?.first { $0.kind == .skill })
         let name = "extra/checklist.md"
-        #expect(method.supplementNames.contains(name))
-        #expect(try method.read(using: registry, supplement: name, local: true) == "Nested guidance")
-        #expect(throws: StorageError.self) { try method.read(using: registry, supplement: name, local: false) }
-        for invalid in ["../SKILL.md", "extra/../checklist.md", "extra/undeclared.md", "/checklist.md"] {
-            #expect(throws: StorageError.self) { try method.read(using: registry, supplement: invalid, local: true) }
+        func read(_ reference: String, local: Bool = true) throws -> String {
+            var state = fixture.state
+            var trace = ContextTrace()
+            let location = SourceLocation(method.id, version: method.version, position: reference)
+            trace.sources = [.init(id: "R1", kind: .reference, location: location, label: "Supplement")]
+            state.context.traces[fixture.work.id] = trace
+            state.runs[0].status = .completed
+            if !local {
+                let target = ModelProfile(id: fixture.model.id, name: "Cloud", kind: .openAI, endpoint: "", model: "fixture")
+                state.app.models = [target]
+                state.context.requests[fixture.work.id]?.basis = nil
+                state.context.requests[fixture.work.id]?.basisVersion = nil
+            }
+            return try gateway.citation(fixture.work.id, key: "R1", device: fixture.pin.deviceID, in: state)
         }
-        let installed = registry.root.appending(path: "library/skills/review-spec/references/extra/checklist.md")
+        #expect(try read(name) == "Nested guidance")
+        #expect(throws: StorageError.self) { try read(name, local: false) }
+        for invalid in ["../SKILL.md", "extra/../checklist.md", "extra/undeclared.md", "/checklist.md"] {
+            #expect(throws: StorageError.self) { try read(invalid) }
+        }
+        let installed = fixture.registry.root.appending(path: "library/skills/review-spec/references/extra/checklist.md")
         try Data("Replaced".utf8).write(to: installed)
-        #expect(throws: StorageError.self) { try method.read(using: registry, supplement: name, local: true) }
+        #expect(throws: StorageError.self) { try read(name) }
     }
 }
 
@@ -311,7 +330,7 @@ private extension LookupFixture {
         active.context.requests[work.id] = newPin
         let input = try ChatContextPreparation.prepare(work: work, model: model, snapshot: active)
         var turn = try await TurnSession(newPin, latest: fixedState(active), work: work, model: model,
-                                         registry: registry, base: input, reader: audit, recovering: true)
+                                         registry: registry, base: input, recovering: true)
         try await turn.restore(evidence, latest: fixedState(active))
         return turn
     }
@@ -454,7 +473,7 @@ extension LookupTests {
         let input = try ChatContextPreparation.prepare(work: f.work, model: f.model, snapshot: f.state)
         let start = ContinuousClock.now
         var turn = try await TurnSession(f.pin, latest: fixedState(f.state), work: f.work, model: f.model,
-            registry: f.registry, base: input, reader: f.audit, now: { f.audit.opened.isEmpty ? start : start + .seconds(36) })
+            registry: f.registry, base: input, now: { f.audit.opened.isEmpty ? start : start + .seconds(36) })
         _ = try turn.plan(.lookup, model: f.model)
         let batch = #"{"requests":[{"op":"search_resources","handle":"r1","query":"Offline"},{"op":"search_resources","handle":"r2","query":"Another"}]}"#
         let observed = try await turn.evaluate(batch, latest: fixedState(f.state))

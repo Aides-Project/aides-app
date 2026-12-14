@@ -109,32 +109,41 @@ struct TurnAccess {
     let fullDocuments: Set<UUID>
     let local: Bool
 
+    let gateway: OperationGateway
+    let scope: OperationScope
+    let expiry: ContinuousClock.Instant
+    let lookupAllowed: Bool
+    let selectedSkill: UUID?
+
+    func check(_ registry: ComponentRegistry) throws {
+        try Task.checkCancellation()
+        guard gateway.registry.workspace == registry.workspace, ContinuousClock.now < expiry else {
+            throw StorageError("The operation scope has expired.")
+        }
+    }
+
     init(_ request: ContextRequest, state: ServerState, registry: ComponentRegistry, local: Bool,
          validating uses: Set<SourceUse>? = nil, discover: Bool = true) throws {
-        try Task.checkCancellation()
-        try state.requirePairedDevice(request.deviceID)
-        guard let work = state.runs.first(where: { $0.id == request.taskID && $0.status == .running }),
-              let current = state.context.requests[request.taskID],
-              let attemptID = current.attemptID, attemptID == request.attemptID, current.scope == request.scope,
-              current.deviceID == request.deviceID, current.origin == request.origin,
-              current.basisVersion == request.basisVersion, current.basis?.selectionDigest == request.basis?.selectionDigest,
+        let gateway = OperationGateway(registry: registry)
+        self.gateway = gateway
+        let subject = try gateway.policy.scope(for: request, in: state)
+        scope = subject
+        expiry = .now + LookupLimits.callDuration
+        guard let work = state.runs.first(where: { $0.id == request.taskID }),
               let model = state.app.models.first(where: { $0.id == request.modelID }), model.kind.isLocal == local,
-              local || work.approvedCloud,
-              let chat = state.app.chats.first(where: { $0.id == request.scope.chatID && $0.archivedAt == nil }),
-              request.accepts(try state.resolve(chat)) else {
-            throw StorageError("This attempt or its scope has changed. Send a new message.")
+              let chat = state.app.chats.first(where: { $0.id == work.chatID }) else {
+            throw StorageError("The operation does not belong to this chat or model.")
         }
-        try request.validateFormat()
-        try state.validateRequest(work, model: model)
         self.local = local
+        lookupAllowed = local || request.selection?.lookup == true
+        selectedSkill = request.selection?.skill
         fullDocuments = Set(request.selection?.documents ?? [])
         var filter = uses.map(TurnCatalog.Filter.init)
         if !discover {
             filter = TurnCatalog.Filter([])
             filter?.notes = nil
         }
-        catalog = try TurnCatalog(state: state, scope: request.scope, registry: registry,
-                                  selection: request.selection, local: local, basis: request.basis, checking: filter)
+        catalog = try gateway.runCatalog(for: request, in: state, subject: subject, local: local, checking: filter)
         reference = try state.selectedReference(request, local: local)
         let includeHistory = uses?.contains(where: \.usesHistory) != false
         let includeAttachments = uses?.contains(where: {
@@ -176,19 +185,19 @@ struct TurnAccess {
             switch use {
             case let .document(id, version, access):
                 guard access != .full || fullDocuments.contains(id) else { throw changed }
-                let doc = try catalog.resource(id, version: version)
+                _ = try catalog.resource(id, version: version)
                 if verifyFiles, access != .directory, verified.insert(id).inserted {
-                    _ = try catalog.registry.verified(doc.document)
+                    try gateway.verify(use, in: self)
                 }
             case let .skill(id, version, access):
                 let skill = try catalog.skill(id, version: version)
                 switch access {
                 case .directory: break
                 case .entry:
-                    if verifyFiles { _ = try skill.read(using: catalog.registry, local: local) }
+                    if verifyFiles { try gateway.verify(use, in: self) }
                 case .supplement(let name):
                     guard local, skill.supplementNames.contains(name) else { throw changed }
-                    if verifyFiles { _ = try skill.read(using: catalog.registry, supplement: name, local: local) }
+                    if verifyFiles { try gateway.verify(use, in: self) }
                 }
             case let .note(id, version):
                 guard catalog.notes.contains(where: { $0.id == id && $0.version == version }) else { throw changed }

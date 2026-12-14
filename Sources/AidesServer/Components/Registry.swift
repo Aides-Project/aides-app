@@ -17,13 +17,6 @@ struct ComponentRegistry: Sendable {
     var root: URL { workspace.appending(path: "Components") }
     var data: URL { workspace.appending(path: "Context") }
 
-    func staged(_ id: UUID) throws -> LocalImport {
-        let file = data.appending(path: id.uuidString + ".json")
-        let bytes = try LocalImport.read(file, limit: 18_000_000)
-        try FileManager.default.removeItem(at: file)
-        return try JSONDecoder().decode(LocalImport.self, from: bytes)
-    }
-
     func validate(_ package: LocalImport) throws -> InstalledComponent {
         let invalid = Abort(.badRequest, reason: "Invalid component manifest, path or dependency.")
         func valid(_ id: String) -> Bool {
@@ -65,7 +58,8 @@ struct ComponentRegistry: Sendable {
         return InstalledComponent(manifest: m, source: package.source, hashes: package.files.mapValues(LocalImport.digest))
     }
 
-    func install(_ package: LocalImport, state: inout ServerState) throws {
+    func install(_ package: LocalImport, state: inout ServerState, using grant: borrowing ComponentAdministration) throws {
+        try grant.check(self, in: state)
         let record = try validate(package)
         let id = record.manifest.id
         let old = state.installed?[id]
@@ -100,25 +94,6 @@ struct ComponentRegistry: Sendable {
         }
     }
 
-    func read(_ record: InstalledComponent, path: String) throws -> Data {
-        guard let hash = record.hashes[path] else { throw Abort(.forbidden) }
-        let bytes = try LocalImport.read(root.appending(path: record.manifest.id).appending(path: path), limit: 131_072)
-        guard hash == LocalImport.digest(bytes) else { throw StorageError("Component changed. Reinstall it.") }
-        return bytes
-    }
-
-    func catalog(_ state: ServerState) -> ComponentCatalog {
-        var packages = [ComponentManifest]()
-        var invalid = [String]()
-        for (id, record) in state.installed ?? [:] {
-            do {
-                for path in record.hashes.keys { _ = try read(record, path: path) }
-                packages.append(record.manifest)
-            } catch { invalid.append(id) }
-        }
-        return ComponentCatalog(revision: state.contextRevision ?? 0, packages: packages.sorted { $0.id < $1.id },
-            bindings: state.bindings ?? [], documents: state.documents ?? [], invalid: invalid)
-    }
 }
 
 extension ServerState {
@@ -147,26 +122,6 @@ extension ServerState {
 
 extension ComponentRegistry {
     func bootstrap(_ store: StateStore<ServerState>) async throws {
-        let snapshot = await store.snapshot()
-        index(snapshot.documents ?? [], store: store)
-        if snapshot.installed == nil, let binary = Bundle.main.executableURL {
-            let bundled = binary.deletingLastPathComponent().deletingLastPathComponent()
-                .appending(path: "Resources/Components/library")
-            if binary.deletingLastPathComponent().lastPathComponent == "Helpers",
-               let package = try? LocalImport(at: bundled) {
-                try await store.update { state in try install(package, state: &state) }
-            }
-        }
-        let invalid = Set(catalog(await store.snapshot()).invalid)
-        if !invalid.isEmpty {
-            try await store.update { state in
-                for i in (state.bindings ?? []).indices {
-                    guard let binding = state.bindings?[i], invalid.contains(binding.component), binding.enabled else { continue }
-                    state.bindings?[i].enabled = false
-                    state.bindings?[i].version += 1
-                    state.contextRevision = (state.contextRevision ?? 0) + 1
-                }
-            }
-        }
+        try await OperationGateway(registry: self).bootstrap(store)
     }
 }

@@ -32,17 +32,15 @@ struct TurnCatalog: Sendable {
     }
 
     let scope: ResolvedScope
-    let registry: ComponentRegistry
     let skills: [Skill]
     let resources: [Resource]
     let notes: [ContextNote]
     let excludedRequirements: Bool
 
-    init(state: ServerState, scope: ResolvedScope, registry: ComponentRegistry,
+    init(state: ServerState, scope: ResolvedScope,
          selection: TurnSelection? = nil, local: Bool = true, browsing: Bool = false,
          basis: TaskBasis? = nil, requireSelections: Bool = true, checking: Filter? = nil) throws {
         self.scope = scope
-        self.registry = registry
         let allowed = Set(selection?.approved ?? [])
         var filter = checking
         if requireSelections { filter?.include(selection) }
@@ -128,16 +126,34 @@ struct TurnCatalog: Sendable {
         return options
     }
 
-    func preview(_ id: UUID) throws -> String {
-        if let note = notes.first(where: { $0.id == id }) { return note.value }
-        if let item = skills.first(where: { $0.binding.id == id }) {
-            let text = try registry.read(item.package, path: item.entry.entry)
-            return item.entry.searchable + "\n" + String(decoding: text, as: UTF8.self)
+}
+extension OperationGateway {
+    func runCatalog(for request: ContextRequest, in state: ServerState, subject: OperationScope, local: Bool,
+                    checking: TurnCatalog.Filter?) throws -> TurnCatalog {
+        try observed("run_catalog", scope: subject, key: String(request.cutoff)) {
+            try TurnCatalog(state: state, scope: request.scope, selection: request.selection, local: local,
+                            basis: request.basis, checking: checking)
         }
-        if let resource = resources.first(where: { $0.document.id == id }) {
-            return try registry.passages(resource.document).map { $0.location.position + "\n" + $0.text }.joined(separator: "\n")
+    }
+
+    func options(_ draft: OptionsRequest, device: UUID, in state: ServerState,
+                 target: UUID? = nil) throws -> TurnCatalog {
+        var subject = try policy.page(device, in: state)
+        let chat = state.app.chats.first(where: { $0.id == draft.id }) ??
+            Chat(title: "", role: .task, projectID: draft.project, areaID: draft.area, id: draft.id)
+        let scope = try state.resolve(chat)
+        subject.chat = scope.chatID
+        subject.area = scope.areaID
+        subject.project = scope.projectID
+        var filter = TurnCatalog.Filter([])
+        if let target {
+            filter.notes?.insert(target)
+            filter.documents.insert(target)
+            filter.skills.insert(target)
         }
-        throw Abort(.notFound)
+        return try observed("page_catalog", scope: subject, target: target, key: String(scope.revision)) {
+            try TurnCatalog(state: state, scope: scope, browsing: true, checking: target == nil ? nil : filter)
+        }
     }
 }
 
@@ -163,17 +179,10 @@ enum CitationTarget {
     case document(TurnCatalog.Resource, SourceLocation)
     case method(TurnCatalog.Skill, String?, Bool)
 
-    func read(using registry: ComponentRegistry) throws -> String {
-        switch self {
-        case let .text(text): text
-        case let .document(doc, location): try doc.evidence(at: location, using: registry)
-        case let .method(skill, name, local): try skill.read(using: registry, supplement: name, local: local)
-        }
-    }
 }
 
 extension ServerState {
-    func citation(_ task: UUID, key: String, registry: ComponentRegistry) throws -> CitationTarget {
+    func citation(_ task: UUID, key: String) throws -> CitationTarget {
         let invalid = StorageError("This source is no longer available.")
         guard let source = context.traces[task]?.sources.first(where: { $0.id == key }),
               let pin = context.requests[task], pin.taskID == task,
@@ -194,7 +203,7 @@ extension ServerState {
             filter.skills.insert(location.id)
         default: break
         }
-        let catalog = try TurnCatalog(state: self, scope: pin.scope, registry: registry, selection: pin.selection,
+        let catalog = try TurnCatalog(state: self, scope: pin.scope, selection: pin.selection,
                                       local: local, basis: pin.basis, requireSelections: false, checking: filter)
         switch source.kind {
         case .instruction, .memory:
@@ -223,59 +232,41 @@ extension ServerState {
 }
 
 func registerTurnRoutes(_ api: RoutesBuilder, service: AidesService) {
-    let registry = ComponentRegistry(workspace: service.host.directory)
+    let gateway = OperationGateway(registry: ComponentRegistry(workspace: service.host.directory))
     api.post("context", "options") { request in
         let device = try await service.authenticatedDevice(request)
-        let state = await service.store.snapshot()
-        try state.requirePairedDevice(device)
         let draft = try decode(OptionsRequest.self, request)
-        let chat = state.app.chats.first(where: { $0.id == draft.id }) ??
-            Chat(title: "", role: .task, projectID: draft.project, areaID: draft.area, id: draft.id)
-        let scope = try state.resolve(chat)
-        let catalog = try TurnCatalog(state: state, scope: scope, registry: registry, browsing: true)
-        return try json(ContextOptions(revision: scope.revision, items: catalog.options()))
+        let catalog = try gateway.options(draft, device: device, in: await service.store.snapshot())
+        return try json(ContextOptions(revision: catalog.scope.revision, items: catalog.options()))
     }
     api.post("context", "preview", ":id", ":revision") { request in
         let device = try await service.authenticatedDevice(request)
-        let state = await service.store.snapshot()
-        try state.requirePairedDevice(device)
         let draft = try decode(OptionsRequest.self, request)
-        let chat = state.app.chats.first(where: { $0.id == draft.id }) ??
-            Chat(title: "", role: .task, projectID: draft.project, areaID: draft.area, id: draft.id)
-        let scope = try state.resolve(chat)
-        guard request.parameters.get("revision") == String(scope.revision) else {
-            throw Abort(.conflict, reason: "Context changed. Reload and retry.")
-        }
         let key = try id(request)
-        var filter = TurnCatalog.Filter([])
-        filter.notes?.insert(key)
-        filter.documents.insert(key)
-        filter.skills.insert(key)
-        let catalog = try TurnCatalog(state: state, scope: scope, registry: registry, browsing: true, checking: filter)
-        let text = try catalog.preview(key)
+        let state = await service.store.snapshot()
+        let text = try gateway.preview(draft, target: key, revision: request.parameters.get("revision"),
+                                       device: device, in: state)
         let latest = await service.store.snapshot()
-        try latest.requirePairedDevice(device)
-        let active = latest.app.chats.first(where: { $0.id == draft.id })
         let persisted = state.app.chats.contains { $0.id == draft.id }
-        guard !persisted || active != nil, try latest.resolve(active ?? chat) == scope,
-              try TurnCatalog(state: latest, scope: scope, registry: registry, browsing: true, checking: filter)
-                .options().contains(where: { $0.id == key }) else {
+        let current = try gateway.options(draft, device: device, in: latest, target: key)
+        guard !persisted || latest.app.chats.contains(where: { $0.id == draft.id }),
+              request.parameters.get("revision") == String(current.scope.revision),
+              try state.resolve(state.app.chats.first(where: { $0.id == draft.id }) ??
+                Chat(title: "", role: .task, projectID: draft.project, areaID: draft.area, id: draft.id)) == current.scope,
+              current.options().contains(where: { $0.id == key }) else {
             throw Abort(.conflict, reason: "Context changed. Reload and retry.")
         }
         return try json(ContextEvidence(text))
     }
     api.get("context", "source", ":id", ":key") { request in
         let device = try await service.authenticatedDevice(request)
-        let state = await service.store.snapshot()
-        try state.requirePairedDevice(device)
         let task = try id(request)
         guard let key = request.parameters.get("key") else { throw Abort(.notFound) }
         do {
-            let source = try state.citation(task, key: key, registry: registry)
-            let text = try source.read(using: registry)
+            let text = try gateway.citation(task, key: key, device: device, in: await service.store.snapshot())
             let latest = await service.store.snapshot()
-            try latest.requirePairedDevice(device)
-            _ = try latest.citation(task, key: key, registry: registry)
+            _ = try gateway.policy.page(device, in: latest)
+            _ = try latest.citation(task, key: key)
             return try json(ContextEvidence(text))
         } catch {
             throw Abort(.notFound, reason: "This source is no longer available.")
@@ -283,8 +274,6 @@ func registerTurnRoutes(_ api: RoutesBuilder, service: AidesService) {
     }
     api.get("context", "trace", ":id") { request in
         let device = try await service.authenticatedDevice(request)
-        let state = await service.store.snapshot()
-        try state.requirePairedDevice(device)
-        return try json(state.context.traces[try id(request)] ?? ContextTrace())
+        return try json(gateway.trace(id(request), device: device, in: await service.store.snapshot()))
     }
 }

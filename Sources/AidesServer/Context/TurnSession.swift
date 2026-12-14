@@ -4,6 +4,22 @@ import Foundation
 
 enum LookupFailure: Error { case invalidResponse }
 
+/// Only this file can turn a current opaque handle or a checked checkpoint
+/// into a read proposal. Model output cannot construct one by decoding JSON.
+struct ResolvedLookup {
+    let operation: Lookup.Operation
+    let target: SourceLocation?
+    let fingerprint: String
+    let supplement: String?
+
+    fileprivate init(_ operation: Lookup.Operation, _ target: SourceLocation?, key: String, supplement: String? = nil) {
+        self.operation = operation
+        self.target = target
+        self.fingerprint = key
+        self.supplement = supplement
+    }
+}
+
 /// A value owned by one attempt. No handles are saved, returned to clients, or accepted in chat text.
 struct TurnSession: Sendable {
     let request: ContextRequest
@@ -14,7 +30,8 @@ struct TurnSession: Sendable {
     var items: [ContextItem] = []
     var omissions = [String]()
     private var loaded = Set<UUID>()
-    private var documents: DocumentSource
+    private let registry: ComponentRegistry
+    private var documents = DocumentSource()
     private var displayed = Set<SourceUse>()
     private(set) var consulted = Set<SourceUse>()
     private var provenance = [SourceLocation: SourceUse]()
@@ -37,7 +54,7 @@ struct TurnSession: Sendable {
     private var question: String { base.currentMessage.text }
 
     init(_ request: ContextRequest, latest: @Sendable () async -> ServerState, work: Run, model: ModelProfile,
-         registry: ComponentRegistry, base: ModelContext, reader: (any DocumentReading)? = nil,
+         registry: ComponentRegistry, base: ModelContext,
          recovering: Bool = false, now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) async throws {
         self.now = now
         self.deadline = now() + LookupLimits.attemptDuration
@@ -51,7 +68,7 @@ struct TurnSession: Sendable {
             LookupLimits.permitsCall(after: request.lookupCount ?? 0) && !Self.isGreeting(base.currentMessage.text))
         let access = try TurnAccess(request, state: state, registry: registry, local: local, discover: discover)
         catalog = access.catalog
-        documents = DocumentSource(reader: reader ?? registry)
+        self.registry = registry
         guard let history = access.history, request.taskID == work.id else { throw StorageError("Missing message.") }
         self.history = history
         if catalog.excludedRequirements { omissions.append("Some standing requirements were not approved.") }
@@ -76,15 +93,18 @@ struct TurnSession: Sendable {
         if let id = selection?.skill, let skill = catalog.skills.first(where: { $0.binding.id == id }) {
             let current = try TurnAccess(request, state: await latest(), registry: registry, local: local,
                                          validating: [skill.use(.entry)])
-            try load(current.catalog.skill(id, version: skill.binding.version), required: true)
+            guard case let .skill(active, text) = try current.gateway.selection(skill.use(.entry), in: current) else {
+                throw StorageError("The selected skill is unavailable.")
+            }
+            addSkill(active, text: text, required: true)
         }
         for doc in catalog.resources where selection?.documents.contains(doc.document.id) == true {
             let current = try TurnAccess(request, state: await latest(), registry: registry, local: local,
                                          validating: [doc.use(.full)])
-            let active = try current.catalog.resource(doc.document.id, version: doc.document.version)
-            guard let parts = try documents.parts(active, required: true) else {
+            guard case let .document(parts) = try current.gateway.selection(doc.use(.full), in: current) else {
                 throw StorageError("The selected document is unavailable. Import it again.")
             }
+            documents.remember(parts, for: doc.document.id)
             for part in parts { addPassage(part, required: true) }
         }
         if let last = access.priorAttachment, base.attachments.isEmpty,
@@ -102,7 +122,7 @@ struct TurnSession: Sendable {
                 guard now() < deadline else { break }
                 let current = try currentAccess(await latest(), verifyFiles: true)
                 let active = try current.catalog.resource(resource.document.id, version: resource.document.version)
-                try prefetch(active)
+                try prefetch(active, access: current)
             }
         }
         if needsLookup {
@@ -219,16 +239,19 @@ struct TurnSession: Sendable {
                            text: text, required: required, score: score, localOnly: local))
     }
 
-    private mutating func load(_ skill: TurnCatalog.Skill, required: Bool) throws {
+    private mutating func load(_ skill: TurnCatalog.Skill, using grant: borrowing ComponentRead) throws {
         guard !loaded.contains(skill.binding.id) else { return }
         let text: String
-        do { text = try skill.read(using: catalog.registry, local: local) }
+        do { text = try grant.method() }
         catch is CancellationError { throw CancellationError() }
         catch {
-            guard !required else { throw StorageError("The selected skill is unavailable. Reinstall it.") }
             omissions.append("An optional skill was unreadable.")
             return
         }
+        addSkill(skill, text: text, required: false)
+    }
+
+    private mutating func addSkill(_ skill: TurnCatalog.Skill, text: String, required: Bool) {
         loaded.insert(skill.binding.id)
         if local {
             for name in skill.supplementNames {
@@ -255,7 +278,7 @@ struct TurnSession: Sendable {
 
     private func currentAccess(_ state: ServerState, verifyFiles: Bool = false) throws -> TurnAccess {
         guard local || selection?.lookup == true else { throw StorageError("Lookup is not authorized.") }
-        let access = try TurnAccess(request, state: state, registry: catalog.registry, local: local)
+        let access = try TurnAccess(request, state: state, registry: registry, local: local)
         try access.validate(consulted, verifyFiles: verifyFiles)
         return access
     }
@@ -356,28 +379,31 @@ struct TurnSession: Sendable {
         return Point(item.source, item.text)
     }
 
-    private mutating func accept(_ skill: TurnCatalog.Skill, name: String, target: SourceLocation) throws -> Point {
-        let text = try skill.read(using: catalog.registry, supplement: name, local: local)
+    private mutating func accept(_ skill: TurnCatalog.Skill, name: String, target: SourceLocation,
+                                 using grant: borrowing ComponentRead) throws -> Point {
+        let text = try grant.method()
         add(.reference, .init(skill.binding.id, version: skill.binding.version, position: name),
             skill.entry.name + " · " + name, text, use: skill.use(.supplement(name)))
         consulted.insert(skill.use(.supplement(name)))
         return Point(target, text)
     }
 
-    private mutating func prefetch(_ active: TurnCatalog.Resource) throws {
+    private mutating func prefetch(_ active: TurnCatalog.Resource, access: TurnAccess) throws {
         let op = Lookup(op: .search_resources, handle: nil, query: question, filter: nil)
         let target = SourceLocation(active.document.id, version: active.document.version)
         let key = try Read.key(op, target: target)
         guard now() < deadline, LookupLimits.permitsRead(after: reads),
               !checked.contains(where: { $0.fingerprint == key }) else { return }
         reads += 1
-        let read = try search(op, active, target, key, automatic: true)
+        let read = try access.gateway.execute(ResolvedLookup(op.op, target, key: key), in: access) { grant in
+            try search(op, active, target, key, automatic: true, using: grant)
+        }
         checked.append(read)
     }
 
     private mutating func search(_ op: Lookup, _ resource: TurnCatalog.Resource, _ target: SourceLocation,
-                                 _ key: String, automatic: Bool = false) throws -> Read {
-        guard let result = try documents.search(op.query ?? "", in: resource, limit: automatic ? 2 : 8) else {
+                                 _ key: String, automatic: Bool = false, using grant: borrowing ComponentRead) throws -> Read {
+        guard let result = try documents.search(op.query ?? "", in: resource, limit: automatic ? 2 : 8, using: grant) else {
             omissions.append("An optional document was unreadable.")
             return Read(operation: op.op, target: target, fingerprint: key, outcome: .unavailable, points: [], automatic: automatic)
         }
@@ -391,6 +417,14 @@ struct TurnSession: Sendable {
     }
 
     private mutating func perform(_ op: Lookup, target: SourceLocation?, key: String, access: TurnAccess) throws -> Read {
+        let proposal = ResolvedLookup(op.op, target, key: key, supplement: op.handle.flatMap { supplements[$0]?.1 })
+        return try access.gateway.execute(proposal, in: access) { grant in
+            try observe(op, target: target, key: key, access: access, using: grant)
+        }
+    }
+
+    private mutating func observe(_ op: Lookup, target: SourceLocation?, key: String, access: TurnAccess,
+                                  using grant: borrowing ComponentRead) throws -> Read {
         let current = access.catalog
         let query = op.query ?? ""
         let handle = op.handle ?? ""
@@ -414,7 +448,7 @@ struct TurnSession: Sendable {
         case .load_skill:
             guard let target else { throw LookupFailure.invalidResponse }
             let active = try current.skill(target.id, version: target.version)
-            try load(active, required: false)
+            try load(active, using: grant)
             if let item = items.first(where: { $0.kind == .skill && $0.source == target }) {
                 points = [Point(target, item.text)]
                 consulted.insert(active.use(.entry))
@@ -422,11 +456,11 @@ struct TurnSession: Sendable {
         case .search_resources:
             guard let target else { throw LookupFailure.invalidResponse }
             let doc = try current.resource(target.id, version: target.version)
-            return try search(op, doc, target, key)
+            return try search(op, doc, target, key, using: grant)
         case .query_records:
             guard let target, let filter = op.filter else { throw LookupFailure.invalidResponse }
             let doc = try current.resource(target.id, version: target.version)
-            let result = try documents.records(filter, in: doc)
+            let result = try documents.records(filter, in: doc, using: grant)
             consulted.insert(doc.use(.excerpt))
             if result.text.isEmpty { outcome = .noMatch }
             else {
@@ -437,10 +471,10 @@ struct TurnSession: Sendable {
             guard let target else { throw LookupFailure.invalidResponse }
             if let (_, name) = supplements[handle] {
                 let active = try current.skill(target.id, version: target.version)
-                points = [try accept(active, name: name, target: target)]
+                points = [try accept(active, name: name, target: target, using: grant)]
             } else {
                 let active = try current.resource(target.id, version: target.version)
-                guard let hit = handles[handle], try documents.parts(active, required: true)?.contains(hit) == true else {
+                guard let hit = handles[handle], try documents.parts(active, required: true, using: grant)?.contains(hit) == true else {
                     throw StorageError("The selected evidence changed.")
                 }
                 consulted.insert(active.use(.excerpt))
@@ -555,9 +589,9 @@ struct TurnSession: Sendable {
         for resource in current.resources.prefix(8)
             where LookupLimits.permitsRead(after: reads) && rank(resource.document.name) > 0 {
             guard now() < deadline else { break }
-            let renewed = try currentAccess(await latest(), verifyFiles: true).catalog
-            let active = try renewed.resource(resource.document.id, version: resource.document.version)
-            try prefetch(active)
+            let renewed = try currentAccess(await latest(), verifyFiles: true)
+            let active = try renewed.catalog.resource(resource.document.id, version: resource.document.version)
+            try prefetch(active, access: renewed)
         }
     }
 
@@ -589,14 +623,20 @@ extension TurnSession {
                     throw StorageError("Evidence could not be restored within the lookup limit.")
                 }
                 restored.reads += 1
-                try restored.reopen(read, access: current)
+                let name = restored.supplements.values.first {
+                    $0.0.binding.id == read.target?.id && (try? TaskBasis.fingerprint($0.1)) == read.target?.position
+                }?.1
+                let proposal = ResolvedLookup(read.operation, read.target, key: read.fingerprint, supplement: name)
+                try current.gateway.execute(proposal, in: current) { grant in
+                    try restored.reopen(read, access: current, using: grant)
+                }
             }
             restored.checked.append(read)
         }
         self = restored
     }
 
-    private mutating func reopen(_ read: Read, access: TurnAccess) throws {
+    private mutating func reopen(_ read: Read, access: TurnAccess, using grant: borrowing ComponentRead) throws {
         let catalog = access.catalog
         let changed = StorageError("Evidence changed. Review the selection and send a new message.")
         var points = [Point]()
@@ -604,7 +644,7 @@ extension TurnSession {
         case .load_skill:
             guard let target = read.target else { throw CheckpointError() }
             let skill = try catalog.skill(target.id, version: target.version)
-            try load(skill, required: false)
+            try load(skill, using: grant)
             guard let item = items.first(where: { $0.kind == .skill && $0.source == target }) else { throw changed }
             points = [Point(target, item.text)]
         case .search_resources, .read_resource:
@@ -613,10 +653,10 @@ extension TurnSession {
                 $0.0.binding.id == target.id && (try? TaskBasis.fingerprint($0.1)) == target.position
             }) {
                 let skill = try catalog.skill(target.id, version: target.version)
-                points = [try accept(skill, name: name, target: target)]
+                points = [try accept(skill, name: name, target: target, using: grant)]
             } else {
                 let doc = try catalog.resource(target.id, version: target.version)
-                guard let parts = try documents.parts(doc, required: true) else { throw changed }
+                guard let parts = try documents.parts(doc, required: true, using: grant) else { throw changed }
                 for point in read.points {
                     guard let hit = parts.first(where: { $0.location == point.location }) else { throw changed }
                     points.append(Point(hit.location, hit.text))
@@ -626,9 +666,9 @@ extension TurnSession {
         case .query_records:
             guard let target = read.target else { throw CheckpointError() }
             let doc = try catalog.resource(target.id, version: target.version)
-            if read.points.isEmpty { _ = try documents.reader.verified(doc.document) }
+            if read.points.isEmpty { _ = try grant.verified(doc.document) }
             for point in read.points {
-                let value = try doc.evidence(at: point.location, using: documents.reader)
+                let value = try doc.evidence(at: point.location, using: grant)
                 points.append(Point(point.location, value))
                 add(.reference, point.location, doc.document.name, value, use: doc.use(.excerpt))
             }

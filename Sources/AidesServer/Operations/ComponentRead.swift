@@ -1,0 +1,331 @@
+import AidesCore
+import Foundation
+import Vapor
+
+/// Only the policy can resolve a model-facing locator to one of the current
+/// host-owned resources. Authorization for discovery cannot open any file.
+private enum ReadTarget {
+    case metadata
+    case document(BoundDocument)
+    case method(BoundSkill, supplement: String?)
+}
+
+private extension Policy {
+    func authorize(_ read: ResolvedLookup, in access: TurnAccess) throws -> ReadTarget {
+        guard access.lookupAllowed else { throw StorageError("Lookup is not authorized.") }
+        let invalid = StorageError("The requested source is not available for this operation.")
+        let catalog = access.catalog
+        switch read.operation {
+        case .list_resources, .search_skills, .search_memory, .search_history:
+            guard read.target == nil else { throw invalid }
+            return .metadata
+        case .read_history:
+            guard let id = read.target?.id, access.history?.earlier.contains(where: { $0.id == id }) == true
+            else { throw invalid }
+            return .metadata
+        case .load_skill:
+            guard let target = read.target else { throw invalid }
+            let method = try catalog.skill(target.id, version: target.version)
+            guard !method.binding.manual else { throw invalid }
+            return .method(method, supplement: nil)
+        case .read_resource, .search_resources, .query_records:
+            guard let target = read.target else { throw invalid }
+            if let name = read.supplement {
+                guard read.operation == .read_resource, access.local,
+                      try TaskBasis.fingerprint(name) == target.position else { throw invalid }
+                let method = try catalog.skill(target.id, version: target.version)
+                guard method.supplementNames.contains(name) else { throw invalid }
+                return .method(method, supplement: name)
+            }
+            let resource = try catalog.resource(target.id, version: target.version)
+            guard read.operation != .query_records || resource.supportsRecords else { throw invalid }
+            return .document(resource)
+        }
+    }
+}
+
+/// A synchronous, noncopyable capability for a single resolved target. It
+/// cannot be stored in TurnSession, returned by an executor or reused on retry.
+struct ComponentRead: ~Copyable {
+    private let registry: ComponentRegistry
+    private let target: ReadTarget
+    private let expiry: ContinuousClock.Instant
+
+    fileprivate init(_ target: ReadTarget, registry: ComponentRegistry, until expiry: ContinuousClock.Instant) {
+        self.registry = registry
+        self.target = target
+        self.expiry = expiry
+    }
+
+    private func check() throws {
+        try Task.checkCancellation()
+        guard ContinuousClock.now < expiry else { throw StorageError("The resource read expired.") }
+    }
+
+    func verified(_ document: LibraryDocument) throws -> Data {
+        try check()
+        guard case .document(let bound) = target, document.id == bound.document.id,
+              document.binding == bound.binding.id, document.version == bound.document.version,
+              document.generation == bound.document.generation, document.digest == bound.document.digest
+        else { throw StorageError("Unapproved document.") }
+        registry.onDocumentRead?(document.id)
+        // LocalImport.read walks each directory descriptor with O_NOFOLLOW and
+        // reads a single-linked regular file. Parse only these digest-checked bytes.
+        let raw = try LocalImport.read(registry.file(document.id), limit: 2_097_152)
+        guard LocalImport.digest(raw) == bound.document.digest else {
+            throw StorageError("The library copy changed. Import it again.")
+        }
+        try check()
+        return raw
+    }
+
+    func passages(_ document: LibraryDocument) throws -> [Passage] {
+        try Passage.parse(document, bytes: verified(document))
+    }
+
+    func index(for document: LibraryDocument) throws -> LibraryPartition {
+        try check()
+        guard case .document(let bound) = target, document.id == bound.document.id else {
+            throw StorageError("Unapproved search partition.")
+        }
+        return LibraryPartition(registry: registry, document: bound.document)
+    }
+
+    func method() throws -> String {
+        try check()
+        guard case let .method(skill, name) = target else { throw StorageError("Unapproved skill.") }
+        let path = try skill.path(supplement: name)
+        _ = try Self.entry(skill.package, path: "component.json", registry: registry)
+        let data = try Self.entry(skill.package, path: path, registry: registry)
+        guard data.count <= (name == nil ? 32_768 : 16_384) else {
+            throw StorageError("Skill exceeds the reading limit.")
+        }
+        try check()
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    fileprivate static func entry(_ record: InstalledComponent, path: String, registry: ComponentRegistry) throws -> Data {
+        guard let hash = record.hashes[path], !path.contains("\\"),
+              !record.manifest.id.contains("/"), !record.manifest.id.hasPrefix("."),
+              path.split(separator: "/", omittingEmptySubsequences: false).allSatisfy({ !$0.isEmpty && !$0.hasPrefix(".") })
+        else { throw StorageError("Undeclared component entry.") }
+        let url = registry.root.appending(path: record.manifest.id).appending(path: path)
+        let bytes = try LocalImport.read(url, limit: 131_072)
+        guard hash == LocalImport.digest(bytes) else { throw StorageError("Component changed. Reinstall it.") }
+        return bytes
+    }
+}
+
+extension OperationGateway {
+    func execute<Value>(_ read: ResolvedLookup, in access: TurnAccess,
+                        _ body: (borrowing ComponentRead) throws -> Value) throws -> Value {
+        try observed(read.operation.rawValue, scope: access.scope, target: read.target?.id, key: read.fingerprint) {
+            try access.check(registry)
+            let target = try policy.authorize(read, in: access)
+            let grant = ComponentRead(target, registry: registry, until: access.expiry)
+            return try body(grant)
+        }
+    }
+
+    func selection(_ use: SourceUse, in access: TurnAccess) throws -> SelectedResource {
+        try access.check(registry)
+        switch use {
+        case let .document(id, version, .full) where access.fullDocuments.contains(id):
+            let active = try access.catalog.resource(id, version: version)
+            return try observed("selected_document", scope: access.scope, target: id, key: String(version)) {
+                let grant = ComponentRead(.document(active), registry: registry, until: access.expiry)
+                let passages: [Passage]
+                do { passages = try grant.passages(active.document) }
+                catch is CancellationError { throw CancellationError() }
+                catch { throw StorageError("The selected document is unreadable or changed. Import it again.") }
+                return .document(passages)
+            }
+        case let .skill(id, version, .entry) where access.selectedSkill == id:
+            let method = try access.catalog.skill(id, version: version)
+            return try observed("selected_skill", scope: access.scope, target: id, key: String(version)) {
+                let grant = ComponentRead(.method(method, supplement: nil), registry: registry, until: access.expiry)
+                do { return .skill(method, try grant.method()) }
+                catch is CancellationError { throw CancellationError() }
+                catch { throw StorageError("The selected skill is unavailable. Reinstall it.") }
+            }
+        default: throw StorageError("Unapproved selection.")
+        }
+    }
+
+    enum SelectedResource { case document([Passage]), skill(BoundSkill, String) }
+
+    /// Delivery and checkpoint validation may re-hash a dependency. These
+    /// checks cannot return bytes, add evidence or mint a new lookup handle.
+    func verify(_ use: SourceUse, in access: TurnAccess) throws {
+        try access.check(registry)
+        switch use {
+        case let .document(id, version, mode):
+            guard mode != .directory, mode != .full || access.fullDocuments.contains(id) else {
+                throw StorageError("Unapproved document dependency.")
+            }
+            let resource = try access.catalog.resource(id, version: version)
+            try observed("verify_document", scope: access.scope, target: id, key: resource.document.digest) {
+                let grant = ComponentRead(.document(resource), registry: registry, until: access.expiry)
+                _ = try grant.verified(resource.document)
+            }
+        case let .skill(id, version, mode):
+            let method = try access.catalog.skill(id, version: version)
+            let name: String?
+            switch mode {
+            case .entry: name = nil
+            case .supplement(let value) where access.local: name = value
+            default: throw StorageError("Unapproved skill dependency.")
+            }
+            try observed("verify_skill", scope: access.scope, target: id, key: try TaskBasis.fingerprint([String(version), name ?? ""])) {
+                let grant = ComponentRead(.method(method, supplement: name), registry: registry, until: access.expiry)
+                _ = try grant.method()
+            }
+        default: throw StorageError("Invalid file dependency.")
+        }
+    }
+}
+
+/// SQLite may rank rows from this partition. The evidence always comes
+/// from the digest-checked original, even on a successful FTS cache hit.
+struct LibraryPartition {
+    let url: URL
+    let identity: String
+    fileprivate init(registry: ComponentRegistry, document: LibraryDocument) {
+        url = registry.file(document.id).appendingPathExtension("fts5")
+        identity = document.id.uuidString + ":" + String(document.version) + ":" + document.digest
+    }
+}
+
+extension OperationGateway {
+    func preview(_ draft: OptionsRequest, target: UUID, revision: String?, device: UUID,
+                 in state: ServerState) throws -> String {
+        let catalog = try options(draft, device: device, in: state, target: target)
+        guard revision == String(catalog.scope.revision) else {
+            throw Abort(.conflict, reason: "Context changed. Reload and retry.")
+        }
+        let scope = OperationScope(workspace: catalog.scope.workspaceID, device: device, area: catalog.scope.areaID,
+                                   project: catalog.scope.projectID, chat: catalog.scope.chatID)
+        return try observed("page_preview", scope: scope, target: target, key: String(catalog.scope.revision)) {
+            if let note = catalog.notes.first(where: { $0.id == target }) { return note.value }
+            if let skill = catalog.skills.first(where: { $0.binding.id == target }) {
+                let grant = ComponentRead(.method(skill, supplement: nil), registry: registry, until: .now + .seconds(12))
+                return skill.entry.searchable + "\n" + (try grant.method())
+            }
+            if let resource = catalog.resources.first(where: { $0.document.id == target }) {
+                let grant = ComponentRead(.document(resource), registry: registry, until: .now + .seconds(12))
+                return try grant.passages(resource.document).map { $0.location.position + "\n" + $0.text }.joined(separator: "\n")
+            }
+            throw Abort(.notFound)
+        }
+    }
+
+    func citation(_ task: UUID, key: String, device: UUID, in state: ServerState) throws -> String {
+        let subject = try policy.page(device, in: state)
+        return try observed("page_citation", scope: subject, target: task, key: key) {
+            switch try state.citation(task, key: key) {
+            case let .text(text):
+                return text
+            case let .document(doc, location):
+                let grant = ComponentRead(.document(doc), registry: registry, until: .now + .seconds(12))
+                return try doc.evidence(at: location, using: grant)
+            case let .method(skill, name, local):
+                guard local || name == nil else { throw StorageError("Supplements are local only.") }
+                let grant = ComponentRead(.method(skill, supplement: name), registry: registry, until: .now + .seconds(12))
+                return try grant.method()
+            }
+        }
+    }
+
+    func trace(_ task: UUID, device: UUID, in state: ServerState) throws -> ContextTrace {
+        let subject = try policy.page(device, in: state)
+        return try observed("page_trace", scope: subject, target: task, key: "trace") {
+            var trace = state.context.traces[task] ?? ContextTrace()
+            trace.sources.removeAll { (try? state.citation(task, key: $0.id)) == nil }
+            return trace
+        }
+    }
+}
+
+extension OperationGateway {
+    /// Maintenance can verify packages but never project document contents.
+    func inventory(_ state: ServerState, device: UUID?) throws -> ComponentCatalog {
+        guard let workspace = state.workspaceID else { throw StorageError("Missing workspace identity.") }
+        let principal = try device.map { try policy.page($0, in: state) } ?? OperationScope(workspace: workspace, device: nil)
+        return try observed("component_catalog", scope: principal, key: String(state.contextRevision ?? 0)) {
+            var packages = [ComponentManifest]()
+            var invalid = [String]()
+            for (id, record) in state.installed ?? [:] {
+                do {
+                    for path in record.hashes.keys {
+                        try Task.checkCancellation()
+                        _ = try ComponentRead.entry(record, path: path, registry: registry)
+                    }
+                    packages.append(record.manifest)
+                } catch is CancellationError { throw CancellationError() }
+                catch { invalid.append(id) }
+            }
+            return ComponentCatalog(revision: state.contextRevision ?? 0, packages: packages.sorted { $0.id < $1.id },
+                bindings: state.bindings ?? [], documents: state.documents ?? [], invalid: invalid)
+        }
+    }
+
+    /// Existing background maintenance queue. Treat every stored document as
+    /// a candidate, never as a grant. Skip revoked or superseded partitions.
+    func index(_ documents: [LibraryDocument], store: StateStore<ServerState>) {
+        guard !documents.isEmpty else { return }
+        Task.detached(priority: .utility) {
+            for doc in documents {
+                if Task.isCancelled { return }
+                try? await self.rebuild(doc, store: store)
+            }
+        }
+    }
+
+    func rebuild(_ document: LibraryDocument, store: StateStore<ServerState>) async throws {
+        let snapshot = await store.snapshot()
+        let (resource, scope) = try policy.indexTarget(document, in: snapshot)
+        let partition = LibraryPartition(registry: registry, document: resource.document)
+        guard !FileManager.default.fileExists(atPath: partition.url.path) else { return }
+        let temporary = registry.file(UUID()).appendingPathExtension("building")
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        let binding = try TaskBasis.fingerprint(resource.binding)
+        let key = try TaskBasis.fingerprint([partition.identity, binding])
+        let built = try observed("index_document", scope: scope, target: document.id, key: key) {
+            let grant = ComponentRead(.document(resource), registry: registry, until: .now + .seconds(12))
+            let parts = try grant.passages(resource.document)
+            return LibrarySearch.buildIndex(parts, at: temporary, for: partition)
+        }
+        guard built else { throw StorageError("Indexing failed.") }
+        func validate(_ current: ServerState) throws {
+            let (fresh, latest) = try policy.indexTarget(document, in: current)
+            guard latest == scope, try TaskBasis.fingerprint(fresh.binding) == binding else {
+                throw StorageError("Index access changed.")
+            }
+        }
+        try validate(await store.snapshot())
+        try FileManager.default.moveItem(at: temporary, to: partition.url)
+        do { try validate(await store.snapshot()) }
+        catch {
+            try? FileManager.default.removeItem(at: partition.url)
+            throw error
+        }
+    }
+}
+
+private extension Policy {
+    func indexTarget(_ doc: LibraryDocument, in state: ServerState) throws -> (BoundDocument, OperationScope) {
+        try Task.checkCancellation()
+        guard let workspace = state.workspaceID,
+              let current = state.documents?.first(where: { $0.id == doc.id }),
+              try TaskBasis.fingerprint(current) == TaskBasis.fingerprint(doc),
+              let binding = state.bindings?.first(where: { $0.id == current.binding && $0.enabled && $0.kind == .connector }),
+              state.app.areas.contains(where: { $0.id == binding.area }),
+              binding.projects.allSatisfy({ id in state.app.projects.contains { $0.id == id && $0.areaID == binding.area } }),
+              let package = state.installed?[binding.component], package.manifest.id == binding.component,
+              package.manifest.connectors?.contains(where: { $0.id == binding.entry }) == true else {
+            throw StorageError("Document binding is no longer active.")
+        }
+        return (BoundDocument(binding: binding, document: current, handle: ""),
+                OperationScope(workspace: workspace, device: nil, area: binding.area))
+    }
+}

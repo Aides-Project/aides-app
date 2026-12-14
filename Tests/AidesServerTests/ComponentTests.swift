@@ -3,6 +3,27 @@ import Foundation
 import Testing
 @testable import AidesServer
 
+/// Test setup uses the same paired, opaque import route as the settings page.
+/// Leave the fixture's context counters unchanged for the subsequent scenario.
+extension ComponentRegistry {
+    func install(_ package: LocalImport, state: inout ServerState) throws {
+        let token = UUID()
+        try package.stage(in: workspace, id: token)
+        let prior = state.contextRevision
+        let revision = state.app.revision
+        let device = PairedDevice(name: "Fixture installer")
+        state.app.devices.append(device)
+        defer {
+            state.app.devices.removeAll { $0.id == device.id }
+            state.contextRevision = prior
+            state.app.revision = revision
+        }
+        if state.workspaceID == nil { state.workspaceID = UUID() }
+        state.contextRevision = prior ?? 0
+        _ = try OperationGateway(registry: self).apply(.init(prior ?? 0, .install(token)), device: device.id, state: &state)
+    }
+}
+
 struct ComponentTests {
     static let library = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().appending(path: "Components/library")
@@ -18,7 +39,10 @@ struct ComponentTests {
             state.app.areas.append(area)
             try state.bind(.init(area: area.id, component: "library", kind: .connector, entry: "documents"))
         }
-        #expect(registry.catalog(state).packages.count == 1)
+        let gateway = OperationGateway(registry: registry)
+        let device = PairedDevice(name: "Fixture viewer")
+        state.app.devices = [device]
+        #expect(try gateway.inventory(state, device: device.id).packages.count == 1)
         #expect(state.bindings?.count == 2)
         var first = try #require(state.bindings?.first)
         first.enabled = false
@@ -27,7 +51,7 @@ struct ComponentTests {
         let file = registry.root.appending(path: "library/skills/review-spec/SKILL.md")
         try FileManager.default.removeItem(at: file)
         try FileManager.default.createSymbolicLink(at: file, withDestinationURL: Self.library.appending(path: "component.json"))
-        #expect(registry.catalog(state).invalid == ["library"])
+        #expect(try gateway.inventory(state, device: device.id).invalid == ["library"])
         #expect(throws: (any Error).self) { try LocalImport(at: registry.root.appending(path: "library")) }
     }
 }
@@ -49,18 +73,28 @@ extension ComponentTests {
 }
 
 extension ComponentTests {
-    @Test func indexCanBeDeletedOrRebuiltWithoutChangingEvidence() throws {
-        let path = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: path) }
-        let passage = Passage(location: .init(UUID(), position: "p. 2"), name: "spec.pdf", text: "离线启动")
+    @Test func indexCanBeDeletedOrRebuiltWithoutChangingEvidence() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let f = try LookupFixture(root, contents: "离线启动")
+        let gateway = OperationGateway(registry: f.registry)
+        let store = try StateStore(directory: root, defaultState: f.state)
+        let path = f.registry.file(f.first.id).appendingPathExtension("fts5")
         for _ in 0..<2 {
-            let start = ContinuousClock.now
-            #expect(LibrarySearch.buildIndex([passage], at: path))
-            print("FTS5 fixture build", ContinuousClock.now - start)
-            #expect(LibrarySearch("离线", in: [passage], index: path).hits == [passage])
-            try FileManager.default.removeItem(at: path)
-            #expect(LibrarySearch("离线", in: [passage], index: path).hits == [passage])
+            try await gateway.rebuild(f.first, store: store)
+            for exists in [true, false] {
+                #expect(FileManager.default.fileExists(atPath: path.path) == exists)
+                var turn = try await f.session()
+                _ = try turn.plan(.lookup, model: f.model)
+                let search = #"{"requests":[{"op":"search_resources","handle":"r1","query":"离线"}]}"#
+                #expect(try await turn.consume(search, latest: fixedState(f.state)))
+                #expect(turn.items.contains { $0.text == "离线启动" })
+                if exists { try FileManager.default.removeItem(at: path) }
+            }
         }
+        try await store.update { $0.bindings = [] }
+        await #expect(throws: StorageError.self) { try await gateway.rebuild(f.first, store: store) }
+        #expect(!FileManager.default.fileExists(atPath: path.path))
     }
 }
 
@@ -93,7 +127,7 @@ extension ComponentTests {
         let snapshot = try ChatFileSnapshot.read(attachmentURL)
         #expect(snapshot.text?.contains("Page 2") == true)
         #expect(snapshot.text?.contains("Offline recovery") == true)
-        let search = LibrarySearch("recovery", in: try registry.passages(doc))
+        let search = LibrarySearch("recovery", in: try Passage.parse(doc, bytes: output as Data))
         #expect(search.hits.first?.location.position.hasPrefix("p. 2 ") == true)
     }
 }

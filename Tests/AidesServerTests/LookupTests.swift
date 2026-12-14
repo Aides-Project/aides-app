@@ -94,12 +94,12 @@ extension LookupTests {
             #expect(!lookup.contains(secret) && !input.contains(secret))
             #expect(!String(decoding: try AppJSON.encoder().encode(plan.trace), as: UTF8.self).contains(secret))
         }
-        let home = try TurnCatalog(state: state, scope: state.resolve(.init(title: "Home", role: .task)), registry: registry)
+        let home = try TurnCatalog(state: state, scope: state.resolve(.init(title: "Home", role: .task)))
         #expect(home.skills.isEmpty && home.resources.isEmpty)
         let learning = try state.resolve(.init(title: "Learning", role: .task, areaID: state.app.areas[1].id))
-        let second = try TurnCatalog(state: state, scope: learning, registry: registry)
+        let second = try TurnCatalog(state: state, scope: learning)
         #expect(second.resources.map(\.document.id) == [docs[1].id])
-        let cloud = try TurnCatalog(state: state, scope: pin.scope, registry: registry, local: false)
+        let cloud = try TurnCatalog(state: state, scope: pin.scope, local: false)
         #expect(cloud.resources.isEmpty && cloud.skills.isEmpty && cloud.notes.isEmpty)
         var export = state
         let original = try #require(export.bindings?.first(where: { $0.id == docs[0].binding }))
@@ -109,7 +109,7 @@ extension LookupTests {
         var choiceForCloud = TurnSelection(revision: 3)
         choiceForCloud.approved = [docs[0].id, docs[1].id]
         choiceForCloud.lookup = true
-        let limited = try TurnCatalog(state: export, scope: pin.scope, registry: registry,
+        let limited = try TurnCatalog(state: export, scope: pin.scope,
                                       selection: choiceForCloud, local: false)
         #expect(limited.resources.map(\.document.id) == [docs[0].id])
         #expect(limited.skills.isEmpty && limited.notes.isEmpty)

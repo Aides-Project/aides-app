@@ -16,19 +16,10 @@ struct BoundDocument: Sendable {
     let handle: String
 }
 
-/// The only document operations available to a turn. No model-provided path is accepted.
-protocol DocumentReading: Sendable {
-    func passages(_ doc: LibraryDocument) throws -> [Passage]
-    func verified(_ doc: LibraryDocument) throws -> Data
-    func indexURL(_ doc: LibraryDocument) -> URL
-}
-
-extension ComponentRegistry: DocumentReading {}
-
 extension BoundDocument {
     var supportsRecords: Bool { document.name.lowercased().hasSuffix(".csv") }
 
-    func query(_ filter: RecordFilter, using reader: any DocumentReading) throws -> Passage {
+    func query(_ filter: RecordFilter, using reader: borrowing ComponentRead) throws -> Passage {
         guard supportsRecords else { throw StorageError("This source does not support record queries.") }
         let record = String(decoding: try reader.verified(document), as: UTF8.self)
         let value = try filter.apply(to: record)
@@ -59,7 +50,7 @@ private extension RecordFilter {
 }
 
 extension BoundDocument {
-    func evidence(at location: SourceLocation, using reader: any DocumentReading) throws -> String {
+    func evidence(at location: SourceLocation, using reader: borrowing ComponentRead) throws -> String {
         let invalid = StorageError("The requested evidence is no longer available.")
         guard document.id == location.id, document.version == location.version else { throw invalid }
         if !location.position.hasPrefix("records:") {
@@ -89,13 +80,15 @@ extension BoundDocument {
 
 /// Cache parsing and page slicing only. Each reuse requires current metadata and matching original bytes.
 struct DocumentSource: Sendable {
-    let reader: any DocumentReading
     private var cache = [UUID: [Passage]]()
     private var consulted = Set<UUID>()
 
-    init(reader: any DocumentReading) { self.reader = reader }
+    mutating func remember(_ parts: [Passage], for id: UUID) {
+        consulted.insert(id)
+        cache[id] = parts
+    }
 
-    mutating func parts(_ resource: BoundDocument, required: Bool) throws -> [Passage]? {
+    mutating func parts(_ resource: BoundDocument, required: Bool, using reader: borrowing ComponentRead) throws -> [Passage]? {
         let doc = resource.document
         try Task.checkCancellation()
         if let cached = cache[doc.id] {
@@ -104,8 +97,7 @@ struct DocumentSource: Sendable {
         }
         do {
             let parts = try reader.passages(doc)
-            consulted.insert(doc.id)
-            cache[doc.id] = parts
+            remember(parts, for: doc.id)
             return parts
         } catch is CancellationError {
             throw CancellationError()
@@ -118,12 +110,12 @@ struct DocumentSource: Sendable {
         }
     }
 
-    mutating func search(_ query: String, in resource: BoundDocument, limit: Int = 8) throws -> LibrarySearch? {
-        guard let corpus = try parts(resource, required: false) else { return nil }
-        return LibrarySearch(query, in: corpus, limit: limit, index: reader.indexURL(resource.document))
+    mutating func search(_ query: String, in resource: BoundDocument, limit: Int = 8, using reader: borrowing ComponentRead) throws -> LibrarySearch? {
+        guard let corpus = try parts(resource, required: false, using: reader) else { return nil }
+        return LibrarySearch(query, in: corpus, limit: limit, index: try reader.index(for: resource.document))
     }
 
-    mutating func records(_ filter: RecordFilter, in resource: BoundDocument) throws -> Passage {
+    mutating func records(_ filter: RecordFilter, in resource: BoundDocument, using reader: borrowing ComponentRead) throws -> Passage {
         let hit = try resource.query(filter, using: reader)
         consulted.insert(resource.document.id)
         return hit
@@ -144,23 +136,11 @@ extension BoundSkill {
 
     var supplementNames: [String] { supplements.map(\.name) }
 
-    /// A cloud selection grants access to the main entry only.
-    func read(using registry: ComponentRegistry, supplement: String? = nil, local: Bool) throws -> String {
-        let path: String
-        if let supplement {
-            guard local, let file = supplements.first(where: { $0.name == supplement }) else {
-                throw StorageError("The selected supplement is unavailable.")
-            }
-            path = file.path
-        } else {
-            path = entry.entry
+    func path(supplement: String?) throws -> String {
+        guard let supplement else { return entry.entry }
+        guard let file = supplements.first(where: { $0.name == supplement }) else {
+            throw StorageError("The selected supplement is unavailable.")
         }
-        try Task.checkCancellation()
-        _ = try registry.read(package, path: "component.json")
-        let data = try registry.read(package, path: path)
-        guard data.count <= (supplement == nil ? 32_768 : 16_384) else {
-            throw StorageError("Skill exceeds the reading limit.")
-        }
-        return String(decoding: data, as: UTF8.self)
+        return file.path
     }
 }

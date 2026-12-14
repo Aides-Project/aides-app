@@ -1,4 +1,5 @@
 import AidesCore
+import Darwin
 import Foundation
 import PDFKit
 import SQLite3
@@ -16,7 +17,7 @@ struct LibrarySearch {
 
     // Build the ranking corpus only from authorized partitions. Global BM25 statistics
     // would allow another Area's documents to influence even the order of results.
-    init(_ query: String, in passages: [Passage], limit: Int = 8, index: URL? = nil) {
+    init(_ query: String, in passages: [Passage], limit: Int = 8, index: LibraryPartition? = nil) {
         let corpus = Array(passages.prefix(2000))
         let phrase = query.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"“”")))
         guard !phrase.isEmpty, !corpus.isEmpty else { hits = []; degraded = false; return }
@@ -87,12 +88,28 @@ struct LibrarySearch {
         return path.hasPrefix("/var/") || path.hasPrefix("/tmp/") ? "/private" + path : path
     }
 
-    static func buildIndex(_ corpus: [Passage], at url: URL) -> Bool {
+    static func buildIndex(_ corpus: [Passage], at url: URL, for partition: LibraryPartition) -> Bool {
         var db: OpaquePointer?
         defer { sqlite3_close(db) }
         let flags = SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW
         guard sqlite3_open_v2(sqlitePath(url), &db, flags, nil) == SQLITE_OK else { return false }
-        return fill(db, corpus)
+        guard fill(db, corpus),
+              sqlite3_exec(db, "CREATE TABLE partition(identity TEXT NOT NULL)", nil, nil, nil) == SQLITE_OK else { return false }
+        var statement: OpaquePointer?
+        defer { sqlite3_finalize(statement) }
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        return sqlite3_prepare_v2(db, "INSERT INTO partition VALUES (?)", -1, &statement, nil) == SQLITE_OK &&
+            sqlite3_bind_text(statement, 1, partition.identity, -1, transient) == SQLITE_OK &&
+            sqlite3_step(statement) == SQLITE_DONE
+    }
+
+    private static func matches(_ db: OpaquePointer?, partition: LibraryPartition) -> Bool {
+        var statement: OpaquePointer?
+        defer { sqlite3_finalize(statement) }
+        guard sqlite3_prepare_v2(db, "SELECT identity FROM partition", -1, &statement, nil) == SQLITE_OK,
+              sqlite3_step(statement) == SQLITE_ROW, let bytes = sqlite3_column_text(statement, 0),
+              String(cString: bytes) == partition.identity else { return false }
+        return sqlite3_step(statement) == SQLITE_DONE
     }
 
     private static func fill(_ db: OpaquePointer?, _ corpus: [Passage]) -> Bool {
@@ -113,14 +130,16 @@ struct LibrarySearch {
         return true
     }
 
-    private static func bm25(_ query: String, _ corpus: [Passage], index: URL?) -> [Int]? {
+    private static func bm25(_ query: String, _ corpus: [Passage], index: LibraryPartition?) -> [Int]? {
         let terms = tokens(query, query: true).prefix(48)
         guard !terms.isEmpty else { return [] }
         var db: OpaquePointer?
         defer { sqlite3_close(db) }
         if let index {
             let flags = SQLITE_OPEN_READONLY | SQLITE_OPEN_NOFOLLOW
-            if sqlite3_open_v2(sqlitePath(index), &db, flags, nil) == SQLITE_OK,
+            var info = stat()
+            if lstat(sqlitePath(index.url), &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1,
+               sqlite3_open_v2(sqlitePath(index.url), &db, flags, nil) == SQLITE_OK, matches(db, partition: index),
                let rows = rank(db, terms: Array(terms), count: corpus.count) { return rows }
             sqlite3_close(db)
             db = nil
@@ -180,15 +199,9 @@ struct RecordFilter: Codable, Sendable {
 extension ComponentRegistry {
     func file(_ id: UUID) -> URL { data.appending(path: "Libraries/" + id.uuidString) }
 
-    func verified(_ document: LibraryDocument) throws -> Data {
-        onDocumentRead?(document.id)
-        let raw = try LocalImport.read(file(document.id), limit: 2_097_152)
-        guard LocalImport.digest(raw) == document.digest else { throw StorageError("The library copy changed. Import it again.") }
-        return raw
-    }
-
-    func passages(_ doc: LibraryDocument) throws -> [Passage] {
-        let bytes = try verified(doc)
+}
+extension Passage {
+    static func parse(_ doc: LibraryDocument, bytes: Data) throws -> [Passage] {
         let pages: [String]
         let pdf = doc.name.lowercased().hasSuffix(".pdf")
         if pdf {
@@ -224,31 +237,5 @@ extension ComponentRegistry {
             }
         }
         return result
-    }
-}
-
-extension ComponentRegistry {
-    func indexURL(_ document: LibraryDocument) -> URL {
-        file(document.id).appendingPathExtension("fts5")
-    }
-
-    // Document metadata is the durable queue. Missing partitions (including after
-    // interrupted imports) are rebuilt at launch. Searches can run while this works.
-    func index(_ documents: [LibraryDocument], store: StateStore<ServerState>) {
-        guard !documents.isEmpty else { return }
-        Task.detached(priority: .utility) {
-            for doc in documents where !FileManager.default.fileExists(atPath: indexURL(doc).path) {
-                if Task.isCancelled { return }
-                guard let parts = try? passages(doc) else { continue }
-                let temporary = file(UUID()).appendingPathExtension("building")
-                defer { try? FileManager.default.removeItem(at: temporary) }
-                guard LibrarySearch.buildIndex(parts, at: temporary),
-                      await store.snapshot().documents?.contains(where: { $0.id == doc.id }) == true else { continue }
-                try? FileManager.default.moveItem(at: temporary, to: indexURL(doc))
-                if await store.snapshot().documents?.contains(where: { $0.id == doc.id }) != true {
-                    try? FileManager.default.removeItem(at: indexURL(doc))
-                }
-            }
-        }
     }
 }
