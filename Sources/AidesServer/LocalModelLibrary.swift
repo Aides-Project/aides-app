@@ -1,4 +1,5 @@
 import AidesCore
+import AidesExecution
 import Foundation
 import Vapor
 
@@ -15,6 +16,7 @@ actor LocalModelLibrary {
         var publishing = false
     }
 
+    nonisolated let reviewer: ReviewerResidency
     private let directory: URL
     private let store: StateStore<ServerState>
     private let artifacts: [String: LocalModelArtifact]
@@ -28,8 +30,10 @@ actor LocalModelLibrary {
     init(
         directory: URL, store: StateStore<ServerState>,
         artifacts: [String: LocalModelArtifact] = LocalModelCatalog.artifacts,
+        reviewer: ReviewerResidency = ReviewerResidency(),
         transfer: @escaping LocalModelDownload.Transfer = LocalModelDownload.fetch
     ) {
+        self.reviewer = reviewer
         self.directory = directory
         self.store = store
         self.artifacts = artifacts
@@ -109,6 +113,19 @@ actor LocalModelLibrary {
             else { leases[variantID, default: 1] -= 1 }
         }
         return try await perform(location, artifact.variant)
+    }
+
+    func warmReviewer(_ selected: OperationReviewerModel, runtime: any ReviewerRuntime) async throws {
+        let artifact = try model(selected.rawValue)
+        try await withInstalled(variantID: selected.rawValue) { directory, variant in
+            // Startup checks size for ordinary models. A policy model must also
+            // pass the pinned digest check before every new residency period.
+            try LocalModelDownload.verifyReviewer(artifact, in: directory)
+            let location = MLXModelLocation(modelID: variant.id, directory: directory, supportsImages: variant.acceptsImages,
+                weightBytes: variant.sizeBytes, contextLength: OperationReviewRules.inputTokens + OperationReviewRules.outputTokens,
+                keepLoaded: true)
+            try await runtime.warm(location)
+        }
     }
 
     func startDownload(_ variantID: String) throws {
@@ -282,7 +299,9 @@ actor LocalModelLibrary {
         func matches(_ id: UUID?) -> Bool { id.map(ids.contains) == true }
         var references: [LocalModelReference] = []
         if matches(state.app.settings.defaultModelID) { references.append(LocalModelReference(.automation)) }
-        if matches(state.app.settings.reviewModelID) { references.append(LocalModelReference(.review)) }
+        if matches(state.app.settings.reviewModelID) || state.operationReviewer?.model.rawValue == variantID {
+            references.append(LocalModelReference(.review))
+        }
         references += state.app.chats.filter { $0.archivedAt == nil && matches($0.modelID) }
             .map { LocalModelReference(.chat, title: $0.title) }
         references += state.runs.filter { !$0.status.isTerminal && matches($0.modelID) }

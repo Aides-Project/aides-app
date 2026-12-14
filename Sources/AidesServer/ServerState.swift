@@ -18,6 +18,7 @@ struct ServerState: Codable, Sendable {
     var checkFolders: [UUID: ProjectGrant]?
     var bindings: [ComponentBinding]?
     var documents: [LibraryDocument]?
+    var operationReviewer: OperationReviewerSelection?
     var refinementModelID: UUID?
     var refinementEpoch: UUID?
     var automaticEpochs: [ContextScope: UUID]?
@@ -32,7 +33,7 @@ struct ServerState: Codable, Sendable {
     var cloudCredentialIDs: [UUID: UUID]?
 
     func containsUserData(ignoringLocalDevice deviceID: UUID?) -> Bool {
-        let hasWorkspaceContent = refinementModelID != nil || disabledMemory?.isEmpty == false ||
+        let hasWorkspaceContent = operationReviewer != nil || refinementModelID != nil || disabledMemory?.isEmpty == false ||
             !context.isEmpty || !app.areas.isEmpty || app.chats.contains { !isEmptySecretary($0) } ||
             !app.projects.isEmpty || !runs.isEmpty ||
             !app.models.isEmpty || app.chatGPTAccount != nil || app.cloudConnections?.isEmpty == false ||

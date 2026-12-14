@@ -88,6 +88,8 @@ public actor MLXRuntime {
     private var activeModel: String?
     private var queue: [Waiter] = []
     private var residency = Residency.fromRequest
+    private var discardAfterUse = Set<String>()
+    private var memoryPressure: DispatchSourceMemoryPressure?
     private var memoryBudget: Int64?
     #endif
 
@@ -113,8 +115,21 @@ public actor MLXRuntime {
 
     public func retainOnlyResidentModel(modelID: String?) {
         #if canImport(MLX)
+        if case .configured(let old?) = residency, old != modelID {
+            releaseResident(old)
+        }
         residency = .configured(modelID)
+        if let modelID {
+            discardAfterUse.remove(modelID)
+            if memoryPressure == nil {
+                let monitor = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .global())
+                monitor.setEventHandler { [weak self] in Task { await self?.relieveMemoryPressure() } }
+                memoryPressure = monitor
+                monitor.resume()
+            }
+        }
         for id in Array(loaded.keys) {
+            if loaded[id]?.keepLoaded == true && id != modelID { releaseResident(id) }
             loaded[id]?.keepLoaded = id == modelID
             scheduleIdleUnload(id)
         }
@@ -301,7 +316,22 @@ public actor MLXRuntime {
         queue.remove(at: index).continuation.resume(throwing: CancellationError())
     }
 
+    private func releaseResident(_ modelID: String) {
+        if activeModel == modelID {
+            discardAfterUse.insert(modelID)
+        } else {
+            discard(modelID)
+        }
+    }
+
+    private func relieveMemoryPressure() {
+        if let activeModel { discardAfterUse.insert(activeModel) }
+        for id in Array(loaded.keys) where id != activeModel { discard(id) }
+        Memory.clearCache()
+    }
+
     private func finish(_ modelID: String) {
+        if discardAfterUse.remove(modelID) != nil { discard(modelID) }
         loaded[modelID]?.lastUse = .now
         if queue.isEmpty {
             activeModel = nil
@@ -369,6 +399,13 @@ public actor MLXRuntime {
             where otherWeights > spaceForOthers && candidate.key != location.modelID && !candidate.value.keepLoaded {
             discard(candidate.key)
             otherWeights -= candidate.value.weightBytes
+        }
+        // A pinned reviewer may yield its idle weights to the user's main
+        // request. An evicted reviewer reports unavailable until warmed again.
+        if otherWeights > spaceForOthers, case .configured(let id?) = residency,
+           id != location.modelID, let resident = loaded[id] {
+            discard(id)
+            otherWeights -= resident.weightBytes
         }
         guard otherWeights <= spaceForOthers else { throw MLXRuntimeError.insufficientMemory }
         if let entry = loaded[location.modelID] {

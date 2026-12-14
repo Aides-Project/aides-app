@@ -93,6 +93,17 @@ enum LocalModelDownload {
         return Int64(length) == file.bytes
     }
 
+    static func verifyReviewer(_ artifact: LocalModelArtifact, in directory: URL) throws {
+        let expected = Set(artifact.files.map(\.name)).union([".aides-ready"])
+        guard Set(try FileManager.default.contentsOfDirectory(atPath: directory.path)) == expected else {
+            throw LocalModelDownloadError.unverifiedFile
+        }
+        for file in artifact.files {
+            try Task.checkCancellation()
+            try verify(file, at: directory.appending(path: file.name))
+        }
+    }
+
     private static func verify(_ file: LocalModelFile, at url: URL) throws {
         guard hasExpectedSize(file, at: url) else { throw LocalModelDownloadError.unverifiedFile }
         let handle = try FileHandle(forReadingFrom: url)

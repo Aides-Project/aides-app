@@ -75,6 +75,7 @@ func configureRoutes(_ app: Application, service: AidesService) {
     }
     registerChatGPTRoutes(app, api: api, service: service)
     registerCloudConnectionRoutes(api, service: service)
+    registerOperationReviewerRoutes(api, service: service)
     registerLocalModelRoutes(api, service: service)
     api.post("local-models", "profile") { request in
         _ = try await service.authenticatedDevice(request)

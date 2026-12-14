@@ -14,7 +14,7 @@ extension LocalModelLibrary {
             let location = MLXModelLocation(
                 modelID: variant.id, directory: directory, supportsImages: variant.acceptsImages,
                 weightBytes: variant.sizeBytes, contextLength: profile.contextLength ?? variant.defaultContextLength,
-                keepLoaded: false
+                keepLoaded: await self.reviewer.retains(variant.id)
             )
             return try await perform(location)
         }

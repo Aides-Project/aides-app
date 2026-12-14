@@ -62,6 +62,9 @@ struct AidesService: Sendable {
         try await ComponentRegistry(workspace: host.directory).bootstrap(store)
         try await localModels.restoreProfiles()
         let snapshot = await store.snapshot()
+        if let selection = snapshot.operationReviewer {
+            await localModels.reviewer.apply(selection, at: snapshot.app.revision, library: localModels)
+        }
         if snapshot.runs.contains(where: { $0.status == .running }) {
             try await store.update { state in
                 state.recoverChatQueue()
