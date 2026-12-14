@@ -112,6 +112,19 @@ extension OperationGateway {
         let state = await gateway.store.snapshot()
         guard let pin = state.context.requests[claim.run.id], let plan = pin.projectWork,
               let op = plan.operations.first(where: { $0.id == id }) else { throw CheckpointError() }
+        let binding = try policy.current(pin, in: state)
+        if op.action == .validate && binding.binding.platform == .untrustedMac {
+            // The Mac payload cannot run inside a Linux guest. Preserve an
+            // explicit stop with no script dispatch and no approval capability.
+            let scope = try policy.scope(for: pin, in: state)
+            let fingerprint = try TaskBasis.fingerprint([book.seal, op.id.uuidString, binding.digest])
+            let blocked = OperationEntry(operation: op, fingerprint: fingerprint, payloadDigest: binding.digest,
+                payloadBytes: 0, status: .denied, reason: "requiresMacIsolation", attempt: claim.owner.attemptID)
+            try await gateway.store.pause(claim, entry: blocked, model: model)
+            record(.init(scope: scope, id: id, action: op.action.rawValue, fingerprint: fingerprint,
+                         outcome: .denied, target: plan.project))
+            throw ApprovalWait()
+        }
         let proposal = try proposal(op, pin: pin, book: book, state: state)
         func audit(_ outcome: OperationAudit.Outcome) {
             record(.init(scope: proposal.scope, id: id, action: op.action.rawValue, fingerprint: proposal.fingerprint,

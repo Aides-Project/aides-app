@@ -116,3 +116,60 @@ extension ProjectOperationTests {
         }
     }
 }
+
+extension ProjectOperationTests {
+    @Test(arguments: [ProjectPlatform.trustedMac, .linux, .untrustedMac])
+    func aModelAllowCannotChangeAnOperationOrLowerItsFloor(_ platform: ProjectPlatform) async throws {
+        let f = try await OperationFixture(platform: platform)
+        defer { f.cleanup() }
+        let app = try await f.service.setApproval(f.chat.id, change: .init(mode: .delegate, previous: nil, confirmed: false),
+                                                  device: f.owner)
+        let binding = try #require(app.projects.first?.checkBinding)
+        let intent = ProjectIntent(binding: binding.id, policy: app.chats.first?.approval?.version,
+                                   runCheck: true, report: "audit.md")
+        let command = "Run check.sh and create audit.md"
+        let message = NewMessage(text: command, modelID: f.model.id, approveCloud: false, cloudPreferenceRevision: nil,
+            computerObservation: nil, attachments: nil, toolkitResourceID: nil, toolkitMailAccountID: nil, operation: intent)
+        _ = try await f.service.message(in: f.chat.id, input: message, deviceID: f.owner)
+        let claim = try #require(try await f.service.store.claimQueuedReply())
+        let state = await f.service.store.snapshot()
+        let pin = try #require(state.context.requests[claim.run.id])
+        let plan = try #require(pin.projectWork)
+        let gateway = OperationGateway(registry: ComponentRegistry(workspace: f.service.host.directory))
+        var book = try await f.service.store.operationBook(claim)
+        func allow(_ proposal: ProjectProposal, _ command: String, fingerprint: String? = nil) -> OperationRule {
+            let response = OperationReviewResult(decision: .allow, environment: .native, reason: .consistent,
+                modelVersion: "fixture", elapsedMS: 1, fingerprint: fingerprint ?? proposal.fingerprint,
+                ruleVersion: OperationReviewRules.version)
+            return gateway.policy.reviewRule(response, for: proposal, original: command)
+        }
+        for op in plan.operations.prefix(3) {
+            if platform == .untrustedMac && op.action == .validate {
+                #expect(throws: ProjectIO.self) { try gateway.proposal(op, pin: pin, book: book, state: state) }
+                return
+            }
+            let proposal = try gateway.proposal(op, pin: pin, book: book, state: state)
+            if op.action == .validate {
+                #expect(allow(proposal, command) == .human)
+                #expect(op.environment == (platform == .linux ? .linuxVM : .seatbelt))
+            } else if op.action == .createReport {
+                #expect(allow(proposal, command) == .routine)
+                #expect(allow(proposal, command + ". Do not write.") == .human)
+                #expect(allow(proposal, "Run check.sh and create other.md") == .human)
+                #expect(allow(proposal, command, fingerprint: "stale") == .blocked)
+                return
+            }
+            // Synthetic receipts only advance this in-memory policy test.
+            var entry = proposal.record
+            try book.set(entry, in: plan)
+            entry.finish(.verified, reason: "verified")
+            if op.action == .validate {
+                entry.exitCode = 0
+                entry.outputBytes = 0
+                entry.outputDigest = LocalImport.digest(Data())
+            }
+            try book.set(entry, in: plan)
+        }
+        Issue.record("No terminal policy check")
+    }
+}

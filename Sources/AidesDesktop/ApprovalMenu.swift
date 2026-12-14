@@ -162,8 +162,11 @@ private struct ProjectCheckForm: View {
             if binding.platform != .untrustedMac {
                 Toggle(L10n.text("Run check.sh"), isOn: $runCheck)
                 if runCheck {
-                    Text(L10n.text("An isolated copy runs with /bin/sh -eu. Shell built-ins only. No network access."))
-                    if binding.platform == .linux { LinuxPreparationNote() }
+                    if binding.platform == .linux {
+                        LinuxPreparationNote()
+                    } else {
+                        Text(L10n.text("An isolated copy runs with /bin/sh -eu. Shell built-ins only. No network access."))
+                    }
                     if binding.canReport {
                         Toggle(L10n.text("Create and verify a Markdown report"), isOn: $write)
                         if write {

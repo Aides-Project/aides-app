@@ -1,4 +1,6 @@
 {
+  "Only a copy of check.sh runs in an offline Linux guest. The project folder is never mounted.": "只在离线 Linux 虚拟机里运行 check.sh 副本，不挂载项目文件夹。",
+  "This Mac script requires stronger isolation. Aides cannot run it in Linux or directly on the host.": "此 Mac 脚本需要更强的隔离。Aides 无法在 Linux 或宿主机上直接运行它。",
   "The reply changed. Refresh its progress before continuing.": "回复状态已变化，请查看最新进度后再继续。",
   "Refresh this reply in a client that supports versioned retry.": "请在支持按等待版本重试的客户端中刷新这条回复。",
   "Saved progress is invalid. Review and send a new message.": "已保存的进度无效，请重新审阅资料并发送新消息。",

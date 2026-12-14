@@ -14,6 +14,7 @@ extension ProjectPlatform {
 struct LinuxPreparationNote: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
+            Text(L10n.text("Only a copy of check.sh runs in an offline Linux guest. The project folder is never mounted."))
             Text(L10n.text("Running check.sh in Linux requires an Apple silicon server Mac with macOS 26 or later and the optional Linux support package."))
             Text(L10n.text("Initial setup requires approval to download about 359.2 MB. Aides never downloads this automatically or falls back to the macOS shell."))
             DisclosureGroup(L10n.text("Prepare a build with Linux support")) {

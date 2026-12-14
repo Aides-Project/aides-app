@@ -29,6 +29,7 @@ extension OperationDetail {
         case "manual": "This step requires human approval in every mode."
         case "reviewUnavailable": "The reviewer could not approve this step. Review it yourself."
         case "reviewSuggested": "The reviewer suggested approval. Your decision is required."
+        case "requiresMacIsolation": "This Mac script requires stronger isolation. Aides cannot run it in Linux or directly on the host."
         case "blocked": "Blocked by project policy."
         case "denied": "Permission denied."
         case "interrupted": "Project check interrupted."

@@ -95,11 +95,14 @@ struct ProjectOperationRow: View {
                 Text(L10n.text(entry.action.label)).fontWeight(.medium).foregroundStyle(.primary)
                 Text(L10n.text("Target · \(entry.target)"))
                 Text(L10n.text("Device · \(entry.deviceName)"))
-                Text(L10n.text(entry.environment.label))
-                if entry.environment == .linuxVM { LinuxPreparationNote() }
-                Text(L10n.text("No network destination"))
-                if entry.action == .validate {
-                    Text(L10n.text("An isolated copy runs with /bin/sh -eu. Shell built-ins only. No network access."))
+                if entry.reason != "requiresMacIsolation" {
+                    Text(L10n.text(entry.environment.label))
+                    if entry.environment == .linuxVM {
+                        LinuxPreparationNote()
+                    } else if entry.action == .validate {
+                        Text(L10n.text("An isolated copy runs with /bin/sh -eu. Shell built-ins only. No network access."))
+                    }
+                    Text(L10n.text("No network destination"))
                 }
                 Text(L10n.text("Payload · \(entry.payloadBytes) bytes"))
                 Text(L10n.text("Script SHA-256 · \(entry.scriptDigest)")).font(.caption.monospaced())

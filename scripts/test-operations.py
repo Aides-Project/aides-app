@@ -175,6 +175,14 @@ def exercise(server, root, preview, linux, reviewer):
     client.post(f"/tasks/{task}/cancel", {})
     require(not target.exists(), "Changed script executed")
     print("PASS changed script and invalid destination rejected")
+    blocked, _, no_file = start("untrusted.md", "full", bind("untrustedMac"))
+    wait(peer, blocked, "waiting")
+    info = details(blocked)
+    require(not no_file.exists() and info["entries"][-1]["reason"] == "requiresMacIsolation",
+            "Untrusted Mac execution did not fail closed")
+    peer.post(f'/tasks/{blocked}/resume?after={info["sequence"]}', {}, 409)
+    peer.post(f"/tasks/{blocked}/cancel", {})
+    print("PASS incompatible Mac payload paused without offering a weaker execution mode")
     # In Full access, a Linux process still requires a human approval.
     vm_source = bind("linux", 'test "$(uname -s)" = Linux\ntest "$(id -u)" = 65534\n'
                               'test "$(ls /sys/class/net)" = lo\nprintf guest-only\nexit 13\n')

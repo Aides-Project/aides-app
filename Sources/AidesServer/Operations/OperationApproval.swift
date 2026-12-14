@@ -20,7 +20,7 @@ extension StateStore where State == ServerState {
             try book.set(entry, in: plan)
             try ledger.saveOperations(book)
         }) { state in
-            let terminal = entry.status == .denied || entry.status == .failed
+            let terminal = entry.status == .failed || (entry.status == .denied && entry.reason != "requiresMacIsolation")
             try state.stopReply(claim, status: terminal ? .failed : .waiting, reason: entry.reason)
             state.context.operationChange = (state.app.revision, claim.run.id, entry.operation.action)
         }

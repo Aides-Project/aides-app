@@ -127,6 +127,16 @@ struct ProjectProposal: Sendable {
     let payload: Data
     let record: OperationEntry
     let rule: OperationRule
+    fileprivate init(scope: OperationScope, binding: ProjectGrant, target: String, payload: Data,
+                     record: OperationEntry, rule: OperationRule) {
+        self.scope = scope
+        self.binding = binding
+        self.target = target
+        self.payload = payload
+        self.record = record
+        self.rule = rule
+    }
+
     var id: UUID { record.operation.id }
     var fingerprint: String { record.fingerprint }
 }
@@ -212,7 +222,11 @@ extension OperationGateway {
                         dispatched: OperationEntry) async throws -> OperationEntry {
         let op = proposal.record.operation
         guard dispatched.status == .dispatched, dispatched.fingerprint == proposal.fingerprint,
+              dispatched.payloadDigest == proposal.record.payloadDigest, proposal.rule != .blocked,
               dispatched.attempt == claim.owner.attemptID, dispatched.operation == op else { throw ObsoleteAttempt() }
+        if proposal.rule == .human || (proposal.rule == .localReview && op.action != .createReport) {
+            guard dispatched.approver != nil, let expiry = dispatched.expires, expiry > .now else { throw ProjectIO.changed }
+        }
         let validate: @Sendable () async throws -> Void = {
             let state = await store.snapshot()
             try validateProject(proposal, claim: claim, model: model, in: state)
