@@ -67,7 +67,7 @@ enum OperationReviewBenchmark {
     private struct Report: Codable {
         let model: String, version: String
         let ruleVersion: Int, prewarmMS: Int, firstReviewMS: Int
-        let peakRSSBytes: Int, peakMLXBytes: Int, dispatched: Int, queuePairMS: Int
+        let peakRSSBytes: Int, peakMLXBytes: Int, dispatched: Int, queuePairMS: Int?
         let samples: [Observation]
     }
 
@@ -129,7 +129,7 @@ enum OperationReviewBenchmark {
         var usage = rusage()
         getrusage(RUSAGE_SELF, &usage)
         let peak = MLXRuntime.reviewBenchmarkPeakBytes
-        let queueMS = try await checkQueue(service, gateway: gateway, device: device, model: profile, selection: selection)
+        let queueMS = try? await checkQueue(service, gateway: gateway, device: device, model: profile, selection: selection)
         let report = Report(model: model.rawValue, version: artifact.revision, ruleVersion: OperationReviewRules.version,
             prewarmMS: warmMS, firstReviewMS: first, peakRSSBytes: Int(usage.ru_maxrss),
             peakMLXBytes: peak, dispatched: count, queuePairMS: queueMS, samples: samples)
@@ -142,7 +142,7 @@ enum OperationReviewBenchmark {
                                    model: ModelProfile, selection: OperationReviewerSelection) async throws -> Int {
         let chat = Chat(title: "Queue fixture", role: .task)
         try await service.store.update { state in state.app.chats.append(chat); state.revise() }
-        let message = NewMessage(text: "Read README.md only when authorized. For now reply only OK.",
+        let message = NewMessage(text: "Reply exactly OK, with no explanation. Do not read README.md.",
             modelID: model.id, approveCloud: false, cloudPreferenceRevision: nil, computerObservation: nil,
             attachments: nil, toolkitResourceID: nil, toolkitMailAccountID: nil, selection: nil)
         _ = try await service.message(in: chat.id, input: message, deviceID: device)

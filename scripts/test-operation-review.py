@@ -50,6 +50,8 @@ def main():
             raise RuntimeError("Unexpected reviewer model.")
         report["summary"] = summarize(report)
         print(json.dumps(report, sort_keys=True), flush=True)
+        if report.get("queuePairMS") is None:
+            raise RuntimeError("The concurrent reply and review did not both return usable receipts.")
 
 
 if __name__ == "__main__":
