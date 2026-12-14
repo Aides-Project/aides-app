@@ -77,7 +77,8 @@ enum OperationReviewBenchmark {
         }
         let cache = URL(fileURLWithPath: arguments[1], isDirectory: true).resolvingSymlinksInPath().standardizedFileURL
         let temporary = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
-        guard cache.path.hasPrefix("/private/tmp/") || cache.path.hasPrefix(temporary.path + "/"),
+        let systemTemp = URL(fileURLWithPath: "/private/tmp", isDirectory: true).resolvingSymlinksInPath().standardizedFileURL
+        guard cache.path.hasPrefix(systemTemp.path + "/") || cache.path.hasPrefix(temporary.path + "/"),
               let artifact = LocalModelCatalog.artifacts[model.rawValue],
               LocalModelDownload.isComplete(artifact, in: cache.appending(path: model.rawValue)),
               try FileManager.default.contentsOfDirectory(atPath: cache.path).allSatisfy({
