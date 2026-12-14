@@ -103,3 +103,19 @@ extension OperationGateway {
         return (grant, choice.previous)
     }
 }
+
+/// Only this file can mint a short-lived executor capability. Every launch
+/// also rechecks the matching durable dispatch and the live claim.
+struct OperationPermit: Sendable {
+    fileprivate let owner: AttemptToken
+    fileprivate let operation: UUID
+    fileprivate let fingerprint: String
+    fileprivate let environment: OperationEnvironment
+    fileprivate let digest: String
+    fileprivate let until: ContinuousClock.Instant
+
+    func check(process: Data, linux: Bool) throws {
+        guard ContinuousClock.now < until, environment == (linux ? .linuxVM : .seatbelt),
+              LocalImport.digest(process) == digest else { throw ProjectIO.changed }
+    }
+}
