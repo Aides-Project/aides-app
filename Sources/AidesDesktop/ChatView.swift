@@ -285,14 +285,23 @@ struct ChatView: View {
         }
     }
 
+    private var staleProjectCheck: Bool {
+        guard let selection = workspace.projectSelections[chat.id] else { return false }
+        return !workspace.canUse(selection, for: chat, model: selectedModel)
+    }
+
     private var composer: some View {
         ChatComposerCard {
             if workspace.approvalMode(for: chat) == .delegate { ReviewerNotice(workspace: workspace) }
             if let selection = workspace.projectSelections[chat.id] {
                 HStack {
                     Image(systemName: "folder.badge.gearshape")
-                    Text(selection.runCheck ? L10n.text("Run check.sh") : L10n.text("Inspect check.sh"))
-                    if let report = selection.report { Text(verbatim: report).lineLimit(1) }
+                    if staleProjectCheck {
+                        Text(L10n.text("Review the project check and select it again.")).foregroundStyle(.orange)
+                    } else {
+                        Text(selection.runCheck ? L10n.text("Run check.sh") : L10n.text("Inspect check.sh"))
+                        if let report = selection.report { Text(verbatim: report).lineLimit(1) }
+                    }
                     Button(L10n.text("Clear")) { workspace.projectSelections[chat.id] = nil }.disabled(workspace.isWorking)
                 }.desktopUIFont(.caption)
             }
@@ -503,7 +512,7 @@ struct ChatView: View {
     private var canSendDraft: Bool {
         workspace.isConnected && !workspace.isConnectionBusy && workspace.connectionError == nil &&
             !workspace.isWorking && pendingReply == nil && !isPickingFiles && !draft.trimmed.isEmpty &&
-            selectedModel != nil && attachmentWarning == nil
+            selectedModel != nil && attachmentWarning == nil && !staleProjectCheck
     }
 
     private func sendDraft() {

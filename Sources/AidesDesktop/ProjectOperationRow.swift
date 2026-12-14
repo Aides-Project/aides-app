@@ -83,6 +83,10 @@ struct ProjectOperationRow: View {
     }
 
     @ViewBuilder private func entries(_ details: OperationDetails) -> some View {
+        if let chat = workspace.state.chats.first(where: { $0.id == task.chatID }),
+           let project = workspace.project(for: chat) {
+            Text(L10n.text("Project folder · \(project.name)"))
+        }
         if details.entries.isEmpty {
             Text(L10n.text("No operation recorded yet."))
         }
@@ -92,6 +96,7 @@ struct ProjectOperationRow: View {
                 Text(L10n.text("Target · \(entry.target)"))
                 Text(L10n.text("Device · \(entry.deviceName)"))
                 Text(L10n.text(entry.environment.label))
+                if entry.environment == .linuxVM { LinuxPreparationNote() }
                 Text(L10n.text("No network destination"))
                 if entry.action == .validate {
                     Text(L10n.text("An isolated copy runs with /bin/sh -eu. Shell built-ins only. No network access."))

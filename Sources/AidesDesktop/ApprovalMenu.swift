@@ -26,7 +26,7 @@ struct ApprovalMenu: View {
     let compact: Bool
     @ViewState private var choosing = false
     @ViewState private var prompt: Chat?
-    @ViewState private var configuring = false
+    @ViewState private var proposal: ProjectSelection?
 
     var body: some View {
         let mode = workspace.approvalMode(for: chat)
@@ -74,10 +74,12 @@ struct ApprovalMenu: View {
                         Text(L10n.text("Choose a check folder in Project Settings on the server Mac."))
                     } else if model?.kind.isLocal != true {
                         Text(L10n.text("Choose a local model for a project check."))
-                    } else {
+                    } else if let project = workspace.project(for: chat), let area = chat.areaID,
+                              let binding = project.checkBinding, let model {
                         Button(L10n.text("Project check for next message…")) {
                             choosing = false
-                            configuring = true
+                            proposal = ProjectSelection(modelID: model.id, projectID: project.id, areaID: area,
+                                binding: binding, mode: mode, policy: current.approval?.version, runCheck: false, report: nil)
                         }
                     }
                 }
@@ -96,16 +98,13 @@ struct ApprovalMenu: View {
         } message: { _ in
             Text(workspace.executionDevice + "\n" + L10n.text("Aides can run eligible steps without asking each time. Access stays within this chat’s authorized scope. Area limits, denials, outbound checks, isolation and required human approvals still apply."))
         }
-        .sheet(isPresented: $configuring) {
-            if let project = workspace.project(for: chat), let area = chat.areaID,
-               let binding = project.checkBinding, let model, model.kind.isLocal {
-                ProjectCheckForm(workspace: workspace, chat: current, modelID: model.id, areaID: area,
-                                 project: project, binding: binding, mode: mode)
-                    .id(binding.id)
+        .sheet(item: $proposal) { selection in
+            if workspace.canUse(selection, for: chat, model: model), let project = workspace.project(for: chat) {
+                ProjectCheckForm(workspace: workspace, chatID: chat.id, projectName: project.name, selection: selection)
             } else {
                 VStack {
                     Text(L10n.text("Review the project check and select it again."))
-                    Button(L10n.text("Close")) { configuring = false }
+                    Button(L10n.text("Close")) { proposal = nil }
                 }.padding()
             }
         }
@@ -119,7 +118,7 @@ struct ReviewerNotice: View {
     @ViewState private var state: OperationReviewerStatus.State?
 
     var body: some View {
-        Group {
+        VStack(alignment: .leading, spacing: 0) {
             if state != nil && state != .ready {
                 Label(L10n.text("Reviewer not ready. Aides will ask you or pause."), systemImage: "exclamationmark.circle")
                     .desktopUIFont(.caption)
@@ -127,7 +126,7 @@ struct ReviewerNotice: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .task(id: workspace.deviceID) {
+        .task(id: workspace.isConnected ? workspace.deviceID : nil) {
             state = nil
             guard workspace.isConnected, !workspace.isPreview else { return }
             while !Task.isCancelled {
@@ -145,12 +144,10 @@ struct ReviewerNotice: View {
 
 private struct ProjectCheckForm: View {
     let workspace: Workspace
-    let chat: Chat
-    let modelID: UUID
-    let areaID: UUID
-    let project: Project
-    let binding: CheckBinding
-    let mode: ApprovalMode
+    let chatID: UUID
+    let projectName: String
+    let selection: ProjectSelection
+    private var binding: CheckBinding { selection.binding }
     @Environment(\.dismiss) private var dismiss
     @ViewState private var runCheck = false
     @ViewState private var write = false
@@ -158,7 +155,7 @@ private struct ProjectCheckForm: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(project.name).font(.headline)
+            Text(projectName).font(.headline)
             Text(workspace.executionDevice)
             Text(L10n.text("Inspect check.sh in the selected project folder for this message only."))
             Text(L10n.text(binding.platform.label)).foregroundStyle(.secondary)
@@ -166,6 +163,7 @@ private struct ProjectCheckForm: View {
                 Toggle(L10n.text("Run check.sh"), isOn: $runCheck)
                 if runCheck {
                     Text(L10n.text("An isolated copy runs with /bin/sh -eu. Shell built-ins only. No network access."))
+                    if binding.platform == .linux { LinuxPreparationNote() }
                     if binding.canReport {
                         Toggle(L10n.text("Create and verify a Markdown report"), isOn: $write)
                         if write {
@@ -180,11 +178,10 @@ private struct ProjectCheckForm: View {
                 Spacer()
                 Button(L10n.text("Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
                 Button(L10n.text("Add to next message")) {
-                    workspace.projectSelections[chat.id] = ProjectSelection(
-                        modelID: modelID, projectID: project.id, areaID: areaID, binding: binding,
-                        mode: mode, policy: chat.approval?.version, runCheck: runCheck,
-                        report: runCheck && write && binding.canReport ? report : nil
-                    )
+                    var choice = selection
+                    choice.runCheck = runCheck
+                    choice.report = runCheck && write && binding.canReport ? report : nil
+                    workspace.projectSelections[chatID] = choice
                     dismiss()
                 }
                 .disabled(workspace.isWorking || (runCheck && write && !ProjectSelection.validName(report)))

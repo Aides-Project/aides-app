@@ -1048,5 +1048,11 @@
   "Project check paused": "项目检查已暂停",
   "Project access changed. Cancel and send a new request.": "项目访问权限已变更，请取消并发送新请求。",
   "The operation changed. Review and send a new request.": "操作已变更，请核对后发送新请求。",
-  "Resolve this operation before continuing.": "请先处理此操作再继续。"
+  "Resolve this operation before continuing.": "请先处理此操作再继续。",
+  "Running check.sh in Linux requires an Apple silicon server Mac with macOS 26 or later and the optional Linux support package.": "要在 Linux 中运行 check.sh，托管 Mac 需配备 Apple 芯片、使用 macOS 26 或更高版本，并已安装可选的 Linux 支持包。",
+  "Initial setup requires approval to download about 359.2 MB. Aides never downloads this automatically or falls back to the macOS shell.": "首次准备需批准下载约 359.2 MB。Aides 不会自动下载，也不会改用 macOS 的 Shell。",
+  "Prepare a build with Linux support": "构建支持 Linux 的版本",
+  "Run the preparation script from the source folder. Include the verified assets and signed helper when packaging Aides.": "从源码目录运行准备脚本。打包 Aides 时加入已核验的资源和签名的辅助程序。",
+  "Project folder · [[1]]": "项目文件夹 · [[1]]",
+  "Project operations are disabled on the host.": "托管 Mac 已关闭项目操作。"
 }

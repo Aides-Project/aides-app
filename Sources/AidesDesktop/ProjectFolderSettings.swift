@@ -11,6 +11,22 @@ extension ProjectPlatform {
     }
 }
 
+struct LinuxPreparationNote: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(L10n.text("Running check.sh in Linux requires an Apple silicon server Mac with macOS 26 or later and the optional Linux support package."))
+            Text(L10n.text("Initial setup requires approval to download about 359.2 MB. Aides never downloads this automatically or falls back to the macOS shell."))
+            DisclosureGroup(L10n.text("Prepare a build with Linux support")) {
+                Text(L10n.text("Run the preparation script from the source folder. Include the verified assets and signed helper when packaging Aides."))
+                Text(verbatim: "scripts/macos/prepare-linux-vm.py --approve-download <NEW_DIRECTORY>")
+                    .font(.caption.monospaced()).textSelection(.enabled)
+            }
+        }
+        .font(.caption)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 struct ProjectFolderSettings: View {
     let workspace: Workspace
     let projectID: UUID
@@ -38,6 +54,7 @@ private struct ProjectFolderForm: View {
                 Text(workspace.executionDevice)
                 if let binding {
                     Text(L10n.text(binding.platform.label))
+                    if binding.platform == .linux && folder == nil { LinuxPreparationNote() }
                     if binding.canReport { Text(L10n.text("New reports allowed")) }
                     if workspace.isLocalMode {
                         Button(L10n.text("Remove folder access")) {
@@ -49,7 +66,7 @@ private struct ProjectFolderForm: View {
             if workspace.isLocalMode && !workspace.isPreview {
                 Section {
                     Text(L10n.text("Select the folder containing the check.sh file you reviewed. Only that script and optional new reports in this folder can be used."))
-                    Button(L10n.text("Choose folder…")) { choose() }
+                    Button(L10n.text("Choose folder…")) { Task { await choose() } }
                     if let folder {
                         Text(verbatim: folder.path).textSelection(.enabled)
                         Picker(L10n.text("Execution"), selection: $platform) {
@@ -58,6 +75,7 @@ private struct ProjectFolderForm: View {
                             }
                         }
                         .onChange(of: platform) { _, _ in trusted = false; canReport = false }
+                        if platform == .linux { LinuxPreparationNote() }
                         if platform == .trustedMac {
                             Toggle(L10n.text("I reviewed and trust this macOS script."), isOn: $trusted)
                         }
@@ -82,14 +100,17 @@ private struct ProjectFolderForm: View {
         .disabled(!workspace.isConnected || workspace.isWorking || workspace.isConnectionBusy)
     }
 
-    private func choose() {
+    private func choose() async {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.canCreateDirectories = false
         panel.resolvesAliases = false
         panel.allowsMultipleSelection = false
-        guard panel.runModal() == .OK else { return }
+        let result = await withCheckedContinuation { continuation in
+            panel.begin { continuation.resume(returning: $0) }
+        }
+        guard result == .OK else { return }
         folder = panel.url
         platform = .untrustedMac
         trusted = false
