@@ -216,7 +216,7 @@ extension WorkspaceLoadTests {
             var checkpoint = TaskCheckpoint(claim: claim, step: 2)
             checkpoint.evidence = try VerifiedEvidence(pin, consulted: [.document(fixture.search, 1, .excerpt)],
                                                         operations: [read])
-            checkpoint.decision = ReadOnlyLoop()
+            checkpoint.decision = AgentLoop()
             checkpoint.device = device
             checkpoint.accounted = 0
             _ = try await store.recordProgress(claim, stepID: fixture.verify, expectedStep: 1, phase: .verified,

@@ -12,7 +12,7 @@ struct TaskCheckpoint: Codable, Sendable {
     let model: UUID?
     var evidence: VerifiedEvidence?
     var operationSeal: String?
-    var decision: ReadOnlyLoop?
+    var decision: AgentLoop?
     var accounted: Int?
     var device: UUID?
 

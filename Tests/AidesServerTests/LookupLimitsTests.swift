@@ -25,11 +25,11 @@ struct LookupLimitsTests {
         let now = ContinuousClock.now
         let end = now + LookupLimits.attemptDuration
         #expect(end == now + .seconds(35))
-        let loop = ReadOnlyLoop()
+        let loop = AgentLoop()
         for calls in 0...3 {
             for reads in 0...6 {
                 let action = loop.next(eligible: true, consumed: calls, reads: reads, now: now, deadline: end)
-                let expected: ReadOnlyLoop.Action = calls < 3 && reads < 6 ? .lookup(until: now + .seconds(12)) : .answer
+                let expected: AgentLoop.Action = calls < 3 && reads < 6 ? .lookup(until: now + .seconds(12)) : .answer
                 #expect(action == expected)
             }
         }

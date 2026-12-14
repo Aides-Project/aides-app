@@ -7,7 +7,7 @@ private struct ChangedDuringVerification: Error {}
 
 /// The same preparation produces a final answer plan for direct and
 /// multi-step replies. All counters, choices and evidence belong to one claim.
-struct ReadOnlyPreparation: Sendable {
+struct TurnPreparation: Sendable {
     let claim: ClaimedReply
     let gateway: ModelGateway
     let registry: ComponentRegistry
@@ -27,7 +27,7 @@ struct ReadOnlyPreparation: Sendable {
             return try TaskLedger(tx).checkpoint(claim)
         }
         let enabled = (useLoop && pin.basis != nil) || checkpoint != nil
-        var decision = ReadOnlyLoop()
+        var decision = AgentLoop()
         var turn: TurnSession
         do {
             turn = try await TurnSession(pin, latest: latestState, work: claim.run, model: model,

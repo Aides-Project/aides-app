@@ -35,7 +35,7 @@ actor AgentRuntime {
                   state.app.canUse(model, interactively: true) else { throw ModelExecutionError.unavailable }
             do { try claim.validate(in: state, model: model) }
             catch let error as StorageError { throw ApprovalExpired(error) }
-            let preparation = ReadOnlyPreparation(claim: claim, gateway: gateway, registry: registry,
+            let preparation = TurnPreparation(claim: claim, gateway: gateway, registry: registry,
                                                    clock: clock, useLoop: useLoop)
             let plan = try await preparation.prepare(model, state: state)
             try await reply(model, plan: plan)

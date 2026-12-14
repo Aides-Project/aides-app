@@ -20,8 +20,20 @@ struct LookupClock: Sendable {
 
 /// Pure decision state. It carries *no* source text, clock, call allowance or handles.
 /// The authoritative budget comes from the current request and dispatch receipts.
-struct ReadOnlyLoop: Codable, Sendable {
-    enum Action: Equatable { case lookup(until: ContinuousClock.Instant), answer }
+struct AgentLoop: Codable, Sendable {
+    /// The core knows only logical IDs and verified dependencies. Connectors
+    /// own parameter validation, execution and the meaning of their receipts.
+    struct Step: Equatable, Sendable {
+        let id: UUID
+        let requires: Set<UUID>
+    }
+
+    enum Action: Equatable {
+        case lookup(until: ContinuousClock.Instant)
+        case perform(UUID)
+        case wait
+        case answer
+    }
     private(set) var misses = 0
     private(set) var finished = false
     private(set) var degraded = false
@@ -29,7 +41,15 @@ struct ReadOnlyLoop: Codable, Sendable {
     private(set) var missing = 0
 
     func next(eligible: Bool, consumed: Int, reads: Int, now: ContinuousClock.Instant,
-              deadline: ContinuousClock.Instant) -> Action {
+              deadline: ContinuousClock.Instant, steps: [Step] = [], completed: Set<UUID> = [],
+              paused: Bool = false) -> Action {
+        guard !paused, steps.count <= OperationLimits.steps,
+              Set(steps.map(\.id)).count == steps.count, completed.isSubset(of: Set(steps.map(\.id))) else { return .wait }
+        if completed.count != steps.count {
+            guard let ready = steps.first(where: { !completed.contains($0.id) && $0.requires.isSubset(of: completed) })
+            else { return .wait }
+            return .perform(ready.id)
+        }
         guard eligible, !finished, LookupLimits.permitsCall(after: consumed),
               LookupLimits.permitsRead(after: reads), now < deadline else { return .answer }
         return .lookup(until: min(deadline, now + LookupLimits.callDuration))
