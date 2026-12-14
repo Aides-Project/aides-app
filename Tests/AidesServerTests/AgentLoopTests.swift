@@ -63,3 +63,38 @@ struct AgentLoopTests {
         #expect(first && !again && fallback.finished)
     }
 }
+
+extension AgentLoopTests {
+    @Test func aNewChecksumConnectorUsesTheSameLoopAndAuditedScope() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let f = try LookupFixture(root)
+        let gateway = OperationGateway(registry: f.registry)
+        let bytes = Data("abc".utf8)
+        let checksum = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        let step = AgentLoop.Step(id: UUID(), requires: [])
+        let loop = AgentLoop()
+        var done: Set<UUID> = []
+        let now = ContinuousClock.now
+        func next() -> AgentLoop.Action {
+            loop.next(eligible: false, consumed: 0, reads: 0, now: now,
+                      deadline: now, steps: [step], completed: done)
+        }
+        // Test-only connector. Its only possible input is this fixture.
+        let connector = { (id: UUID) throws -> String in
+            guard id == step.id else { throw OperationGateway.Denied() }
+            let scope = try gateway.policy.scope(for: f.pin, in: f.state)
+            return try gateway.observed("test.checksum", scope: scope, key: id.uuidString) {
+                LocalImport.digest(bytes)
+            }
+        }
+        guard case .perform(let id) = next() else { Issue.record("Skipped connector"); return }
+        #expect(throws: OperationGateway.Denied.self) { try connector(UUID()) }
+        let observation = try connector(id)
+        #expect(next() == .perform(id))
+        if observation == checksum { done.insert(id) }
+        #expect(next() == .answer)
+        let checks = f.audit.recorded.filter { $0.action == "test.checksum" }
+        #expect(checks.count == 1 && checks.first?.scope.run == f.work.id && checks.first?.outcome == .completed)
+    }
+}
