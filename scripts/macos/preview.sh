@@ -53,8 +53,14 @@ fi
 install -m 755 "$products/AidesDesktop" "$contents/MacOS/AidesDesktop"
 install -m 644 "$script_dir/Resources/AppIcon.icns" "$contents/Resources/AppIcon.icns"
 ditto "$products/Aides_AidesDesktop.bundle" "$contents/Resources/Aides_AidesDesktop.bundle"
+if [[ "${AIDES_ENABLE_LINUX_VM:-0}" == 1 && "${AIDES_CONTEXT_PREVIEW:-0}" == 1 ]]; then
+    bash "$script_dir/install-linux-vm.sh" "$contents" -
+fi
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
+if [[ -x "$contents/Helpers/AidesLinuxVM" ]]; then
+    bash "$script_dir/verify-linux-vm.sh" "$contents"
+fi
 
 destination="$output/Aides Preview.app"
 if [[ -e "$destination" ]]; then

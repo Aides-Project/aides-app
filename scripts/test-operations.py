@@ -139,6 +139,22 @@ def exercise(server, root, preview, linux):
     client.post(f"/tasks/{task}/cancel", {})
     require(not target.exists(), "Changed script executed")
     print("PASS changed script and invalid destination rejected")
+    # In Full access, a Linux process still requires a human approval.
+    vm_source = bind("linux", 'test "$(uname -s)" = Linux\ntest "$(id -u)" = 65534\n'
+                              'test "$(ls /sys/class/net)" = lo\nprintf guest-only\nexit 13\n')
+    vm_turn = start("guest.md", "full", vm_source)
+    task = vm_turn[0]
+    approval = pending(task, "validate")
+    require(details(task)["entries"][-1]["environment"] == "linuxVM", "Linux lost its isolation floor")
+    peer.post(f"/tasks/{task}/operations/decision", approval)
+    if linux:
+        completed(*vm_turn, code=13)
+        require(hashlib.sha256(b"guest-only").hexdigest() in vm_turn[2].read_text(), "Wrong guest output")
+        print("PASS real Linux guest → bounded exit and digest → separately verified host report")
+    else:
+        wait(client, task, "failed")
+        require(not vm_turn[2].exists() and details(task)["entries"][-1]["status"] == "failed", "VM fell back")
+        print("PASS missing VM capability cannot fall back to host execution")
     for match in (True, False):
         server.stop()
         server.environment["AIDES_TEST_CRASH_AFTER_REPORT"] = "1"

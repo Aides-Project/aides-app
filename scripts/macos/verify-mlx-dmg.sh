@@ -22,6 +22,9 @@ ditto "$mount_dir/Aides.app" "$app"
 helper_dir="$app/Contents/Helpers"
 codesign --verify --deep --strict "$app"
 test -x "$helper_dir/AidesServer"
+if [[ -x "$helper_dir/AidesLinuxVM" || "${AIDES_ENABLE_LINUX_VM:-0}" == 1 ]]; then
+    bash "$(dirname "$0")/verify-linux-vm.sh" "$app/Contents"
+fi
 test -s "$helper_dir/mlx.metallib"
 test -d "$helper_dir/swift-transformers_Hub.bundle"
 

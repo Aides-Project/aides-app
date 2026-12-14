@@ -26,12 +26,25 @@ struct SandboxManager: Sendable {
             try permit.check(process: input, linux: linux)
         }
         try await check()
-        guard !linux else { throw SandboxError.linuxUnavailable }
         let deadline = ContinuousClock.now + .seconds(10)
         // No guest-writable host files, even in the temporary working directory.
         let work = "/private/tmp/aides-check-" + UUID().uuidString
         guard mkdir(work, 0o700) == 0 else { throw SandboxError.unavailable }
-        defer { rmdir(work) }
+        defer {
+            if linux { unlink(work + "/init.ext4"); unlink(work + "/root.ext4") }
+            rmdir(work)
+        }
+        if linux {
+            guard let binary = VMIdentity.helper(server: getpid()) else { throw SandboxError.linuxUnavailable }
+            let result = try await SandboxProcess.run(
+                arguments: [binary.path], directory: work, input: input, deadline: deadline,
+                maxRSS: 1 << 30, maxOutput: 16_388, virtualized: true, verify: check)
+            if result.exitCode == 75 { throw SandboxError.exceededLimit }
+            if result.exitCode == 76 { throw SandboxError.timedOut }
+            guard result.exitCode == 0, result.output.count >= 4, result.output.starts(with: [0x41, 0x56, 1])
+            else { throw SandboxError.linuxUnavailable }
+            return SandboxResult(exitCode: Int32(result.output[3]), output: Data(result.output.dropFirst(4)))
+        }
         let seatbelt = Seatbelt(directory: work)
         try await seatbelt.probe(until: deadline, verify: check)
         return try await seatbelt.execute(input, until: deadline, verify: check)
@@ -101,21 +114,51 @@ private struct Seatbelt {
 /// sandbox launcher. Descriptor 3 carries a bounded, immutable copy of check.sh.
 private enum SandboxProcess {
     static func run(arguments: [String], directory: String, input: Data, deadline: ContinuousClock.Instant,
-                    maxRSS: UInt64, maxOutput: Int, verify: @escaping @Sendable () async throws -> Void)
+                    maxRSS: UInt64, maxOutput: Int, virtualized: Bool = false,
+                    verify: @escaping @Sendable () async throws -> Void)
                     async throws -> SandboxResult {
         let feed = Pipe(), output = Pipe()
         defer { try? output.fileHandleForReading.close() }
         let send = feed.fileHandleForWriting.fileDescriptor
         let receive = output.fileHandleForReading.fileDescriptor
-        guard fcntl(send, F_SETFL, O_NONBLOCK) == 0, fcntl(receive, F_SETFL, O_NONBLOCK) == 0,
-              input.withUnsafeBytes({ write(send, $0.baseAddress, $0.count) }) == input.count
-        else { throw SandboxError.unavailable }
-        try feed.fileHandleForWriting.close()
+        guard fcntl(send, F_SETFL, O_NONBLOCK) == 0, fcntl(send, F_SETNOSIGPIPE, 1) == 0,
+              fcntl(receive, F_SETFL, O_NONBLOCK) == 0 else { throw SandboxError.unavailable }
+        if !virtualized {
+            // A short pipe write must never turn a partial script into a command.
+            guard input.withUnsafeBytes({ write(send, $0.baseAddress, $0.count) }) == input.count
+            else { throw SandboxError.unavailable }
+            try feed.fileHandleForWriting.close()
+        }
         try await verify()
         guard .now < deadline else { throw SandboxError.timedOut }
         let pid = try launch(arguments, directory, feed.fileHandleForReading, output.fileHandleForWriting)
         let child = Child(pid: pid, deadline: deadline, maxRSS: maxRSS)
         defer { child.finish() }
+        if virtualized {
+            // The helper starts with an empty pipe, so it can observe parent loss
+            // even during authentication. It receives no script until both checks pass.
+            guard VMIdentity.helper(server: getpid(), guest: pid)?.path == arguments.first else {
+                throw SandboxError.linuxUnavailable
+            }
+            try await verify()
+            // A two-byte length makes a crash during delivery distinguishable
+            // from a complete shorter command. A full script can fill the pipe.
+            let frame = Data([UInt8(input.count >> 8), UInt8(input.count & 255)]) + input
+            var written = 0
+            while written < frame.count {
+                try Task.checkCancellation()
+                guard .now < deadline else { throw SandboxError.timedOut }
+                let n = frame.withUnsafeBytes {
+                    write(send, $0.baseAddress?.advanced(by: written), $0.count - written)
+                }
+                if n > 0 { written += n }
+                else if n < 0 && (errno == EAGAIN || errno == EINTR) {
+                    try await Task.sleep(for: .milliseconds(8))
+                    try await verify()
+                } else { throw SandboxError.unavailable }
+            }
+            try feed.fileHandleForWriting.close()
+        }
         try output.fileHandleForWriting.close()
         var data = Data()
         var buffer = [UInt8](repeating: 0, count: 4096)

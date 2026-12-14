@@ -127,6 +127,9 @@ while IFS= read -r -d '' library; do
     "${sign[@]}" "$library"
 done < <(find "$contents/Frameworks" -maxdepth 1 -type f -name '*.dylib' -print0)
 "${sign[@]}" "$contents/Helpers/AidesServer"
+if [[ "${AIDES_ENABLE_LINUX_VM:-0}" == 1 ]]; then
+    bash "$script_dir/install-linux-vm.sh" "$contents" "$identity"
+fi
 if [[ -n "$framework" ]]; then
     framework_version="$framework/Versions/Current"
     "${sign[@]}" "$framework_version/Autoupdate"
@@ -140,6 +143,9 @@ if [[ -n "$framework" ]]; then
 fi
 "${sign[@]}" "$app"
 codesign --verify --deep --strict "$app"
+if [[ -x "$contents/Helpers/AidesLinuxVM" ]]; then
+    bash "$script_dir/verify-linux-vm.sh" "$contents"
+fi
 
 architecture="$(uname -m)"
 file_name="Aides-$version-$architecture.dmg"
