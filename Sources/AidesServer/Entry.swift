@@ -8,6 +8,16 @@ struct Entry {
     static func main() async throws {
         umask(0o077)
         let command = CommandLine.arguments.dropFirst().first ?? "serve"
+        #if DEBUG
+        if command == "benchmark-operation-review" {
+            do { try await OperationReviewBenchmark.run(Array(CommandLine.arguments.dropFirst(2))) }
+            catch {
+                FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
+                exit(EXIT_FAILURE)
+            }
+            return
+        }
+        #endif
         if command == "mlx-smoke" {
             do {
                 try MLXRuntime.verifyMetal()

@@ -93,6 +93,16 @@ public actor MLXRuntime {
     private var memoryBudget: Int64?
     #endif
 
+    #if DEBUG
+    public nonisolated static var reviewBenchmarkPeakBytes: Int {
+        #if canImport(MLX)
+        Memory.peakMemory
+        #else
+        0
+        #endif
+    }
+    #endif
+
     public nonisolated static func verifyMetal() throws {
         #if canImport(MLX)
         _ = try metalDevice()
