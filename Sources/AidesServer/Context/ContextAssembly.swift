@@ -3,7 +3,7 @@ import AidesExecution
 import Foundation
 
 extension TurnSession {
-    mutating func plan(_ purpose: ContextPurpose, model: ModelProfile) throws -> ContextPlan {
+    mutating func plan(_ purpose: ContextPurpose, model: ModelProfile, operationObservation: String? = nil) throws -> ContextPlan {
         let lookup = purpose == .lookup
         guard lookup || purpose == .reply else { throw StorageError("Unexpected chat purpose.") }
         var trace = ContextTrace()
@@ -33,6 +33,12 @@ extension TurnSession {
                     candidates.append(item)
                 }
             }
+        }
+        if let operationObservation {
+            guard local, !lookup, request.projectWork != nil else { throw StorageError("Invalid operation scope.") }
+            candidates.append(.init(kind: .progress, source: .init(request.taskID, position: "execution"),
+                scope: .chat(request.scope.chatID), label: "Verified project operations",
+                text: operationObservation, required: true, localOnly: true))
         }
         if !lookup && missingCount > 0 {
             let status = verifiedCount == 0 ? "No matching evidence found." :

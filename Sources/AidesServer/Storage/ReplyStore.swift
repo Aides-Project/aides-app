@@ -89,6 +89,10 @@ extension ServerState {
         let operation = reviewing ?? purpose
         let status: WorkStatus = operation == .title || operation == .extraction ? .completed : .running
         _ = try claim.index(in: self, status: status)
+        if claim.run.operationSeal != nil && purpose == .reply {
+            let sent = context.calls.values.filter { $0.taskID == claim.run.id && $0.purpose == .reply }
+            guard sent.count < OperationLimits.replies else { throw StorageError("Reply handoff limit reached.") }
+        }
         if purpose == .lookup {
             let spent = consumedLookups(for: claim.run.id)
             guard var pin = context.requests[claim.run.id], LookupLimits.permitsCall(after: spent),

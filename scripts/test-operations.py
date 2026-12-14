@@ -1,0 +1,183 @@
+#!/usr/bin/env python3
+"""Synthetic loopback clients. Real files and sandbox, controlled main inference."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import json
+import os
+from pathlib import Path
+import runpy
+import tempfile
+import time
+
+context = runpy.run_path(str(Path(__file__).with_name("test-context.py")))
+Server, Client, uid, require, fixtures = (context[k] for k in ("Server", "Client", "uid", "require", "fixtures"))
+find, wait = fixtures["find"], fixtures["wait_for_task"]
+script = 'test 4 -eq $((2 + 2))\nprintf "OUTPUT-SENTINEL\\n"\n'
+
+
+def exercise(server, root, preview, linux):
+    public = server.start()
+    owner, guest = (public.post("/pair", {"code": server.invite(), "name": name})
+                    for name in ("Operation Preview", "Paired reviewer"))
+    client, peer = (Client(server.port, member["token"]) for member in (owner, guest))
+    model = fixtures["add_model"](client, "Operation fixture", "mock", "context-fixture")
+    area = uid()
+    client.post("/areas", {"id": area, "name": "Coding", "icon": "hammer"})
+
+    def bind(platform="trustedMac", text=script):
+        project, ticket = uid(), uid()
+        folder = root / project
+        folder.mkdir()
+        (folder / "check.sh").write_text(text)
+        client.post("/projects", {"id": project, "areaID": area, "name": "Checks " + platform})
+        (server.data / "ProjectChoices").mkdir(exist_ok=True)
+        (server.data / "ProjectChoices" / ticket).write_text(json.dumps({
+            "project": project, "area": area, "path": str(folder.resolve()), "device": owner["deviceID"],
+            "platform": platform, "canReport": True, "createdAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}))
+        route = f"/projects/{project}/check-folder"
+        peer.post(route, {"ticket": ticket}, 403)
+        state = client.post(route, {"ticket": ticket})
+        client.post(route, {"ticket": ticket}, 403)
+        binding = find(state["projects"], id=project)["checkBinding"]["id"]
+        return project, folder, binding
+
+    def start(name, mode="ask", source=None, bad=None):
+        project, folder, binding = source or local
+        chat = uid()
+        client.post("/chats", {"id": chat, "projectID": project, "title": name, "role": "task"})
+        intent = {"binding": binding, "runCheck": True, "report": name}
+        if mode != "ask":
+            route = f"/chats/{chat}/approval"
+            if mode == "full":
+                client.post(route, {"mode": mode, "confirmed": False}, 403)
+            changed = client.post(route, {"mode": mode, "confirmed": True})
+            intent["policy"] = find(changed["threads"], id=chat)["approval"]["version"]
+        message = {"modelID": model, "text": f"Run check.sh and create {name}", "operation": intent}
+        state = client.post(f"/chats/{chat}/messages", message, bad or 200)
+        if not bad:
+            return state["tasks"][-1]["id"], chat, folder / name
+
+    def details(task):
+        return peer.request("GET", f"/tasks/{task}/operations")
+
+    def pending(task, action):
+        wait(peer, task, "waiting")
+        result = details(task)
+        item = result["entries"][-1]
+        require(item["status"] == "pending" and item["action"] == action, f"Expected pending {action}, got {item}")
+        return {"sequence": result["sequence"], "approve": True, "id": item["id"], "fingerprint": item["fingerprint"]}
+
+    def completed(task, chat, target, code=0):
+        wait(peer, task, "completed")
+        entries = details(task)["entries"]
+        require([x["action"] for x in entries] == ["inspect", "validate", "createReport", "verifyReport"]
+                and all(x["status"] == "verified" for x in entries) and entries[1]["exitCode"] == code,
+                "Incomplete or incorrect receipts")
+        events = peer.request("GET", f"/tasks/{task}/progress?after=0")
+        messages = find(peer.state()["threads"], id=chat)["messages"]
+        report = target.read_text()
+        require(len(messages) == 2 and messages[-1]["id"] == task and f"exit {code}" in str(messages[-1])
+                and "verified its identity" in str(messages[-1]), "Missing final observation or duplicate response")
+        require(entries[2]["id"] in report and f"Exit status {code}" in report and
+                ("Result PASS" if code == 0 else "Result FAIL") in report, "Incorrect report")
+        require("OUTPUT-SENTINEL" not in str([messages, entries, events, report])
+                and not any(token in str(events) for token in (target.name, "check.sh", entries[1]["fingerprint"])),
+                "Private material leaked to progress or context")
+        calls, checkpoint = context["task_records"](server, task)
+        require(not checkpoint and [x["purpose"] for x in calls.values()] == ["reply"], "Extra inference or checkpoint")
+        return entries
+
+    local = bind()
+    sample = start("verified.md", "full")
+    completed(*sample)
+    require(hashlib.sha256(b"OUTPUT-SENTINEL\n").hexdigest() in sample[2].read_text(), "Wrong process output hash")
+    print("PASS automatic inspect → real Seatbelt check → exclusive create → reopen → one answer")
+    requested = start("approval.md")
+    task, chat, target = requested
+    decision = f"/tasks/{task}/operations/decision"
+    first = pending(task, "validate")
+    public.request("GET", f"/tasks/{task}/operations", status=401)
+    if preview:
+        (server.data / "preview.json").write_text(json.dumps({"port": server.port, "credential": owner}))
+        print("Preview ready", root, flush=True)
+        return
+    client.post(f'/tasks/{task}/resume?after={first["sequence"]}', {}, 409)
+    client.post(decision, {**first, "fingerprint": "0" * 64}, 409)
+    require(not target.exists(), "Effects before consent")
+
+    def decide(c):
+        try:
+            c.post(decision, first)
+            return 200
+        except fixtures["SmokeFailure"] as error:
+            if "got 409" in str(error):
+                return 409
+            raise
+
+    with ThreadPoolExecutor(2) as pool:
+        require(sorted(pool.map(decide, (client, peer))) == [200, 409], "Approval race")
+    second = pending(task, "createReport")
+    peer.post(decision, first, 409)
+    require(not target.exists() and second["sequence"] > first["sequence"], "Approval crossed operations")
+    peer.post(decision, second)
+    completed(*requested)
+    client.post(decision, second, 409)
+    print("PASS two devices, one winning approval per action, no replay")
+    task, chat, target = start("denied.md", "delegate")
+    request = pending(task, "validate")
+    peer.post(f"/tasks/{task}/operations/decision", {**request, "approve": False})
+    wait(client, task, "cancelled")
+    require(not target.exists() and details(task)["entries"][-1]["status"] == "denied", "Denial lost")
+    print("PASS missing local reviewer requires manual approval, denial has no effect")
+    start("../escape.md", bad=400)
+    other = bind()
+    task, _, target = start("changed.md", source=other)
+    decision = pending(task, "validate")
+    (other[1] / "check.sh").write_text("exit 7\n")
+    peer.post(f"/tasks/{task}/operations/decision", decision, 409)
+    client.post(f"/tasks/{task}/cancel", {})
+    require(not target.exists(), "Changed script executed")
+    print("PASS changed script and invalid destination rejected")
+    for match in (True, False):
+        server.stop()
+        server.environment["AIDES_TEST_CRASH_AFTER_REPORT"] = "1"
+        server.start()
+        turn = start("crash.md" if match else "uncertain.md", "full")
+        task, _, target = turn
+        require(server.process.wait(timeout=20) == 86 and target.exists(), "Fault injection missed create")
+        inode = target.stat().st_ino
+        if not match:
+            target.rename(target.with_suffix(".moved"))
+        server.stop()
+        del server.environment["AIDES_TEST_CRASH_AFTER_REPORT"]
+        server.start()
+        wait(peer, task, "waiting")
+        before = details(task)
+        peer.post(f'/tasks/{task}/resume?after={before["sequence"]}', {})
+        if match:
+            receipts = completed(*turn)
+            require(receipts[2]["id"] == before["entries"][2]["id"] and target.stat().st_ino == inode, "Repeated write")
+        else:
+            wait(client, task, "waiting")
+            require(not target.exists() and details(task)["entries"][-1]["status"] == "unknown", "Blind retry")
+            client.post(f"/tasks/{task}/cancel", {})
+    print("PASS post-create crash, exact receipt reconciliation and unknown result without replay")
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    parser = argparse.ArgumentParser()
+    parser.add_argument("binary", type=Path)
+    parser.add_argument("--preview", action="store_true")
+    parser.add_argument("--linux", action="store_true")
+    args = parser.parse_args()
+    tmp = None if args.preview else tempfile.TemporaryDirectory()
+    root = Path(tempfile.mkdtemp(prefix="aides-context-preview-", dir="/private/tmp") if args.preview else tmp.name)
+    server = Server(args.binary.resolve(), root)
+    try:
+        exercise(server, root, args.preview, args.linux)
+    finally:
+        server.stop()
+        if tmp:
+            tmp.cleanup()

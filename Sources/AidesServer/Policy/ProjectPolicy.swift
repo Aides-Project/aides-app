@@ -55,7 +55,7 @@ struct PlannedOperation: Codable, Equatable, Sendable {
 enum OperationLimits {
     static let steps = 8
     static let replies = 2
-    static let reviews = 6
+    static let reviews = OperationReviewRules.callsPerRun
     static let approvals = 2
     static let attempts = 6
     static let activeSeconds = 60

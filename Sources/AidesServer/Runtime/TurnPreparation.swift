@@ -26,7 +26,10 @@ struct TurnPreparation: Sendable {
             _ = try claim.index(in: state)
             return try TaskLedger(tx).checkpoint(claim)
         }
+        guard useLoop || pin.projectWork == nil else { throw ProjectIO.unavailable }
         let enabled = (useLoop && pin.basis != nil) || checkpoint != nil
+        let operations = OperationGateway(registry: registry)
+        let steps = pin.projectWork?.steps ?? []
         var decision = AgentLoop()
         var turn: TurnSession
         do {
@@ -44,11 +47,32 @@ struct TurnPreparation: Sendable {
         var step = 0
         var lookups = 0
         var inputTokens = 0
-        while true {
+        var observation: String?
+        planning: while true {
             try Task.checkCancellation()
             let spent = await gateway.store.snapshot().consumedLookups(for: pin.taskID)
-            guard case let .lookup(until) = decision.next(eligible: turn.needsLookup, consumed: spent,
-                reads: turn.reads, now: clock.now(), deadline: turn.deadline) else { break }
+            let book = steps.isEmpty ? nil : try await gateway.store.operationBook(claim)
+            let action = decision.next(eligible: turn.needsLookup, consumed: spent, reads: turn.reads,
+                now: clock.now(), deadline: turn.deadline, steps: steps, completed: book?.verified ?? [],
+                paused: book?.current?.status == .pending)
+            let until: ContinuousClock.Instant
+            switch action {
+            case .wait: throw UnconfirmedEffect()
+            case .answer:
+                observation = book?.observation
+                break planning
+            case .perform(let id):
+                guard let book else { throw CheckpointError() }
+                var saved = TaskCheckpoint(claim: claim, step: step + 1)
+                saved.evidence = try turn.evidence()
+                saved.decision = decision
+                saved.accounted = spent
+                saved.device = pin.deviceID
+                step += try await operations.perform(id, claim: claim, model: model, gateway: gateway,
+                                                     book: book, checkpoint: saved)
+                continue
+            case .lookup(let deadline): until = deadline
+            }
             let plan = try turn.plan(.lookup, model: model)
             var policy = DispatchPolicy(claim: claim, model: model, plan: plan, registry: registry)
             policy.lookupDeadline = until
@@ -95,7 +119,7 @@ struct TurnPreparation: Sendable {
                 step += 1
             }
         }
-        var final = try turn.plan(.reply, model: model)
+        var final = try turn.plan(.reply, model: model, operationObservation: observation)
         final.trace.inputTokens = inputTokens
         final.trace.calls = lookups + 1
         return final

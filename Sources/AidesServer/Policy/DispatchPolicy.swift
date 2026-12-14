@@ -64,6 +64,11 @@ struct DispatchPolicy: Sendable {
             guard input.history.isEmpty, input.preference == nil, input.attachments.isEmpty, input.excerpts.isEmpty,
                   plan.purpose == .lookup || input.blocks.isEmpty else { throw invalid }
         }
+        if let work = pin?.projectWork, plan.purpose == .reply {
+            guard model.kind.isLocal, input.localOnly, plan.trace.restricted, !work.operations.isEmpty,
+                  input.blocks.contains(where: { $0.kind == .progress && $0.label == "Verified project operations" })
+            else { throw invalid }
+        }
         switch plan.purpose {
         case .reply, .lookup:
             guard input.currentMessage.sourceMessageID == claim.origin,

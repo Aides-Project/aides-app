@@ -40,6 +40,10 @@ actor AgentRuntime {
             let plan = try await preparation.prepare(model, state: state)
             try await reply(model, plan: plan)
             outcome = .completed
+        } catch is ApprovalWait {
+            outcome = .waiting
+        } catch is OperationStopped {
+            outcome = .failed
         } catch is CancellationError {
             // User cancellation already committed. Interrupted claims are recovered at startup.
             outcome = .cancelled
@@ -107,7 +111,10 @@ actor AgentRuntime {
     private func fail(_ error: any Error) async -> WorkStatus {
         let status: WorkStatus
         let message: String
-        if let failure = error as? ModelExecutionError {
+        if error is ProjectIO || error is UnconfirmedEffect {
+            status = .waiting
+            message = "The operation cannot be confirmed. Check the host before starting a new request."
+        } else if let failure = error as? ModelExecutionError {
             status = [.rateLimited, .unavailable, .unauthorized].contains(failure) ? .waiting : .failed
             message = failure.errorDescription ?? "The model could not complete the request."
         } else if let local = error as? MLXRuntimeError {

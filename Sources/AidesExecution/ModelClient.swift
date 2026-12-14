@@ -109,6 +109,10 @@ public struct ModelClient: Sendable {
         let context = request.context
         let input = context.currentMessage.text
         #if DEBUG
+        if request.model == "context-fixture",
+           let facts = context.blocks.first(where: { $0.kind == .progress && $0.label == "Verified project operations" }) {
+            return ModelOutput(text: facts.text, inputTokens: 10, outputTokens: 10)
+        }
         if request.model == "context-fixture" {
             let text: String
             if let catalog = context.blocks.first(where: { $0.kind == .progress && $0.label.hasPrefix("Lookup ") }) {

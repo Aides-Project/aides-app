@@ -40,6 +40,7 @@ struct OperationBook: Codable, Sendable {
     let run: UUID
     let seal: String
     var attempts = 0
+    var reservedSeconds = 0
     var entries = [OperationEntry]()
 
     init(run: UUID, seal: String) {
@@ -54,6 +55,14 @@ struct OperationBook: Codable, Sendable {
         let index = completed
         guard plan.operations.indices.contains(index), plan.operations[index] == entry.operation,
               index < OperationLimits.steps else { throw CheckpointError() }
+        if entry.status == .dispatched {
+            // Reserve the full execution envelope, even if no receipt returns.
+            reservedSeconds += entry.operation.action == .validate ? 12 : 1
+            guard reservedSeconds <= OperationLimits.activeSeconds else { throw CheckpointError() }
+        }
+        if entry.status == .pending {
+            guard entries.filter({ $0.approver != nil }).count < OperationLimits.approvals else { throw CheckpointError() }
+        }
         if let old = current {
             guard old.fingerprint == entry.fingerprint, old.payloadDigest == entry.payloadDigest else {
                 throw CheckpointError()
@@ -89,7 +98,7 @@ extension TaskLedger {
         let book = try decoder.decode(OperationBook.self, from: row)
         guard book.format == 1, book.run == run.id, book.seal == run.operationSeal,
               book.seal == (try TaskBasis.fingerprint(plan)), book.entries.count <= plan.operations.count,
-              book.entries.count <= book.completed + 1, (0...OperationLimits.attempts).contains(book.attempts),
+              book.entries.count <= book.completed + 1, (0...OperationLimits.activeSeconds).contains(book.reservedSeconds), (0...OperationLimits.attempts).contains(book.attempts),
               book.entries.map(\.operation) == Array(plan.operations.prefix(book.entries.count)),
               book.entries.allSatisfy({ OperationReviewRules.validDigest($0.fingerprint) &&
                   OperationReviewRules.validDigest($0.payloadDigest) }) else { throw CheckpointError() }

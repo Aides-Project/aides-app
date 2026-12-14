@@ -191,7 +191,6 @@ struct AidesService: Sendable {
     }
 
     func message(in id: UUID, input: NewMessage, deviceID: UUID) async throws -> AppState {
-        guard input.operation == nil else { throw Abort(.forbidden) }
         guard input.toolkitResourceID == nil, input.toolkitMailAccountID == nil, input.computerObservation == nil else {
             throw Abort(.badRequest, reason: "Toolkit resources and window snapshots are no longer supported.")
         }
@@ -247,10 +246,18 @@ struct AidesService: Sendable {
                     throw Abort(.conflict, reason: "Finish or cancel some existing messages with attachments and try again.")
                 }
             }
+            let projectWork = try input.operation.map { intent -> ProjectAuthority in
+                guard ProcessInfo.processInfo.environment["AIDES_DISABLE_AGENT_LOOP"] != "1" else {
+                    throw Abort(.forbidden, reason: "Project operations are disabled on the host.")
+                }
+                return try Policy().freeze(intent, chat: state.app.chats[index], model: model,
+                                           in: state, reviewer: state.operationReviewer?.id)
+            }
             state.app.chats[index].messages.append(message)
             if input.modelID != nil { state.app.chats[index].modelID = model.id }
             var reply = Run(chatID: id, input: message, modelID: model.id,
-                            authority: .frozen(cutoff: state.app.revision), approvedCloud: !model.kind.isLocal)
+                            authority: .frozen(cutoff: state.app.revision), approvedCloud: !model.kind.isLocal,
+                            operationSeal: try projectWork.map { try TaskBasis.fingerprint($0) })
             reply.cloudCredentialRevision = state.app.cloudConnection(for: model)?.credentialRevision
             reply.cloudPreferenceRevision = model.kind.isLocal ? nil : input.cloudPreferenceRevision
             state.runs.append(reply)
@@ -269,6 +276,7 @@ struct AidesService: Sendable {
                 state.pendingChatAttachments = (state.pendingChatAttachments ?? [:])
                 state.pendingChatAttachments?[reply.id] = PendingChatAttachments(deviceID: deviceID, files: attachments)
             }
+            request.projectWork = projectWork
             try request.freeze(work: reply, model: model, in: state)
             state.context.requests[reply.id] = request
             state.context.replyRevision = state.app.revision + 1
