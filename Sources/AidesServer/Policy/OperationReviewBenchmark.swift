@@ -171,8 +171,12 @@ enum OperationReviewBenchmark {
             try await Task.sleep(for: .milliseconds(5))
         }
         guard inFlight else { throw OperationReviewError.timeout }
-        async let reply = gateway.invoke(policy)
-        let (completed, review) = try await (reply, verdict)
+        // Keep this synthetic probe bounded, with the same non-thinking
+        // template as the review. Ordinary chat model settings are unchanged.
+        var primary = gateway
+        primary.completeBenchmarkReply = true
+        let completed = try await primary.invoke(policy)
+        let review = try await verdict
         let delta = (ContinuousClock.now - started).components
         guard review.reason != .timeout else { throw OperationReviewError.timeout }
         try await service.store.update { snapshot in

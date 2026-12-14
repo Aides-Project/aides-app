@@ -8,6 +8,9 @@ struct ModelGateway: Sendable {
     let chatGPT: ChatGPTConnection
     let localModels: LocalModelLibrary
     let client: ModelClient
+    #if DEBUG
+    var completeBenchmarkReply = false
+    #endif
 
     func invoke(_ policy: DispatchPolicy, onText: @escaping @Sendable (String) async -> Void = { _ in }) async throws -> CallResult {
         let snapshot = await store.snapshot()
@@ -50,9 +53,14 @@ struct ModelGateway: Sendable {
         let output: ModelOutput
         if model.kind == .mlx {
             output = try await localModels.withModel(model) { location in
+                #if DEBUG
+                let requireComplete = purpose != .reply || completeBenchmarkReply
+                #else
+                let requireComplete = purpose != .reply
+                #endif
                 let request = ModelRequest(provider: .mlx, endpoint: location.directory, model: location.modelID,
                     context: input, maxOutputTokens: purpose.outputLimit, localModel: location,
-                    requiresCompleteOutput: purpose != .reply)
+                    requiresCompleteOutput: requireComplete)
                 return try await guarded.generateStreaming(request, onText: onText)
             }
         } else {
