@@ -15,6 +15,7 @@ struct ServerState: Codable, Sendable {
     var legacy = LegacyArchive()
     var workspaceID: UUID?
     var installed: [String: InstalledComponent]?
+    var checkFolders: [UUID: ProjectGrant]?
     var bindings: [ComponentBinding]?
     var documents: [LibraryDocument]?
     var refinementModelID: UUID?
@@ -41,14 +42,18 @@ struct ServerState: Codable, Sendable {
         let hasPairingsOrActivity = app.devices.contains { $0.id != deviceID } ||
             tokenOwners.values.contains { $0 != deviceID } || pendingChatAttachments?.isEmpty == false ||
             cloudCredentialIDs?.isEmpty == false
-        return installed?.isEmpty == false || bindings?.isEmpty == false || documents?.isEmpty == false ||
+        return checkFolders?.isEmpty == false || installed?.isEmpty == false || bindings?.isEmpty == false || documents?.isEmpty == false ||
             hasWorkspaceContent || hasPairingsOrActivity
     }
 
     var chatState: AppState {
         var chat = app
         chat.areas = app.areas
-        chat.projects = app.projects.map(\.forWorkspaceClient)
+        chat.projects = app.projects.map { project in
+            var result = project.forWorkspaceClient
+            result.checkBinding = checkFolders?[project.id]?.binding
+            return result
+        }
         chat.tasks = runs.map { $0.summary() }
         return chat
     }

@@ -64,6 +64,7 @@ func configureRoutes(_ app: Application, service: AidesService) {
     registerTurnRoutes(api, service: service)
     registerMemoryRoutes(api, service: service)
     registerAreaRoutes(api, service: service)
+    registerProjectOperations(api, service: service)
     api.post("settings") { request in
         _ = try await service.authenticatedDevice(request)
         return try await json(service.updateSettings(decode(SettingsChange.self, request)))

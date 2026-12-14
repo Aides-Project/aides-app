@@ -1,0 +1,53 @@
+import AidesCore
+import Foundation
+import Vapor
+
+func registerProjectOperations(_ api: RoutesBuilder, service: AidesService) {
+    api.post("chats", ":id", "approval") { req in
+        let device = try await service.authenticatedDevice(req)
+        return try await json(service.setApproval(id(req), change: decode(ChangeApproval.self, req), device: device))
+    }
+    api.post("projects", ":id", "check-folder") { req in
+        let device = try await service.authenticatedDevice(req)
+        return try await json(service.setFolder(id(req), change: decode(BindingChange.self, req), device: device))
+    }
+}
+
+extension AidesService {
+    func setApproval(_ chat: UUID, change edit: ChangeApproval, device: UUID) async throws -> AppState {
+        try await change { state in
+            try state.requirePairedDevice(device)
+            guard let index = state.app.chats.firstIndex(where: { $0.id == chat && $0.archivedAt == nil }),
+                  state.app.chats[index].approval?.version == edit.previous else { throw Abort(.conflict) }
+            guard edit.mode != .full || edit.confirmed else { throw Abort(.forbidden) }
+            state.app.chats[index].approval = ApprovalSetting(edit.mode)
+        }
+    }
+
+    func setFolder(_ project: UUID, change edit: BindingChange, device: UUID) async throws -> AppState {
+        let replacement: ProjectGrant?
+        let previous: UUID?
+        switch (edit.ticket, edit.remove) {
+        case (.some(let ticket), nil):
+            let gateway = OperationGateway(registry: ComponentRegistry(workspace: host.directory))
+            do {
+                (replacement, previous) = try gateway.folder(ticket: ticket, project: project, device: device,
+                                                           state: await store.snapshot())
+            } catch {
+                throw Abort(.forbidden, reason: "Choose a project folder on the host with a regular check.sh file.")
+            }
+        case (nil, .some(let old)):
+            (replacement, previous) = (nil, old)
+        default: throw Abort(.badRequest)
+        }
+        return try await change { state in
+            try state.requirePairedDevice(device)
+            guard let area = state.app.projects.first(where: { $0.id == project })?.areaID,
+                  state.checkFolders?[project]?.binding.id == previous,
+                  replacement == nil || (replacement?.area == area && replacement?.workspace == state.workspaceID)
+            else { throw Abort(.conflict) }
+            if state.checkFolders == nil { state.checkFolders = [:] }
+            state.checkFolders?[project] = replacement
+        }
+    }
+}
