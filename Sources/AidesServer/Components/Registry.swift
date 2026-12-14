@@ -13,6 +13,7 @@ struct InstalledComponent: Codable, Sendable {
 struct ComponentRegistry: Sendable {
     let workspace: URL
     var onDocumentRead: (@Sendable (UUID) -> Void)?
+    var onOperation: (@Sendable (OperationAudit) -> Void)?
     var root: URL { workspace.appending(path: "Components") }
     var data: URL { workspace.appending(path: "Context") }
 
