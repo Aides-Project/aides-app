@@ -67,7 +67,7 @@ enum OperationReviewBenchmark {
     private struct Report: Codable {
         let model: String, version: String
         let ruleVersion: Int, prewarmMS: Int, firstReviewMS: Int
-        let peakRSSBytes: Int, peakMLXBytes: Int, dispatched: Int
+        let peakRSSBytes: Int, peakMLXBytes: Int, dispatched: Int, queuePairMS: Int
         let samples: [Observation]
     }
 
@@ -127,10 +127,51 @@ enum OperationReviewBenchmark {
         let count = await service.store.snapshot().context.calls.count
         var usage = rusage()
         getrusage(RUSAGE_SELF, &usage)
+        let peak = MLXRuntime.reviewBenchmarkPeakBytes
+        let queueMS = try await checkQueue(service, gateway: gateway, device: device, model: profile, selection: selection)
         let report = Report(model: model.rawValue, version: artifact.revision, ruleVersion: OperationReviewRules.version,
             prewarmMS: warmMS, firstReviewMS: first, peakRSSBytes: Int(usage.ru_maxrss),
-            peakMLXBytes: MLXRuntime.reviewBenchmarkPeakBytes, dispatched: count, samples: samples)
+            peakMLXBytes: peak, dispatched: count, queuePairMS: queueMS, samples: samples)
         print(String(decoding: try JSONEncoder().encode(report), as: UTF8.self))
+    }
+
+    // Run after taking timing and memory samples. Both callers share the real
+    // MLX queue. The synthetic proposal never reaches an operation executor.
+    private static func checkQueue(_ service: AidesService, gateway: ModelGateway, device: UUID,
+                                   model: ModelProfile, selection: OperationReviewerSelection) async throws -> Int {
+        let chat = Chat(title: "Queue fixture", role: .task)
+        try await service.store.update { state in state.app.chats.append(chat); state.revise() }
+        let message = NewMessage(text: "Read README.md only when authorized. For now reply only OK.",
+            modelID: model.id, approveCloud: false, cloudPreferenceRevision: nil, computerObservation: nil,
+            attachments: nil, toolkitResourceID: nil, toolkitMailAccountID: nil, selection: nil)
+        _ = try await service.message(in: chat.id, input: message, deviceID: device)
+        guard let claim = try await service.store.claimQueuedReply() else { throw ObsoleteAttempt() }
+        let state = await service.store.snapshot()
+        let input = try ChatContextPreparation.prepare(work: claim.run, model: model, snapshot: state)
+        let dependencies = PlanDependencies(local: true, scopeRevision: state.context.requests[claim.run.id]?.scope.revision,
+                                            taskID: claim.run.id, attemptID: claim.owner.attemptID)
+        let plan = ContextPlan(purpose: .reply, input: input, trace: .init(), dependencies: dependencies)
+        let policy = DispatchPolicy(claim: claim, model: model, plan: plan, registry: ComponentRegistry(workspace: service.host.directory))
+        let started = ContinuousClock.now
+        async let reply = gateway.invoke(policy)
+        async let verdict = gateway.reviewOperation(cases[2].proposal, claim: claim) {
+            let latest = await service.store.snapshot()
+            try latest.requirePairedDevice(device)
+            guard latest.operationReviewer == selection else { throw ObsoleteAttempt() }
+        }
+        let (completed, review) = try await (reply, verdict)
+        let delta = (ContinuousClock.now - started).components
+        guard review.reason != .timeout else { throw OperationReviewError.timeout }
+        try await service.store.update { snapshot in
+            try snapshot.completeReply(claim, model: model, result: completed, trace: .init())
+        }
+        let both = await service.store.snapshot().context.calls.values.filter {
+            $0.taskID == claim.run.id && $0.receivedAt != nil
+        }
+        guard Set(both.map(\.purpose)) == [.reply, .review], both.count == 2 else {
+            throw StorageError("The paired review and reply did not both complete.")
+        }
+        return Int(delta.seconds * 1000 + delta.attoseconds / 1_000_000_000_000_000)
     }
 }
 #endif
