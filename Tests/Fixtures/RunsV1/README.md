@@ -7,18 +7,23 @@ pairing hashes belong to the fixtures. Neither bearer token was saved.
 
 ## Reuse
 
-From the repository root, check the digests and invariants, restore fresh
-copies, or exercise both fixtures with a signed debug helper.
+From the repository root, check the digests and invariants, then restore fresh
+copies. To replay both fixtures, build and sign a temporary debug helper.
 
 ```sh
 python3 scripts/freeze-run-fixtures.py --verify
 scratch="$(mktemp -d)"
 python3 scripts/freeze-run-fixtures.py --restore "$scratch/workspace"
 python3 scripts/freeze-run-fixtures.py --restore "$scratch/legacy" --legacy
+
+fixture="$(mktemp -d)"
+AIDES_ENABLE_MLX=0 swift build --product AidesServer
+products="$(AIDES_ENABLE_MLX=0 swift build --show-bin-path)"
+install -m 755 "$products/AidesServer" "$fixture/AidesServer"
+codesign --force --sign - "$fixture/AidesServer"
 python3 scripts/freeze-run-fixtures.py --replay "$fixture/AidesServer"
 ```
 
-Build and sign the candidate as described in [Isolated verification](../../../docs/context.md#isolated-verification).
 Each restore requires a new directory. Each replay creates its own two
 disposable restores and pairs a new client. It checks the original pairings,
 old snapshot and cursor, queued replies, interruption, explicit continuation,
