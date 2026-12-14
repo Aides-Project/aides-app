@@ -88,3 +88,31 @@ struct ProjectOperationTests {
         }
     }
 }
+
+extension ProjectOperationTests {
+    @Test(arguments: ProjectPlatform.allCases)
+    func aFullGrantCannotChangeIsolationOrCrossIntoAnotherArea(_ platform: ProjectPlatform) async throws {
+        let f = try await OperationFixture(platform: platform)
+        defer { f.cleanup() }
+        let app = try await f.service.setApproval(f.chat.id, change: .init(mode: .full, previous: nil, confirmed: true),
+                                                  device: f.owner)
+        let state = await f.service.store.snapshot()
+        let binding = try #require(app.projects.first?.checkBinding)
+        let chat = try #require(app.chats.first)
+        let intent = ProjectIntent(binding: binding.id, policy: chat.approval?.version, runCheck: true, report: "audit.md")
+        let policy = Policy()
+        let plan = try policy.freeze(intent, chat: chat, model: f.model, in: state, reviewer: nil)
+        let verdict = policy.rule(plan.operations[1], plan: plan, binding: binding)
+        switch platform {
+        case .trustedMac: #expect(verdict == .routine)
+        case .untrustedMac: #expect(verdict == .blocked)
+        case .linux: #expect(verdict == .human)
+        }
+        let other = Chat(title: "Other", role: .task, areaID: UUID())
+        #expect(throws: (any Error).self) { try policy.freeze(intent, chat: other, model: f.model, in: state, reviewer: nil) }
+        for path in ["../out.md", "/private/tmp/out.md", "test.md\n", "a/b.md", ".env", "check.sh"] {
+            let unsafe = ProjectIntent(binding: binding.id, policy: chat.approval?.version, runCheck: true, report: path)
+            #expect(throws: (any Error).self) { try policy.freeze(unsafe, chat: chat, model: f.model, in: state, reviewer: nil) }
+        }
+    }
+}

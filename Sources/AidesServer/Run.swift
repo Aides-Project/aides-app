@@ -20,6 +20,7 @@ struct Run: Codable, Identifiable, Sendable {
     let inputMessageID: UUID
     let inputDigest: String
     let authority: Authority
+    let operationSeal: String?
     var modelID: UUID?
     var approvedCloud: Bool
     var cloudCredentialRevision: Int?
@@ -30,13 +31,14 @@ struct Run: Codable, Identifiable, Sendable {
     var updatedAt: Date
 
     init(chatID: UUID, input: Message, modelID: UUID?, authority: Authority = .historic,
-         approvedCloud: Bool = false, now: Date = .now, id: UUID = UUID()) {
+         approvedCloud: Bool = false, now: Date = .now, id: UUID = UUID(), operationSeal: String? = nil) {
         self.id = id
         self.chatID = chatID
         self.inputMessageID = input.id
         self.inputDigest = LocalImport.digest(Data(input.text.utf8))
         self.modelID = modelID
         self.authority = authority
+        self.operationSeal = operationSeal
         self.approvedCloud = approvedCloud
         self.createdAt = now
         self.updatedAt = now
@@ -48,7 +50,8 @@ struct Run: Codable, Identifiable, Sendable {
     }
 
     func checkAuthority(_ request: ContextRequest?) throws {
-        guard authority == Authority(request) else { throw StorageError("The original run authorization is missing or changed.") }
+        guard operationSeal == (try request?.projectWork.map { try TaskBasis.fingerprint($0) }),
+              authority == Authority(request) else { throw StorageError("The original run authorization is missing or changed.") }
         guard let request else { return }
         try request.validateFormat()
         guard request.origin == inputMessageID, request.taskID == id, request.scope.chatID == chatID,

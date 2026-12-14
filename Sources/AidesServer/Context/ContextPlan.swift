@@ -32,10 +32,11 @@ struct ContextRequest: Codable, Sendable {
     var needsNewApproval: Bool?
     var basisVersion: Int?
     var basis: TaskBasis?
+    var projectWork: ProjectAuthority?
 
     func accepts(_ current: ResolvedScope) -> Bool {
         if basis == nil { return basisVersion == nil && scope == current }
-        return basisVersion == 1 && scope.workspaceID == current.workspaceID && scope.path == current.path
+        return basisVersion == (projectWork == nil ? 1 : 2) && scope.workspaceID == current.workspaceID && scope.path == current.path
     }
 }
 

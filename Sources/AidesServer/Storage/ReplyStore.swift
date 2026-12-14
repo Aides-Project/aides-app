@@ -22,7 +22,8 @@ struct ClaimedReply: Sendable {
     func validate(in state: ServerState, model: ModelProfile, status: WorkStatus = .running) throws {
         let task = state.runs[try index(in: state, status: status)]
         guard task.inputMessageID == origin, task.chatID == chatID, task.modelID == model.id,
-              task.inputDigest == run.inputDigest, task.authority == run.authority, task.approvedCloud == run.approvedCloud,
+              task.inputDigest == run.inputDigest, task.authority == run.authority,
+              task.operationSeal == run.operationSeal, task.approvedCloud == run.approvedCloud,
               state.app.settings.reviewModelID == reviewModelID,
               let chat = state.app.chats.first(where: { $0.id == chatID && $0.archivedAt == nil }),
               chat.messages.contains(where: run.matches),
