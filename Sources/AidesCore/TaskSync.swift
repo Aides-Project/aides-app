@@ -42,6 +42,7 @@ public struct TaskProgress: Codable, Sendable, Equatable {
     public let sequence: Int
     public let status: WorkStatus
     public let phase: TaskPhase
+    public var operation: ProjectAction?
     public let stepID: UUID?
     public let verified: Int
     public let missing: Int

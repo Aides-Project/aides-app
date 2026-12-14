@@ -11,12 +11,14 @@ struct TaskCheckpoint: Codable, Sendable {
     let step: Int
     let model: UUID?
     var evidence: VerifiedEvidence?
+    var operationSeal: String?
     var decision: ReadOnlyLoop?
     var accounted: Int?
     var device: UUID?
 
     init(claim: ClaimedReply, step: Int) {
-        format = 1
+        operationSeal = claim.run.operationSeal
+        format = operationSeal == nil ? 1 : 2
         workspace = claim.owner.workspaceID
         task = claim.run.id
         origin = claim.origin
@@ -26,7 +28,8 @@ struct TaskCheckpoint: Codable, Sendable {
     }
 
     func validate(_ claim: ClaimedReply, step: Int) throws {
-        guard format == 1, workspace == claim.owner.workspaceID, task == claim.run.id, model == claim.run.modelID,
+        guard format == (claim.run.operationSeal == nil ? 1 : 2), operationSeal == claim.run.operationSeal,
+              workspace == claim.owner.workspaceID, task == claim.run.id, model == claim.run.modelID,
               origin == claim.origin, self.step == step, step > 0 else { throw CheckpointError() }
     }
 }
@@ -50,6 +53,7 @@ extension StateStore where State == ServerState {
     func recordProgress(_ claim: ClaimedReply, stepID: UUID, expectedStep: Int, phase: TaskPhase,
                         verified: Int = 0, missing: Int = 0, reason: ProgressReason? = nil,
                         checkpoint: TaskCheckpoint? = nil, now: Date = .now,
+                        operation: OperationEntry? = nil,
                         check: @Sendable (ServerState) throws -> Void = { _ in }) throws -> TaskProgress {
         try auxiliary { state, tx in
             try Task.checkCancellation()
@@ -90,11 +94,20 @@ extension StateStore where State == ServerState {
                 guard checkpoint.attempt == claim.owner.attemptID, bytes.count <= 65_536 else { throw CheckpointError() }
                 try tx.write("INSERT OR REPLACE INTO sync_v1_checkpoint VALUES (?,?)", [.id(id), .blob(bytes)])
             }
+            if let operation {
+                guard let plan = pin.projectWork, checkpoint?.format == 2, operation.attempt == claim.owner.attemptID,
+                      let model = state.app.models.first(where: { $0.id == task.modelID }) else { throw CheckpointError() }
+                try claim.validate(in: state, model: model)
+                var book = try ledger.operations(task, in: state)
+                try book.set(operation, in: plan)
+                try ledger.saveOperations(book)
+            }
             let head = try ledger.head()
             var entry = JournalEntry(position: head.position + 1, previousRevision: head.revision, revision: head.revision)
-            let event = TaskProgress(workspaceID: head.workspaceID, taskID: id, chatID: claim.chatID,
+            var event = TaskProgress(workspaceID: head.workspaceID, taskID: id, chatID: claim.chatID,
                 originMessageID: claim.origin, attemptID: claim.owner.attemptID, sequence: previous.display.sequence + 1,
                 status: .running, phase: phase, stepID: stepID, verified: verified, missing: missing, reason: reason, date: now)
+            event.operation = operation?.operation.action
             try ledger.append(event, to: &entry, step: step, checkpointStep: checkpoint?.step ?? previous.checkpointStep)
             try ledger.commit(entry, after: head)
             return event

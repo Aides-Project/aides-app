@@ -17,6 +17,12 @@ extension AidesService {
             if let deviceID { try state.requirePairedDevice(deviceID) }
             let ledger = TaskLedger(tx)
             let summary = try ledger.summary(id)
+            if let run = state.runs.first(where: { $0.id == id }), run.operationSeal != nil {
+                let book = try ledger.operations(run, in: state)
+                guard sequence != nil, deviceID != nil, book.current?.status != .pending,
+                      ![.failed, .denied].contains(book.current?.status ?? .verified),
+                      book.attempts < OperationLimits.attempts else { throw Abort(.conflict) }
+            }
             // Legacy callers may retry the initial wait. An unversioned request
             // can never acknowledge a *subsequent* interruption of this task.
             if let sequence {

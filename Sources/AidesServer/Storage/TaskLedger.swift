@@ -47,6 +47,7 @@ struct TaskLedger {
     init(_ tx: StoreTransaction) { self.tx = tx }
 
     private func install() throws {
+        try tx.write("CREATE TABLE IF NOT EXISTS operation_v1 (task TEXT PRIMARY KEY, payload BLOB NOT NULL)")
         try tx.write("CREATE TABLE IF NOT EXISTS sync_v1_head (id INTEGER PRIMARY KEY, payload BLOB NOT NULL)")
         try tx.write("CREATE TABLE IF NOT EXISTS sync_v1_log (pos INTEGER PRIMARY KEY, payload BLOB NOT NULL)")
         try tx.write("""
@@ -191,6 +192,7 @@ struct TaskLedger {
                 continue
             }
             let prior = try summary(task.id)
+            try transitionOperations(task, state: state, previous: prior)
             guard let event = state.transition(task, previous: prior?.display, workspace: workspace),
                   let chat = state.app.chats.first(where: { $0.id == event.chatID }) else {
                 entry.invalidate = true
