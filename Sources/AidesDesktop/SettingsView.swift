@@ -196,6 +196,9 @@ private struct ModelSettingsView: View {
         Form {
             CloudProviderSettings(workspace: workspace, dialog: $cloudDialog)
             LocalModelsSettings(workspace: workspace, library: localModels) { showsLocalCatalog = true }
+            if !workspace.isPreview && workspace.isConnected {
+                OperationReviewerSettings(workspace: workspace, library: localModels)
+            }
             Section(L10n.text("Chat settings")) {
                 Picker(L10n.text("Default local chat model"), selection: $selection) {
                     if loadedModelID == nil { Text(L10n.text("Choose a local model")).tag(UUID?.none) }
