@@ -142,7 +142,7 @@ enum OperationReviewBenchmark {
                                    model: ModelProfile, selection: OperationReviewerSelection) async throws -> Int {
         let chat = Chat(title: "Queue fixture", role: .task)
         try await service.store.update { state in state.app.chats.append(chat); state.revise() }
-        let message = NewMessage(text: "Reply exactly OK, with no explanation. Do not read README.md.",
+        let message = NewMessage(text: "Read the word OK and repeat it exactly.",
             modelID: model.id, approveCloud: false, cloudPreferenceRevision: nil, computerObservation: nil,
             attachments: nil, toolkitResourceID: nil, toolkitMailAccountID: nil, selection: nil)
         _ = try await service.message(in: chat.id, input: message, deviceID: device)
@@ -154,12 +154,24 @@ enum OperationReviewBenchmark {
         let plan = ContextPlan(purpose: .reply, input: input, trace: .init(), dependencies: dependencies)
         let policy = DispatchPolicy(claim: claim, model: model, plan: plan, registry: ComponentRegistry(workspace: service.host.directory))
         let started = ContinuousClock.now
-        async let reply = gateway.invoke(policy)
         async let verdict = gateway.reviewOperation(cases[2].proposal, claim: claim) {
             let latest = await service.store.snapshot()
             try latest.requirePairedDevice(device)
             guard latest.operationReviewer == selection else { throw ObsoleteAttempt() }
         }
+        // Enqueue the reply while the review owns the runtime. Otherwise an
+        // open-ended chat can legitimately exhaust the review's 12 s deadline
+        // before its first token, without ever testing this queue direction.
+        var inFlight = false
+        for _ in 0..<200 {
+            let current = await service.store.snapshot()
+            if current.context.calls.values.contains(where: {
+                $0.taskID == claim.run.id && $0.purpose == .review && $0.dispatchedAt != nil && $0.receivedAt == nil
+            }) { inFlight = true; break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        guard inFlight else { throw OperationReviewError.timeout }
+        async let reply = gateway.invoke(policy)
         let (completed, review) = try await (reply, verdict)
         let delta = (ContinuousClock.now - started).components
         guard review.reason != .timeout else { throw OperationReviewError.timeout }
