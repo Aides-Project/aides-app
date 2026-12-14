@@ -119,6 +119,45 @@ enum LocalModelCatalog {
                 ]
             ),
         ]),
+        .init(id: "qwen3.5-9b", name: "Qwen3.5-9B", artifacts: [
+            .init(
+                id: "qwen3.5-9b-4bit", modelName: "Qwen3.5-9B", repository: "mlx-community/Qwen3.5-9B-4bit",
+                revision: "8b2b98c00a6b4d291155e4890773ca8f769aee53", architecture: "qwen3_5", quantizationBits: 4,
+                acceptsImages: true, contextLength: 262144, memoryBytes: 10000000000,
+                files: [
+                    .init("chat_template.jinja", 7756, "a585dec894e63da457d9440ec6aa7caa16d20860"),
+                    .init("config.json", 3331, "0435ae3f4b3c8b907f7359a2f8f7150d316f3435"),
+                    .init("model-00001-of-00002.safetensors", 5349771222, "a68b87558c6ef43f74c2bd63ce7e9092ceddc3101f3def0030774bae5f42aadd"),
+                    .init("model-00002-of-00002.safetensors", 600449850, "b0a770bf8469c7f3f18756a0e0283f1c1174344a83e059a4e483f6af4907352d"),
+                    .init("model.safetensors.index.json", 123592, "d366fa524ccd8f4ed93a67c7857597dc56172b92"),
+                    .init("preprocessor_config.json", 390, "2ea84a437d448ff71b08df68fdd949d5cc4ebb64"),
+                    .init("processor_config.json", 1300, "7ad6acdf4203f22b7b990e36ccc3a1fe38563d5e"),
+                    .init("tokenizer.json", 19989343, "87a7830d63fcf43bf241c3c5242e96e62dd3fdc29224ca26fed8ea333db72de4"),
+                    .init("tokenizer_config.json", 1139, "a068e2468cff426a9b105006e74e044030a6faf4"),
+                    .init("video_preprocessor_config.json", 385, "3ba673a5ad7d4d13f54155ecd38b2a94a6dac8fe"),
+                    .init("vocab.json", 6722759, "0aa0ce0658d60ac4a5d609f4eadb0e8e43514176"),
+                ]
+            ),
+        ]),
+        .init(id: "qwen3.5-4b", name: "Qwen3.5-4B", artifacts: [
+            .init(
+                id: "qwen3.5-4b-4bit", modelName: "Qwen3.5-4B", repository: "mlx-community/Qwen3.5-4B-4bit",
+                revision: "0e7ffd5c629ef7719d4cbc04069232580bfa9d9c", architecture: "qwen3_5", quantizationBits: 4,
+                acceptsImages: true, contextLength: 262144, memoryBytes: 6500000000,
+                files: [
+                    .init("chat_template.jinja", 7756, "a585dec894e63da457d9440ec6aa7caa16d20860"),
+                    .init("config.json", 3366, "cb3e1a878a5c4a0505e0c9967da45820b2ca6bd3"),
+                    .init("model.safetensors", 3034300695, "5fb9acd0246866381cf8c5c354c6db1019f6498eec4ccb4f5edcc71ffeacb2db"),
+                    .init("model.safetensors.index.json", 101944, "40196ba58595ef9b3fad25a8a6daf3288b953c19"),
+                    .init("preprocessor_config.json", 390, "2ea84a437d448ff71b08df68fdd949d5cc4ebb64"),
+                    .init("processor_config.json", 1300, "7ad6acdf4203f22b7b990e36ccc3a1fe38563d5e"),
+                    .init("tokenizer.json", 19989343, "87a7830d63fcf43bf241c3c5242e96e62dd3fdc29224ca26fed8ea333db72de4"),
+                    .init("tokenizer_config.json", 1139, "a068e2468cff426a9b105006e74e044030a6faf4"),
+                    .init("video_preprocessor_config.json", 385, "3ba673a5ad7d4d13f54155ecd38b2a94a6dac8fe"),
+                    .init("vocab.json", 6722759, "0aa0ce0658d60ac4a5d609f4eadb0e8e43514176"),
+                ]
+            ),
+        ]),
     ]
 
     static let artifacts = Dictionary(uniqueKeysWithValues: entries.flatMap(\.artifacts).map { ($0.variant.id, $0) })

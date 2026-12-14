@@ -13,13 +13,33 @@ struct LocalModelLibraryTests {
         #expect(first.models.first?.variants.count == 2)
         #expect(first.models.first?.variants.allSatisfy { $0.defaultContextLength == 32_768 } == true)
         let second = LocalModelCatalog.page(query: "", page: 2)
-        #expect(second.models.map(\.id) == ["qwen4-35b-a3b"])
+        #expect(second.models.map(\.id) == ["qwen4-35b-a3b", "qwen3.5-9b"])
         #expect(second.models.first?.variants.first?.defaultContextLength == 65_536)
         #expect(second.models.first?.variants.first?.contextLength == 131_072)
-        #expect(second.nextPage == nil)
+        #expect(second.nextPage == 3)
+        let third = LocalModelCatalog.page(query: "", page: 3)
+        #expect(third.models.map(\.id) == ["qwen3.5-4b"])
+        #expect(third.nextPage == nil)
         #expect(LocalModelCatalog.page(query: "SmolVLM", page: 1).models.isEmpty)
         #expect(LocalModelCatalog.page(query: "qwen4 35b", page: 1).models.first?.id == "qwen4-35b-a3b")
         #expect(LocalModelCatalog.page(query: "", page: Int.max).models.isEmpty)
+    }
+
+    @Test func reviewerArtifactsArePinnedAndIncludeTheTemplateAndEveryShard() throws {
+        let pinned: [(String, String, Int64, Int)] = [
+            ("qwen3.5-9b-4bit", "8b2b98c00a6b4d291155e4890773ca8f769aee53", 5_977_071_067, 2),
+            ("qwen3.5-4b-4bit", "0e7ffd5c629ef7719d4cbc04069232580bfa9d9c", 3_061_129_077, 1)
+        ]
+        for (id, revision, bytes, count) in pinned {
+            let item = try #require(LocalModelCatalog.artifacts[id])
+            #expect(item.revision == revision && item.variant.sizeBytes == bytes)
+            #expect(item.architecture == "qwen3_5" && item.quantizationBits == 4)
+            let weights = item.files.filter { $0.name.hasSuffix(".safetensors") }
+            #expect(weights.count == count && weights.allSatisfy { $0.digest.count == 64 })
+            let template = try #require(item.files.first { $0.name == "chat_template.jinja" })
+            #expect(template.digest == "a585dec894e63da457d9440ec6aa7caa16d20860")
+            #expect(item.files.allSatisfy { item.source(for: $0).absoluteString.contains("/resolve/" + revision + "/") })
+        }
     }
 
     @Test func failedAndCancelledFilesNeverBecomeSelectable() async throws {
