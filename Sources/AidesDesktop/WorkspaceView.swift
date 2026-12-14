@@ -296,7 +296,7 @@ struct WorkspaceView: View {
               workspace.workspaceResetRevision == revision else { return }
         if id != pendingChat.id { createdChatIDs[pendingChat.id] = id }
         guard await workspace.send(message, in: id, modelID: model.id,
-                                   approveCloud: !model.kind.isLocal, attachments: attachments),
+                                   approveCloud: !model.kind.isLocal, attachments: attachments, draftID: pendingChat.id),
               workspace.workspaceResetRevision == revision else { return }
         let latest = drafts.removeValue(forKey: pendingChat.id) ?? message
         let files = draftAttachments.removeValue(forKey: pendingChat.id) ?? attachments

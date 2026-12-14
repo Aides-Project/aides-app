@@ -287,6 +287,15 @@ struct ChatView: View {
 
     private var composer: some View {
         ChatComposerCard {
+            if workspace.approvalMode(for: chat) == .delegate { ReviewerNotice(workspace: workspace) }
+            if let selection = workspace.projectSelections[chat.id] {
+                HStack {
+                    Image(systemName: "folder.badge.gearshape")
+                    Text(selection.runCheck ? L10n.text("Run check.sh") : L10n.text("Inspect check.sh"))
+                    if let report = selection.report { Text(verbatim: report).lineLimit(1) }
+                    Button(L10n.text("Clear")) { workspace.projectSelections[chat.id] = nil }.disabled(workspace.isWorking)
+                }.desktopUIFont(.caption)
+            }
             if workspace.turnSelections[chat.id] != nil {
                 HStack {
                     Button(L10n.text("Context for next message")) { showContext = true }
@@ -310,12 +319,14 @@ struct ChatView: View {
             ViewThatFits(in: .horizontal) {
                 HStack {
                     attachmentMenu
+                    ApprovalMenu(workspace: workspace, chat: chat, model: selectedModel, compact: false)
                     Spacer(minLength: 8)
                     modelPicker(compact: false)
                     sendButton
                 }
                 HStack {
                     attachmentMenu
+                    ApprovalMenu(workspace: workspace, chat: chat, model: selectedModel, compact: true)
                     Spacer(minLength: 8)
                     modelPicker(compact: true)
                     sendButton

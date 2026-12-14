@@ -133,16 +133,20 @@ struct ContextSettingsSheet: View {
     let workspace: Workspace
     let area: UUID?
     var project: UUID?
-    @ViewState var components: Bool = true
+    private enum Section { case components, memory, checks }
+    @ViewState private var section = Section.components
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         VStack {
-            Picker("", selection: $components) {
-                Text(L10n.text("Components")).tag(true)
-                Text(L10n.text("Memory & Instructions")).tag(false)
+            Picker("", selection: $section) {
+                Text(L10n.text("Components")).tag(Section.components)
+                Text(L10n.text("Memory & Instructions")).tag(Section.memory)
+                if project != nil { Text(L10n.text("Project checks")).tag(Section.checks) }
             }.pickerStyle(.segmented)
-            if components {
+            if section == .checks, let project {
+                ProjectFolderSettings(workspace: workspace, projectID: project)
+            } else if section == .components {
                 ComponentSettings(workspace: workspace, areaID: area, projectID: project)
             } else {
                 MemorySettingsView(workspace: workspace, initial: project.map(ContextScope.project) ?? area.map(ContextScope.area) ?? .global)

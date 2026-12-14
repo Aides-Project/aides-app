@@ -17,6 +17,8 @@ final class Workspace {
         if let previewProcess, previewProcess.isRunning { previewProcess.terminate() }
         previewProcess = nil
     }
+    private(set) var draftApprovals: [UUID: ApprovalMode] = [:]
+    var projectSelections: [UUID: ProjectSelection] = [:]
     var turnSelections: [UUID: TurnSelection] = [:]
     var cloudError: String?
     var error: String?
@@ -404,6 +406,8 @@ final class Workspace {
         next.requests = ConnectionRequests { [weak self] in self?.receive(.revoked) }
         client = next
         chatGPTStatusTask?.cancel()
+        draftApprovals.removeAll()
+        projectSelections.removeAll()
         turnSelections.removeAll()
         newInvite = nil
         drafts = ReplyDrafts()
@@ -415,6 +419,8 @@ final class Workspace {
     }
 
     private func disconnect() {
+        draftApprovals.removeAll()
+        projectSelections.removeAll()
         turnSelections.removeAll()
         chatGPTStatusTask?.cancel()
         chatGPTStatusTask = nil
@@ -741,9 +747,64 @@ final class Workspace {
         }
     }
 
+    func chooseApproval(_ mode: ApprovalMode, for chat: Chat, confirmed: Bool = false) async {
+        guard (mode != .full || confirmed), !isWorking, !isConnectionBusy else { return }
+        if !state.chats.contains(where: { $0.id == chat.id }) {
+            draftApprovals[chat.id] = mode == .ask ? nil : mode
+        } else {
+            await perform {
+                let change = ChangeApproval(mode: mode, previous: chat.approval?.version, confirmed: confirmed)
+                try await update(["chats", chat.id.uuidString, "approval"], change)
+                draftApprovals[chat.id] = nil
+            }
+        }
+    }
+
+    func bindCheckFolder(_ choice: ProjectFolderChoice) async -> Bool {
+        var saved = false
+        await perform {
+            let client = try authenticated()
+            guard isLocalMode, client.endpoint.isLoopback, choice.device == deviceID else { throw ServerError.invalidAddress }
+            let folder: URL
+            if let previewHost { folder = previewHost }
+            else { folder = URL(fileURLWithPath: try await LocalService.run("workspace-location")) }
+            let ticket = try await Task.detached { try choice.stage(in: folder) }.value
+            let response: AppState = try await client.post(["projects", choice.project.uuidString, "check-folder"],
+                                                          body: BindingChange(ticket: ticket))
+            apply(response)
+            saved = true
+        }
+        return saved
+    }
+
+    func removeCheckFolder(_ id: UUID, project: UUID) async {
+        await perform {
+            guard isLocalMode, try authenticated().endpoint.isLoopback else { throw ServerError.invalidAddress }
+            try await update(["projects", project.uuidString, "check-folder"], BindingChange(remove: id))
+        }
+    }
+
+    /// New chats acquire a server version only after creation. Bind an explicit
+    /// selection to this exact response, never to another client's later edit.
+    private func prepareOperation(chatID: UUID, draftID: UUID, modelID: UUID, approveCloud: Bool) async throws -> ProjectIntent? {
+        if let mode = draftApprovals[draftID] {
+            let change = ChangeApproval(mode: mode, previous: nil, confirmed: mode == .full)
+            let response: AppState = try await authenticated().post(["chats", chatID.uuidString, "approval"], body: change)
+            apply(response)
+            guard let saved = response.chats.first(where: { $0.id == chatID })?.approval, saved.mode == mode else {
+                throw ServerError.invalidResponse
+            }
+            draftApprovals[draftID] = nil
+            if projectSelections[draftID]?.policy == nil { projectSelections[draftID]?.policy = saved.version }
+        }
+        guard let selection = projectSelections[draftID] else { return nil }
+        guard !approveCloud, let chat = state.chats.first(where: { $0.id == chatID }) else { throw ServerError.invalidResponse }
+        return try selection.intent(chat: chat, project: project(for: chat), model: state.chatModels.first { $0.id == modelID })
+    }
+
     func send(
         _ message: String, in chatID: UUID, modelID: UUID, approveCloud: Bool,
-        attachments: [ChatFileAttachment] = []
+        attachments: [ChatFileAttachment] = [], draftID: UUID? = nil
     ) async -> Bool {
         var sent = false
         await perform {
@@ -756,6 +817,8 @@ final class Workspace {
                 sent = true
                 return
             }
+            let source = draftID ?? chatID
+            let operation = try await prepareOperation(chatID: chatID, draftID: source, modelID: modelID, approveCloud: approveCloud)
             try await update(
                 chatRoutes.path(attachments.isEmpty ? .messages : .attachments, in: chatID),
                 MessageRequest(
@@ -763,9 +826,10 @@ final class Workspace {
                     selection: turnSelections[chatID],
                     cloudPreferenceRevision: approveCloud && turnSelections[chatID]?.approvePreference == true
                         ? turnSelections[chatID]?.preferenceRevision : nil,
-                    attachments: attachments.isEmpty ? nil : attachments
+                    attachments: attachments.isEmpty ? nil : attachments, operation: operation
                 )
             )
+            projectSelections[source] = nil
             turnSelections[chatID] = nil
             sent = true
         }
@@ -893,6 +957,7 @@ private struct MessageRequest: Encodable {
     let selection: TurnSelection?
     let cloudPreferenceRevision: Int?
     let attachments: [ChatFileAttachment]?
+    let operation: ProjectIntent?
 }
 private struct ReplyPreferenceRequest: Encodable { let preference: String }
 
