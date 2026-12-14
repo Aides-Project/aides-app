@@ -212,8 +212,9 @@ private enum SandboxProcess {
               posix_spawn_file_actions_adddup2(&actions, output.fileDescriptor, 1) == 0,
               posix_spawn_file_actions_adddup2(&actions, output.fileDescriptor, 2) == 0
         else { throw SandboxError.unavailable }
+        let environment: [String] = ["PATH=/bin:/usr/bin", "LC_ALL=C", "PWD=" + cwd]
         var args = arguments.map { strdup($0) }
-        var env = ["PATH=/bin:/usr/bin", "LC_ALL=C", "PWD=" + cwd].map { strdup($0) }
+        var env = environment.map { strdup($0) }
         defer { (args + env).forEach { free($0) } }
         guard !args.contains(nil), !env.contains(nil) else { throw SandboxError.unavailable }
         args.append(nil)
