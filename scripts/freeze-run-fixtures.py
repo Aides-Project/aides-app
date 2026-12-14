@@ -96,7 +96,7 @@ def legacy(state, ids):
     pair("sharedMemory", sharedMemories=[memory])
 
 
-def capture(server, folder):
+def capture(server, folder, *, v2=False):
     anonymous = server.start()
 
     def pair(name):
@@ -125,7 +125,8 @@ def capture(server, folder):
     ids["completed"] = direct
     wait_for_task(peer, direct, "completed")
     freeze("changes", "/sync/changes?after={workspaceID}.{generation}.{position}".format(**cursor))
-    backup(server, folder / "legacy.sql", lambda state: legacy(state, legacy_ids))
+    if not v2:
+        backup(server, folder / "legacy.sql", lambda state: legacy(state, legacy_ids))
 
     area, project, binding = uid(), uid(), uid()
     owner.post("/areas", {"id": area, "name": "Synthetic area", "icon": "book"})
@@ -172,7 +173,7 @@ def capture(server, folder):
     backup(server, folder / "workspace.sql")
     for path in ["Components/library", "Context/Libraries"]:
         shutil.copytree(server.data / path, folder / "assets" / path, ignore=shutil.ignore_patterns("*.fts5"))
-    (folder / "ids.json").write_text(json.dumps({"workspace": ids, "legacy": legacy_ids}, indent=2) + "\n")
+    (folder / "ids.json").write_text(json.dumps({"workspace": ids, **({} if v2 else {"legacy": legacy_ids})}, indent=2) + "\n")
     for file in folder.rglob("*"):
         if file.is_file():
             raw = file.read_bytes()
@@ -205,11 +206,19 @@ def verify(folder):
             restore(folder, target, name)
             with closing(sqlite3.connect(target / "aides.sqlite3")) as db:
                 state = json.loads(db.execute("SELECT payload FROM state").fetchone()[0])
-                require([t["id"] for t in state["app"]["tasks"]] == list(cases.values()), "Unexpected order")
+                if "legacy" not in all_ids:
+                    require(state.get("schemaVersion") == 2, "Expected pre-operation v2 database")
+                    records = state["runs"]
+                    require(all("operationSeal" not in task for task in records), "Unexpected operation authority")
+                    checkpoint = json.loads(db.execute("SELECT payload FROM sync_v1_checkpoint").fetchone()[0])
+                    require(checkpoint["format"] == 1 and "decision" in checkpoint, "Expected frozen decision")
+                else:
+                    records = state["app"]["tasks"]
+                require([t["id"] for t in records] == list(cases.values()), "Unexpected order")
                 require(len(state["tokenOwners"]) == 2, "Missing pairing")
                 if name == "legacy":
                     continue
-                require([t["status"] for t in state["app"]["tasks"]] ==
+                require([t["status"] for t in records] ==
                         ["completed", "waiting", "cancelled", "running", "queued", "queued"], "Unexpected state")
                 calls, checkpoint = context["task_records"](SimpleNamespace(data=target), ids["waiting"])
                 require(len(calls) == 2 and all(c["purpose"] == "lookup" and "dispatchedAt" in c for c in calls.values())
@@ -316,6 +325,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--capture", metavar="A9990CD_SERVER", type=Path)
+    mode.add_argument("--capture-v2", metavar="PRE_OPERATION_SERVER", type=Path)
     mode.add_argument("--restore", metavar="NEW_WORKSPACE_DIR", type=Path)
     mode.add_argument("--replay", metavar="DEBUG_SERVER", type=Path)
     mode.add_argument("--verify", action="store_true")
@@ -324,12 +334,12 @@ def main():
     parser.add_argument("--legacy", action="store_true")
     args = parser.parse_args()
     folder = args.folder.resolve()
-    if args.capture:
+    if args.capture or args.capture_v2:
         folder.mkdir(parents=True)
         with tempfile.TemporaryDirectory() as tmp:
-            server = Server(args.capture.resolve(), Path(tmp))
+            server = Server((args.capture or args.capture_v2).resolve(), Path(tmp))
             try:
-                capture(server, folder)
+                capture(server, folder, v2=bool(args.capture_v2))
             finally:
                 server.stop()
     verify(folder)
@@ -338,7 +348,7 @@ def main():
     if args.restore:
         restore(folder, args.restore, "legacy" if args.legacy else "workspace")
     if args.replay:
-        for name in ("workspace", "legacy"):
+        for name in json.loads((folder / "ids.json").read_text()):
             with tempfile.TemporaryDirectory() as tmp:
                 server = Server(args.replay.resolve(), Path(tmp))
                 try:
