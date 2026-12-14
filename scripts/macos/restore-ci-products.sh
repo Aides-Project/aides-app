@@ -46,7 +46,7 @@ contents="$app/Contents"
 # Repackage only the SwiftPM outputs. Signing tools and frameworks come from the lockfile.
 mkdir "$stage/products"
 for executable in "$contents/MacOS/AidesDesktop" "$contents/Helpers/AidesServer"; do
-    lipo -verify_arch arm64 "$executable"
+    lipo "$executable" -verify_arch arm64
     install -m 755 "$executable" "$stage/products/"
 done
 for bundle in Aides_AidesDesktop.bundle swift-transformers_Hub.bundle; do
