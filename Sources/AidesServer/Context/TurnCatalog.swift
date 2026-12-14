@@ -37,7 +37,7 @@ struct TurnCatalog: Sendable {
     let notes: [ContextNote]
     let excludedRequirements: Bool
 
-    init(state: ServerState, scope: ResolvedScope,
+    fileprivate init(state: ServerState, scope: ResolvedScope,
          selection: TurnSelection? = nil, local: Bool = true, browsing: Bool = false,
          basis: TaskBasis? = nil, requireSelections: Bool = true, checking: Filter? = nil) throws {
         self.scope = scope
@@ -125,15 +125,24 @@ struct TurnCatalog: Sendable {
         }
         return options
     }
-
 }
 extension OperationGateway {
-    func runCatalog(for request: ContextRequest, in state: ServerState, subject: OperationScope, local: Bool,
-                    checking: TurnCatalog.Filter?) throws -> TurnCatalog {
-        try observed("run_catalog", scope: subject, key: String(request.cutoff)) {
+    func runCatalog(for request: ContextRequest, in state: ServerState, local: Bool,
+                    checking: TurnCatalog.Filter?) throws -> (OperationScope, TurnCatalog) {
+        let subject = try policy.scope(for: request, in: state)
+        guard let model = state.app.models.first(where: { $0.id == request.modelID }), model.kind.isLocal == local else {
+            throw StorageError("The selected model changed.")
+        }
+        let catalog = try observed("run_catalog", scope: subject, key: String(request.cutoff)) {
             try TurnCatalog(state: state, scope: request.scope, selection: request.selection, local: local,
                             basis: request.basis, checking: checking)
         }
+        return (subject, catalog)
+    }
+
+    func resolveCitation(_ task: UUID, key: String, device: UUID, in state: ServerState) throws -> CitationTarget {
+        _ = try policy.page(device, in: state)
+        return try state.citation(task, key: key)
     }
 
     func options(_ draft: OptionsRequest, device: UUID, in state: ServerState,
@@ -178,11 +187,10 @@ enum CitationTarget {
     case text(String)
     case document(TurnCatalog.Resource, SourceLocation)
     case method(TurnCatalog.Skill, String?, Bool)
-
 }
 
 extension ServerState {
-    func citation(_ task: UUID, key: String) throws -> CitationTarget {
+    fileprivate func citation(_ task: UUID, key: String) throws -> CitationTarget {
         let invalid = StorageError("This source is no longer available.")
         guard let source = context.traces[task]?.sources.first(where: { $0.id == key }),
               let pin = context.requests[task], pin.taskID == task,
@@ -265,8 +273,7 @@ func registerTurnRoutes(_ api: RoutesBuilder, service: AidesService) {
         do {
             let text = try gateway.citation(task, key: key, device: device, in: await service.store.snapshot())
             let latest = await service.store.snapshot()
-            _ = try gateway.policy.page(device, in: latest)
-            _ = try latest.citation(task, key: key)
+            _ = try gateway.resolveCitation(task, key: key, device: device, in: latest)
             return try json(ContextEvidence(text))
         } catch {
             throw Abort(.notFound, reason: "This source is no longer available.")

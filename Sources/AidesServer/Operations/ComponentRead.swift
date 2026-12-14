@@ -222,7 +222,7 @@ extension OperationGateway {
     func citation(_ task: UUID, key: String, device: UUID, in state: ServerState) throws -> String {
         let subject = try policy.page(device, in: state)
         return try observed("page_citation", scope: subject, target: task, key: key) {
-            switch try state.citation(task, key: key) {
+            switch try resolveCitation(task, key: key, device: device, in: state) {
             case let .text(text):
                 return text
             case let .document(doc, location):
@@ -240,7 +240,7 @@ extension OperationGateway {
         let subject = try policy.page(device, in: state)
         return try observed("page_trace", scope: subject, target: task, key: "trace") {
             var trace = state.context.traces[task] ?? ContextTrace()
-            trace.sources.removeAll { (try? state.citation(task, key: $0.id)) == nil }
+            trace.sources.removeAll { (try? resolveCitation(task, key: $0.id, device: device, in: state)) == nil }
             return trace
         }
     }
@@ -248,10 +248,18 @@ extension OperationGateway {
 
 extension OperationGateway {
     /// Maintenance can verify packages but never project document contents.
-    func inventory(_ state: ServerState, device: UUID?) throws -> ComponentCatalog {
+    func inventory(_ state: ServerState, device: UUID) throws -> ComponentCatalog {
+        let principal = try policy.page(device, in: state)
+        return try inspectPackages(state, scope: principal)
+    }
+
+    func damagedPackages(_ state: ServerState) throws -> [String] {
         guard let workspace = state.workspaceID else { throw StorageError("Missing workspace identity.") }
-        let principal = try device.map { try policy.page($0, in: state) } ?? OperationScope(workspace: workspace, device: nil)
-        return try observed("component_catalog", scope: principal, key: String(state.contextRevision ?? 0)) {
+        return try inspectPackages(state, scope: OperationScope(workspace: workspace, device: nil)).invalid
+    }
+
+    private func inspectPackages(_ state: ServerState, scope principal: OperationScope) throws -> ComponentCatalog {
+        try observed("component_catalog", scope: principal, key: String(state.contextRevision ?? 0)) {
             var packages = [ComponentManifest]()
             var invalid = [String]()
             for (id, record) in state.installed ?? [:] {

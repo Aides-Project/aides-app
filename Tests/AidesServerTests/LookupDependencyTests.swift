@@ -40,7 +40,7 @@ struct LookupFixture {
     init(_ root: URL, question: String = "Review the fixture", required: Bool = false,
          note: ContextNote? = nil, selected: Message? = nil,
          file: String = "Standard.md", contents: String = "Offline evidence",
-         library: URL = ComponentTests.library, manual: Bool = true) throws {
+         library: URL = ComponentTests.library, manual: Bool = true, chooseBoth: Bool = false) throws {
         let registry = ComponentRegistry(workspace: root)
         audit = ReadAudit(registry)
         let owner = PairedDevice(name: "Fixture")
@@ -75,10 +75,11 @@ struct LookupFixture {
 
         var request = ContextRequest(scope: try state.resolve(chat), deviceID: owner.id, taskID: task.id, origin: user.id,
             modelID: model.id, connectionID: nil, credentialRevision: nil, preferenceRevision: 0, cutoff: state.app.revision)
-        if required || selected != nil {
+        if required || selected != nil || chooseBoth {
             var selection = TurnSelection(revision: 0)
             selection.modelID = model.id
-            selection.documents = required ? [missing.id] : []
+            selection.documents = chooseBoth ? [first.id] : required ? [missing.id] : []
+            if chooseBoth { selection.skill = method.id }
             selection.reference = selected?.id
             request.selection = selection
         }
@@ -321,7 +322,7 @@ extension LookupTests {
     }
 }
 
-private extension LookupFixture {
+extension LookupFixture {
     func retry(from evidence: VerifiedEvidence, consumed: Int, current: ServerState? = nil) async throws -> TurnSession {
         var active = current ?? state
         var newPin = pin

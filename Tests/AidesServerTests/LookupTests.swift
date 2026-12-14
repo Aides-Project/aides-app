@@ -94,13 +94,12 @@ extension LookupTests {
             #expect(!lookup.contains(secret) && !input.contains(secret))
             #expect(!String(decoding: try AppJSON.encoder().encode(plan.trace), as: UTF8.self).contains(secret))
         }
-        let home = try TurnCatalog(state: state, scope: state.resolve(.init(title: "Home", role: .task)))
+        let gateway = OperationGateway(registry: registry)
+        let home = try gateway.options(OptionsRequest(Chat(title: "Home", role: .task)), device: device.id, in: state)
         #expect(home.skills.isEmpty && home.resources.isEmpty)
-        let learning = try state.resolve(.init(title: "Learning", role: .task, areaID: state.app.areas[1].id))
-        let second = try TurnCatalog(state: state, scope: learning)
+        let learning = Chat(title: "Learning", role: .task, areaID: state.app.areas[1].id)
+        let second = try gateway.options(OptionsRequest(learning), device: device.id, in: state)
         #expect(second.resources.map(\.document.id) == [docs[1].id])
-        let cloud = try TurnCatalog(state: state, scope: pin.scope, local: false)
-        #expect(cloud.resources.isEmpty && cloud.skills.isEmpty && cloud.notes.isEmpty)
         var export = state
         let original = try #require(export.bindings?.first(where: { $0.id == docs[0].binding }))
         var enabled = original
@@ -109,10 +108,6 @@ extension LookupTests {
         var choiceForCloud = TurnSelection(revision: 3)
         choiceForCloud.approved = [docs[0].id, docs[1].id]
         choiceForCloud.lookup = true
-        let limited = try TurnCatalog(state: export, scope: pin.scope,
-                                      selection: choiceForCloud, local: false)
-        #expect(limited.resources.map(\.document.id) == [docs[0].id])
-        #expect(limited.skills.isEmpty && limited.notes.isEmpty)
         let connection = CloudConnection(method: .openAIKey, isEnabled: true)
         let cloudModel = ModelProfile(name: "cloud", kind: .openAI, endpoint: "", model: "fixture",
                                       hasCredential: true, connectionID: connection.id)
@@ -132,11 +127,20 @@ extension LookupTests {
             modelID: cloudModel.id, connectionID: connection.id, credentialRevision: nil, preferenceRevision: 0,
             cutoff: export.app.revision, selection: choiceForCloud)
         cloudPin.attemptID = UUID()
+        var unapproved = cloudPin
+        unapproved.selection?.approved = []
+        try unapproved.freeze(work: cloudTask, model: cloudModel, in: export)
+        export.context.requests = [cloudTask.id: unapproved]
+        let (_, cloud) = try gateway.runCatalog(for: unapproved, in: export, local: false, checking: nil)
+        #expect(cloud.resources.isEmpty && cloud.skills.isEmpty && cloud.notes.isEmpty)
         try cloudPin.freeze(work: cloudTask, model: cloudModel, in: export)
         export.context.requests = [cloudTask.id: cloudPin]
         let cloudInput = try ChatContextPreparation.prepare(work: cloudTask, model: cloudModel, snapshot: export)
         var cloudSession = try await TurnSession(cloudPin, latest: fixedState(export), work: cloudTask, model: cloudModel,
                                            registry: registry, base: cloudInput)
+        let limited = cloudSession.catalog
+        #expect(limited.resources.map(\.document.id) == [docs[0].id])
+        #expect(limited.skills.isEmpty && limited.notes.isEmpty)
         let directory = try cloudSession.plan(.lookup, model: cloudModel).input.reviewableText()
         #expect(directory.contains("验收标准") && !directory.contains("OTHER-AREA-83"))
         #expect(try await cloudSession.consume(#"{"requests":[{"op":"search_resources","handle":"r1","query":"验收标准"}]}"#, latest: fixedState(export)))

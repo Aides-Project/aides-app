@@ -126,11 +126,8 @@ struct TurnAccess {
          validating uses: Set<SourceUse>? = nil, discover: Bool = true) throws {
         let gateway = OperationGateway(registry: registry)
         self.gateway = gateway
-        let subject = try gateway.policy.scope(for: request, in: state)
-        scope = subject
         expiry = .now + LookupLimits.callDuration
         guard let work = state.runs.first(where: { $0.id == request.taskID }),
-              let model = state.app.models.first(where: { $0.id == request.modelID }), model.kind.isLocal == local,
               let chat = state.app.chats.first(where: { $0.id == work.chatID }) else {
             throw StorageError("The operation does not belong to this chat or model.")
         }
@@ -143,7 +140,7 @@ struct TurnAccess {
             filter = TurnCatalog.Filter([])
             filter?.notes = nil
         }
-        catalog = try gateway.runCatalog(for: request, in: state, subject: subject, local: local, checking: filter)
+        (scope, catalog) = try gateway.runCatalog(for: request, in: state, local: local, checking: filter)
         reference = try state.selectedReference(request, local: local)
         let includeHistory = uses?.contains(where: \.usesHistory) != false
         let includeAttachments = uses?.contains(where: {

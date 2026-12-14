@@ -46,7 +46,7 @@ extension OperationGateway {
             }
         }
         let current = await store.snapshot()
-        let invalid = Set(try inventory(current, device: nil).invalid)
+        let invalid = Set(try damagedPackages(current))
         if !invalid.isEmpty {
             try await store.update { state in
                 for i in (state.bindings ?? []).indices {
@@ -70,7 +70,6 @@ extension ComponentRegistry {
         try FileManager.default.removeItem(at: file)
         return try JSONDecoder().decode(LocalImport.self, from: bytes)
     }
-
 
     fileprivate func apply(_ edit: ComponentEdit, device: UUID, state: inout ServerState,
                            using grant: borrowing ComponentAdministration) throws -> [URL] {
