@@ -16,7 +16,7 @@ find, wait = fixtures["find"], fixtures["wait_for_task"]
 script = 'test 4 -eq $((2 + 2))\nprintf "OUTPUT-SENTINEL\\n"\n'
 
 
-def exercise(server, root, preview, linux):
+def exercise(server, root, preview, linux, reviewer):
     public = server.start()
     owner, guest = (public.post("/pair", {"code": server.invite(), "name": name})
                     for name in ("Operation Preview", "Paired reviewer"))
@@ -68,7 +68,7 @@ def exercise(server, root, preview, linux):
         require(item["status"] == "pending" and item["action"] == action, f"Expected pending {action}, got {item}")
         return {"sequence": result["sequence"], "approve": True, "id": item["id"], "fingerprint": item["fingerprint"]}
 
-    def completed(task, chat, target, code=0):
+    def completed(task, chat, target, code=0, reviews=0):
         wait(peer, task, "completed")
         entries = details(task)["entries"]
         require([x["action"] for x in entries] == ["inspect", "validate", "createReport", "verifyReport"]
@@ -85,10 +85,46 @@ def exercise(server, root, preview, linux):
                 and not any(token in str(events) for token in (target.name, "check.sh", entries[1]["fingerprint"])),
                 "Private material leaked to progress or context")
         calls, checkpoint = context["task_records"](server, task)
-        require(not checkpoint and [x["purpose"] for x in calls.values()] == ["reply"], "Extra inference or checkpoint")
+        require(not checkpoint and sorted(x["purpose"] for x in calls.values()) == ["reply"] + ["review"] * reviews,
+                "Extra inference or checkpoint")
         return entries
 
     local = bind()
+    if reviewer:
+        route = "/local-models/operation-reviewer"
+        selection = client.post(route, {"action": "enable", "model": reviewer})["selection"]
+
+        def ready():
+            status = peer.request("GET", route)
+            require(status["selection"] == selection, "Reviewer selection changed")
+            return status["state"] == "ready"
+
+        fixtures["wait_for"](ready, "Reviewer not ready", 120)
+        server.stop()
+        server.start()
+        fixtures["wait_for"](ready, "Reviewer did not return after restart", 120)
+        turn = start("review.md", "delegate")
+        task = turn[0]
+        # A model suggestion can never authorize the process.
+        first = pending(task, "validate")
+        decision = f"/tasks/{task}/operations/decision"
+        peer.post(decision, first)
+        result = fixtures["wait_for"](
+            lambda: find([x for x in client.state()["tasks"] if x["status"] in ("waiting", "failed", "completed")],
+                         id=task), "No reviewer outcome", 30)
+        if result["status"] == "waiting":
+            peer.post(decision, pending(task, "createReport"))
+        completed(*turn, reviews=2)
+        calls = context["task_records"](server, task)[0].values()
+        receipts = [c for c in calls if c["purpose"] == "review"]
+        require(all(c.get("receivedAt") and c.get("operationReview") and c["networkBytes"] == 0 for c in receipts)
+                and len({c["operationReview"]["operationID"] for c in receipts}) == 2,
+                "Expected two distinct, local-only review receipts")
+        client.post(route, {"action": "disable", "expectedID": selection["id"]})
+        require(peer.request("GET", route)["state"] == "disabled", "Reviewer not disabled")
+        print("PASS real MLX", reviewer, "prewarm, restart, 2 reviews, real check, report decision",
+              "manual" if result["status"] == "waiting" else "delegated")
+        return
     sample = start("verified.md", "full")
     completed(*sample)
     require(hashlib.sha256(b"OUTPUT-SENTINEL\n").hexdigest() in sample[2].read_text(), "Wrong process output hash")
@@ -227,12 +263,24 @@ if __name__ == "__main__":
     parser.add_argument("binary", type=Path)
     parser.add_argument("--preview", action="store_true")
     parser.add_argument("--linux", action="store_true")
+    parser.add_argument("--review-cache", type=Path, help="Existing isolated temporary MLX model cache")
+    parser.add_argument("--reviewer", choices=["qwen3.5-4b-4bit", "qwen3.5-9b-4bit"])
     args = parser.parse_args()
+    if args.reviewer or args.review_cache:
+        if not (args.reviewer and args.review_cache) or args.preview or args.linux:
+            parser.error("Supply both reviewer flags for a standalone real review run")
+        cache = args.review_cache.resolve(strict=True)
+        variant = cache / args.reviewer
+        if (not cache.is_relative_to(Path("/private/tmp")) or variant.is_symlink()
+                or not (variant / ".aides-ready").is_file()):
+            parser.error("Use a verified reviewer under /private/tmp")
     tmp = None if args.preview else tempfile.TemporaryDirectory()
     root = Path(tempfile.mkdtemp(prefix="aides-context-preview-", dir="/private/tmp") if args.preview else tmp.name)
     server = Server(args.binary.resolve(), root)
     try:
-        exercise(server, root, args.preview, args.linux)
+        if args.reviewer:
+            server.environment["AIDES_MODEL_CACHE_DIR"] = str(cache)
+        exercise(server, root, args.preview, args.linux, args.reviewer)
     finally:
         server.stop()
         if tmp:
