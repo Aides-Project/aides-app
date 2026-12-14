@@ -188,6 +188,7 @@ struct AidesService: Sendable {
     }
 
     func message(in id: UUID, input: NewMessage, deviceID: UUID) async throws -> AppState {
+        guard input.operation == nil else { throw Abort(.forbidden) }
         guard input.toolkitResourceID == nil, input.toolkitMailAccountID == nil, input.computerObservation == nil else {
             throw Abort(.badRequest, reason: "Toolkit resources and window snapshots are no longer supported.")
         }

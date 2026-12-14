@@ -27,6 +27,7 @@ struct NewMessage: Decodable {
     let toolkitResourceID: UUID?
     let toolkitMailAccountID: String?
     var selection: TurnSelection? = nil
+    var operation: ProjectIntent? = nil
 }
 struct ChatModelSelection: Decodable { let modelID: UUID }
 struct ArchiveChat: Decodable { let report: String? }

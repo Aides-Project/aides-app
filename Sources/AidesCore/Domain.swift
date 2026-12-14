@@ -79,6 +79,7 @@ public struct Chat: Codable, Identifiable, Sendable {
     public var modelID: UUID?
     public var archivedAt: Date?
     public var report: String?
+    public var approval: ApprovalSetting?
 
     public init(
         title: String, role: ChatRole, projectID: UUID? = nil, areaID: UUID? = nil, id: UUID = UUID(),
@@ -117,6 +118,7 @@ public struct Project: Codable, Identifiable, Sendable {
     public let directory: String?
     public let createdAt: Date
     public var watching: Bool?
+    public var checkBinding: CheckBinding?
     public var areaID: UUID?
 
     public init(
