@@ -48,7 +48,14 @@ actor AgentRuntime {
             // User cancellation already committed. Interrupted claims are recovered at startup.
             outcome = .cancelled
         } catch is ObsoleteAttempt {
-            outcome = .cancelled
+            // A stale callback owns nothing. A stale permit or review can
+            // instead belong to the *current* claim. Release its serial slot.
+            // stopReply tests the owner again inside the transaction.
+            if (try? claim.index(in: await gateway.store.snapshot())) != nil {
+                outcome = await fail(ApprovalExpired(StorageError("The approved sources or connection changed. Review your selection and send a new message.")))
+            } else {
+                outcome = .cancelled
+            }
         } catch {
             outcome = await fail(error)
         }

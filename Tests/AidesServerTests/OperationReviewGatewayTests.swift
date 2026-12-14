@@ -122,3 +122,39 @@ struct OperationReviewGatewayTests {
         }
     }
 }
+
+extension OperationReviewGatewayTests {
+    @Test func invalidatedReviewReleasesTheSerialSlotWithoutDispatchingTheProcess() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let service = f.service
+        let library = try await ReviewTestLibrary(root: f.root, store: service.store)
+        let choice = OperationReviewerSelection(model: .qwen4B)
+        try await service.store.update { state in state.operationReviewer = choice; state.revise() }
+        let ready = try await library.apply(choice, revision: 1)
+        try #require(ready == .ready)
+        let app = try await service.setApproval(f.chat.id, change: .init(mode: .delegate, previous: nil, confirmed: false),
+                                                device: f.owner)
+        let binding = try #require(app.projects.first?.checkBinding)
+        let intent = ProjectIntent(binding: binding.id, policy: app.chats.first?.approval?.version,
+                                   runCheck: true, report: "audit.md")
+        let request = NewMessage(text: "Run check.sh and create audit.md", modelID: f.model.id, approveCloud: false,
+            cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil, toolkitResourceID: nil,
+            toolkitMailAccountID: nil, operation: intent)
+        _ = try await service.message(in: f.chat.id, input: request, deviceID: f.owner)
+        let claim = try #require(try await service.store.claimQueuedReply())
+        let client = ModelClient(exchange: { _ in throw ModelExecutionError.unavailable },
+            exchangeLines: { _, _ in throw ModelExecutionError.unavailable },
+            localGenerate: { _, _, _ in throw ObsoleteAttempt() })
+        let gateway = ModelGateway(host: service.host, store: service.store, chatGPT: service.chatGPT,
+                                   localModels: library.library, client: client)
+        let attempt = AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(),
+                                   registry: ComponentRegistry(workspace: service.host.directory))
+        #expect(await attempt.run() == .waiting)
+        let latest = await service.store.snapshot()
+        #expect(latest.runs.first?.status == .waiting && latest.context.requests[claim.run.id]?.needsNewApproval == true)
+        #expect(latest.context.calls.values.map(\.purpose) == [.review])
+        #expect(try await service.operationDetails(claim.run.id, device: f.owner).entries.map(\.action) == [.inspect])
+        #expect(!FileManager.default.fileExists(atPath: f.folder.appending(path: "audit.md").path))
+    }
+}
