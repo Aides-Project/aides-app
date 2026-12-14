@@ -19,7 +19,8 @@ struct ChatReplyRows {
 
     init(chat: Chat, tasks: [RunSummary], origins: [UUID: UUID]?) {
         for task in tasks where task.chatID == chat.id {
-            let origin = origins?[task.id] ?? (origins == nil && task.status != .completed ? task.inputMessageID : nil)
+            let needsOrigin = task.hasOperations == true || (origins == nil && task.status != .completed)
+            let origin = origins?[task.id] ?? (needsOrigin ? task.inputMessageID : nil)
             guard task.isReply(in: chat.id, to: origin) else { continue }
             if let origin {
                 byOrigin[origin] = task
@@ -95,7 +96,8 @@ struct ReplyHistory {
 
 extension TaskProgress {
     var hasStep: Bool {
-        switch phase {
+        if operation != nil { return true }
+        return switch phase {
         case .searching, .verified, .gap, .adjusted, .ready: true
         default: false
         }
@@ -104,7 +106,9 @@ extension TaskProgress {
     var requiresReview: Bool { reason == .approvalChanged || reason == .invalidCheckpoint }
 
     var headline: LocalizedText {
-        switch phase {
+        if let operation, status == .running { return operation.label }
+        if operation != nil && status == .waiting { return "Project check paused" }
+        return switch phase {
         case .queued: "Queued"
         case .started: "Reply started"
         case .resumed: "Queued to continue"

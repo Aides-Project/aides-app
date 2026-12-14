@@ -1,0 +1,74 @@
+import AidesCore
+import Foundation
+
+extension ProjectAction {
+    var label: LocalizedText {
+        switch self {
+        case .inspect: "Inspect check.sh"
+        case .validate: "Run check.sh"
+        case .createReport: "Create report without overwriting"
+        case .verifyReport: "Verify report"
+        }
+    }
+}
+
+extension OperationEnvironment {
+    var label: LocalizedText {
+        switch self {
+        case .native: "Direct file access in the selected folder"
+        case .seatbelt: "Isolated macOS process"
+        case .linuxVM: "Isolated Linux virtual machine"
+        }
+    }
+}
+
+extension OperationDetail {
+    var reasonLabel: LocalizedText {
+        switch reason {
+        case "ask": "This step needs your approval."
+        case "manual": "This step requires human approval in every mode."
+        case "reviewUnavailable": "The reviewer could not approve this step. Review it yourself."
+        case "reviewSuggested": "The reviewer suggested approval. Your decision is required."
+        case "blocked": "Blocked by project policy."
+        case "denied": "Permission denied."
+        case "interrupted": "Project check interrupted."
+        case "unavailable": "The operation or its required environment is unavailable."
+        case "unknown": "The outcome is unknown. Check the project before sending another request."
+        case "verified": "Result verified."
+        case "failed": "Project check failed."
+        case "approved": "Approved once."
+        case "dispatched": "Dispatched. Aides must verify the result before continuing."
+        default: "Review the current project settings."
+        }
+    }
+}
+
+extension OperationDetails {
+    enum Control { case review, resume, verify, expired, stop }
+
+    /// Only the authorized detail response carries the current waiting version.
+    /// A progress event or a cached draft must never enable an approval.
+    func control(at date: Date) -> Control {
+        guard let sequence, sequence > 0, entries.allSatisfy({ $0.sequence == sequence }),
+              entries.dropLast().allSatisfy({ $0.status == .verified }) else { return .stop }
+        guard let last = entries.last else { return .resume }
+        switch last.status {
+        case .pending:
+            guard ["ask", "manual", "reviewUnavailable", "reviewSuggested"].contains(last.reason),
+                  last.action == .validate || (last.action == .createReport && last.changes?.isEmpty == false),
+                  !last.fingerprint.isEmpty else { return .stop }
+            return (last.expires ?? .distantPast) > date ? .review : .expired
+        case .approved:
+            return (last.expires ?? .distantPast) > date ? .resume : .expired
+        case .verified: return .resume
+        case .dispatched: return .verify
+        case .unknown: return last.action == .createReport ? .verify : .stop
+        case .failed, .denied: return .stop
+        }
+    }
+
+    func decision(approve: Bool, at date: Date) -> OperationDecision? {
+        guard control(at: date) == .review, let last = entries.last, let sequence else { return nil }
+        return OperationDecision(id: last.id, fingerprint: last.fingerprint, sequence: sequence, approve: approve)
+    }
+}

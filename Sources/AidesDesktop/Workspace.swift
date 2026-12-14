@@ -854,8 +854,24 @@ final class Workspace {
         return archived
     }
 
+    func respondToOperation(_ id: UUID, details: OperationDetails, approve: Bool?) async {
+        guard let run = state.tasks.first(where: { $0.id == id }), run.status == .waiting,
+              run.hasOperations == true || taskProgress?[id]?.operation != nil else { return }
+        if let approve {
+            guard let decision = details.decision(approve: approve, at: .now) else { return }
+            await perform { try await update(["tasks", id.uuidString, "operations", "decision"], decision) }
+        } else if [.resume, .verify].contains(details.control(at: .now)), let sequence = details.sequence {
+            await resumeWaiting(id, after: sequence)
+        }
+    }
+
     func resume(_ id: UUID, after sequence: Int? = nil) async {
-        let waiting = sequence ?? taskProgress?[id]?.sequence
+        guard state.tasks.first(where: { $0.id == id })?.hasOperations != true,
+              taskProgress?[id]?.operation == nil else { return }
+        await resumeWaiting(id, after: sequence ?? taskProgress?[id]?.sequence)
+    }
+
+    private func resumeWaiting(_ id: UUID, after waiting: Int?) async {
         await perform {
             let query = waiting.map { [URLQueryItem(name: "after", value: String($0))] } ?? []
             try await update(["tasks", id.uuidString, "resume"], EmptyRequest(), query: query)

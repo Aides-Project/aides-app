@@ -21,6 +21,7 @@ struct ReplyProgressView: View {
         let latest = workspace.taskProgress?[task.id]
         let current = latest?.status == task.status ? latest : nil
         let active = task.isPendingReply
+        let project = task.hasOperations == true || current?.operation != nil
         let sequence = expanded ? current?.sequence ?? 0 : nil
 
         VStack(alignment: .leading, spacing: 6) {
@@ -55,11 +56,13 @@ struct ReplyProgressView: View {
                         }
                     }
                 }
-            } else {
+            } else if !project || workspace.replyOrigins != nil {
                 disclosure(current)
             }
             if expanded { steps }
-            if !active {
+            if project {
+                ProjectOperationRow(workspace: workspace, task: task, event: current, archived: archived)
+            } else if !active {
                 ReplyRecovery(workspace: workspace, task: task, event: current ?? (task.status.isTerminal ? history.events.last : nil),
                               archived: archived, canReview: canReview, review: review)
             }
@@ -173,7 +176,9 @@ struct ReplyRecovery: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if task.status == .waiting {
+            if task.hasOperations == true || event?.operation != nil {
+                Text(L10n.text("Review the project settings before sending a new request."))
+            } else if task.status == .waiting {
                 if event?.requiresReview == true {
                     Text(L10n.text("Review your sources and send a new message to continue."))
                     reviewAction
