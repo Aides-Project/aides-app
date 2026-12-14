@@ -3,7 +3,8 @@ import Foundation
 
 /// The private row key is the call ID. Never store prompts, credential values or output text.
 struct ModelCallRecord: Codable, Sendable {
-    let format: Int
+    private(set) var format: Int
+    private(set) var operationReview: OperationReviewCall?
     let taskID: UUID
     let attemptID: UUID
     let purpose: ContextPurpose
@@ -22,5 +23,10 @@ struct ModelCallRecord: Codable, Sendable {
         self.purpose = purpose
         self.modelID = modelID
         reservedAt = .now
+    }
+
+    mutating func bindReview(_ review: OperationReviewCall) {
+        format = 2
+        operationReview = review
     }
 }

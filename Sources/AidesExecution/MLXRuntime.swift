@@ -192,7 +192,8 @@ public actor MLXRuntime {
             let promptTokens = input.text.tokens.size
             let outputLimit = try Self.generationLimit(promptTokens: promptTokens, contextLength: local.contextLength,
                                                        requested: request.maxOutputTokens)
-            let parameters = GenerateParameters(maxTokens: outputLimit, prefill: .init(stepSize: 512))
+            var parameters = GenerateParameters(maxTokens: outputLimit, prefill: .init(stepSize: 512))
+            if request.greedyLocalDecoding { parameters.temperature = 0 }
             let promptPrimesReasoning = context.configuration.reasoningConfig.map { reasoning in
                 ReasoningEventEmitter.promptEndsInsideReasoning(
                     promptTokens: input.text.tokens.flattened().asArray(Int.self),

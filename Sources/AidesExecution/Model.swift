@@ -48,11 +48,12 @@ public struct ModelRequest: Sendable {
     public let cloudMethod: CloudConnectionMethod?
     public let localModel: MLXModelLocation?
     public let requiresCompleteOutput: Bool
+    public let greedyLocalDecoding: Bool
 
     public init(
         provider: ModelProvider, endpoint: URL, model: String, apiKey: String? = nil, context: ModelContext,
         maxOutputTokens: Int = 2_048, cloudMethod: CloudConnectionMethod? = nil, localModel: MLXModelLocation? = nil,
-        requiresCompleteOutput: Bool = false
+        requiresCompleteOutput: Bool = false, greedyLocalDecoding: Bool = false
     ) {
         self.provider = provider
         self.endpoint = endpoint
@@ -63,6 +64,7 @@ public struct ModelRequest: Sendable {
         self.cloudMethod = cloudMethod
         self.localModel = localModel
         self.requiresCompleteOutput = requiresCompleteOutput
+        self.greedyLocalDecoding = greedyLocalDecoding
     }
 
     func validate() throws {
@@ -72,6 +74,7 @@ public struct ModelRequest: Sendable {
               (1...131_072).contains(maxOutputTokens) else {
             throw ModelExecutionError.invalidConfiguration
         }
+        if greedyLocalDecoding && provider != .mlx { throw ModelExecutionError.invalidConfiguration }
         if let cloudMethod, cloudMethod.executionProvider != provider {
             throw ModelExecutionError.invalidConfiguration
         }

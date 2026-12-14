@@ -65,7 +65,7 @@ extension ServerState: WorkspaceRows {
                 context.requests[id] = request
             case "call":
                 let call = try decoder.decode(ModelCallRecord.self, from: data)
-                guard call.format == 1, call.receivedAt == nil || call.dispatchedAt != nil else {
+                guard call.receivedAt == nil || call.dispatchedAt != nil else {
                     throw StorageError("Invalid model call record.")
                 }
                 context.calls[id] = call
@@ -76,6 +76,7 @@ extension ServerState: WorkspaceRows {
             default: throw StorageError("Unsupported context schema")
             }
         }
+        try validateReviewCalls()
         try validateRuns()
         var consumed: [UUID: Int] = [:]
         for record in context.calls.values where record.purpose == .lookup {
