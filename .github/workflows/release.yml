@@ -17,6 +17,7 @@ jobs:
     timeout-minutes: 60
     environment: macos-release
     permissions:
+      actions: read
       contents: write
     env:
       AIDES_ENABLE_SPARKLE: '1'
@@ -34,11 +35,30 @@ jobs:
             exit 1
           fi
           git merge-base --is-ancestor "$GITHUB_SHA" "refs/remotes/origin/$DEFAULT_BRANCH"
-      - name: Test and build release binaries
-        id: build
+      - name: Prepare Metal toolchain
         run: |
           if ! xcrun --sdk macosx metal --version >/dev/null 2>&1; then
             xcodebuild -downloadComponent MetalToolchain
+          fi
+      - name: Look up verified Apple Silicon products
+        id: reuse
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if bash scripts/macos/restore-ci-products.sh "$RUNNER_TEMP/ci-products"; then
+            echo "restored=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::No usable CI products for $GITHUB_SHA. Testing and building from source."
+          fi
+      - name: Prepare release binaries and packaging dependencies
+        id: build
+        env:
+          RESTORED: ${{ steps.reuse.outputs.restored }}
+        run: |
+          if [[ "$RESTORED" == true ]] && swift package --force-resolved-versions resolve; then
+            echo "products=$RUNNER_TEMP/ci-products" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
           swift test
           swift build -c release -Xlinker -rpath -Xlinker '@executable_path/../Frameworks' --product AidesDesktop

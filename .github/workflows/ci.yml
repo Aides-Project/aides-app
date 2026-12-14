@@ -25,7 +25,7 @@ jobs:
           persist-credentials: false
       - name: Verify packaging scripts
         run: |
-          for script in scripts/macos/{aides-service,package.sh,prepare-mlx-metal.sh,verify-mlx-dmg.sh,appcast.sh,release.sh}; do
+          for script in scripts/macos/{aides-service,package.sh,prepare-mlx-metal.sh,verify-mlx-dmg.sh,appcast.sh,release.sh,restore-ci-products.sh}; do
             bash -n "$script"
           done
           plutil -lint scripts/macos/Info.plist
@@ -41,6 +41,19 @@ jobs:
           python3 -u scripts/test-server.py "$smoke_dir/AidesServer"
           python3 -u scripts/test-context.py "$smoke_dir/AidesServer"
 
+  arm64-tests:
+    name: Apple Silicon tests with MLX
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      AIDES_ENABLE_SPARKLE: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run MLX-enabled package tests
+        run: swift test
+
   arm64-dmg:
     name: Apple Silicon build and DMG
     runs-on: macos-26
@@ -51,14 +64,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Run MLX-enabled package tests
-        run: swift test
       - name: Build development DMG, including the updater
         run: |
           if ! xcrun --sdk macosx metal --version >/dev/null 2>&1; then
             xcodebuild -downloadComponent MetalToolchain
           fi
           scripts/macos/package.sh
+          git diff --exit-code -- Package.resolved
       - name: Verify the bundled MLX App Server
         run: bash scripts/macos/verify-mlx-dmg.sh dist/*-development.dmg
       - name: Upload development DMG

@@ -102,6 +102,19 @@ forwards requests to the same loopback listener.
 
 ## Signed releases
 
+For the shortest release time, tag the exact commit after **macOS CI** passes
+on the default branch. MLX tests and the Apple silicon DMG build run in
+parallel. For seven days, the release workflow can reuse the two Release
+executables and their resource bundles from the verified development DMG.
+It checks the push run, commit, artifact digest and app signature, then
+resolves the pinned packaging dependencies and creates a fresh signed DMG.
+Signing keys stay in the release environment.
+
+If CI is incomplete, the artifact is unavailable or verification fails,
+the tag workflow runs the tests and builds from source. Check the
+**Look up verified Apple Silicon products** step for the selected CI run
+or the fallback notice.
+
 Configure a protected GitHub Actions environment named `macos-release` for
 trusted release tags. Set `AIDES_UPDATE_PUBLIC_KEY` as an environment variable
 and `AIDES_SPARKLE_PRIVATE_KEY` as an environment secret. Use Sparkle's
