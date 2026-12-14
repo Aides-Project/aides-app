@@ -1,6 +1,9 @@
 import Foundation
 
 public struct GitHubReleaseUpdate: Decodable, Sendable {
+    private static let repository = "Aides-Project/aides-app"
+    public static let latestReleaseURL = URL(string: "https://api.github.com/repos/\(repository)/releases/latest")!
+
     private struct Asset: Decodable, Sendable {
         let name: String
         let state: String
@@ -32,7 +35,7 @@ public struct GitHubReleaseUpdate: Decodable, Sendable {
                 (asset.name == "\(prefix).dmg" || asset.name == "\(prefix)-development.dmg")
         }) else { return nil }
         // Construct the link from the validated release tag and the known repository.
-        let releaseURL = URL(string: "https://github.com/Typogalaxy/aides/releases/tag/")!.appending(path: tag)
+        let releaseURL = URL(string: "https://github.com/\(Self.repository)/releases/tag/")!.appending(path: tag)
         return Available(version: version, releaseURL: releaseURL)
     }
 

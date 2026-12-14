@@ -39,8 +39,6 @@ final class DesktopUpdates {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
     }
 
-    private static let endpoint = URL(string: "https://api.github.com/repos/Typogalaxy/aides/releases/latest")!
-
     private static let session: URLSession = {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpShouldSetCookies = false
@@ -125,7 +123,7 @@ final class DesktopUpdates {
         checkingGitHub = true
         defer { checkingGitHub = false }
         do {
-            var request = URLRequest(url: Self.endpoint)
+            var request = URLRequest(url: GitHubReleaseUpdate.latestReleaseURL)
             request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
             request.setValue("Aides", forHTTPHeaderField: "User-Agent")
             let (data, response) = try await Self.session.data(for: request)

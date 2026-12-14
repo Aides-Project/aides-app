@@ -31,7 +31,7 @@ update and reopen Aides. Existing installations through 0.1.1 need to install
 the first Sparkle-enabled DMG once before in-app installation becomes available.
 
 Builds without a Sparkle feed check the latest stable GitHub Release in
-`Typogalaxy/aides` at startup and every six hours. Publish a higher three-part
+`Aides-Project/aides-app` at startup and every six hours. Publish a higher three-part
 version tag and attach a matching `Aides-<version>-<architecture>.dmg` or
 `Aides-<version>-<architecture>-development.dmg`. When Aides detects an update,
 its sidebar button opens the Release page for downloading and installing the
@@ -126,7 +126,7 @@ Push a stable tag such as `0.1.2` on a commit already merged into the default
 branch. The workflow packages and verifies the Apple silicon DMG, signs the
 DMG and appcast with Sparkle's EdDSA key, and publishes the DMG,
 `appcast.xml`, and `SHA256SUMS.txt` together. Sparkle checks the signed
-appcast at `https://github.com/Typogalaxy/aides/releases/latest/download/appcast.xml`
+appcast at `https://github.com/Aides-Project/aides-app/releases/latest/download/appcast.xml`
 and verifies the downloaded DMG before extraction. The workflow uses its run
 number as the Sparkle build number. Publish stable releases in version order
 through this workflow so the latest release always includes the signed feed.

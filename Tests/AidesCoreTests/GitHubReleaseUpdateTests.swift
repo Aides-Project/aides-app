@@ -3,11 +3,15 @@ import Foundation
 import Testing
 
 struct GitHubReleaseUpdateTests {
+    @Test func checksLatestReleaseInTheAppRepository() {
+        #expect(GitHubReleaseUpdate.latestReleaseURL.absoluteString == "https://api.github.com/repos/Aides-Project/aides-app/releases/latest")
+    }
+
     @Test func choosesNewerNumericVersionWithCompatibleDMG() throws {
         let release = try fixture(tag: "v1.10.0", name: "Aides-1.10.0-arm64-development.dmg")
         let update = try #require(release.update(after: "1.9.2", architecture: "arm64"))
         #expect(update.version == "1.10.0")
-        #expect(update.releaseURL.absoluteString == "https://github.com/Typogalaxy/aides/releases/tag/v1.10.0")
+        #expect(update.releaseURL.absoluteString == "https://github.com/Aides-Project/aides-app/releases/tag/v1.10.0")
         #expect(release.update(after: "1.10.0", architecture: "arm64") == nil)
         #expect(release.update(after: "2.0.0", architecture: "arm64") == nil)
         #expect(release.update(after: "1.9.2", architecture: "x86_64") == nil)
