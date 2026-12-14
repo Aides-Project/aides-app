@@ -4,10 +4,8 @@ import Vapor
 
 extension AidesService {
     func cancelTask(_ id: UUID) async throws -> AppState {
-        let (app, wasRunning) = try await store.update { state in
-            let running = try state.cancelReply(id)
-            return (state.chatState, running)
-        }
+        let gateway = OperationGateway(registry: ComponentRegistry(workspace: host.directory))
+        let (app, wasRunning) = try await store.cancelWithReceipt(id, gateway: gateway)
         if wasRunning { await jobs.cancel(id) }
         return app
     }
@@ -19,9 +17,20 @@ extension AidesService {
             let summary = try ledger.summary(id)
             if let run = state.runs.first(where: { $0.id == id }), run.operationSeal != nil {
                 let book = try ledger.operations(run, in: state)
-                guard sequence != nil, deviceID != nil, book.current?.status != .pending,
-                      ![.failed, .denied].contains(book.current?.status ?? .verified),
-                      book.attempts < OperationLimits.attempts else { throw Abort(.conflict) }
+                guard sequence != nil, deviceID != nil, book.attempts < OperationLimits.attempts,
+                      ProcessInfo.processInfo.environment["AIDES_DISABLE_AGENT_LOOP"] != "1"
+                else { throw Abort(.conflict) }
+                if let entry = book.current {
+                    switch entry.status {
+                    case .pending, .failed, .denied: throw Abort(.conflict)
+                    case .unknown where entry.operation.action != .createReport: throw Abort(.conflict)
+                    case .approved:
+                        guard let actor = entry.approver, let expiry = entry.expires, expiry > .now
+                        else { throw Abort(.conflict) }
+                        try state.requirePairedDevice(actor)
+                    default: break
+                    }
+                }
             }
             // Legacy callers may retry the initial wait. An unversioned request
             // can never acknowledge a *subsequent* interruption of this task.
@@ -91,6 +100,38 @@ extension AidesService {
             state.runs[index].approvedCloud = false
             state.runs[index].error = "The replacement model is ready. Retry to continue."
             state.runs[index].updatedAt = .now
+        }
+    }
+}
+
+private extension StateStore where State == ServerState {
+    /// An actor turn with no suspension point fences cancellation against native
+    /// creates. Probe a possible effect outside SQLite, then save any matching
+    /// receipt in the same transaction as cancellation. Never reissue a create.
+    func cancelWithReceipt(_ id: UUID, gateway: OperationGateway) throws -> (AppState, Bool) {
+        func observedCreate() throws -> OperationEntry? {
+            let state = snapshot()
+            guard let run = state.runs.first(where: { $0.id == id }),
+                  run.status == .running || run.status == .waiting,
+                  let pin = state.context.requests[id], pin.projectWork != nil else { return nil }
+            let book = try inspect { _, tx in try TaskLedger(tx).operations(run, in: state) }
+            guard let prior = book.current, prior.operation.action == .createReport,
+                  prior.status == .dispatched || prior.status == .unknown else { return nil }
+            let proposal = try gateway.proposal(prior.operation, pin: pin, book: book, state: state,
+                                                checkingApproval: run.status == .waiting ? pin.deviceID : nil)
+            return try gateway.reconcile(proposal, prior: prior)
+        }
+        let recovered = try? observedCreate()
+        return try checkedUpdate(check: { state, tx in
+            guard let recovered, let plan = state.context.requests[id]?.projectWork,
+                  let run = state.runs.first(where: { $0.id == id }) else { return }
+            let ledger = TaskLedger(tx)
+            var book = try ledger.operations(run, in: state)
+            try book.set(recovered, in: plan)
+            try ledger.saveOperations(book)
+        }) { state in
+            let wasRunning = try state.cancelReply(id)
+            return (state.chatState, wasRunning)
         }
     }
 }

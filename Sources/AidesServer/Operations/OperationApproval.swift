@@ -92,7 +92,8 @@ extension AidesService {
             guard var entry = saved.current, entry.status == .pending, entry.operation.id == input.id,
                   entry.fingerprint == input.fingerprint else { throw Abort(.conflict) }
             if input.approve {
-                guard let expiry = entry.expires, expiry > Date(), saved.attempts < OperationLimits.attempts,
+                guard ProcessInfo.processInfo.environment["AIDES_DISABLE_AGENT_LOOP"] != "1",
+                      let expiry = entry.expires, expiry > Date(), saved.attempts < OperationLimits.attempts,
                       let model = current.app.models.first(where: { $0.id == live.modelID }),
                       current.app.canUse(model, interactively: true), live.needsNewApproval != true,
                       (try? current.validateRequest(run, model: model)) != nil else { throw Abort(.conflict) }

@@ -10,6 +10,10 @@ struct ReviewReceipt: Codable, Sendable {
     let milliseconds: Int
 }
 
+extension ProjectAction {
+    var retryableRead: Bool { self == .inspect || self == .verifyReport }
+}
+
 struct OperationEntry: Codable, Sendable {
     let operation: PlannedOperation
     let fingerprint: String
@@ -72,7 +76,7 @@ struct OperationBook: Codable, Sendable {
                  (.dispatched, .verified), (.dispatched, .failed), (.dispatched, .unknown),
                  (.unknown, .verified):
                 break
-            case (.dispatched, .dispatched) where entry.operation.action == .inspect:
+            case (.dispatched, .dispatched) where entry.operation.action.retryableRead:
                 break
             default: throw CheckpointError()
             }

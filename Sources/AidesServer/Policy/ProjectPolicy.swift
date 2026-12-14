@@ -97,6 +97,7 @@ extension Policy {
     func current(_ pin: ContextRequest, in state: ServerState) throws -> ProjectGrant {
         guard let plan = pin.projectWork, let basis = pin.basis, pin.basisVersion == 2,
               basis.target.provider.isLocal, !basis.approvedCloud,
+              plan.mode != .delegate || plan.reviewer == state.operationReviewer?.id,
               pin.scope.workspaceID == state.workspaceID, pin.scope.areaID == plan.area, pin.scope.projectID == plan.project,
               let chat = state.app.chats.first(where: { $0.id == pin.scope.chatID && $0.archivedAt == nil }),
               chat.approval == plan.setting, chat.areaID == plan.area, chat.projectID == plan.project,

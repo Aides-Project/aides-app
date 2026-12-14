@@ -202,8 +202,8 @@ extension OperationGateway {
         guard let pin = state.context.requests[claim.run.id],
               try policy.scope(for: pin, in: state) == proposal.scope,
               try policy.current(pin, in: state) == proposal.binding,
-              let plan = pin.projectWork, plan.operations.contains(proposal.record.operation),
-              plan.mode != .delegate || plan.reviewer == state.operationReviewer?.id else { throw ProjectIO.changed }
+              let plan = pin.projectWork, plan.operations.contains(proposal.record.operation)
+        else { throw ProjectIO.changed }
         if files { try ProjectFiles.bound(proposal.binding) { _, _ in } }
     }
 
@@ -218,7 +218,8 @@ extension OperationGateway {
             try validateProject(proposal, claim: claim, model: model, in: state)
             guard let live = try await store.operationBook(claim).current,
                   live.status == .dispatched, live.fingerprint == proposal.fingerprint, live.attempt == dispatched.attempt,
-                  live.approver.map({ actor in state.app.devices.contains { $0.id == actor } }) ?? true
+                  live.approver.map({ actor in state.app.devices.contains { $0.id == actor } }) ?? true,
+                  live.expires.map({ $0 > .now }) ?? true
             else { throw ObsoleteAttempt() }
         }
         try await validate()
@@ -268,7 +269,10 @@ private extension StateStore where State == ServerState {
               permit.environment == .native, permit.owner == claim.owner, permit.until > .now,
               permit.operation == proposal.id, permit.fingerprint == current.fingerprint,
               permit.digest == LocalImport.digest(proposal.payload) else { throw ProjectIO.changed }
-        if let actor = current.approver { try snapshot().requirePairedDevice(actor) }
+        if let actor = current.approver {
+            try snapshot().requirePairedDevice(actor)
+            guard let expires = current.expires, expires > .now else { throw ProjectIO.changed }
+        }
         return try ProjectFiles.bound(proposal.binding) { directory, _ in
             try Task.checkCancellation()
             let op = current.operation

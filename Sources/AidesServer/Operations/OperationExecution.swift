@@ -66,7 +66,7 @@ extension OperationGateway {
                 entry.review = prior.review
                 return entry
             }
-            guard entry.operation.action == .inspect && prior.status == .dispatched else { throw UnconfirmedEffect() }
+            guard entry.operation.action.retryableRead && prior.status == .dispatched else { throw UnconfirmedEffect() }
         }
         var rule = proposal.rule
         var reason = proposal.record.operation.environment == .linuxVM ? "manual" : "ask"
@@ -131,7 +131,7 @@ extension OperationGateway {
                     }
                 }
         }
-        if let prior = book.current, [.dispatched, .unknown].contains(prior.status), op.action != .inspect {
+        if let prior = book.current, [.dispatched, .unknown].contains(prior.status), !op.action.retryableRead {
             do {
                 let recovered = try reconcile(proposal, prior: prior)
                 try await commit(recovered, checkpoint: checkpoint)

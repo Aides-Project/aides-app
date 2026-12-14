@@ -36,7 +36,7 @@ actor AgentRuntime {
             do { try claim.validate(in: state, model: model) }
             catch let error as StorageError { throw ApprovalExpired(error) }
             let preparation = TurnPreparation(claim: claim, gateway: gateway, registry: registry,
-                                                   clock: clock, useLoop: useLoop)
+                                              clock: clock, useLoop: useLoop)
             let plan = try await preparation.prepare(model, state: state)
             try await reply(model, plan: plan)
             outcome = .completed

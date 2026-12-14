@@ -155,21 +155,29 @@ def exercise(server, root, preview, linux):
         wait(client, task, "failed")
         require(not vm_turn[2].exists() and details(task)["entries"][-1]["status"] == "failed", "VM fell back")
         print("PASS missing VM capability cannot fall back to host execution")
-    for match in (True, False):
+    for case in ("match", "absent", "cancel"):
+        match = case == "match"
         server.stop()
         server.environment["AIDES_TEST_CRASH_AFTER_REPORT"] = "1"
         server.start()
-        turn = start("crash.md" if match else "uncertain.md", "full")
+        turn = start(f"crash-{case}.md", "full")
         task, _, target = turn
         require(server.process.wait(timeout=20) == 86 and target.exists(), "Fault injection missed create")
         inode = target.stat().st_ino
-        if not match:
+        if case == "absent":
             target.rename(target.with_suffix(".moved"))
         server.stop()
         del server.environment["AIDES_TEST_CRASH_AFTER_REPORT"]
         server.start()
         wait(peer, task, "waiting")
         before = details(task)
+        if case == "cancel":
+            peer.post(f"/tasks/{task}/cancel", {})
+            wait(client, task, "cancelled")
+            saved = details(task)["entries"][-1]
+            require(saved["status"] == "verified" and saved["action"] == "createReport"
+                    and target.stat().st_ino == inode, "Cancellation hid the existing artifact")
+            continue
         peer.post(f'/tasks/{task}/resume?after={before["sequence"]}', {})
         if match:
             receipts = completed(*turn)
@@ -178,7 +186,39 @@ def exercise(server, root, preview, linux):
             wait(client, task, "waiting")
             require(not target.exists() and details(task)["entries"][-1]["status"] == "unknown", "Blind retry")
             client.post(f"/tasks/{task}/cancel", {})
-    print("PASS post-create crash, exact receipt reconciliation and unknown result without replay")
+    print("PASS post-create crash, exact reconciliation, cancellation audit and no replay on missing result")
+    # A policy change is versioned even if the user later selects the original mode.
+    task, chat, target = start("revoked.md")
+    old = pending(task, "validate")
+    changed = client.post(f"/chats/{chat}/approval", {"mode": "full", "confirmed": True})
+    version = find(changed["threads"], id=chat)["approval"]["version"]
+    client.post(f"/chats/{chat}/approval", {"mode": "ask", "previous": version, "confirmed": False})
+    peer.post(f"/tasks/{task}/operations/decision", old, 409)
+    peer.request("GET", f"/tasks/{task}/operations", status=403)
+    peer.post(f"/tasks/{task}/cancel", {})
+    require(not target.exists(), "Replacing the policy reauthorized an old proposal")
+    # Disabling the loop while waiting must stop both new operations and old approvals.
+    task, _, target = start("disabled.md")
+    old = pending(task, "validate")
+    server.stop()
+    server.environment["AIDES_DISABLE_AGENT_LOOP"] = "1"
+    server.start()
+    peer.post(f"/tasks/{task}/operations/decision", old, 409)
+    start("no-loop.md", "full", bad=403)
+    require(not target.exists(), "Disabled execution continued")
+    peer.post(f"/tasks/{task}/cancel", {})
+    server.stop()
+    del server.environment["AIDES_DISABLE_AGENT_LOOP"]
+    server.environment["AIDES_DISABLE_SYNC"] = "1"
+    server.start()
+    fallback = start("no-sync.md")
+    task = fallback[0]
+    for action in ("validate", "createReport"):
+        approval = pending(task, action)
+        client.post(f"/tasks/{task}/operations/decision", approval)
+    wait(peer, task, "completed")
+    require(fallback[2].is_file(), "Disabled sync suppressed authorized checks")
+    print("PASS authority changed, loop disabled and approval without incremental sync")
 
 
 if __name__ == "__main__":
