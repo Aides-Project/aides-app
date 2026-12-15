@@ -129,6 +129,7 @@
                 MACOSX_DEPLOYMENT_TARGET = 15.0;
                 SDKROOT = macosx;
                 SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+                OTHER_SWIFT_FLAGS = "$(inherited) -package-name Aides";
                 SWIFT_OPTIMIZATION_LEVEL = "-Onone";
                 SWIFT_VERSION = 6.0;
             };
