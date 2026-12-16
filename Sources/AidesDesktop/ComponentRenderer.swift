@@ -66,7 +66,7 @@ struct ComponentRenderer: View {
         case "stat":
             return AnyView(VStack(alignment: .leading) {
                 Text(title).font(.callout).foregroundStyle(.secondary)
-                Text(rows.isEmpty ? "—" : text).font(.title).monospacedDigit()
+                Text(response?[fields.first ?? ""]?.printable ?? (rows.isEmpty ? "—" : text)).font(.title).monospacedDigit()
             })
         case "input":
             return AnyView(TextField(title, text: value(key), axis: .vertical).lineLimit(1...8).textFieldStyle(.roundedBorder))

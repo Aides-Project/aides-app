@@ -137,12 +137,7 @@ private struct ComponentPanel: View {
                 ComponentRenderer(page: page, data: data, state: $state, perform: perform, navigate: open)
                     .disabled(busy || waiting != nil)
                 if let output = actionOutput {
-                    if let records = output["records"]?.arrayValue {
-                        Text(L10n.text("Review \(records.count) records before saving."))
-                    }
-                    DisclosureGroup(L10n.text("Result")) {
-                        Text(output.printable).textSelection(.enabled).font(.callout)
-                    }
+                    ComponentResult(output: output)
                 }
                 if let target = page.content["target"]?.stringValue {
                     Button(L10n.text("Open view")) { open(target) }
@@ -198,6 +193,9 @@ private struct ComponentPanel: View {
                 fresh[source.fieldID] = response["data"] ?? .null
             }
             data = fresh
+            if fresh.values.contains(where: { $0.flag("partial") }) {
+                message = L10n.text("Some results are incomplete.")
+            }
         } catch {
             guard !Task.isCancelled else { return }
             data = [:]
@@ -256,5 +254,38 @@ private struct ComponentPanel: View {
             throw ServerError.response(status: 400, message: response["message"]?.stringValue ?? L10n.text("Operation unavailable."))
         }
         return false
+    }
+}
+
+/// Responses are data. Only the declared page can create controls and actions.
+private struct ComponentResult: View {
+    let output: ComponentJSON
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(L10n.text("Result")).font(.headline)
+            if output.flag("partial") { Text(L10n.text("Some results are incomplete.")).foregroundStyle(.orange) }
+            if let code = output["exitCode"]?.intValue, let text = output["output"]?.stringValue {
+                Text(L10n.text("Exit code · \(code)")).foregroundStyle(.secondary)
+                ScrollView([.horizontal,.vertical]) {
+                    Text(text).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
+                }.frame(maxHeight: 250)
+            } else if let items = output["records"]?.arrayValue ?? output["items"]?.arrayValue {
+                if output["records"] != nil {
+                    Text(L10n.text("Review \(items.count) records before saving."))
+                }
+                if items.isEmpty { Text(L10n.text("No results")).foregroundStyle(.secondary) }
+                ForEach(items.indices.prefix(500), id: \.self) { index in
+                    let fields = items[index].objectValue ?? [:]
+                    ForEach(fields.keys.sorted().prefix(24), id: \.self) { field in
+                        LabeledContent(field, value: fields[field]?.printable ?? "").textSelection(.enabled)
+                    }
+                    Divider()
+                }
+                DisclosureGroup(L10n.text("JSON")) { Text(output.prettyJSON).textSelection(.enabled) }
+            } else {
+                Text(output.printable).textSelection(.enabled).font(.callout)
+            }
+        }
     }
 }

@@ -276,7 +276,8 @@ private struct ComponentBindingEditor: View {
         let accounts = client.connections.filter {
             $0.text("installation") == item.fieldID && $0.text("entry") == entry.fieldID
         }
-        let resources = draft.value.strings("resources").map { ComponentJSON.object(["id": .string($0)]) }
+        let provider = dependencies.first { $0.fieldID == draft.value.text("connector") }
+        let resources = (provider ?? draft.value).strings("resources").map { ComponentJSON.object(["id": .string($0)]) }
         return ["account": accounts, "credential": accounts, "connection": accounts,
                 "dataset": client.datasets, "resource": resources]
     }
@@ -296,7 +297,12 @@ private struct ComponentBindingEditor: View {
         Binding(get: { draft.value.flag(key) }, set: { put(key, .bool($0)) })
     }
     private func string(_ key: String, fallback: String = "", optional: Bool = false) -> Binding<String> {
-        Binding(get: { draft.value[key]?.stringValue ?? fallback }, set: { put(key, $0.isEmpty && optional ? nil : .string($0)) })
+        Binding(get: { draft.value[key]?.stringValue ?? fallback }, set: { value in
+            if key == "connector", value != draft.value.text(key) {
+                put("configuration", .object([:]))
+            }
+            put(key, value.isEmpty && optional ? nil : .string(value))
+        })
     }
     private func includes(_ key: String, _ id: String) -> Binding<Bool> {
         Binding(get: { draft.value.strings(key).contains(id) }, set: { value in
