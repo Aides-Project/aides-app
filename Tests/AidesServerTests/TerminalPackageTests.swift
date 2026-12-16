@@ -1,0 +1,84 @@
+import Foundation
+import AidesCore
+import Testing
+@testable import AidesServer
+
+/// Consume the final archive from a separate checkout. Ordinary app builds and
+/// tests require neither the component repository nor any network access.
+struct TerminalPackageTests {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TERMINAL_ZIP"] != nil))
+    func localArchiveAndExplicitApproval() async throws {
+        let path = try #require(ProcessInfo.processInfo.environment["AIDES_TERMINAL_ZIP"])
+        let root = URL(fileURLWithPath:"/private/tmp/aides-package-" + UUID().uuidString)
+        let folder = root.appending(path:"input")
+        try FileManager.default.createDirectory(at:folder, withIntermediateDirectories:true)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let files = ["Draft.txt","Notes.md",".hidden"]
+        for name in files { try Data("private fixture".utf8).write(to:folder.appending(path:name)) }
+        let host = try Host(environment:["AIDES_DATA_DIR":root.appending(path:"workspace").path])
+        let service = try await AidesService(host:host)
+        let registry = ComponentRegistry(workspace:host.directory)
+        let paired = PairedDevice(name:"Local")
+        let other = PairedDevice(name:"Other")
+        let area = Area(name:"Test",icon:.book,sortOrder:0)
+        let source = try ComponentArchive.unpack(Data(contentsOf:URL(fileURLWithPath:path)))
+        let page = try await service.store.update { state in
+            state.app.devices += [paired,other]
+            state.app.areas.append(area)
+            try registry.install(source,state:&state)
+            let installation = try #require(state.installed?.keys.first)
+            let token = UUID()
+            try JSONEncoder().encode(["path":folder.path]).write(to:registry.data.appending(path:token.uuidString+".directory"))
+            try state.saveBinding(.object([
+                "installation":.string(installation),"area":.id(area.id),"directoryToken":.id(token),
+                "kind":.string("connector"),"entry":.string("folder"),"operations":.array([.string("location"),.string("entries")])
+            ]),registry:registry)
+            let connector = try #require(state.bindings?.first)
+            try state.saveBinding(.object([
+                "installation":.string(installation),"area":.id(area.id),"connector":.id(connector.id),
+                "kind":.string("view"),"entry":.string("inspect")
+            ]),registry:registry)
+            return try #require(state.bindings?.first(where:{ $0.kind == .view }))
+        }
+        func action(_ operation: String) async throws -> UUID {
+            let id = UUID()
+            let result = try await service.invokePage(.object([
+                "action":.string("invoke"),"area":.id(area.id),"binding":.id(page.id),
+                "requestID":.id(id),"version":.int(page.version),"operation":.string(operation),
+                "readOnly":.bool(false),"input":.object([:])
+            ]),device:paired.id)
+            #expect(result["status"] == .string("waiting"))
+            #expect(result["approval"] == .id(id))
+            return id
+        }
+        func approve(_ id:UUID, _ allow:Bool, _ device:UUID) async throws -> CJ {
+            try await service.invokePage(.object([
+                "action":.string("approve"),"area":.id(area.id),"binding":.id(page.id),
+                "approval":.id(id),"version":.int(page.version),"allow":.bool(allow)
+            ]),device:device)
+        }
+        let refused = try await action("entries")
+        #expect(try await approve(refused,false,paired.id)["status"] == .string("denied"))
+        let pwd = try await action("location")
+        await #expect(throws:(any Error).self) { try await approve(pwd,true,other.id) }
+        let result = try await approve(pwd,true,paired.id)
+        #expect(result["data"]?["exitCode"]?.intValue == 0)
+        #expect(result["data"]?["output"]?.stringValue?.trimmingCharacters(in:.newlines) == folder.path)
+        await #expect(throws:(any Error).self) { try await approve(pwd,true,paired.id) }
+        let entries = try await action("entries")
+        let listing = try await approve(entries,true,paired.id)
+        #expect(listing["data"]?["output"]?.stringValue == "Draft.txt\nNotes.md\n")
+        let pending = try await action("location")
+        let moved = root.appending(path:"original")
+        try FileManager.default.moveItem(at:folder,to:moved)
+        try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false)
+        await #expect(throws:(any Error).self) { try await approve(pending,true,paired.id) }
+        _ = try await service.store.update { state in
+            try OperationGateway(registry:registry).apply(.init(state.contextRevision ?? 0,.uninstall(page.component,[area.id])),
+                                                           device:paired.id,state:&state)
+        }
+        await #expect(throws:(any Error).self) { try await action("location") }
+        #expect(await service.store.snapshot().installed?.isEmpty == true)
+        for name in files { #expect(try Data(contentsOf:moved.appending(path:name)) == Data("private fixture".utf8)) }
+    }
+}
