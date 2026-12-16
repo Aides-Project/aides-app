@@ -1,4 +1,11 @@
 {
+  "Back": "返回",
+  "Operation receipts": "操作回执",
+  "Pending approvals and unknown results": "待审批与结果未知",
+  "Pending approval": "待审批",
+  "Result unknown": "结果未知",
+  "No unresolved operations on this device in this Area.": "本设备在此领域中没有待审批或结果未知的操作。",
+  "Check the destination before taking further action. Aides will not send this again.": "请先到目标位置核对结果。Aides 不会再次发送此操作。",
   "Dataset version": "数据集版本",
   "Upgrade this dataset?": "升级这个数据集？",
   "Upgrade dataset": "升级数据集",

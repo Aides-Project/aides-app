@@ -16,10 +16,10 @@ final class ComponentClient {
     private(set) var epoch = UUID()
     private var refreshID = UUID()
     @ObservationIgnored private var expiryTask: Task<Void, Never>?
-    private let transport: (Payload) async throws -> ComponentJSON
+    private let transport: @MainActor (Payload) async throws -> ComponentJSON
 
     init(area: UUID?, project: UUID? = nil,
-         transport: @escaping (Payload) async throws -> ComponentJSON) {
+         transport: @escaping @MainActor (Payload) async throws -> ComponentJSON) {
         self.area = area
         self.project = project
         self.transport = transport

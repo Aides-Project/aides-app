@@ -8,6 +8,7 @@ struct AreaDashboard: View {
     let area: Area
     @ViewState private var client: ComponentClient
     @ViewState private var selection: String?
+    @ViewState private var showingReceipts = false
 
     init(workspace: Workspace, area: Area) {
         self.workspace = workspace
@@ -29,20 +30,37 @@ struct AreaDashboard: View {
         let views = available("view")
         let widgets = available("widget")
         VStack(alignment: .leading, spacing: 18) {
-            if !views.isEmpty {
+            if showingReceipts {
+                Button {
+                    showingReceipts = false
+                } label: {
+                    Label(L10n.text("Back"), systemImage: "chevron.left")
+                }
+            } else if !views.isEmpty || !widgets.isEmpty {
                 HStack {
-                    Picker(area.name, selection: $selection) {
-                        Text(L10n.text("Dashboard")).tag(String?.none)
-                        ForEach(views, id: \.fieldID) { item in
-                            Text(label(item)).tag(Optional(item.fieldID))
+                    if !views.isEmpty {
+                        Picker(area.name, selection: $selection) {
+                            Text(L10n.text("Dashboard")).tag(String?.none)
+                            ForEach(views, id: \.fieldID) { item in
+                                Text(label(item)).tag(Optional(item.fieldID))
+                            }
                         }
                     }
                     Spacer()
+                    Button {
+                        showingReceipts = true
+                    } label: {
+                        Label(L10n.text("Operation receipts"), systemImage: "tray")
+                    }
                 }
             }
             if let message = client.message {
                 Text(message).foregroundStyle(.secondary)
                 Button(L10n.text("Reload")) { Task { await client.refresh(force: true) } }
+            } else if showingReceipts {
+                if client.revision != nil {
+                    ComponentReceipts(client: client).id(client.epoch)
+                } else { ProgressView() }
             } else if let selected = views.first(where: { $0.fieldID == selection }) {
                 ScrollView { panel(selected, views: views) }
             } else if widgets.isEmpty {
