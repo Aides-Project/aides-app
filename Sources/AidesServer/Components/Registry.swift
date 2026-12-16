@@ -37,6 +37,14 @@ struct ComponentRegistry: Sendable {
     var root: URL { workspace.appending(path: "Components") }
     var data: URL { workspace.appending(path: "Context") }
 
+    func verifyContents(_ record:InstalledComponent) throws {
+        guard record.definitions != nil else { throw Abort(.conflict,reason:"Reinstall a verified component first.") }
+        for path in record.hashes.keys {
+            try Task.checkCancellation()
+            _ = try ComponentRead.entry(record,path:path,registry:self)
+        }
+    }
+
     /// Publish into a fresh generation. SQLite is the only active pointer.
     /// An interrupted update leaves an unreferenced copy, never a torn installation.
     func install(_ package: LocalImport, state: inout ServerState, using grant: borrowing ComponentAdministration,

@@ -19,10 +19,12 @@ enum ComponentArchive {
         var local = 0, total = 0
         var files = [String:Data]()
         var names = Set<String>()
+        var previous = ""
         for _ in 0..<count {
             guard cursor+46 <= end, local+30 <= start, long(cursor) == 0x02014b50,
                   long(local) == 0x04034b50, long(cursor+42) == local,
-                  word(cursor+8) == 0x800, word(cursor+10) == 0,
+                  word(cursor+4) == 0x0314, word(cursor+6) == 20, word(cursor+38) == 0,
+                  word(cursor+12) == 0, word(cursor+14) == 33, word(cursor+8) == 0x800, word(cursor+10) == 0,
                   word(cursor+30) == 0, long(cursor+32) == 0, word(cursor+40) == 0o100644,
                   bytes[(cursor+6)..<(cursor+32)].elementsEqual(bytes[(local+4)..<(local+30)]) else { throw bad }
             let n = word(local+26), size = long(local+18)
@@ -32,12 +34,13 @@ enum ComponentArchive {
                   offset+size <= start, cursor+46+n <= end, n <= 240,
                   bytes[(local+30)..<offset].elementsEqual(bytes[(cursor+46)..<(cursor+46+n)]),
                   let name = String(bytes: bytes[(local+30)..<offset], encoding: .ascii),
-                  valid(name), names.insert(name.lowercased()).inserted else { throw bad }
+                  name > previous, valid(name), names.insert(name.lowercased()).inserted else { throw bad }
             let data = Data(bytes[offset..<(offset+size)])
             var crc = UInt32.max
             for byte in data { crc = (crc >> 8) ^ table[Int((crc ^ UInt32(byte)) & 255)] }
             guard Int(~crc) == long(local+14) else { throw bad }
             files[name] = data
+            previous = name
             cursor += 46+n
             local = offset+size
         }

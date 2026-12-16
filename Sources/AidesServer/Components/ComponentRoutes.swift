@@ -89,6 +89,7 @@ extension ComponentRegistry {
             guard binding.kind == .skill || binding.kind == .connector, state.components.settings[binding.id] == nil,
                   state.documents?.contains(where:{ $0.binding == binding.id }) != true || state.bindings?.contains(where:{$0.id == binding.id}) == true
             else { throw Abort(.conflict) }
+            if binding.enabled, let installed = state.installed?[binding.component] { try verifyContents(installed) }
             try state.bind(binding)
         case .remove(let id): removeLibraries([id], state: &state)
         case .deleteDocument(let id):
@@ -248,6 +249,8 @@ extension OperationGateway {
                 }
             case "bind":
                 guard let raw = p["binding"] else { throw Abort(.badRequest) }
+                if raw["enabled"]?.boolValue != false, let key = raw["installation"]?.uuid,
+                   let package = current.installed?[key.uuidString] { try registry.verifyContents(package) }
                 try current.saveBinding(raw,registry:registry)
             case "remove":
                 let id = try p.identifier("binding")

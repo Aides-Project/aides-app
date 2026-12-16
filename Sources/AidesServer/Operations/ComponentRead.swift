@@ -258,14 +258,15 @@ extension OperationGateway {
 
     func damagedPackages(_ state: ServerState) throws -> [String] {
         guard let workspace = state.workspaceID else { throw StorageError("Missing workspace identity.") }
-        return try inspectPackages(state, scope: OperationScope(workspace: workspace, device: nil)).invalid
+        let active = Set((state.bindings ?? []).filter { $0.enabled }.map(\.component))
+        return try inspectPackages(state, scope: OperationScope(workspace: workspace, device: nil), subset: active).invalid
     }
 
-    private func inspectPackages(_ state: ServerState, scope principal: OperationScope) throws -> ComponentCatalog {
+    private func inspectPackages(_ state: ServerState, scope principal: OperationScope, subset: Set<String>? = nil) throws -> ComponentCatalog {
         try observed("component_catalog", scope: principal, key: String(state.contextRevision ?? 0)) {
             var packages = [ComponentManifest]()
             var invalid = [String]()
-            for (id, record) in state.installed ?? [:] {
+            for (id, record) in state.installed ?? [:] where subset?.contains(id) != false {
                 do {
                     for path in record.hashes.keys {
                         try Task.checkCancellation()
