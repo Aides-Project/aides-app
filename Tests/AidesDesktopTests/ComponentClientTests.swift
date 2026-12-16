@@ -103,3 +103,18 @@ extension ComponentClientTests {
         #expect(posts == 1)
     }
 }
+
+extension ComponentClientTests {
+    @Test func staleLeaseIsHiddenEvenWithoutAnIncrementalCommit() async {
+        let area = UUID()
+        let client = ComponentClient(area: area) { _ in
+            .object(["revision": .number(1), "installations": .array([]), "bindings": .array([
+                .object(["id": .string("sample"), "area": .string(area.uuidString), "enabled": .bool(true),
+                         "expires": .number(1)])
+            ])])
+        }
+        await client.refresh()
+        #expect(client.catalog == nil)
+        #expect(client.bindings.isEmpty)
+    }
+}

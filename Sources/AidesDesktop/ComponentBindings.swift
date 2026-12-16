@@ -189,6 +189,14 @@ private struct ComponentBindingEditor: View {
                 Section {
                     TextField(L10n.text("Name"), text: string("name"))
                     Toggle(L10n.text("Enabled"), isOn: flag("enabled"))
+                    Toggle(L10n.text("Limit access time"), isOn: Binding(get: { draft.value["expires"] != nil }, set: {
+                        put("expires", $0 ? .number(Date.now.addingTimeInterval(3600).timeIntervalSince1970.rounded()) : nil)
+                    }))
+                    if let timestamp = draft.value["expires"]?.intValue {
+                        DatePicker(L10n.text("Expires"), selection: Binding(
+                            get: { Date(timeIntervalSince1970: Double(timestamp)) },
+                            set: { put("expires", .number($0.timeIntervalSince1970.rounded())) }))
+                    }
                     if kind == "skill" { Toggle(L10n.text("Manual only"), isOn: flag("manual")) }
                     if kind == "skill" || kind == "connector" {
                         Toggle(L10n.text("Eligible for cloud approval"), isOn: flag("eligible"))

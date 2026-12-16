@@ -15,6 +15,7 @@ final class ComponentClient {
     private(set) var busy = false
     private(set) var epoch = UUID()
     private var refreshID = UUID()
+    @ObservationIgnored private var expiryTask: Task<Void, Never>?
     private let transport: (Payload) async throws -> ComponentJSON
 
     init(area: UUID?, project: UUID? = nil,
@@ -50,7 +51,35 @@ final class ComponentClient {
     var rules: [ComponentJSON] { catalog?.items("rules") ?? [] }
     var documents: [ComponentJSON] { catalog?.items("documents") ?? [] }
 
+    /// Expiry needs to remove visible values even if the workspace is otherwise idle.
+    /// The server independently checks its own clock at each use.
+    private func watchExpiry() {
+        expiryTask?.cancel()
+        let earliest = bindings.filter { $0.flag("enabled") }.compactMap { $0["expires"]?.intValue }.min()
+        guard let earliest else { return }
+        let start = epoch
+        let delay = min(86_400, Double(earliest) - Date.now.timeIntervalSince1970)
+        if delay <= 0 {
+            invalidate()
+            message = L10n.text("Access expired. Reload the page.")
+            return
+        }
+        expiryTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+            guard let self, self.epoch == start else { return }
+            if delay >= 86_400 && Date.now.timeIntervalSince1970 < Double(earliest) {
+                self.watchExpiry()
+                return
+            }
+            self.expiryTask = nil
+            self.invalidate()
+            await self.refresh(force: true)
+        }
+    }
+
     func invalidate() {
+        expiryTask?.cancel()
+        expiryTask = nil
         epoch = UUID()
         refreshID = UUID()
         catalog = nil
@@ -79,6 +108,7 @@ final class ComponentClient {
             if revision != nextRevision { epoch = UUID() }
             catalog = next
             message = nil
+            watchExpiry()
         } catch {
             guard id == refreshID, !Task.isCancelled else { return }
             invalidate()

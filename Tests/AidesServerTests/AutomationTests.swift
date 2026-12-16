@@ -171,3 +171,36 @@ struct AutomationTests {
         #expect(try next(fall) == "2026-04-05T16:30:00Z")
     }
 }
+
+extension AutomationTests {
+    @Test func expirationWithdrawsProjectionAndStopsQueuedWorkWithoutNewGrant() async throws {
+        let f = try await Fixture()
+        defer { f.dispose() }
+        let future = Int(Date().timeIntervalSince1970) + 600
+        let registry = ComponentRegistry(workspace: f.host.directory)
+        try await f.service.store.update { state in
+            let catalog = try state.componentCatalog(.object(["area": .id(f.area.id)]))
+            var row = try #require(catalog["bindings"]?.list.first?.objectValue)
+            row["expires"] = .int(future)
+            try state.saveBinding(.object(row), registry: registry)
+            #expect(state.bindingInTime(f.binding.id))
+            #expect(!state.bindingInTime(f.binding.id, now: Date(timeIntervalSince1970: Double(future))))
+        }
+        let id = try await f.create("manual")
+        let payload = CJ.object(["rule": .id(id), "action": .string("runRule"), "requestID": .id(UUID())])
+        _ = try await f.service.triggerAutomation(payload, device: f.device.id)
+        try await f.service.store.update { state in
+            var settings = try #require(state.components.settings[f.binding.id]?.objectValue)
+            settings["expires"] = .int(1)
+            state.components.settings[f.binding.id] = .object(settings)
+            #expect(throws: (any Error).self) { try state.activeBinding(f.binding.id) }
+            let projection = try state.componentCatalog(.object(["area": .id(f.area.id)]))
+            #expect(projection["bindings"]?.list.first?["enabled"] == .bool(false))
+            #expect(projection["rules"]?.list.isEmpty == true)
+        }
+        try await f.tick(f.service)
+        let latest = await f.service.store.snapshot()
+        #expect(latest.components.rules[id]?["spent"] == .int(0))
+        #expect(latest.components.rules[id]?["status"] == .string("revoked"))
+    }
+}

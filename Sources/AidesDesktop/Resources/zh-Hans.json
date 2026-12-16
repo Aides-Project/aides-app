@@ -1147,5 +1147,11 @@
   "Schedule": "定时",
   "Data": "数据变更",
   "External": "外部事件",
-  "Widgets": "小组件"
+  "Widgets": "小组件",
+  "Start from a template": "从模板开始",
+  "Limit access time": "限制访问时间",
+  "Access expired. Reload the page.": "访问权限已到期，请重新加载页面。",
+  "Expires": "到期时间",
+  "Revoked": "已撤销",
+  "Ready": "就绪"
 }

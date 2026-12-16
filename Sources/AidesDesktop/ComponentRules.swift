@@ -14,14 +14,14 @@ struct ComponentRules: View {
             ForEach(client.rules, id: \.fieldID) { rule in
                 VStack(alignment: .leading, spacing: 8) {
                     Text(rule.fieldName).font(.headline)
-                    Text([rule.text("trigger"), rule.text("schedule"), rule.text("timeZone"),
-                          rule.text("status")].filter { !$0.isEmpty }.joined(separator: " · ")).foregroundStyle(.secondary)
+                    Text([L10n.lookup(rule.text("trigger").capitalized), rule.text("schedule"), rule.text("timeZone"),
+                          L10n.lookup(rule.text("status").capitalized), (rule["spent"]?.printable ?? "0") + "/" + (rule["budget"]?.printable ?? "")].filter { !$0.isEmpty }.joined(separator: " · ")).foregroundStyle(.secondary)
                     if let result = rule["result"] {
                         DisclosureGroup(L10n.text("Result")) { Text(result.printable).textSelection(.enabled) }
                     }
                     HStack {
                         Button(L10n.text("Run now")) { manage(rule, "runRule", L10n.text("Run now")) }
-                            .disabled(!rule.flag("enabled"))
+                            .disabled(!rule.flag("enabled") || (rule["spent"]?.intValue ?? 0) >= (rule["budget"]?.intValue ?? 0))
                         Button(rule.flag("enabled") ? L10n.text("Pause") : L10n.text("Resume")) {
                             manage(rule, "pauseRule", rule.flag("enabled") ? L10n.text("Pause") : L10n.text("Resume"))
                         }
@@ -40,7 +40,10 @@ struct ComponentRules: View {
     private func manage(_ rule: ComponentJSON, _ action: String, _ label: String) {
         confirmation = ComponentConfirmation(title: L10n.text("Automations"), summary: rule.fieldName + " · " + rule.text("operation"),
             button: label, destructive: action == "removeRule") {
-            try await client.change(action, ["rule": .string(rule.fieldID), "enabled": .bool(!rule.flag("enabled"))], at: revision)
+            var payload: ComponentClient.Payload = ["rule": .string(rule.fieldID)]
+            if action == "runRule" { payload["requestID"] = .string(UUID().uuidString) }
+            if action == "pauseRule" { payload["enabled"] = .bool(!rule.flag("enabled")) }
+            try await client.change(action, payload, at: revision)
         }
     }
 }
@@ -55,6 +58,8 @@ private struct ComponentRuleEditor: View {
     @ViewState private var operation = ""
     @ViewState private var trigger = "manual"
     @ViewState private var time = Date()
+    @ViewState private var weekday = 0
+    @ViewState private var template: ComponentJSON?
     @ViewState private var model = ""
     @ViewState private var input = ComponentJSON.object([:])
     @ViewState private var budget = 1
@@ -70,7 +75,7 @@ private struct ComponentRuleEditor: View {
     }
     private var operations: [ComponentJSON] {
         (connector?.items("operations") ?? []).filter {
-            $0.strings("availability").contains("automation") && binding?.strings("operations").contains($0.fieldID) == true
+            $0.strings("availability").contains("automation") && $0.strings("effects") == ["read"] && binding?.strings("operations").contains($0.fieldID) == true
         }
     }
     private var selected: ComponentJSON? { operations.first { $0.fieldID == operation } }
@@ -86,20 +91,39 @@ private struct ComponentRuleEditor: View {
                         Text(L10n.text("None")).tag("")
                         ForEach(choices, id: \.fieldID) { Text($0.fieldName + " · " + String($0.fieldID.prefix(8))).tag($0.fieldID) }
                     }.onChange(of: bindingID) { operation = ""; input = .object([:]) }
+                    if let templates = connector?.items("automations"), !templates.isEmpty {
+                        Menu(L10n.text("Start from a template")) {
+                            ForEach(templates, id: \.fieldID) { item in
+                                Button(item.fieldName) { use(item) }
+                                    .disabled(!operations.contains { $0.fieldID == item.text("operation") })
+                            }
+                        }
+                    }
                     Picker(L10n.text("Operation"), selection: $operation) {
                         Text(L10n.text("None")).tag("")
                         ForEach(operations, id: \.fieldID) { Text($0.permissionLabel).tag($0.fieldID) }
-                    }.onChange(of: operation) { input = .object([:]) }
+                    }.onChange(of: operation) {
+                        if template?.text("operation") != operation { input = .object([:]) }
+                        template = nil
+                    }
                     Picker(L10n.text("Trigger"), selection: $trigger) {
                         ForEach(["manual","schedule","data","external"], id: \.self) { Text(L10n.lookup($0.capitalized)).tag($0) }
                     }
                     if trigger == "schedule" {
                         DatePicker(TimeZone.current.identifier, selection: $time, displayedComponents: .hourAndMinute)
+                        Picker(L10n.text("Repeat"), selection: $weekday) {
+                            Text(L10n.text("Daily")).tag(0)
+                            ForEach(1...7, id: \.self) { i in
+                                Text(Calendar.current.weekdaySymbols[i - 1]).tag(i)
+                            }
+                        }
                     }
                     Stepper(L10n.text("Run limit \(budget)"), value: $budget, in: 1...100)
                     Picker(L10n.text("Model"), selection: $model) {
                         Text(L10n.text("None")).tag("")
-                        ForEach(workspace.state.models) { Text($0.name).tag($0.id.uuidString) }
+                        ForEach(workspace.state.models.filter { $0.kind.isLocal && workspace.state.canUse($0, interactively: false) }) {
+                            Text($0.name).tag($0.id.uuidString)
+                        }
                     }
                 }
                 if let schema = selected?["input"] { ComponentConfiguration(schema: schema, value: $input).id(operation) }
@@ -115,6 +139,23 @@ private struct ComponentRuleEditor: View {
         }.padding().frame(width: 480, height: 500)
     }
 
+    private func use(_ item: ComponentJSON) {
+        template = item
+        operation = item.text("operation")
+        name = item.fieldName
+        input = item["input"]?.objectValue.map(ComponentJSON.object) ?? .object([:])
+        let mode = item.text("trigger")
+        trigger = ["schedule", "data", "external"].contains(mode) ? mode : "manual"
+        weekday = min(max(0, item["weekday"]?.intValue ?? 0), 7)
+        let parts = item.text("schedule").split(separator: ":").compactMap { Int($0) }
+        if parts.count == 2, (0...23).contains(parts[0]), (0...59).contains(parts[1]) {
+            time = Calendar.current.date(bySettingHour: parts[0], minute: parts[1], second: 0, of: Date()) ?? Date()
+        }
+        // Defaults cannot select a model, raise the limit or change the account.
+        model = ""
+        budget = 1
+    }
+
     private func save() {
         var body: ComponentClient.Payload = ["binding": .string(bindingID), "name": .string(name.trimmed),
             "trigger": .string(trigger), "operation": .string(operation), "input": input, "budget": .number(Double(budget)),
@@ -124,6 +165,7 @@ private struct ComponentRuleEditor: View {
             formatter.locale = Locale(identifier: "en_US_POSIX")
             formatter.dateFormat = "HH:mm"
             body["schedule"] = .string(formatter.string(from: time))
+            if weekday > 0 { body["weekday"] = .number(Double(weekday)) }
         }
         if !model.isEmpty { body["model"] = .string(model) }
         Task {

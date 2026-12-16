@@ -16,8 +16,12 @@ struct AreaDashboard: View {
     }
 
     private func available(_ kind: String) -> [ComponentJSON] {
-        client.bindings.filter {
-            $0.flag("enabled") && $0.text("kind") == kind && $0.items("projects").isEmpty
+        let active = Set(client.bindings.filter {
+            $0.flag("enabled") && $0.text("kind") == "connector" && $0.items("projects").isEmpty
+        }.map(\.fieldID))
+        return client.bindings.filter {
+            $0.flag("enabled") && $0.text("kind") == kind && $0.items("projects").isEmpty &&
+            ($0["connector"] == nil || active.contains($0.text("connector")))
         }.sorted { ($0["order"]?.intValue ?? 0) < ($1["order"]?.intValue ?? 0) }
     }
 
@@ -50,7 +54,11 @@ struct AreaDashboard: View {
                 ScrollView {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 280), spacing: 16, alignment: .top)], spacing: 16) {
                         ForEach(widgets, id: \.fieldID) { item in
-                            GroupBox { panel(item, views: views).padding(10) }
+                            GroupBox {
+                                panel(item, views: views).padding(10)
+                                    .frame(minHeight: item.text("size") == "large" ? 300 :
+                                        item.text("size") == "small" ? 100 : 180, alignment: .top)
+                            }
                         }
                     }
                 }
