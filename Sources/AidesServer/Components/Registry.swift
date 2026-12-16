@@ -68,7 +68,7 @@ struct ComponentRegistry: Sendable {
                     guard previous.digest == origin.digest else { throw Abort(.conflict,reason:"Release content changed.") }
                     if (try? LocalImport(at:root.appending(path:previous.directoryName)).files.mapValues(LocalImport.digest)) == previous.hashes { return }
                 } else {
-                    guard try PackageContract.version(previous.manifest.version).lexicographicallyPrecedes(PackageContract.version(manifest.version)) else { throw Abort(.conflict) }
+                    guard try PackageContract.precedes(previous.manifest.version, manifest.version) else { throw Abort(.conflict) }
                 }
             }
         }

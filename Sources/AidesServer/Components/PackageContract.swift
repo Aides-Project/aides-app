@@ -65,6 +65,29 @@ struct PackageContract {
         guard numbers.count == 3 else { throw StorageError("version") }
         return numbers
     }
+
+    /// Build metadata is not part of precedence. Compare numeric prerelease
+    /// identifiers by length before ASCII order so large identifiers cannot overflow.
+    static func precedes(_ current:String, _ proposed:String) throws -> Bool {
+        let left = try version(current)
+        let right = try version(proposed)
+        if left != right { return left.lexicographicallyPrecedes(right) }
+        func identifiers(_ value:String) -> [Substring] {
+            let core = value.prefix { $0 != "+" }
+            guard let dash = core.firstIndex(of:"-") else { return [] }
+            return core[core.index(after:dash)...].split(separator:".")
+        }
+        let a = identifiers(current), b = identifiers(proposed)
+        if a.isEmpty || b.isEmpty { return !a.isEmpty && b.isEmpty }
+        for (x,y) in zip(a,b) where x != y {
+            let nx = x.allSatisfy(\.isNumber), ny = y.allSatisfy(\.isNumber)
+            if nx != ny { return nx }
+            if nx, x.utf8.count != y.utf8.count { return x.utf8.count < y.utf8.count }
+            return x.utf8.lexicographicallyPrecedes(y.utf8)
+        }
+        return a.count < b.count
+    }
+
     func validate() throws -> (ComponentManifest,[String:CJ]) {
         guard (1...128).contains(files.count), files.values.reduce(0, { $0+$1.count }) <= 4_194_304,
               Set(files.keys.map { $0.lowercased() }).count == files.count,

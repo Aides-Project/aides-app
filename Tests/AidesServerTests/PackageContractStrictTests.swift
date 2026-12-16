@@ -72,4 +72,21 @@ struct PackageContractStrictTests {
         #expect(throws: StorageError.self) { try PackageContract.version("1.2.3-01") }
         #expect(try PackageContract.version("1.2.3-beta.1+4") == [1,2,3])
     }
+
+    @Test func semanticVersionOrderIncludesPrereleaseButIgnoresBuildTags() throws {
+        let ascending = [
+            "0.9.9", "1.0.0-alpha", "1.0.0-alpha.1", "1.0.0-alpha.beta",
+            "1.0.0-beta", "1.0.0-beta.2", "1.0.0-beta.11",
+            "1.0.0-beta.123456789012345678901234567890",
+            "1.0.0-beta.a", "1.0.0-rc.1+ci", "1.0.0", "1.0.1-pre"
+        ]
+        for (i,lhs) in ascending.enumerated() {
+            for (j,rhs) in ascending.enumerated() {
+                #expect(try PackageContract.precedes(lhs,rhs) == (i < j))
+            }
+        }
+        #expect(try !PackageContract.precedes("1.0.0+a","1.0.0+b"))
+        #expect(try !PackageContract.precedes("1.0.0-beta+1","1.0.0-beta+2"))
+        #expect(throws:StorageError.self) { try PackageContract.precedes("1.0.0","1.0.1-beta.01") }
+    }
 }

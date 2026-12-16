@@ -74,7 +74,7 @@ extension OperationGateway {
               let manifest = batch.files["component.json"], let decoded = try? JSONDecoder().decode(ComponentManifest.self, from: manifest),
               decoded.id == item.manifest.id else { return blocked }
         if release.version == previous.version { return release.digest == previous.digest ? .null : blocked }
-        guard try PackageContract.version(previous.version).lexicographicallyPrecedes(PackageContract.version(release.version))
+        guard try PackageContract.precedes(previous.version, release.version)
         else { return blocked }
         let current = await service.store.snapshot()
         _ = try policy.page(device, in: current)
