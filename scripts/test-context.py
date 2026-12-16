@@ -219,7 +219,7 @@ def exercise(server, root, preview):
         revision = result["revision"]
         return result
 
-    package = Path(__file__).resolve().parent.parent / "Components" / "library"
+    package = Path(__file__).resolve().parent.parent / "Tests/Fixtures/Components" / "library"
     edit("install", stage(server, package))
     bindings = []
     for area, name, content in [(coding, "Coding", "离线启动、断网恢复"), (learning, "Learning", "OTHER-AREA-83")]:

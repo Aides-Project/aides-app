@@ -9,7 +9,8 @@ struct PendingChatAttachments: Codable, Sendable {
 }
 
 struct ServerState: Codable, Sendable {
-    var schemaVersion = 2
+    var schemaVersion = 3
+    var components = ComponentWorkspace()
     @StoredApplication var app = AppState()
     var runs: [Run] = []
     var legacy = LegacyArchive()
@@ -43,7 +44,7 @@ struct ServerState: Codable, Sendable {
         let hasPairingsOrActivity = app.devices.contains { $0.id != deviceID } ||
             tokenOwners.values.contains { $0 != deviceID } || pendingChatAttachments?.isEmpty == false ||
             cloudCredentialIDs?.isEmpty == false
-        return checkFolders?.isEmpty == false || installed?.isEmpty == false || bindings?.isEmpty == false || documents?.isEmpty == false ||
+        return components.hasData || checkFolders?.isEmpty == false || installed?.isEmpty == false || bindings?.isEmpty == false || documents?.isEmpty == false ||
             hasWorkspaceContent || hasPairingsOrActivity
     }
 

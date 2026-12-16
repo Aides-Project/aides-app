@@ -49,7 +49,7 @@ package enum ChatAttachmentFiles {
         }
     }
 
-    static func list(in root: URL) throws -> [String] {
+    package static func list(in root: URL) throws -> [String] {
         try withDirectory(in: root) { directory in
             let copy = dup(directory)
             guard copy >= 0 else { throw ChatAttachmentFileError.io }

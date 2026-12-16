@@ -71,7 +71,10 @@ public actor StateStore<State: Codable & Sendable> {
                     let (existing, migrated) = try Self.restore(payload, on: database)
                     let tx = StoreTransaction(database, upgradingWorkspace: migrated)
                     defer { tx.close() }
-                    if migrated { _ = try Self.save(existing, on: database) }
+                    if migrated {
+                        try Self.execute("CREATE TABLE IF NOT EXISTS migration_backup AS SELECT * FROM state", on:database)
+                        _ = try Self.save(existing, on: database)
+                    }
                     try (existing as? any WorkspaceLedger)?.persist(after: nil, in: tx)
                     return existing
                 }

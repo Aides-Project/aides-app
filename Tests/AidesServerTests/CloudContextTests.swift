@@ -63,7 +63,7 @@ import Synchronization
             state.app.areas = [area, learning]
             state.app.chats = [chat]
             try registry.install(LocalImport(at: ComponentTests.library), state: &state)
-            var binding = ComponentBinding(area: area.id, component: "library", kind: .connector, entry: "documents")
+            var binding = ComponentBinding(area: area.id, component: try #require(state.installed?.keys.first), kind: .connector, entry: "documents")
             binding.eligible = true
             try state.bind(binding)
             let name = mode == "blockedDirectory" ? "sk-" + String(repeating: "x", count: 22) : "Standard.md"

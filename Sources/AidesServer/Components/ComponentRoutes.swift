@@ -2,8 +2,7 @@ import AidesCore
 import Foundation
 import Vapor
 
-/// Only paired configuration edits and startup installation of the bundled
-/// package can modify component data. No Run authorizes administration.
+/// Only paired configuration edits  can modify component data. No Run authorizes administration.
 struct ComponentAdministration: ~Copyable {
     fileprivate let workspace: URL
     fileprivate let identity: UUID
@@ -29,23 +28,15 @@ extension OperationGateway {
     }
 
     func bootstrap(_ store: StateStore<ServerState>) async throws {
-        let snapshot = await store.snapshot()
-        guard let workspace = snapshot.workspaceID else { throw StorageError("Missing workspace identity.") }
-        if snapshot.installed == nil, let binary = Bundle.main.executableURL,
-           binary.deletingLastPathComponent().lastPathComponent == "Helpers" {
-            let bundled = binary.deletingLastPathComponent().deletingLastPathComponent()
-                .appending(path: "Resources/Components/library")
-            let scope = OperationScope(workspace: workspace, device: nil)
-            if let package = try? observed("bundled_component", scope: scope, key: "library", { try LocalImport(at: bundled) }) {
-                try await store.update { state in
-                    guard state.installed == nil else { return }
-                    let grant = ComponentAdministration(workspace: registry.workspace, identity: workspace,
-                                                        device: nil, expiry: .now + .seconds(30))
-                    try registry.install(package, state: &state, using: grant)
-                }
+        let current = await store.snapshot()
+        let live = Set((current.installed ?? [:]).values.map(\.directoryName))
+        if let files = try? ChatAttachmentFiles.list(in:registry.root) {
+            for name in files where name.hasSuffix("/") {
+                let dir = String(name.dropLast())
+                guard dir.wholeMatch(of: /[A-F0-9-]{36}-[A-F0-9-]{36}/) != nil, !live.contains(dir) else { continue }
+                try? FileManager.default.removeItem(at: registry.root.appending(path:dir))
             }
         }
-        let current = await store.snapshot()
         let invalid = Set(try damagedPackages(current))
         if !invalid.isEmpty {
             try await store.update { state in
@@ -64,7 +55,7 @@ extension OperationGateway {
 }
 
 extension ComponentRegistry {
-    private func staged(_ id: UUID) throws -> LocalImport {
+    func staged(_ id: UUID) throws -> LocalImport {
         let file = data.appending(path: id.uuidString + ".json")
         let bytes = try LocalImport.read(file, limit: 18_000_000)
         try FileManager.default.removeItem(at: file)
@@ -77,19 +68,27 @@ extension ComponentRegistry {
         try state.editContext(edit.revision, device: device)
         var deleted = [URL]()
         func removeLibraries(_ bindings: Set<UUID>, state: inout ServerState) {
-            deleted += (state.documents ?? []).filter { bindings.contains($0.binding) }.map { file($0.id) }
-            state.documents?.removeAll { bindings.contains($0.binding) }
+            state.detach(bindings)
             state.bindings?.removeAll { bindings.contains($0.id) }
         }
         switch edit.change {
         case .install(let id): try install(staged(id), state: &state, using: grant)
         case .uninstall(let id, let areas):
             let bindings = (state.bindings ?? []).filter { $0.component == id }
-            guard state.installed?[id] != nil, Set(areas) == Set(bindings.map(\.area)) else { throw Abort(.conflict) }
+            guard UUID(uuidString:id) != nil, let installed = state.installed?[id], Set(areas) == Set(bindings.map(\.area)) else { throw Abort(.conflict) }
             removeLibraries(Set(bindings.map(\.id)), state: &state)
             state.installed?[id] = nil
-            deleted.append(root.appending(path: id))
-        case .bind(let binding): try state.bind(binding)
+            deleted.append(root.appending(path: installed.directoryName))
+        case .bind(var binding):
+            if UUID(uuidString:binding.component) == nil {
+                let matches = (state.installed ?? [:]).values.filter { $0.manifest.id == binding.component }
+                guard matches.count == 1, let match = matches.first else { throw Abort(.conflict) }
+                binding.component = match.storageKey
+            }
+            guard binding.kind == .skill || binding.kind == .connector, state.components.settings[binding.id] == nil,
+                  state.documents?.contains(where:{ $0.binding == binding.id }) != true || state.bindings?.contains(where:{$0.id == binding.id}) == true
+            else { throw Abort(.conflict) }
+            try state.bind(binding)
         case .remove(let id): removeLibraries([id], state: &state)
         case .deleteDocument(let id):
             guard state.documents?.contains(where: { $0.id == id }) == true else { throw Abort(.notFound) }

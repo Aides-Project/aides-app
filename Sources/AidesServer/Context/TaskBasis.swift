@@ -57,7 +57,7 @@ struct TaskBasis: Codable, Sendable {
     }
 
     func allows(_ binding: ComponentBinding, package: InstalledComponent) -> Bool {
-        guard binding.enabled, binding.component == package.manifest.id,
+        guard binding.enabled, binding.component == package.storageKey,
               let stamp = bindings[binding.id.uuidString], let entry = packages[binding.component] else { return false }
         return stamp == (try? Self.fingerprint(binding)) && entry == (try? Self.fingerprint(package))
     }

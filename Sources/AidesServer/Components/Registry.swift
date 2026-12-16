@@ -8,6 +8,26 @@ struct InstalledComponent: Codable, Sendable {
     let source: String
     let hashes: [String: String]
     var generation: UUID? = UUID()
+    var installation: UUID?
+    var github: ComponentOrigin?
+    var digest: String?
+    var definitions: [String:CJ]?
+    var updatePolicy: String?
+    var storageKey: String { installation?.uuidString ?? "" }
+    var directoryName: String { storageKey + "-" + (generation?.uuidString ?? "") }
+    func definition(_ binding:ComponentBinding) -> CJ? {
+        guard let entry = manifest.entries.first(where: { $0.0 == binding.kind && $0.1.id == binding.entry }) else { return nil }
+        return definitions?[entry.1.entry]
+    }
+}
+
+struct ComponentOrigin: Codable, Sendable {
+    let repository: String
+    let ownerID: Int
+    let repositoryID: Int
+    let version: String
+    let digest: String
+    var official: Bool { ownerID == 368857922 }
 }
 
 struct ComponentRegistry: Sendable {
@@ -17,55 +37,38 @@ struct ComponentRegistry: Sendable {
     var root: URL { workspace.appending(path: "Components") }
     var data: URL { workspace.appending(path: "Context") }
 
-    func validate(_ package: LocalImport) throws -> InstalledComponent {
-        let invalid = Abort(.badRequest, reason: "Invalid component manifest, path or dependency.")
-        func valid(_ id: String) -> Bool {
-            id.range(of: #"^[a-z][a-z0-9_-]{0,62}$"#, options: .regularExpression) != nil
-        }
-        guard package.bytes <= 1_048_576, let bytes = package.files["component.json"],
-              let m = try? JSONDecoder().decode(ComponentManifest.self, from: bytes),
-              m.schemaVersion == 1, valid(m.id), !m.name.isEmpty, m.name.count <= 100,
-              m.version.range(of: #"^[0-9]+\.[0-9]+\.[0-9]+$"#, options: .regularExpression) != nil,
-              (1...100).contains(m.entries.count) else { throw invalid }
-        var keys = Set<String>()
-        for (kind, item) in m.entries {
-            let prefix = kind == .connector ? "connector/" : kind.rawValue + "s/"
-            guard valid(item.id), !item.name.isEmpty, item.searchable.utf8.count <= 3000,
-                  keys.insert(kind.rawValue + ":" + item.id).inserted,
-                  item.entry.hasPrefix(prefix), let file = package.files[item.entry],
-                  !file.isEmpty, String(data: file, encoding: .utf8) != nil else { throw invalid }
-            switch kind {
-            case .connector:
-                guard item.entry.hasSuffix(".json"),
-                      let object = try JSONSerialization.jsonObject(with: file) as? [String: Any],
-                      object["handler"] as? String == "documents", object["readOnly"] as? Bool == true else { throw invalid }
-            case .skill:
-                guard item.entry == "skills/" + item.id + "/SKILL.md" else { throw invalid }
-            case .view, .widget:
-                guard item.entry.hasSuffix(".json"), try JSONSerialization.jsonObject(with: file) is [String: Any] else { throw invalid }
-            }
-        }
-        for (kind, entry) in m.entries {
-            for dep in entry.requires ?? [] {
-                guard kind == .skill && dep.hasPrefix("connector:") && keys.contains(dep) else { throw invalid }
-            }
-        }
-        for (path, file) in package.files {
-            guard !path.hasPrefix("/"), !path.contains("\\"), file.count <= 131_072,
-                  path.split(separator: "/", omittingEmptySubsequences: false).allSatisfy({ !$0.isEmpty && !$0.hasPrefix(".") }),
-                  path.hasSuffix(".json") || path.hasSuffix(".md") else { throw invalid }
-        }
-        return InstalledComponent(manifest: m, source: package.source, hashes: package.files.mapValues(LocalImport.digest))
-    }
-
-    func install(_ package: LocalImport, state: inout ServerState, using grant: borrowing ComponentAdministration) throws {
+    /// Publish into a fresh generation. SQLite is the only active pointer.
+    /// An interrupted update leaves an unreferenced copy, never a torn installation.
+    func install(_ package: LocalImport, state: inout ServerState, using grant: borrowing ComponentAdministration,
+                 replacing: UUID? = nil, origin: ComponentOrigin? = nil) throws {
         try grant.check(self, in: state)
-        let record = try validate(package)
-        let id = record.manifest.id
-        let old = state.installed?[id]
-        guard old == nil || old?.source == record.source else {
-            throw Abort(.conflict, reason: "A different source already owns this component ID.")
+        let (manifest, definitions) = try PackageContract(files: package.files).validate()
+        let previous = state.installed?[replacing?.uuidString ?? ""]
+        if replacing != nil {
+            guard let previous, previous.manifest.id == manifest.id,
+                  previous.github?.repositoryID == origin?.repositoryID, previous.github?.ownerID == origin?.ownerID else {
+                throw Abort(.conflict,reason:"Installation or repository identity changed.")
+            }
         }
+        if let origin {
+            guard origin.version == manifest.version, origin.digest == package.source,
+                  !(state.installed ?? [:]).values.contains(where: {
+                      $0.github?.repositoryID == origin.repositoryID && $0.installation != replacing
+                  }) else { throw Abort(.conflict) }
+            if let previous {
+                if previous.manifest.version == manifest.version {
+                    guard previous.digest == origin.digest else { throw Abort(.conflict,reason:"Release content changed.") }
+                    if (try? LocalImport(at:root.appending(path:previous.directoryName)).files.mapValues(LocalImport.digest)) == previous.hashes { return }
+                } else {
+                    guard try PackageContract.version(previous.manifest.version).lexicographicallyPrecedes(PackageContract.version(manifest.version)) else { throw Abort(.conflict) }
+                }
+            }
+        }
+        let hashes = package.files.mapValues(LocalImport.digest)
+        let digest = try origin?.digest ?? TaskBasis.fingerprint(hashes)
+        let record = InstalledComponent(manifest:manifest,source:package.source,hashes:hashes,
+            installation:replacing ?? UUID(),github:origin,digest:digest,definitions:definitions,updatePolicy:previous?.updatePolicy)
+        let id = record.storageKey
         try LocalImport.makeDirectory(root)
         let stage = root.appending(path: ".install-" + UUID().uuidString)
         try LocalImport.makeDirectory(stage)
@@ -75,22 +78,16 @@ struct ComponentRegistry: Sendable {
             try LocalImport.makeDirectory(target.deletingLastPathComponent())
             try bytes.write(to: target, options: .withoutOverwriting)
         }
-        let copy = try validate(LocalImport(at: stage))
-        guard record.hashes == copy.hashes else { throw Abort(.badRequest) }
-        let destination = root.appending(path: id)
-        if old != nil && FileManager.default.fileExists(atPath: destination.path) {
-            guard renamex_np(stage.path, destination.path, UInt32(RENAME_SWAP)) == 0 else {
-                throw Abort(.conflict, reason: "Could not replace component.")
-            }
-        } else { try FileManager.default.moveItem(at: stage, to: destination) }
+        guard try LocalImport(at:stage).files == package.files else { throw Abort(.badRequest) }
+        try grant.check(self,in:state)
+        try FileManager.default.moveItem(at: stage, to: root.appending(path:record.directoryName))
         if state.installed == nil { state.installed = [:] }
         state.installed?[id] = record
-        if old?.hashes != record.hashes {
-            for i in (state.bindings ?? []).indices where state.bindings?[i].component == id {
-                state.bindings?[i].enabled = false
-                state.bindings?[i].eligible = false
-                state.bindings?[i].version += 1
-            }
+        for i in (state.bindings ?? []).indices where state.bindings?[i].component == id {
+            state.bindings?[i].enabled = false
+            state.bindings?[i].eligible = false
+            state.bindings?[i].version += 1
+            state.bindings?[i].generation = UUID()
         }
     }
 
@@ -101,11 +98,11 @@ extension ServerState {
         try requireArea(proposal.area)
         guard let package = installed?[proposal.component],
               let (_, entry) = package.manifest.entries.first(where: { $0.0 == proposal.kind && $0.1.id == proposal.entry }),
-              proposal.kind == .connector || proposal.kind == .skill,
+              package.storageKey == proposal.component,
               proposal.projects.allSatisfy({ id in app.projects.contains { $0.id == id && $0.areaID == proposal.area } })
         else { throw Abort(.badRequest) }
         var all = bindings ?? []
-        let existing = all.first { $0.id == proposal.id || ($0.area == proposal.area && $0.component == proposal.component &&
+        let existing = all.first { $0.id == proposal.id || (proposal.kind == .skill && $0.area == proposal.area && $0.component == proposal.component &&
             $0.kind == proposal.kind && $0.entry == proposal.entry) }
         if let old = existing {
             guard old.area == proposal.area, old.component == proposal.component, old.id == proposal.id,

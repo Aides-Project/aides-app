@@ -78,11 +78,20 @@ extension ServerState: WorkspaceMigration {
     private struct Header: Decodable { let schemaVersion: Int? }
 
     static func migrate(_ payload: Data, rows: [String: Data]) throws -> Data? {
+        let old: Data
         if let version = try AppJSON.decoder().decode(Header.self, from: payload).schemaVersion {
+            if version == 3 { return nil }
             guard version == 2 else { throw StorageError("Unsupported Aides workspace version.") }
-            return nil
+            old = payload
+        } else { old = try V1Upgrade(payload, rows: rows).encoded() }
+        guard var root = try JSONSerialization.jsonObject(with:old) as? [String:Any], root["components"] == nil else {
+            throw StorageError("Invalid prototype workspace.")
         }
-        return try V1Upgrade(payload, rows: rows).encoded()
+        root["components"] = try JSONSerialization.jsonObject(with:AppJSON.encoder().encode(ComponentWorkspace()))
+        var result = try AppJSON.decoder().decode(ServerState.self,from:JSONSerialization.data(withJSONObject:root))
+        try result.quarantinePrototype()
+        result.schemaVersion = 3
+        return try AppJSON.encoder().encode(result)
     }
 
     func validateRuns() throws {

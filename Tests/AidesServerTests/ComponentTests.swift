@@ -26,7 +26,7 @@ extension ComponentRegistry {
 
 struct ComponentTests {
     static let library = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-        .deletingLastPathComponent().appending(path: "Components/library")
+        .deletingLastPathComponent().appending(path: "Tests/Fixtures/Components/library")
 
     @Test func installOnceBindTwiceAndDetectTampering() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
@@ -37,7 +37,7 @@ struct ComponentTests {
         for name in ["Coding", "Learning"] {
             let area = Area(name: name, icon: .book, sortOrder: 0)
             state.app.areas.append(area)
-            try state.bind(.init(area: area.id, component: "library", kind: .connector, entry: "documents"))
+            try state.bind(.init(area: area.id, component: try #require(state.installed?.keys.first), kind: .connector, entry: "documents"))
         }
         let gateway = OperationGateway(registry: registry)
         let device = PairedDevice(name: "Fixture viewer")
@@ -48,11 +48,12 @@ struct ComponentTests {
         first.enabled = false
         try state.bind(first)
         #expect(state.bindings?.filter(\.enabled).count == 1)
-        let file = registry.root.appending(path: "library/skills/review-spec/SKILL.md")
+        let record = try #require(state.installed?.values.first)
+        let file = registry.root.appending(path: record.directoryName + "/skills/review-spec/SKILL.md")
         try FileManager.default.removeItem(at: file)
         try FileManager.default.createSymbolicLink(at: file, withDestinationURL: Self.library.appending(path: "component.json"))
-        #expect(try gateway.inventory(state, device: device.id).invalid == ["library"])
-        #expect(throws: (any Error).self) { try LocalImport(at: registry.root.appending(path: "library")) }
+        #expect(try gateway.inventory(state, device: device.id).invalid == [record.storageKey])
+        #expect(throws: (any Error).self) { try LocalImport(at: registry.root.appending(path: record.directoryName)) }
     }
 }
 

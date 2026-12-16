@@ -92,7 +92,7 @@ struct RunMigrationTests {
         let disk = try db.main()
         let app = try #require(disk["app"] as? Object)
         let records = try #require(disk["runs"] as? [Object])
-        #expect(disk["schemaVersion"] as? Int == 2)
+        #expect(disk["schemaVersion"] as? Int == 3)
         #expect(app["tasks"] == nil && app["schedules"] == nil)
         #expect(records.count == wire.tasks.count)
         #expect(records.allSatisfy { $0["instruction"] == nil && $0["result"] == nil })
@@ -156,7 +156,7 @@ struct RunMigrationTests {
         #expect(try db.read().runs.count == 6)
         try db.execute("DROP TRIGGER reject_upgrade")
         _ = try db.open()
-        #expect(try db.main()["schemaVersion"] as? Int == 2)
+        #expect(try db.main()["schemaVersion"] as? Int == 3)
         #expect(try db.sideTables() == auxiliary)
     }
 

@@ -1,0 +1,78 @@
+import Foundation
+import AidesCore
+
+struct ComponentWorkspace: Codable, Sendable {
+    var settings = [UUID:CJ]()
+    var datasets = [UUID:ComponentDataset]()
+    var connections = [UUID:CJ]()
+    var rules = [UUID:CJ]()
+    var receipts = [UUID:CJ]()
+    var directories = [UUID:String]()
+    var hasData: Bool {
+        !settings.isEmpty || !datasets.isEmpty || !connections.isEmpty || !rules.isEmpty || !receipts.isEmpty
+    }
+}
+
+struct ComponentDataset: Codable, Sendable {
+    var id = UUID()
+    let area: UUID
+    var name: String
+    var definition: CJ
+    var manager: UUID?
+    var revision = 0
+    var records = [String:[CJ]]()
+    var documentIDs: [UUID] = []
+    var created = Date()
+    var source: UUID?
+    static let documents = CJ.object(["id":.string("documents"),"version":.number(1),"collections":.array([])])
+}
+
+extension ServerState {
+    mutating func detach(_ ids: Set<UUID>) {
+        for binding in bindings ?? [] where ids.contains(binding.id) {
+            let docs = (documents ?? []).filter { $0.binding == binding.id }
+            if !docs.isEmpty {
+                var set = ComponentDataset(area:binding.area,name:components.settings[binding.id]?["name"]?.text ?? binding.entry,
+                                           definition:ComponentDataset.documents)
+                set.documentIDs = docs.map(\.id)
+                set.source = UUID(uuidString:binding.component)
+                components.datasets[set.id] = set
+                for i in (documents ?? []).indices where documents?[i].binding == binding.id { documents?[i].binding = set.id }
+            }
+            components.settings.removeValue(forKey:binding.id)
+            components.directories.removeValue(forKey:binding.id)
+            components.rules = components.rules.filter { $0.value["binding"]?.uuid != binding.id }
+        }
+    }
+
+    /// No published operation or account can be inferred from prototype metadata.
+    /// Keep the original grants as audit records only. Re-link by explicit consent.
+    mutating func quarantinePrototype() throws {
+        let originals = installed ?? [:]
+        var mapping = [String:String]()
+        installed = [:]
+        for (key,var record) in originals {
+            record.installation = UUID()
+            record.generation = UUID()
+            record.github = nil
+            record.definitions = nil
+            mapping[key] = record.storageKey
+            installed?[record.storageKey] = record
+        }
+        let old = bindings ?? []
+        if !old.isEmpty {
+            legacy.fields["prototypeBindings"] = try AppJSON.decoder().decode(LegacyWorkspaceValue.self,from:AppJSON.encoder().encode(old))
+        }
+        detach(Set(old.map(\.id)))
+        bindings = old.map { original in
+            var b = original
+            b.component = mapping[b.component] ?? UUID().uuidString
+            b.enabled = false
+            b.eligible = false
+            b.generation = UUID()
+            b.version += 1
+            return b
+        }
+        if !old.isEmpty || !originals.isEmpty { contextRevision = (contextRevision ?? 0) + 1 }
+    }
+}

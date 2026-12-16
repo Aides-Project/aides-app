@@ -51,9 +51,9 @@ struct LookupFixture {
         state.app.areas = [area]
         state.app.models = [model]
         try registry.install(LocalImport(at: library), state: &state)
-        let connector = ComponentBinding(area: area.id, component: "library", kind: .connector, entry: "documents")
+        let connector = ComponentBinding(area: area.id, component: try #require(state.installed?.keys.first), kind: .connector, entry: "documents")
         try state.bind(connector)
-        var method = ComponentBinding(area: area.id, component: "library", kind: .skill, entry: "review-spec")
+        var method = ComponentBinding(area: area.id, component: try #require(state.installed?.keys.first), kind: .skill, entry: "review-spec")
         method.manual = manual
         try state.bind(method)
         let bytes = Data(contents.utf8)
@@ -298,7 +298,7 @@ extension ComponentTests {
         for invalid in ["../SKILL.md", "extra/../checklist.md", "extra/undeclared.md", "/checklist.md"] {
             #expect(throws: StorageError.self) { try read(invalid) }
         }
-        let installed = fixture.registry.root.appending(path: "library/skills/review-spec/references/extra/checklist.md")
+        let installed = fixture.registry.root.appending(path: try #require(fixture.state.installed?.values.first).directoryName + "/skills/review-spec/references/extra/checklist.md")
         try Data("Replaced".utf8).write(to: installed)
         #expect(throws: StorageError.self) { try read(name) }
     }

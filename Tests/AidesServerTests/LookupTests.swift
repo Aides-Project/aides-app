@@ -34,9 +34,9 @@ extension LookupTests {
         for name in ["Coding", "Learning"] {
             let area = Area(name: name, icon: .book, sortOrder: 0)
             state.app.areas.append(area)
-            let connector = ComponentBinding(area: area.id, component: "library", kind: .connector, entry: "documents")
+            let connector = ComponentBinding(area: area.id, component: try #require(state.installed?.keys.first), kind: .connector, entry: "documents")
             try state.bind(connector)
-            try state.bind(.init(area: area.id, component: "library", kind: .skill, entry: "review-spec"))
+            try state.bind(.init(area: area.id, component: try #require(state.installed?.keys.first), kind: .skill, entry: "review-spec"))
             let data = Data((name == "Coding" ? "离线启动、断网恢复" : "OTHER-AREA-83").utf8)
             let doc = LibraryDocument(binding: connector.id, name: "验收标准.md", digest: LocalImport.digest(data), version: 1)
             try LocalImport.makeDirectory(registry.file(doc.id).deletingLastPathComponent())

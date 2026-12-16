@@ -104,13 +104,13 @@ struct ComponentRead: ~Copyable {
         return String(decoding: data, as: UTF8.self)
     }
 
-    fileprivate static func entry(_ record: InstalledComponent, path: String, registry: ComponentRegistry) throws -> Data {
+    static func entry(_ record: InstalledComponent, path: String, registry: ComponentRegistry) throws -> Data {
         guard let hash = record.hashes[path], !path.contains("\\"),
-              !record.manifest.id.contains("/"), !record.manifest.id.hasPrefix("."),
+              !record.directoryName.contains("/"), !record.directoryName.hasPrefix("."),
               path.split(separator: "/", omittingEmptySubsequences: false).allSatisfy({ !$0.isEmpty && !$0.hasPrefix(".") })
         else { throw StorageError("Undeclared component entry.") }
-        let url = registry.root.appending(path: record.manifest.id).appending(path: path)
-        let bytes = try LocalImport.read(url, limit: 131_072)
+        let url = registry.root.appending(path: record.directoryName).appending(path: path)
+        let bytes = try LocalImport.read(url, limit: 524_288)
         guard hash == LocalImport.digest(bytes) else { throw StorageError("Component changed. Reinstall it.") }
         return bytes
     }
@@ -329,7 +329,7 @@ private extension Policy {
               let binding = state.bindings?.first(where: { $0.id == current.binding && $0.enabled && $0.kind == .connector }),
               state.app.areas.contains(where: { $0.id == binding.area }),
               binding.projects.allSatisfy({ id in state.app.projects.contains { $0.id == id && $0.areaID == binding.area } }),
-              let package = state.installed?[binding.component], package.manifest.id == binding.component,
+              let package = state.installed?[binding.component], package.storageKey == binding.component,
               package.manifest.connectors?.contains(where: { $0.id == binding.entry }) == true else {
             throw StorageError("Document binding is no longer active.")
         }

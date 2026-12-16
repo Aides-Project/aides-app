@@ -180,9 +180,9 @@ extension ComponentTests {
         var f = TurnFixture()
         let package = try LocalImport(at: Self.library)
         try registry.install(package, state: &f.state)
-        let proposal = ComponentBinding(area: f.coding.id, component: "library", kind: .connector, entry: "documents")
+        let proposal = ComponentBinding(area: f.coding.id, component: try #require(f.state.installed?.keys.first), kind: .connector, entry: "documents")
         try f.state.bind(proposal)
-        let installed = try #require(f.state.installed?["library"])
+        let installed = try #require(f.state.installed?.values.first)
         let original = try #require(f.state.bindings?.first)
         let doc = LibraryDocument(binding: original.id, name: "Private.md", digest: "digest", version: 1)
         f.state.documents = [doc] // No file exists. Freezing the directory must not try to open it.
@@ -206,7 +206,7 @@ extension ComponentTests {
         #expect(original.version == recreated.version && original.id == recreated.id)
         #expect(!basis.allows(recreated, package: installed))
         try registry.install(package, state: &f.state)
-        let updated = try #require(f.state.installed?["library"])
+        let updated = try #require(f.state.installed?.values.first { $0.storageKey != installed.storageKey })
         #expect(!basis.allows(original, package: updated))
     }
 }
