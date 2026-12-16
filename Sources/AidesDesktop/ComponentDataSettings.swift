@@ -35,15 +35,7 @@ struct ComponentDataSettings: View {
                         }
                         Menu(L10n.text("Change manager")) {
                             ForEach(client.installations.filter { !$0.flag("invalid") }, id: \.fieldID) { item in
-                                Button(item.packageLabel) {
-                                    confirmation = ComponentConfirmation(title: L10n.text("Change manager?"),
-                                        summary: dataset.fieldName + "\n" + item.packageLabel + "\n" +
-                                            L10n.text("The previous manager will lose write access."),
-                                        button: L10n.text("Change manager")) {
-                                        try await client.change("transfer", ["dataset": .string(dataset.fieldID),
-                                            "installation": .string(item.fieldID)], at: revision)
-                                    }
-                                }
+                                Button(item.packageLabel) { reviewTransfer(dataset, to:item) }
                             }
                         }
                         Spacer()
@@ -69,6 +61,42 @@ struct ComponentDataSettings: View {
             }.padding().frame(width: 480, height: 470)
         }
         .onChange(of: client.epoch) { detail = nil }
+    }
+
+    private func reviewTransfer(_ dataset:ComponentJSON, to item:ComponentJSON) {
+        guard let area = client.area else { return }
+        let epoch = client.epoch
+        let expected = revision
+        let request:ComponentClient.Payload = ["dataset":.string(dataset.fieldID),
+            "installation":.string(item.fieldID),"area":.string(area.uuidString)]
+        loading = true
+        Task {
+            defer { loading = false }
+            do {
+                let preview = try await client.request("migrationPreview", request)
+                guard epoch == client.epoch else { return }
+                let migration = preview["migration"]
+                var lines = [dataset.fieldName,item.packageLabel]
+                if let migration {
+                    guard let from = migration["from"]?.intValue, let to = migration["to"]?.intValue,
+                          !migration.strings("changes").isEmpty else { throw ServerError.invalidResponse }
+                    lines.append(L10n.text("Dataset version") + " \(from) → \(to)")
+                    lines.append(contentsOf:migration.strings("changes"))
+                    lines.append(L10n.text("The changes apply to a verified copy. Reconnect bindings after the upgrade."))
+                } else if !preview.flag("compatible") { throw ServerError.invalidResponse }
+                lines.append(L10n.text("The previous manager will lose write access."))
+                confirmation = ComponentConfirmation(
+                    title:migration == nil ? L10n.text("Change manager?") : L10n.text("Upgrade this dataset?"),
+                    summary:lines.joined(separator:"\n"),
+                    button:migration == nil ? L10n.text("Change manager") : L10n.text("Upgrade dataset")) {
+                        var payload = request
+                        payload["migration"] = migration
+                        try await client.change("transfer",payload,at:expected)
+                    }
+            } catch {
+                if epoch == client.epoch { self.error = L10n.error(error.localizedDescription) }
+            }
+        }
     }
 
     private func restore() {

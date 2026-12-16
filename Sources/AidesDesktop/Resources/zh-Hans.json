@@ -1,4 +1,8 @@
 {
+  "Dataset version": "数据集版本",
+  "Upgrade this dataset?": "升级这个数据集？",
+  "Upgrade dataset": "升级数据集",
+  "The changes apply to a verified copy. Reconnect bindings after the upgrade.": "更改会在副本上验证，升级后需要重新绑定。",
   "Only a copy of check.sh runs in an offline Linux guest. The project folder is never mounted.": "只在离线 Linux 虚拟机里运行 check.sh 副本，不挂载项目文件夹。",
   "This Mac script requires stronger isolation. Aides cannot run it in Linux or directly on the host.": "此 Mac 脚本需要更强的隔离。Aides 无法在 Linux 或宿主机上直接运行它。",
   "The reply changed. Refresh its progress before continuing.": "回复状态已变化，请查看最新进度后再继续。",
