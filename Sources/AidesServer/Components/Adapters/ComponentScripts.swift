@@ -5,9 +5,8 @@ extension ComponentAdapterHost {
     func command(_ execution: ComponentJSON, actual: ComponentJSON) async throws -> ComponentJSON {
         guard let program = execution["program"]?.stringValue else { throw ComponentAdapterError.invalid }
         let arguments = try execution.adapterStrings("arguments")
-        switch (program, arguments) {
-        case ("/bin/pwd", []), ("/bin/pwd", ["-P"]), ("/bin/ls", ["-1"]): break
-        default: throw ComponentAdapterError.denied
+        guard ComponentExecutionContract.allowsProgram(program, arguments:arguments) else {
+            throw ComponentAdapterError.denied
         }
         let child = try withDirectory { fd in
             try ComponentProcess(program: program, arguments: arguments, directory: fd, timeout: .seconds(3))

@@ -18,6 +18,10 @@ struct ComponentExecutionContractTests {
     @Test func refusesMixedAdaptersUndeclaredEffectsAndMissingReferences() throws {
         try check(#"{"adapter":"storage","action":"summary","collection":"records","field":"amount"}"#,["read"])
         try check(#"{"adapter":"http","url":"https://api.example.org/items/{id}","method":"GET"}"#,["read","outbound"])
+        try check(#"{"adapter":"cli","program":"/bin/ls","arguments":["-1"]}"#,["read","execute"])
+        #expect(throws:StorageError.self) {
+            try check(#"{"adapter":"cli","program":"/bin/ls","arguments":["-R"]}"#,["read","execute"])
+        }
         let invalid: [(String,String)] = [
             (#"{"adapter":"http","method":"GET","url":"https://example.org/items"}"#, "operation: /execution/url"),
             (#"{"adapter":"http","method":"DELETE","url":"https://example.org/items"}"#, "operation: /effects"),

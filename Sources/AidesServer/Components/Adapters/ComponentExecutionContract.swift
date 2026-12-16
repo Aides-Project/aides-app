@@ -10,6 +10,13 @@ enum ComponentExecutionContract {
         "browser":"url action body", "files":"action name", "storage":"action collection field"
     ]
 
+    static func allowsProgram(_ program: String, arguments: [String]) -> Bool {
+        switch (program, arguments) {
+        case ("/bin/pwd", []), ("/bin/pwd", ["-P"]), ("/bin/ls", ["-1"]): true
+        default: false
+        }
+    }
+
     static func validate(_ operation: CJ, in connector: CJ, path: String) throws {
         let at = path + "/execution"
         func require(_ condition: Bool, _ field: String) throws {
@@ -67,7 +74,8 @@ enum ComponentExecutionContract {
             }
         case "cli":
             try require(effects.isSuperset(of:["read","execute"]),path + "/effects")
-            _ = try string("program")
+            let program = try string("program")
+            try require(allowsProgram(program, arguments:e["arguments"]?.strings ?? []), at + "/program")
         case "storage":
             let action = e["action"]?.text ?? ""
             try require(["documents","list","summary","get","commit","delete"].contains(action), at + "/action")
@@ -90,8 +98,8 @@ enum ComponentExecutionContract {
             let digest = try string("schemaDigest")
             if e["program"] != nil {
                 let program = try string("program")
-                try require(program.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9_.-]{0,127}/) != nil, at + "/program")
-                try require(effects.contains("execute"), path + "/effects")
+                try require(program.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9_.-]{0,127}/) != nil &&
+                            effects.contains("execute"), at + "/program")
             }
             try require((e["url"] != nil) != (e["program"] != nil) && digest.wholeMatch(of: /[a-f0-9]{64}/) != nil,at)
         default: throw StorageError("adapter: " + at + "/adapter")
