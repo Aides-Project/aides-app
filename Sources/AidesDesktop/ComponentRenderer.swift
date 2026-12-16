@@ -129,8 +129,9 @@ private struct ComponentRows: View {
             if rows.count > 6 { TextField(L10n.text("Filter"), text: $search).textFieldStyle(.roundedBorder) }
             if table {
                 HStack {
-                    ForEach(fields, id: \.self) { Text($0).frame(maxWidth: .infinity, alignment: .leading) }
-                }.font(.caption).foregroundStyle(.secondary)
+                    ForEach(fields, id: \.self) { Text($0).font(.caption).frame(maxWidth: .infinity, alignment: .leading) }
+                    if let action { Button(action.fieldName) {}.hidden().accessibilityHidden(true) }
+                }.foregroundStyle(.secondary)
             }
             ForEach(items.indices, id: \.self) { i in
                 let item = items[i]

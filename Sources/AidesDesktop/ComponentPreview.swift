@@ -49,7 +49,7 @@ struct ComponentPreview: View {
                     case "denied": Text(L10n.text("Access denied."))
                     case "error": Text(fixture.page.content["errorState"]?.stringValue ?? L10n.text("Could not load data."))
                     default:
-                        if fixture.data.isEmpty && !fixture.page.sources.isEmpty {
+                        if fixture.mode == "empty" || (fixture.data.isEmpty && !fixture.page.sources.isEmpty) {
                             Text(fixture.page.content["emptyState"]?.stringValue ?? L10n.text("No results"))
                         }
                         ComponentRenderer(page: fixture.page, data: fixture.data, state: $state,
