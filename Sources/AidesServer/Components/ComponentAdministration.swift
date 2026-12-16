@@ -1,0 +1,195 @@
+import AidesCore
+import Foundation
+import Vapor
+
+extension ServerState {
+    func componentCatalog(_ query:CJ) throws -> CJ {
+        let area = query["area"]?.uuid, project = query["project"]?.uuid
+        if let area { _ = try chatArea(area, projectID:project) }
+        let packages = try (installed ?? [:]).values.sorted { $0.storageKey < $1.storageKey }.map { package -> CJ in
+            var metadata = [String:CJ](), pages = [String:CJ]()
+            for (kind,entry) in package.manifest.entries {
+                guard let body = package.definitions?[entry.entry] else { continue }
+                if kind == .connector {
+                    var display = body.objectValue ?? [:]
+                    display["supportsDocuments"] = .bool(body["resources"]?.list.contains { $0["type"] == .string("documents") } == true)
+                    metadata[entry.id] = .object(display)
+                } else if let schema = body["configuration"] { pages[entry.id] = .object(["configuration":schema]) }
+            }
+            return .object(["id":.string(package.storageKey),"manifest":try .encoding(package.manifest),
+                            "source":.string(package.github == nil ? "local" : "github"),"official":.bool(package.github?.official == true),
+                            "repository":.string(package.github?.repository ?? ""),"digest":.string(package.digest ?? ""),
+                            "updatePolicy":.string(package.updatePolicy ?? "notify"),"connectors":.object(metadata),"pages":.object(pages),
+                            "invalid":.bool(package.definitions == nil)])
+        }
+        let visible = (bindings ?? []).filter {
+            $0.area == area && (project == nil || $0.projects.isEmpty || $0.projects.contains(where:{ $0 == project }))
+        }
+        let ids = Set(visible.map(\.id))
+        let rows = try visible.map { binding -> CJ in
+            var fields = components.settings[binding.id]?.objectValue ?? [:]
+            fields.merge(try CJ.encoding(binding).objectValue ?? [:]) { _,new in new }
+            fields.removeValue(forKey:"generation")
+            fields.removeValue(forKey:"directoryID")
+            fields["installation"] = .string(binding.component)
+            return .object(fields)
+        }
+        let sets = components.datasets.values.filter { $0.area == area && project == nil }.map { set in
+            CJ.object(["id":.id(set.id),"name":.string(set.name),"area":.id(set.area),"revision":.int(set.revision),"manager":set.manager.map(CJ.id) ?? .null])
+        }
+        return .object(["revision":.int(contextRevision ?? 0),"installations":.array(packages),"bindings":.array(rows),
+                        "datasets":.array(sets),"connections":.array(Array(components.connections.values)),
+                        "rules":.array(components.rules.values.filter { $0["binding"]?.uuid.map(ids.contains) == true }),
+                        "documents":try .encoding((documents ?? []).filter { ids.contains($0.binding) })])
+    }
+
+    func activeBinding(_ id:UUID) throws -> ComponentBinding {
+        guard let binding = bindings?.first(where:{ $0.id == id && $0.enabled }),
+              installed?[binding.component]?.definitions != nil else { throw Abort(.forbidden) }
+        try requireArea(binding.area)
+        return binding
+    }
+
+    func pageConnector(_ page:ComponentBinding) throws -> ComponentBinding {
+        guard [.view,.widget].contains(page.kind),
+              let id = components.settings[page.id]?["connector"]?.uuid else { throw Abort(.forbidden) }
+        let b = try activeBinding(id)
+        guard b.kind == .connector, b.area == page.area, b.component == page.component,
+              b.projects.isEmpty || (!page.projects.isEmpty && Set(page.projects).isSubset(of:b.projects)),
+              components.settings[page.id]?["connectorVersion"]?.intValue == b.version else { throw Abort(.forbidden) }
+        return b
+    }
+
+    mutating func saveBinding(_ raw:CJ, registry:ComponentRegistry) throws {
+        let installation = try raw.identifier("installation")
+        let area = try raw.identifier("area")
+        let entry = try raw.field("entry")
+        guard let kind = EntryKind(rawValue:try raw.field("kind")), let package = installed?[installation.uuidString],
+              package.definitions != nil else { throw Abort(.badRequest) }
+        var b = ComponentBinding(area:area,component:installation.uuidString,kind:kind,entry:entry)
+        if raw["id"] != nil {
+            guard let old = bindings?.first(where:{ $0.id == raw["id"]?.uuid }), old.version == raw["version"]?.intValue,
+                  old.component == b.component, old.area == area, old.entry == entry, old.kind == kind else { throw Abort(.conflict) }
+            b = old
+        }
+        b.enabled = raw["enabled"]?.boolValue ?? true
+        b.manual = raw["manual"]?.boolValue ?? false
+        b.eligible = raw["eligible"]?.boolValue ?? false
+        let projects = raw["projects"]?.list ?? []
+        b.projects = projects.compactMap(\.uuid)
+        guard b.projects.count == projects.count else { throw Abort(.badRequest) }
+        var fields = (raw.objectValue ?? [:]).filter { ["name","operations","connection","resources","dataset","configuration","connector","size","order"].contains($0.key) }
+        let definition = package.definition(b)
+        if let schema = definition?["configuration"] { try ComponentSchema.check(raw["configuration"] ?? .object([:]),schema) }
+        if kind == .connector {
+            let ops = Set(definition?["operations"]?.list.compactMap { $0["id"]?.stringValue } ?? [])
+            guard Set(raw["operations"]?.strings ?? []).isSubset(of:ops) else { throw Abort(.forbidden) }
+            if let connection = raw["connection"]?.uuid {
+                guard let owner = components.connections[connection], owner["installation"]?.uuid == installation,
+                      owner["entry"]?.text == entry else { throw Abort(.forbidden) }
+            }
+            if let token = raw["directoryToken"]?.uuid {
+                let file = registry.data.appending(path:token.uuidString+".directory")
+                let grant = try JSONDecoder().decode(CJ.self,from:LocalImport.read(file,limit:8192))
+                try FileManager.default.removeItem(at:file)
+                let url = URL(fileURLWithPath:try grant.field("path")).standardizedFileURL
+                guard url.resolvingSymlinksInPath().path == url.path, !registry.workspace.path.hasPrefix(url.path+"/"),
+                      !url.path.hasPrefix(registry.workspace.path), url.path != "/" else { throw Abort(.forbidden) }
+                fields["directoryID"] = .string(try ComponentAdapterHost.directoryID(url))
+                components.directories[b.id] = url.path
+            } else { fields["directoryID"] = components.settings[b.id]?["directoryID"] }
+            if let id = raw["dataset"]?.uuid {
+                guard let set = components.datasets[id], set.area == area else { throw Abort(.forbidden) }
+                if set.definition == ComponentDataset.documents {
+                    guard definition?["resources"]?.list.contains(where: { $0["type"]?.text == "documents" }) == true else { throw Abort(.forbidden) }
+                    for i in (documents ?? []).indices where documents?[i].binding == id {
+                        documents?[i].binding = b.id
+                        documents?[i].generation = UUID()
+                    }
+                    components.datasets[id] = nil
+                    fields["dataset"] = nil
+                } else {
+                    guard definition?["datasets"]?.list.contains(set.definition) == true else { throw Abort(.conflict) }
+                }
+            }
+        }
+        if [.view,.widget].contains(kind), let connector = raw["connector"]?.uuid {
+            let provider = try activeBinding(connector)
+            fields["connectorVersion"] = .int(provider.version)
+            components.settings[b.id] = .object(fields)
+            _ = try pageConnector(b)
+        }
+        try bind(b)
+        components.settings[b.id] = .object(fields)
+    }
+
+    mutating func editDataset(_ payload:CJ, in registry:ComponentRegistry) throws -> CJ {
+        let action = try payload.field("action")
+        if action == "createDataset" {
+            let area = try payload.identifier("area"), installer = try payload.identifier("installation")
+            try requireArea(area)
+            guard let package = installed?[installer.uuidString],
+                  let entry = package.manifest.connectors?.first(where: { $0.id == payload["entry"]?.text }),
+                  let schema = package.definitions?[entry.entry]?["datasets"]?.list.first else { throw Abort(.badRequest) }
+            let set = ComponentDataset(area:area,name:try payload.field("name"),definition:schema,manager:installer,source:installer)
+            try set.validate()
+            components.datasets[set.id] = set
+        } else if action == "restore" {
+            let area = try payload.identifier("area")
+            try requireArea(area)
+            guard let data = payload["data"], let definition = data["definition"] else { throw Abort(.badRequest) }
+            var set = ComponentDataset(area:area,name:try data.field("name"),definition:definition)
+            for (key,rows) in data["records"]?.objectValue ?? [:] {
+                guard let list = rows.arrayValue else { throw Abort(.badRequest) }
+                set.records[key] = list
+            }
+            try set.validate()
+            for item in data["attachments"]?.list ?? [] {
+                let name = try item.field("name")
+                guard definition == ComponentDataset.documents, !name.contains("/"), !name.contains("\\"),
+                      let bytes = Data(base64Encoded:try item.field("content")), bytes.count <= 2097152,
+                      LocalImport.digest(bytes) == item["digest"]?.text else { throw Abort(.badRequest) }
+                let doc = LibraryDocument(binding:set.id,name:name,digest:LocalImport.digest(bytes),version:1)
+                _ = try Passage.parse(doc,bytes:bytes)
+                try LocalImport.makeDirectory(registry.file(doc.id).deletingLastPathComponent())
+                try bytes.write(to:registry.file(doc.id),options:.withoutOverwriting)
+                set.documentIDs.append(doc.id)
+                documents = (documents ?? []) + [doc]
+            }
+            components.datasets[set.id] = set
+        } else {
+            let id = try payload.identifier("dataset")
+            guard var set = components.datasets[id] else { throw Abort(.notFound) }
+            switch action {
+            case "export":
+                if payload["format"]?.text == "csv" { return .object(["data":.string(try set.exportCSV())]) }
+                let attachments = try (documents ?? []).filter { $0.binding == id }.map { doc -> CJ in
+                    let bytes = try LocalImport.read(registry.file(doc.id),limit:2097152)
+                    guard LocalImport.digest(bytes) == doc.digest else { throw Abort(.conflict) }
+                    return .object(["name":.string(doc.name),"content":.string(bytes.base64EncodedString()),"digest":.string(doc.digest)])
+                }
+                return .object(["data":.object(["definition":set.definition,"name":.string(set.name),
+                    "records":.object(set.records.mapValues(CJ.array)),"attachments":.array(attachments)])])
+            case "deleteDataset":
+                guard !components.settings.values.contains(where:{ $0["dataset"]?.uuid == id }) else { throw Abort(.conflict) }
+                components.datasets[id] = nil
+                documents?.removeAll { $0.binding == id }
+            case "transfer":
+                let owner = try payload.identifier("installation")
+                guard let package = installed?[owner.uuidString],
+                      package.definitions?.values.contains(where:{ $0["datasets"]?.list.contains(set.definition) == true }) == true else { throw Abort(.conflict) }
+                set.manager = owner
+                set.revision += 1
+                components.datasets[id] = set
+                for i in (bindings ?? []).indices {
+                    if let b = bindings?[i], components.settings[b.id]?["dataset"]?.uuid == id {
+                        bindings?[i].version += 1
+                        bindings?[i].generation = UUID()
+                    }
+                }
+            default: throw Abort(.badRequest)
+            }
+        }
+        return .object([:])
+    }
+}
