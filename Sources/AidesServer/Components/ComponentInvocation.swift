@@ -176,6 +176,12 @@ private struct ComponentInvocation: Sendable {
             "version":.int(binding.version),"digest":.string(try TaskBasis.fingerprint(payload)),
             "generation":binding.generation.map(CJ.id) ?? .null, "source":.string(source.name),
             "operation":payload["operation"] ?? .null, "timestamp":.int(Int(Date().timeIntervalSince1970))]
+        if case .page(let page) = source {
+            row["page"] = .id(page.id)
+            row["pageVersion"] = .int(page.version)
+            row["pageGeneration"] = page.generation.map(CJ.id) ?? .null
+            row["area"] = .id(page.area)
+        }
         if let result { row["resultDigest"] = .string(try TaskBasis.fingerprint(result)) }
         if status == "waiting" { row["payload"] = payload }
         return .object(row)
@@ -203,9 +209,16 @@ private struct ComponentInvocation: Sendable {
                     return approval ? nil : .object(["status":.string("denied")])
                 }
                 guard approval == nil else { throw Abort(.conflict) }
-                state.components.receipts[id] = stamp
-                let fields = String(decoding:try JSONEncoder().encode(input),as:UTF8.self)
-                guard fields.utf8.count <= 8192 else { throw ComponentAdapterError.limit }
+                let bytes = try JSONEncoder().encode(input)
+                guard bytes.count <= 524288 else { throw ComponentAdapterError.limit }
+                let fields: String
+                if bytes.count > 8192, op["execution"]?["adapter"] == .string("storage"),
+                   let batch = input["records"]?.arrayValue {
+                    fields = "\(batch.count) records · SHA-256 " + (try TaskBasis.fingerprint(input))
+                } else {
+                    guard bytes.count <= 8192 else { throw ComponentAdapterError.limit }
+                    fields = String(decoding:bytes,as:UTF8.self)
+                }
                 var target = op["execution"]?["url"]?.text ?? op["execution"]?["program"]?.text ?? op["execution"]?["collection"]?.text ?? name
                 if let tool = op["execution"]?["tool"]?.stringValue {
                     target += " · " + tool
@@ -213,7 +226,11 @@ private struct ComponentInvocation: Sendable {
                 }
                 let account = settings["connection"]?.uuid.flatMap { state.components.connections[$0]?["name"]?.text } ?? ""
                 let summary = [name,effects.sorted().joined(separator:", "),target,account,settings["resources"]?.strings.joined(separator:", ") ?? "",fields]
-                return .object(["status":.string("waiting"),"approval":.id(id),"summary":.string(summary.joined(separator:"\n"))])
+                let display = CJ.string(summary.joined(separator:"\n"))
+                var pending = stamp.objectValue ?? [:]
+                pending["summary"] = display
+                state.components.receipts[id] = .object(pending)
+                return .object(["status":.string("waiting"),"approval":.id(id),"summary":display])
             }
             if let decision { return decision }
         }
@@ -229,7 +246,12 @@ private struct ComponentInvocation: Sendable {
         } catch {
             if sensitive {
                 try await store.update { state in
-                    if state.components.receipts[id]?["status"]?.text == "dispatching" { state.components.receipts[id] = try receipt("unknown") }
+                    if state.components.receipts[id]?["status"]?.text == "dispatching" {
+                        // A transaction that failed before commit did not mutate
+                        // the local dataset. External delivery is conservative.
+                        let local = op["execution"]?["adapter"] == .string("storage")
+                        state.components.receipts[id] = try receipt(local ? "failed" : "unknown")
+                    }
                 }
             }
             throw error
@@ -286,5 +308,32 @@ extension AidesService {
             return try await invoke(original,from:.page(page),binding:binding,device:device,in:state,approval:allow,delivery:delivery)
         }
         return try await invoke(p,from:.page(page),binding:binding,device:device,in:state,delivery:delivery)
+    }
+}
+
+extension ServerState {
+    func projectedReceipts(area:UUID, device:UUID, now:Date = .now) throws -> CJ {
+        try requirePairedDevice(device)
+        try requireArea(area)
+        let items = components.receipts.compactMap { id,row -> CJ? in
+            guard row["device"]?.uuid == device, row["area"]?.uuid == area,
+                  let pageID = row["page"]?.uuid, let page = try? activeBinding(pageID),
+                  page.area == area, page.generation == row["pageGeneration"]?.uuid,
+                  let binding = try? pageConnector(page), binding.id == row["binding"]?.uuid,
+                  binding.generation == row["generation"]?.uuid, let name = row["operation"],
+                  let time = row["timestamp"]?.intValue, let status = row["status"]?.text else { return nil }
+            let summary: CJ
+            switch status {
+            case "waiting":
+                guard now.timeIntervalSince1970 < Double(time)+300, let display = row["summary"] else { return nil }
+                summary = display
+            case "unknown","dispatching": summary = .string(name.text+" · "+id.uuidString)
+            default: return nil
+            }
+            return .object(["id":.id(id),"status":.string(status == "waiting" ? "waiting" : "unknown"),
+                            "operation":name,"summary":summary,"binding":.id(pageID),
+                            "area":.id(area),"version":.int(page.version),"timestamp":.int(time),"expires":status == "waiting" ? .int(time+300) : .null])
+        }.sorted { ($0["timestamp"]?.intValue ?? 0) > ($1["timestamp"]?.intValue ?? 0) }
+        return .object(["items":.array(items)])
     }
 }

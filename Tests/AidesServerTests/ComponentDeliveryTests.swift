@@ -147,6 +147,23 @@ struct ComponentDeliveryTests {
             }
             await #expect(throws: (any Error).self) { try await approve(key, user.id) }
         }
+        // Open the same committed state again. Unknown external writes must
+        // remain visible only to the initiating device and never resubmit.
+        let recovered = try await AidesService(host:host)
+        let restored = await recovered.store.snapshot()
+        let unknown = try restored.projectedReceipts(area:area.id,device:user.id)["items"]?.list ?? []
+        #expect(unknown.count == 2)
+        #expect(try restored.projectedReceipts(area:area.id,device:other.id)["items"]?.list.isEmpty == true)
+        for item in unknown {
+            #expect(item["status"] == .string("unknown"))
+            #expect(item["payload"] == nil)
+            let key = try item.identifier("id")
+            await #expect(throws:(any Error).self) {
+                try await recovered.invokePage(.object(["action":.string("approve"),"approval":.id(key),
+                    "area":.id(area.id),"binding":.id(work.id),"version":.int(work.version),"allow":.bool(true)]),
+                    device:user.id,delivery:io)
+            }
+        }
         #expect(await server.writes == 3)
         try await service.store.update { state in
             let connector = try state.pageConnector(work)
