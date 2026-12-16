@@ -111,7 +111,7 @@ struct PackageContract {
                             guard let execution = op["execution"], let adapter = execution["adapter"]?.stringValue,
                                   ["http","files","storage","javascript","cli","mcp","browser"].contains(adapter)
                             else { throw StorageError("adapter: \(loc)/execution/adapter") }
-                            try execution.fields("adapter method url query body select resultKey ifMatch script reads program arguments action name collection field tool schemaDigest",loc+"/execution")
+                            try ComponentExecutionContract.validate(op, in:body, path:loc)
                             guard op["input"]?.objectValue != nil, op["output"]?.objectValue != nil,
                                   op["effects"]?.arrayValue?.allSatisfy({ ["read","create","update","delete","execute","outbound"].contains($0.text) }) == true,
                                   op["availability"]?.arrayValue?.allSatisfy({ ["agent","view","widget","automation","script"].contains($0.text) }) == true else { throw StorageError("operation: \(loc)") }
