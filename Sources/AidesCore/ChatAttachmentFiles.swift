@@ -16,7 +16,7 @@ enum ChatAttachmentFileError: LocalizedError {
 }
 
 package enum ChatAttachmentFiles {
-    static func validate(name: String) throws {
+    package static func validate(name: String) throws {
         guard !name.isEmpty, name != ".", name != "..", name.utf8.count <= 255,
               !name.contains("/"), !name.contains("\\"),
               !name.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }),
@@ -25,7 +25,7 @@ package enum ChatAttachmentFiles {
         }
     }
 
-    static func read(_ name: String, in root: URL, maximumBytes: Int) throws -> Data {
+    package static func read(_ name: String, in root: URL, maximumBytes: Int) throws -> Data {
         try validate(name: name)
         return try withDirectory(in: root) { directory in
             let fd = openat(directory, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)

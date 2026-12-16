@@ -1,0 +1,237 @@
+import AidesCore
+import Foundation
+
+/// There is no default session, credential cache, redirect follow or ambient
+/// cookie jar. Every network adapter, including MCP discovery, uses this path.
+private final class NoRedirects: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                    completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
+enum ComponentNetwork {
+    static func deliver(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCache = nil
+        configuration.urlCredentialStorage = nil
+        configuration.httpCookieStorage = nil
+        configuration.httpShouldSetCookies = false
+        configuration.timeoutIntervalForResource = 12
+        configuration.connectionProxyDictionary = [:]
+        let session = URLSession(configuration: configuration, delegate: NoRedirects(), delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        let (bytes, response) = try await session.bytes(for: request)
+        guard let http = response as? HTTPURLResponse, http.url == request.url,
+              response.expectedContentLength <= 1 << 20 else { throw ComponentAdapterError.invalid }
+        var data = Data()
+        for try await byte in bytes {
+            guard data.count < 1 << 20 else { throw ComponentAdapterError.limit }
+            data.append(byte)
+        }
+        return (data, http)
+    }
+}
+
+/// A restricted, non-scripting document navigator. Session cookies are scoped to
+/// one binding generation and one origin. No DOM code or subresource loads.
+private actor BrowserSessions {
+    static let shared = BrowserSessions()
+    private var jars: [String:[String:String]] = [:]
+
+    func header(_ key: String) -> String? {
+        guard let pairs = jars[key], !pairs.isEmpty else { return nil }
+        return pairs.map { $0.key + "=" + $0.value }.sorted().joined(separator: "; ")
+    }
+
+    func remember(_ response: HTTPURLResponse, key: String) {
+        guard let raw = response.value(forHTTPHeaderField: "Set-Cookie"), raw.utf8.count < 4096,
+              let url = response.url else { return }
+        if jars.count >= 64 { jars.removeAll() }
+        for cookie in HTTPCookie.cookies(withResponseHeaderFields: ["Set-Cookie":raw], for:url)
+        where cookie.domain == url.host && cookie.path == "/" && cookie.isSecure {
+            guard (jars[key]?.count ?? 0) < 16 else { continue }
+            if (cookie.expiresDate ?? .distantFuture) > .now {
+                jars[key,default: [:]][cookie.name] = cookie.value
+            } else { jars[key]?[cookie.name] = nil }
+        }
+    }
+
+    func clear(_ key: String) { jars[key] = nil }
+}
+
+extension ComponentAdapterHost {
+    private func field(_ name: String, _ input: ComponentJSON) -> ComponentJSON? {
+        resource[name] ?? input[name]
+    }
+
+    private func scalar(_ key: String, _ input: ComponentJSON) throws -> String {
+        switch field(key, input) {
+        case .string(let s): return s
+        case .number(let n): return Int(exactly: n).map(String.init) ?? String(n)
+        case .bool(let b): return b ? "true" : "false"
+        default: throw ComponentAdapterError.invalid
+        }
+    }
+
+    func endpoint(_ execution: ComponentJSON, _ input: ComponentJSON) throws -> URL {
+        guard let origin = resource["origin"]?.stringValue, origin.count < 256,
+              let template = execution["url"]?.stringValue, template.hasPrefix(origin + "/"),
+              let base = URLComponents(string: origin), base.scheme == "https", let host = base.host,
+              origin == "https://" + host, host.contains("."), !host.hasSuffix(".local"),
+              !host.hasSuffix(".localhost"), !host.hasSuffix(".internal"),
+              host.range(of: #"^[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$"#, options: .regularExpression) != nil else {
+            throw ComponentAdapterError.denied
+        }
+        let parts = template.dropFirst(origin.count + 1).split(separator: "/", omittingEmptySubsequences: false)
+        let path = try parts.map { part -> String in
+            let value: String
+            if part.hasPrefix("{"), part.hasSuffix("}") {
+                value = try scalar(String(part.dropFirst().dropLast()), input)
+            } else { value = String(part) }
+            guard value != ".", value != "..", value.utf8.count <= 256, !value.isEmpty || parts.count == 1,
+                  value.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) ||
+                      (97...122).contains($0) || [45,46,95,126].contains($0) }) else { throw ComponentAdapterError.denied }
+            return value
+        }
+        var url = base
+        url.path = "/" + path.joined(separator: "/")
+        let query = try execution.adapterStrings("query").compactMap { key -> URLQueryItem? in
+            guard field(key, input) != nil else { return nil }
+            return URLQueryItem(name: key, value: try scalar(key, input))
+        }
+        if !query.isEmpty {
+            url.queryItems = query
+            url.percentEncodedQuery = url.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        }
+        guard let result = url.url, result.absoluteString.utf8.count <= 4096 else { throw ComponentAdapterError.invalid }
+        return result
+    }
+
+    func fields(_ names: [String], _ input: ComponentJSON) -> [String:ComponentJSON] {
+        var result = [String:ComponentJSON]()
+        for name in names { result[name] = field(name, input) }
+        return result
+    }
+
+    /// Build final bytes first. Capturing the actual (non-secret) payload lets the
+    /// gateway recheck the target, fields, account and claim after token refresh.
+    func deliver(_ request: URLRequest, write: Bool, notification: Bool = false) async throws -> (Data, HTTPURLResponse) {
+        guard let url = request.url, let origin = resource["origin"]?.stringValue,
+              url.absoluteString.hasPrefix(origin + "/") else { throw ComponentAdapterError.denied }
+        var request = request
+        let actual: ComponentJSON = .object([
+            "target": .string(url.absoluteString), "method": .string(request.httpMethod ?? "GET"),
+            "payload": .string(String(decoding: request.httpBody ?? Data(), as: UTF8.self)),
+            "binding": .string(bindingID.uuidString), "write": .bool(write)
+        ])
+        try await recheck(actual)
+        let token = try await credential()
+        if let token {
+            guard !token.isEmpty, token.utf8.allSatisfy({ $0 > 32 && $0 < 127 }) else { throw ComponentAdapterError.denied }
+            request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        }
+        if write { request.setValue(operationID.uuidString, forHTTPHeaderField: "Idempotency-Key") }
+        try await recheck(actual)
+        do {
+            let (data, response) = try await transport(request)
+            try await recheck(actual)
+            guard response.url == request.url, data.count <= 1 << 20,
+                  (200...299).contains(response.statusCode), (notification ? response.statusCode == 202 : response.statusCode != 202),
+                  response.value(forHTTPHeaderField: "Content-Disposition") == nil else {
+                if response.statusCode == 409 || response.statusCode == 412 { throw ComponentAdapterError.conflict }
+                throw ComponentAdapterError.failed
+            }
+            if let token, data.range(of: Data(token.utf8)) != nil { throw ComponentAdapterError.denied }
+            return (data, response)
+        } catch ComponentAdapterError.conflict { throw ComponentAdapterError.conflict }
+        catch {
+            if write { throw ComponentAdapterError.unknown }
+            if error is CancellationError { throw error }
+            throw ComponentAdapterError.failed
+        }
+    }
+
+    func remote(_ execution: ComponentJSON, input: ComponentJSON, effects: Set<String>, browser: Bool) async throws -> ComponentJSON {
+        let method: String
+        if browser {
+            switch execution["action"]?.stringValue {
+            case "navigate": method = "GET"
+            case "submit": method = "POST"
+            default: throw ComponentAdapterError.denied
+            }
+        } else { method = execution["method"]?.stringValue ?? "" }
+        switch method {
+        case "GET": try Self.require(effects, ["read"])
+        case "POST":
+            guard effects.contains("create") || effects.contains("update") else { throw ComponentAdapterError.denied }
+        case "PUT","PATCH": try Self.require(effects, ["update"])
+        case "DELETE": try Self.require(effects, ["delete"])
+        default: throw ComponentAdapterError.denied
+        }
+        let url = try endpoint(execution, input)
+        var request = URLRequest(url: url, timeoutInterval: 10)
+        request.httpMethod = method
+        if let match = execution["ifMatch"]?.stringValue {
+            let version = try scalar(match, input)
+            guard !version.isEmpty, version != "*", version.utf8.allSatisfy({ $0 >= 32 && $0 < 127 }) else {
+                throw ComponentAdapterError.invalid
+            }
+            request.setValue(version, forHTTPHeaderField: "If-Match")
+        }
+        let body = try execution.adapterStrings("body")
+        guard method != "GET" || body.isEmpty else { throw ComponentAdapterError.invalid }
+        if !body.isEmpty {
+            if browser {
+                var form = URLComponents()
+                form.queryItems = try body.map { URLQueryItem(name: $0, value: try scalar($0, input)) }
+                request.httpBody = form.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B").data(using:.utf8)
+                request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+            } else {
+                request.httpBody = try JSONEncoder().encode(fields(body, input))
+                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            }
+        }
+        let session = bindingID.uuidString + ":" + Self.digest(try JSONEncoder.sortedComponent(resource))
+        if browser {
+            request.setValue(await BrowserSessions.shared.header(session), forHTTPHeaderField: "Cookie")
+        }
+        let write = method != "GET"
+        let data: Data, response: HTTPURLResponse
+        do { (data, response) = try await deliver(request, write: write) }
+        catch {
+            if browser { await BrowserSessions.shared.clear(session) }
+            throw error
+        }
+        let status = ComponentJSON.number(Double(response.statusCode))
+        let invalidResponse = write ? ComponentAdapterError.unknown : .failed
+        if browser {
+            guard ["text/html", "text/plain"].contains(response.mimeType),
+                  let text = String(data: data, encoding: .utf8) else { throw invalidResponse }
+            await BrowserSessions.shared.remember(response, key:session)
+            return .object(["text":.string(text), "status":status])
+        }
+        var result: ComponentJSON
+        if data.isEmpty, response.statusCode == 204 { result = .null }
+        else if let parsed = try? JSONDecoder().decode(ComponentJSON.self, from:data) { result = parsed }
+        else { throw invalidResponse }
+        if let selector = execution["select"]?.stringValue {
+            for key in selector.split(separator: ".") {
+                guard let next = result[String(key)] else { throw invalidResponse }
+                result = next
+            }
+        }
+        let key = execution["resultKey"]?.stringValue ?? "data"
+        guard key != "status" else { throw invalidResponse }
+        return .object([key:result, "status":status])
+    }
+}
+
+extension JSONEncoder {
+    static func sortedComponent(_ value: ComponentJSON) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return try encoder.encode(value)
+    }
+}

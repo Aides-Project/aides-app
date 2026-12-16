@@ -1,0 +1,193 @@
+import AidesCore
+import Darwin
+import Foundation
+import os
+
+/// Private, bounded stdio transport. The profile is selected by the host, never
+/// assembled from component strings. Each child has its own process group.
+final class ComponentProcess: Sendable {
+    private static let policy = """
+        (version 1)
+        (deny default (with no-log))
+        (import "dyld-support.sb")
+        (allow process-exec (literal (param "PROGRAM")))
+        (allow file-read* file-map-executable (literal (param "PROGRAM"))
+               (subpath "/usr/lib") (subpath "/System/Library/dyld"))
+        (allow file-read* file-write-data (literal "/dev/null"))
+        """
+
+    // No subtree access. ls may enumerate only the
+    // host-validated directory. No exec outside the single permitted binary, no fork.
+    private static let folder = """
+        (allow file-read* (literal (param "ROOT")))
+        (allow file-read-metadata (subpath (param "ROOT")))
+        """
+
+    private let pid: pid_t
+    private let input: FileHandle
+    private let output: FileHandle
+    private let state = OSAllocatedUnfairLock(initialState: State())
+    private let timer = DispatchSource.makeTimerSource()
+
+    private struct State {
+        var exit: Int32?
+        var failure: ComponentAdapterError?
+        var bytes = 0
+        var missedChecks = 0
+    }
+
+    init(program: String, arguments: [String] = [], directory: Int32? = nil, timeout: Duration = .seconds(8)) throws {
+        let feed = Pipe(), stream = Pipe()
+        input = feed.fileHandleForWriting
+        output = stream.fileHandleForReading
+        guard fcntl(input.fileDescriptor, F_SETFL, O_NONBLOCK) == 0,
+              fcntl(input.fileDescriptor, F_SETNOSIGPIPE, 1) == 0,
+              fcntl(output.fileDescriptor, F_SETFL, O_NONBLOCK) == 0 else { throw ComponentAdapterError.unavailable }
+        var command = ["/usr/bin/sandbox-exec", "-D", "PROGRAM=" + program]
+        var profile = Self.policy
+        if let directory {
+            var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+            guard fcntl(directory, F_GETPATH, &path) == 0 else { throw ComponentAdapterError.conflict }
+            let root = String(decoding: path.prefix(while: { $0 != 0 }).map(UInt8.init(bitPattern:)), as: UTF8.self)
+            command += ["-D", "ROOT=" + root]
+            profile += "\n" + Self.folder
+        }
+        command += ["-p", profile, program] + arguments
+        pid = try Self.launch(command, directory, feed.fileHandleForReading.fileDescriptor,
+                              stream.fileHandleForWriting.fileDescriptor)
+        try? feed.fileHandleForReading.close()
+        try? stream.fileHandleForWriting.close()
+        let deadline = ContinuousClock.now + timeout
+        timer.schedule(deadline: .now() + .milliseconds(10), repeating: .milliseconds(10))
+        timer.setEventHandler { [weak self] in
+            guard let self else { return }
+            state.withLock { state in
+                guard state.exit == nil, state.failure == nil else { return }
+                var info = proc_taskinfo()
+                let size = Int32(MemoryLayout.size(ofValue: info))
+                let known = proc_pidinfo(pid, PROC_PIDTASKINFO, 0, &info, size) == size
+                state.missedChecks = known ? 0 : state.missedChecks + 1
+                if .now >= deadline || info.pti_resident_size > 96 << 20 { state.failure = .limit }
+                else if state.missedChecks > 5 { state.failure = .unavailable }
+                if state.failure != nil { kill(-pid, SIGKILL) }
+            }
+        }
+        timer.resume()
+    }
+
+    deinit { finish() }
+
+    func finish() {
+        timer.cancel()
+        state.withLock { state in
+            guard state.exit == nil else { return }
+            kill(-pid, SIGKILL)
+            while waitpid(pid, nil, 0) < 0 && errno == EINTR {}
+            state.exit = -1
+        }
+    }
+
+    private static func launch(_ command: [String], _ directory: Int32?, _ input: Int32, _ output: Int32) throws -> pid_t {
+        var actions: posix_spawn_file_actions_t?
+        var attributes: posix_spawnattr_t?
+        guard posix_spawn_file_actions_init(&actions) == 0 else { throw ComponentAdapterError.unavailable }
+        defer { posix_spawn_file_actions_destroy(&actions) }
+        guard posix_spawnattr_init(&attributes) == 0 else { throw ComponentAdapterError.unavailable }
+        defer { posix_spawnattr_destroy(&attributes) }
+        let change: Int32
+        if #available(macOS 26, *) {
+            if let directory { change = posix_spawn_file_actions_addfchdir(&actions, directory) }
+            else { change = posix_spawn_file_actions_addchdir(&actions, "/") }
+        } else {
+            if let directory { change = posix_spawn_file_actions_addfchdir_np(&actions, directory) }
+            else { change = posix_spawn_file_actions_addchdir_np(&actions, "/") }
+        }
+        guard change == 0,
+              posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETPGROUP)) == 0,
+              posix_spawnattr_setpgroup(&attributes, 0) == 0,
+              posix_spawn_file_actions_adddup2(&actions, input, 0) == 0,
+              posix_spawn_file_actions_adddup2(&actions, output, 1) == 0,
+              posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0) == 0 else {
+            throw ComponentAdapterError.unavailable
+        }
+        var args = command.map { strdup($0) }
+        var env = [strdup("LC_ALL=C")]
+        defer { (args + env).forEach { free($0) } }
+        guard !args.contains(nil), !env.contains(nil) else { throw ComponentAdapterError.unavailable }
+        args.append(nil)
+        env.append(nil)
+        var child: pid_t = 0
+        guard posix_spawn(&child, command[0], &actions, &attributes, &args, &env) == 0 else {
+            throw ComponentAdapterError.unavailable
+        }
+        return child
+    }
+
+    private func budget(_ n: Int) throws {
+        try Task.checkCancellation()
+        try state.withLock { state in
+            if let failure = state.failure { throw failure }
+            state.bytes += n
+            guard state.bytes <= 4 << 20 else { throw ComponentAdapterError.limit }
+        }
+    }
+
+    func write(_ value: ComponentJSON) async throws {
+        var data = try JSONEncoder().encode(value)
+        guard data.count < 1 << 20 else { throw ComponentAdapterError.limit }
+        data.append(10)
+        var offset = 0
+        try budget(data.count)
+        while offset < data.count {
+            try budget(0)
+            let n = data.withUnsafeBytes { Darwin.write(input.fileDescriptor, $0.baseAddress?.advanced(by: offset), $0.count-offset) }
+            if n > 0 { offset += n }
+            else if n < 0 && (errno == EAGAIN || errno == EINTR) { try await Task.sleep(for: .milliseconds(5)) }
+            else { throw ComponentAdapterError.failed }
+        }
+    }
+
+    func receive(line: Bool, limit: Int = 1 << 20) async throws -> Data {
+        var buffer = [UInt8](repeating: 0, count: 8192)
+        var result = Data()
+        while true {
+            try budget(0)
+            let n = Darwin.read(output.fileDescriptor, &buffer, buffer.count)
+            if n > 0 {
+                try budget(n)
+                guard result.count + n <= limit else { throw ComponentAdapterError.limit }
+                result.append(contentsOf: buffer.prefix(n))
+                if line, let index = result.firstIndex(of: 10) {
+                    guard index == result.endIndex - 1 else { throw ComponentAdapterError.invalid }
+                    result.removeLast()
+                    return result
+                }
+            } else if n == 0 {
+                if line { throw ComponentAdapterError.failed }
+                return result
+            } else if errno == EAGAIN || errno == EINTR {
+                try await Task.sleep(for: .milliseconds(5))
+            } else { throw ComponentAdapterError.failed }
+        }
+    }
+
+    func wait() async throws -> Int32 {
+        try? input.close()
+        while true {
+            try budget(0)
+            let status = try state.withLock { state -> Int32? in
+                if let exit = state.exit { return exit }
+                var status: Int32 = 0
+                let result = waitpid(pid, &status, WNOHANG)
+                if result == 0 || (result < 0 && errno == EINTR) { return nil }
+                state.exit = -1
+                guard result == pid else { throw ComponentAdapterError.failed }
+                let signal = status & 127
+                state.exit = signal == 0 ? (status >> 8) & 255 : 128 + signal
+                return state.exit
+            }
+            if let status { return status }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+}
