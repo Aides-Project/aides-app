@@ -2,7 +2,7 @@ import AidesCore
 import Foundation
 import Vapor
 
-/// Only paired configuration edits  can modify component data. No Run authorizes administration.
+/// Only paired configuration edits can modify component data. No Run authorizes administration.
 struct ComponentAdministration: ~Copyable {
     fileprivate let workspace: URL
     fileprivate let identity: UUID
@@ -95,7 +95,8 @@ extension ComponentRegistry {
             state.documents?.removeAll { $0.id == id }
             deleted.append(file(id))
         case .importFiles(let binding, let token):
-            guard state.bindings?.contains(where: { $0.id == binding && $0.kind == .connector && $0.enabled }) == true
+            let active = try state.activeBinding(binding)
+            guard active.kind == .connector, state.installed?[active.component]?.definition(active)?["resources"]?.list.contains(where:{ $0["type"]?.text == "documents" }) == true
             else { throw Abort(.forbidden) }
             let batch = try staged(token)
             try LocalImport.makeDirectory(data.appending(path: "Libraries"))
@@ -125,6 +126,17 @@ extension ComponentRegistry {
 
 func registerComponentRoutes(_ api: RoutesBuilder, service: AidesService) {
     let gateway = OperationGateway(registry: ComponentRegistry(workspace: service.host.directory))
+    api.on(.POST,"components","manage",body:.collect(maxSize:"20mb")) { request in
+        let device = try await service.authenticatedDevice(request)
+        let input = try decode(CJ.self,request)
+        do { return try await json(gateway.manage(input,device:device,service:service)) }
+        catch let error as Abort { throw error }
+        catch let error as ComponentAdapterError {
+            throw Abort(error == .conflict ? .conflict : .badRequest,reason:"Component operation: " + String(describing:error))
+        }
+        catch let error as StorageError { throw Abort(.badRequest,reason:error.localizedDescription) }
+        catch { throw Abort(.badRequest,reason:"Component request could not be completed.") }
+    }
     api.get("context", "components") { request in
         let device = try await service.authenticatedDevice(request)
         let state = await service.store.snapshot()
@@ -152,5 +164,133 @@ func registerComponentRoutes(_ api: RoutesBuilder, service: AidesService) {
         } catch let error as StorageError { throw Abort(.badRequest, reason: error.localizedDescription) }
         catch let error as Abort { throw error }
         catch { throw Abort(.badRequest, reason: "Could not import or update component data.") }
+    }
+}
+
+extension OperationGateway {
+    func manage(_ p:CJ, device:UUID, service:AidesService, distribution:ComponentDistribution = .init()) async throws -> CJ {
+        let action = try p.field("action")
+        let state = await service.store.snapshot()
+        let principal = try policy.page(device,in:state)
+        switch action {
+        case "revision": return .object(["revision":.int(state.contextRevision ?? 0)])
+        case "catalog": return try state.componentCatalog(p)
+        case "page":
+            let page = try state.activeBinding(p.identifier("binding"))
+            guard [.view,.widget].contains(page.kind), page.area == p["area"]?.uuid, page.version == p["version"]?.intValue,
+                  let package = state.installed?[page.component], let definition = package.definition(page) else { throw Abort(.forbidden) }
+            if definition["dataSources"]?.list.isEmpty == false { _ = try state.pageConnector(page) }
+            var assets = [String:CJ]()
+            for path in package.hashes.keys where path.hasPrefix("assets/") {
+                assets[path] = .string(try ComponentRead.entry(package,path:path,registry:registry).base64EncodedString())
+            }
+            return .object(["page":definition,"assets":.object(assets)])
+        case "invoke","approve": return try await service.invokePage(p,device:device)
+        case "runRule","event": return try await service.triggerAutomation(p,device:device)
+        case "index":
+            let cache = registry.data.appending(path:"official-index-v1.json")
+            func decodeIndex(_ bytes:Data) throws -> CJ {
+                let index = try JSONDecoder().decode(CJ.self,from:bytes)
+                guard index["schemaVersion"]?.intValue == 1, index["entries"]?.arrayValue?.allSatisfy({
+                    $0["ownerID"]?.intValue == 368857922 && $0["repository"]?.text.hasPrefix("Aides-Project/") == true
+                }) == true else { throw Abort(.badRequest) }
+                return index
+            }
+            do {
+                let bytes = try await distribution.fetch("https://raw.githubusercontent.com/Aides-Project/components/main/registry/index-v1.json")
+                let index = try decodeIndex(bytes)
+                try await service.store.snapshot().requirePairedDevice(device)
+                try LocalImport.makeDirectory(registry.data)
+                try bytes.write(to:cache,options:.atomic)
+                return index
+            } catch { return try decodeIndex(LocalImport.read(cache,limit:5_242_880)) }
+        case "export":
+            var copy = state
+            return try copy.editDataset(p,in:registry)
+        default: break
+        }
+        guard let revision = p["revision"]?.intValue, revision == state.contextRevision else { throw Abort(.conflict) }
+        let source: (LocalImport,ComponentOrigin?)?
+        if action == "install" {
+            if p["repository"] != nil {
+                source = try await distribution.release(p)
+            } else if let token = p["token"]?.uuid { source = (try registry.staged(token),nil) }
+            else if let zip = p["zip"]?.stringValue, let bytes = Data(base64Encoded:zip) {
+                source = (try ComponentArchive.unpack(bytes),nil)
+            } else { throw Abort(.badRequest) }
+        } else { source = nil }
+        let newKey = UUID()
+        let result = try await service.store.update { current -> CJ in
+            try current.editContext(revision,device:device)
+            let grant = ComponentAdministration(workspace:registry.workspace,identity:principal.workspace,device:device,expiry:.now + .seconds(30))
+            try grant.check(registry,in:current)
+            switch action {
+            case "install":
+                guard let source else { throw Abort(.badRequest) }
+                try registry.install(source.0,state:&current,using:grant,replacing:p["installation"]?.uuid,origin:source.1)
+            case "policy":
+                let key = try p.identifier("installation").uuidString
+                let mode = try p.field("updatePolicy")
+                guard current.installed?[key]?.github != nil, ["auto","manual","notify"].contains(mode) else { throw Abort(.badRequest) }
+                current.installed?[key]?.updatePolicy = mode
+            case "uninstall":
+                let key = try p.identifier("installation").uuidString
+                guard current.installed?[key] != nil else { throw Abort(.notFound) }
+                let ids = Set((current.bindings ?? []).filter { $0.component == key }.map(\.id))
+                current.detach(ids)
+                current.bindings?.removeAll { ids.contains($0.id) }
+                current.installed?[key] = nil
+                current.components.connections = current.components.connections.filter { $0.value["installation"]?.text != key }
+                for id in current.components.datasets.keys where current.components.datasets[id]?.manager?.uuidString == key {
+                    current.components.datasets[id]?.manager = nil
+                }
+            case "bind":
+                guard let raw = p["binding"] else { throw Abort(.badRequest) }
+                try current.saveBinding(raw,registry:registry)
+            case "remove":
+                let id = try p.identifier("binding")
+                current.detach([id])
+                current.bindings?.removeAll { $0.id == id }
+            case "connect":
+                let key = try p.identifier("installation"), entry = try p.field("entry"), secret = try p.field("secret")
+                let origin = try p.field("origin")
+                guard secret.utf8.count <= 8192, !secret.contains(where: { $0.isNewline }),
+                      let package = current.installed?[key.uuidString],
+                      let connector = package.manifest.connectors?.first(where:{ $0.id == entry }),
+                      package.definitions?[connector.entry]?["operations"]?.list.contains(where:{
+                          $0["connection"] != nil && $0["execution"]?["url"]?.text.hasPrefix(origin+"/") == true
+                      }) == true, let url = URL(string:origin), let domain = url.host, origin == "https://"+domain else { throw Abort(.badRequest) }
+                current.components.connections[newKey] = .object(["installation":.id(key),"entry":.string(entry),"id":.id(newKey),
+                    "origin":.string(origin),"name":.string(try p.field("name"))])
+                try service.host.saveAPIKey(secret,for:newKey)
+            case "disconnect":
+                let key = try p.identifier("connection")
+                guard current.components.connections.removeValue(forKey:key) != nil else { throw Abort(.notFound) }
+                for i in (current.bindings ?? []).indices {
+                    if let b = current.bindings?[i], current.components.settings[b.id]?["connection"]?.uuid == key {
+                        current.bindings?[i].enabled = false
+                        current.bindings?[i].version += 1
+                        current.bindings?[i].generation = UUID()
+                    }
+                }
+            case "automate","pauseRule","removeRule": try current.editAutomation(p,device:device)
+            default: return try current.editDataset(p,in:registry)
+            }
+            return .object([:])
+        }
+        let latest = await service.store.snapshot()
+        if action == "disconnect" || action == "uninstall" {
+            for key in state.components.connections.keys where latest.components.connections[key] == nil {
+                try service.host.deleteAPIKey(for:key)
+            }
+        }
+        if action == "deleteDataset" {
+            for doc in state.documents ?? [] where doc.binding == p["dataset"]?.uuid {
+                try? FileManager.default.removeItem(at:registry.file(doc.id))
+                try? FileManager.default.removeItem(at:registry.file(doc.id).appendingPathExtension("fts5"))
+            }
+        }
+        if action == "bind" { index(latest.documents ?? [],store:service.store) }
+        return result
     }
 }
