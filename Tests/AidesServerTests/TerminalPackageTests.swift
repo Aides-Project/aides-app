@@ -49,6 +49,11 @@ struct TerminalPackageTests {
             ]),device:paired.id)
             #expect(result["status"] == .string("waiting"))
             #expect(result["approval"] == .id(id))
+            let summary = try #require(result["summary"]?.stringValue)
+            #expect(summary.contains(operation == "location" ? "/bin/pwd -P" : "/bin/ls -1"))
+            let displayed = try #require(summary.split(separator:"\n").first { $0.hasSuffix("/input") })
+            let directory = URL(fileURLWithPath:String(displayed))
+            #expect(try ComponentAdapterHost.directoryID(directory) == ComponentAdapterHost.directoryID(folder))
             return id
         }
         func approve(_ id:UUID, _ allow:Bool, _ device:UUID) async throws -> CJ {

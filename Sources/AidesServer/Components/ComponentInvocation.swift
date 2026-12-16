@@ -224,6 +224,14 @@ private struct ComponentInvocation: Sendable {
                     target += " · " + tool
                     if let pin = settings["mcpPins"]?[name]?["digest"]?.stringValue { target += " · SHA-256 " + pin }
                 }
+                if op["execution"]?["program"] != nil {
+                    let arguments = op["execution"]?["arguments"]?.strings ?? []
+                    if !arguments.isEmpty { target += " " + arguments.joined(separator:" ") }
+                    if let folder = state.components.directories[binding.id] { target += "\n" + folder }
+                }
+                if let key = settings["dataset"]?.uuid, let set = state.components.datasets[key], set.area == binding.area {
+                    target += "\n" + set.name + " · " + key.uuidString
+                }
                 let account = settings["connection"]?.uuid.flatMap { state.components.connections[$0]?["name"]?.text } ?? ""
                 let summary = [name,effects.sorted().joined(separator:", "),target,account,settings["resources"]?.strings.joined(separator:", ") ?? "",fields]
                 let display = CJ.string(summary.joined(separator:"\n"))
