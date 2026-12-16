@@ -1,0 +1,168 @@
+import Foundation
+import Testing
+import AidesCore
+@testable import AidesServer
+
+private final class ComponentRunnerBundle {}
+
+private actor MockRepositories {
+    private(set) var gets: [String] = []
+    private(set) var writes = 0
+    let sha = String(repeating: "1", count: 40)
+
+    func reply(_ request: URLRequest) throws -> (Data, HTTPURLResponse) {
+        let url = try #require(request.url)
+        let account = try #require(url.pathComponents.dropFirst(2).first)
+        #expect(url.host == "api.github.com")
+        #expect(["work", "personal"].contains(account))
+        #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer fixture-" + account)
+        #expect(!url.absoluteString.contains("fixture-"))
+        func answer(_ json: CJ, status: Int = 200) throws -> (Data, HTTPURLResponse) {
+            (try JSONEncoder().encode(json), try #require(HTTPURLResponse(url: url, statusCode: status,
+                httpVersion: "HTTP/1.1", headerFields: ["Content-Type":"application/json"])))
+        }
+        if request.httpMethod == "POST" {
+            writes += 1
+            #expect(url.path == "/repos/work/demo/issues/1/comments")
+            #expect(request.value(forHTTPHeaderField: "Idempotency-Key") != nil)
+            let input = try JSONDecoder().decode(CJ.self, from: try #require(request.httpBody))
+            #expect(input.objectValue?.count == 1)
+            if input["body"]?.text == "lose" { throw URLError(.networkConnectionLost) }
+            return try answer(.object(["id": .int(27), "body": .string("confirmed"),
+                "html_url": .string("https://example.test/27")]), status: 201)
+        }
+        gets.append(url.absoluteString)
+        switch url.lastPathComponent {
+        case "pulls":
+            let query = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+            #expect(Set(query.map(\.name)) == ["state","page","per_page"])
+            let start = query.contains(URLQueryItem(name: "page", value: "1")) ? 1 : 11
+            var rows = [CJ]()
+            for i in start..<(start + 10) {
+                rows.append(.object(["number": .int(i), "title": .string(account + "-row-" + String(i)),
+                    "head": .object(["sha": .string(sha)]), "state": .string("open")]))
+            }
+            return try answer(.array(rows))
+        case "check-runs":
+            #expect(url.path.hasSuffix("/commits/" + sha + "/check-runs"))
+            return try answer(.object(["total_count": .int(1), "check_runs": .array([
+                .object(["name": .string("Smoke"), "conclusion": .string("failure")])])]))
+        case "comments":
+            return try answer(.array([.object(["body": .string("No action")])]))
+        default: throw ComponentAdapterError.denied
+        }
+    }
+}
+
+struct ComponentDeliveryTests {
+    @Test func verificationRequiresTheDeclaredStatusIdentifierAndMatchingFields() throws {
+        let rule = CJ.object(["status": .int(201), "id": .string("data.id"), "equals": .object(["data.body": .string("body")])])
+        let output = CJ.object(["status": .int(201), "data": .object(["body": .string("one"), "id": .int(2)])])
+        try ComponentDelivery.verify(rule, output: output, input: .object(["body": .string("one")]))
+        #expect(throws: ComponentAdapterError.unknown) {
+            try ComponentDelivery.verify(rule, output: output, input: .object(["body": .string("two")]))
+        }
+        #expect(throws: ComponentAdapterError.invalid) {
+            try ComponentDelivery.checkDescriptor(.object(["status": .int(404)]))
+        }
+    }
+
+    #if DEBUG
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_GITHUB_ZIP"] != nil))
+    func githubArchiveUsesTwoAccountsWithOneShotApprovalAndNoUnknownReplay() async throws {
+        let file = try #require(ProcessInfo.processInfo.environment["AIDES_GITHUB_ZIP"])
+        let archive = try ComponentArchive.unpack(Data(contentsOf: URL(fileURLWithPath: file)))
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let host = try AidesServer.Host(environment: ["AIDES_DATA_DIR":root.appending(path: "workspace").path,
+                                                      "AIDES_MODEL_CACHE_DIR":root.appending(path: "cache").path])
+        let service = try await AidesService(host: host)
+        let registry = ComponentRegistry(workspace: host.directory)
+        let user = PairedDevice(name: "Demo"), other = PairedDevice(name: "Other")
+        let area = Area(name: "Example", icon: .book, sortOrder: 0)
+        let server = MockRepositories()
+        let runner = Bundle(for: ComponentRunnerBundle.self).bundleURL.deletingLastPathComponent().appending(path: "AidesComponentRunner")
+        let io = ComponentDelivery(transport: { try await server.reply($0) }, testRunnerURL: runner)
+        let pages = try await service.store.update { state in
+            state.app.areas.append(area)
+            state.app.devices += [user, other]
+            try registry.install(archive, state: &state)
+            let installation = try #require(state.installed?.keys.first)
+            var pages = [ComponentBinding]()
+            for name in ["work", "personal"] {
+                let account = UUID()
+                try host.saveAPIKey("fixture-" + name, for: account)
+                state.components.connections[account] = .object(["id": .id(account), "name": .string(name),
+                    "installation": .string(installation), "entry": .string("repository"), "origin": .string("https://api.github.com")])
+                let operations = ["open-pulls","pull-page","inspect","checks","comments","post"]
+                try state.saveBinding(.object(["installation": .string(installation), "area": .id(area.id), "kind": .string("connector"),
+                    "entry": .string("repository"), "connection": .id(account), "resources": .array([.string(name + "/demo")]),
+                    "operations": .array(operations.map(CJ.string))]), registry: registry)
+                let connector = try #require(state.bindings?.last)
+                try state.saveBinding(.object(["installation": .string(installation), "area": .id(area.id), "kind": .string("view"),
+                    "entry": .string("pulls"), "configuration": .object(["resource": .string(name + "/demo")]),
+                    "connector": .id(connector.id)]), registry: registry)
+                pages.append(try #require(state.bindings?.last))
+            }
+            return pages
+        }
+        func invoke(_ index: Int, _ operation: String, _ input: CJ, readOnly: Bool = false) async throws -> CJ {
+            let page = pages[index]
+            return try await service.invokePage(.object(["action": .string("invoke"), "operation": .string(operation),
+                "area": .id(area.id), "binding": .id(page.id), "version": .int(page.version), "requestID": .id(UUID()),
+                "readOnly": .bool(readOnly), "input": input]), device: user.id, delivery: io)
+        }
+        let work = pages[0]
+        func approve(_ key: UUID, _ device: UUID) async throws -> CJ {
+            try await service.invokePage(.object(["action": .string("approve"), "approval": .id(key),
+                "area": .id(area.id), "binding": .id(work.id), "version": .int(work.version), "allow": .bool(true)]),
+                device: device, delivery: io)
+        }
+        for (i, account) in ["work","personal"].enumerated() {
+            let response = try await invoke(i, "open-pulls", .object(["resource": .string(account + "/demo"),
+                "state": .string("open"), "limit": .int(15)]), readOnly: true)
+            #expect(response["data"]?["items"]?.list.count == 15)
+            #expect(response["data"]?["items"]?.list.first?["title"]?.text == account + "-row-1")
+            #expect(response["data"]?["pages"]?.intValue == 2)
+            #expect(!String(decoding: try JSONEncoder().encode(response), as: UTF8.self).contains("fixture-"))
+        }
+        #expect(await server.gets.count == 4)
+        let request = try await invoke(0, "inspect", .object(["resource": .string("work/demo"),
+            "number": .int(1), "sha": .string(String(repeating: "1", count: 40))]))
+        let inspection = try await approve(try #require(request["approval"]?.uuid), user.id)
+        #expect(inspection["data"]?["items"]?.list.map { $0["detail"]?.text } == ["failure","No action"])
+        #expect(await server.gets.count == 6)
+        for body in ["confirmed", "lose", "mismatch"] {
+            let response = try await invoke(0, "post", .object(["resource": .string("work/demo"),
+                "number": .int(1), "body": .string(body)]))
+            let key = try #require(response["approval"]?.uuid)
+            await #expect(throws: (any Error).self) { try await approve(key, other.id) }
+            if body == "confirmed" {
+                let receipt = try await approve(key, user.id)
+                #expect(receipt["status"]?.text == "ok")
+            } else {
+                await #expect(throws: (any Error).self) { try await approve(key, user.id) }
+                let state = await service.store.snapshot()
+                #expect(state.components.receipts[key]?["status"]?.text == "unknown")
+            }
+            await #expect(throws: (any Error).self) { try await approve(key, user.id) }
+        }
+        #expect(await server.writes == 3)
+        try await service.store.update { state in
+            let connector = try state.pageConnector(work)
+            let id = try #require(state.components.settings[connector.id]?["connection"]?.uuid)
+            state.components.connections[id] = nil
+        }
+        await #expect(throws: (any Error).self) {
+            try await invoke(0, "open-pulls", .object(["resource": .string("work/demo"),
+                "state": .string("open"), "limit": .int(15)]), readOnly: true)
+        }
+        #expect(await server.gets.count == 6)
+        _ = try await service.store.update { state in
+            try OperationGateway(registry: registry).apply(.init(state.contextRevision ?? 0,
+                .uninstall(work.component, [area.id])), device: user.id, state: &state)
+        }
+        #expect(await service.store.snapshot().installed?.isEmpty == true)
+    }
+    #endif
+}

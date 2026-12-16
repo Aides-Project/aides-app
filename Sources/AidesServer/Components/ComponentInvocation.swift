@@ -23,7 +23,7 @@ private struct ComponentInvocation: Sendable {
     let store: StateStore<ServerState>
     let gateway: OperationGateway
     let host: Host?
-    var transport: @Sendable (URLRequest) async throws -> (Data,HTTPURLResponse) = ComponentNetwork.deliver
+    var delivery = ComponentDelivery()
     var input: CJ { payload["input"] ?? .object([:]) }
 
     func resolve(_ state:ServerState, name:String, child:Bool = false) throws -> CJ {
@@ -82,7 +82,10 @@ private struct ComponentInvocation: Sendable {
         try ComponentSchema.check(args,schema)
         let adapter = execution["adapter"]?.text
         var client = ComponentAdapterHost()
-        client.transport = transport
+        client.transport = delivery.transport
+        #if DEBUG
+        client.testRunnerURL = delivery.testRunnerURL
+        #endif
         client.bindingID = binding.generation ?? binding.id
         client.operationID = id
         client.config = settings["configuration"] ?? .object([:])
@@ -162,6 +165,9 @@ private struct ComponentInvocation: Sendable {
         }
         let result = try await client.execute(operation:op,input:args)
         try ComponentSchema.check(result,output,strict:false)
+        if adapter == "http", let check = op["verification"] {
+            try ComponentDelivery.verify(check, output: result, input: args)
+        }
         return result
     }
 
@@ -248,14 +254,14 @@ extension AidesService {
         return try await invoke(payload,from:.rule(rule),binding:binding,device:device,in:state)
     }
 
-    fileprivate func invoke(_ payload:CJ, from source:InvocationSource,binding:ComponentBinding, device:UUID,in state:ServerState,approval:Bool? = nil) async throws -> CJ {
+    fileprivate func invoke(_ payload:CJ, from source:InvocationSource,binding:ComponentBinding, device:UUID,in state:ServerState,approval:Bool? = nil,delivery:ComponentDelivery = .init()) async throws -> CJ {
         guard let settings = state.components.settings[binding.id] else { throw ComponentAdapterError.denied }
         let gateway = OperationGateway(registry:ComponentRegistry(workspace:host.directory))
         return try await ComponentInvocation(device:device,source:source,binding:binding,payload:payload,settings:settings,
-            id:payload.identifier("requestID"),store:store,gateway:gateway,host:host).dispatch(approval:approval)
+            id:payload.identifier("requestID"),store:store,gateway:gateway,host:host,delivery:delivery).dispatch(approval:approval)
     }
 
-    func invokePage(_ p:CJ,device:UUID) async throws -> CJ {
+    func invokePage(_ p:CJ,device:UUID,delivery:ComponentDelivery = .init()) async throws -> CJ {
         let state = await store.snapshot()
         let page = try state.activeBinding(p.identifier("binding"))
         let binding = try state.pageConnector(page)
@@ -263,8 +269,8 @@ extension AidesService {
             guard let key = p["approval"]?.uuid, let original = state.components.receipts[key]?["payload"],
                   original["binding"]?.uuid == page.id, original["requestID"]?.uuid == key,
                   original["area"] == p["area"], original["version"] == p["version"], let allow = p["allow"]?.boolValue else { throw Abort(.conflict) }
-            return try await invoke(original,from:.page(page),binding:binding,device:device,in:state,approval:allow)
+            return try await invoke(original,from:.page(page),binding:binding,device:device,in:state,approval:allow,delivery:delivery)
         }
-        return try await invoke(p,from:.page(page),binding:binding,device:device,in:state)
+        return try await invoke(p,from:.page(page),binding:binding,device:device,in:state,delivery:delivery)
     }
 }

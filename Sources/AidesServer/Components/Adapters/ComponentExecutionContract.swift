@@ -48,6 +48,7 @@ enum ComponentExecutionContract {
         }
         switch adapter {
         case "http":
+            if let check = operation["verification"] { try ComponentDelivery.checkDescriptor(check) }
             let method = e["method"]?.text ?? ""
             try require(["GET","POST","PUT","PATCH","DELETE"].contains(method),at + "/method")
             switch method {
