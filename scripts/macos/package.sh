@@ -52,6 +52,7 @@ bin_dir="${AIDES_BUILD_PRODUCTS_DIR:-}"
 if [[ -z "$bin_dir" ]]; then
     swift build "${build_args[@]}" --product AidesDesktop
     swift build "${build_args[@]}" --product AidesServer
+    swift build "${build_args[@]}" --product AidesComponentRunner
     bin_dir="$(swift build "${build_args[@]}" --show-bin-path)"
 fi
 app="$stage/image/Aides.app"
@@ -61,6 +62,7 @@ cp "$script_dir/Info.plist" "$contents/Info.plist"
 plutil -insert CFBundleShortVersionString -string "$version" "$contents/Info.plist"
 plutil -insert CFBundleVersion -string "$build_number" "$contents/Info.plist"
 install -m 755 "$bin_dir/AidesDesktop" "$contents/MacOS/AidesDesktop"
+install -m 755 "$bin_dir/AidesComponentRunner" "$contents/Helpers/AidesComponentRunner"
 install -m 755 "$bin_dir/AidesServer" "$contents/Helpers/AidesServer"
 ditto "$bin_dir/swift-transformers_Hub.bundle" "$contents/Resources/swift-transformers_Hub.bundle"
 bash "$script_dir/prepare-mlx-metal.sh" "$swiftpm_dir/checkouts/mlx-swift" "$contents/Resources/mlx.metallib"
@@ -90,7 +92,7 @@ fi
 notices="$contents/Resources/Licenses"
 mkdir -p "$notices"
 install -m 644 "$repo/LICENSE" "$notices/Aides.txt"
-dependencies=("$swiftpm_dir"/checkouts/*)
+dependencies=("$swiftpm_dir"/checkouts/* "$repo/Vendor/quickjs")
 if [[ -f "$repo/Vendor/mlx-swift-lm/LICENSE" ]]; then
     dependencies+=("$repo/Vendor/mlx-swift-lm")
 fi
@@ -125,6 +127,7 @@ fi
 while IFS= read -r -d '' library; do
     "${sign[@]}" "$library"
 done < <(find "$contents/Frameworks" -maxdepth 1 -type f -name '*.dylib' -print0)
+"${sign[@]}" "$contents/Helpers/AidesComponentRunner"
 "${sign[@]}" "$contents/Helpers/AidesServer"
 if [[ "${AIDES_ENABLE_LINUX_VM:-0}" == 1 ]]; then
     bash "$script_dir/install-linux-vm.sh" "$contents" "$identity"

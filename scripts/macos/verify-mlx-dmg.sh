@@ -22,6 +22,8 @@ ditto "$mount_dir/Aides.app" "$app"
 helper_dir="$app/Contents/Helpers"
 codesign --verify --deep --strict "$app"
 test -x "$helper_dir/AidesServer"
+test -x "$helper_dir/AidesComponentRunner"
+test -s "$helper_dir/../Resources/Licenses/quickjs/LICENSE"
 if [[ -x "$helper_dir/AidesLinuxVM" || "${AIDES_ENABLE_LINUX_VM:-0}" == 1 ]]; then
     bash "$(dirname "$0")/verify-linux-vm.sh" "$app/Contents"
 fi

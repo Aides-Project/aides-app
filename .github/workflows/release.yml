@@ -63,6 +63,7 @@ jobs:
           swift test
           swift build -c release -Xlinker -rpath -Xlinker '@executable_path/../Frameworks' --product AidesDesktop
           swift build -c release -Xlinker -rpath -Xlinker '@executable_path/../Frameworks' --product AidesServer
+          swift build -c release --product AidesComponentRunner
           products="$(swift build -c release --show-bin-path)"
           printf 'products=%s\n' "$products" >> "$GITHUB_OUTPUT"
       - name: Package and sign the update

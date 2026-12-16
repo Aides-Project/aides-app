@@ -46,6 +46,10 @@ fi
 if [[ "${AIDES_CONTEXT_PREVIEW:-0}" == 1 ]]; then
     [[ -f "$output/data/preview.json" ]] || { echo "Missing isolated host descriptor" >&2; exit 1; }
     mkdir -p "$contents/Helpers"
+    if [[ -x "$products/AidesComponentRunner" ]]; then
+        install -m 755 "$products/AidesComponentRunner" "$contents/Helpers/AidesComponentRunner"
+        codesign --force --sign - "$contents/Helpers/AidesComponentRunner"
+    fi
     install -m 755 "$products/AidesServer" "$contents/Helpers/AidesServer"
     codesign --force --sign - "$contents/Helpers/AidesServer"
     plutil -insert AidesContextPreview -bool YES "$contents/Info.plist"

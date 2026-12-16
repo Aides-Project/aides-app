@@ -45,7 +45,7 @@ contents="$app/Contents"
 [[ -d "$contents/Frameworks/Sparkle.framework" && -s "$contents/Resources/mlx.metallib" ]]
 # Repackage only the SwiftPM outputs. Signing tools and frameworks come from the lockfile.
 mkdir "$stage/products"
-for executable in "$contents/MacOS/AidesDesktop" "$contents/Helpers/AidesServer"; do
+for executable in "$contents/MacOS/AidesDesktop" "$contents/Helpers/AidesServer" "$contents/Helpers/AidesComponentRunner"; do
     lipo "$executable" -verify_arch arm64
     install -m 755 "$executable" "$stage/products/"
 done
