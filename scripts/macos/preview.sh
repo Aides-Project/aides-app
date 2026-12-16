@@ -17,6 +17,10 @@ products="${AIDES_BUILD_PRODUCTS_DIR:-}"
 if [[ -z "$products" ]]; then
     args=(--scratch-path "${AIDES_PREVIEW_SWIFTPM_DIR:-$repo/.build}" -c debug)
     swift build "${args[@]}" --product AidesDesktop
+    if [[ "${AIDES_CONTEXT_PREVIEW:-0}" == 1 ]]; then
+        swift build "${args[@]}" --product AidesServer
+        swift build "${args[@]}" --product AidesComponentRunner
+    fi
     products="$(swift build "${args[@]}" --show-bin-path)"
 fi
 
@@ -46,10 +50,8 @@ fi
 if [[ "${AIDES_CONTEXT_PREVIEW:-0}" == 1 ]]; then
     [[ -f "$output/data/preview.json" ]] || { echo "Missing isolated host descriptor" >&2; exit 1; }
     mkdir -p "$contents/Helpers"
-    if [[ -x "$products/AidesComponentRunner" ]]; then
-        install -m 755 "$products/AidesComponentRunner" "$contents/Helpers/AidesComponentRunner"
-        codesign --force --sign - "$contents/Helpers/AidesComponentRunner"
-    fi
+    install -m 755 "$products/AidesComponentRunner" "$contents/Helpers/AidesComponentRunner"
+    codesign --force --sign - "$contents/Helpers/AidesComponentRunner"
     install -m 755 "$products/AidesServer" "$contents/Helpers/AidesServer"
     codesign --force --sign - "$contents/Helpers/AidesServer"
     plutil -insert AidesContextPreview -bool YES "$contents/Info.plist"
@@ -78,5 +80,7 @@ if ! mv "$app" "$destination"; then
     if [[ -d "$stage/Previous.app" ]]; then mv "$stage/Previous.app" "$destination"; fi
     exit 1
 fi
-if [[ "${AIDES_CONTEXT_PREVIEW:-0}" == 1 ]]; then open -n "$destination"; else open "$destination"; fi
+if [[ "${AIDES_PREVIEW_NO_OPEN:-0}" != 1 ]]; then
+    if [[ "${AIDES_CONTEXT_PREVIEW:-0}" == 1 ]]; then open -n "$destination"; else open "$destination"; fi
+fi
 printf '%s\n' "$destination"

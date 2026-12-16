@@ -25,12 +25,14 @@ jobs:
           persist-credentials: false
       - name: Verify packaging scripts
         run: |
-          for script in scripts/macos/{aides-service,package.sh,prepare-mlx-metal.sh,verify-mlx-dmg.sh,appcast.sh,release.sh,restore-ci-products.sh}; do
+          for script in scripts/macos/{aides-service,package.sh,preview.sh,prepare-mlx-metal.sh,verify-mlx-dmg.sh,appcast.sh,release.sh,restore-ci-products.sh}; do
             bash -n "$script"
           done
           plutil -lint scripts/macos/Info.plist
       - name: Run package tests
-        run: swift test
+        run: |
+          swift build --product AidesComponentRunner
+          swift test
       - name: Smoke-test the server with isolated local fixtures
         run: |
           swift build --product AidesServer
@@ -52,7 +54,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Run MLX-enabled package tests
-        run: swift test
+        run: |
+          swift build --product AidesComponentRunner
+          swift test
 
   arm64-dmg:
     name: Apple Silicon build and DMG
