@@ -140,8 +140,8 @@ private struct ComponentInvocation: Sendable {
             if execution["action"]?.text == "documents" {
                 let current = await store.snapshot()
                 _ = try resolve(current,name:name,child:child)
-                let docs = (current.documents ?? []).filter { $0.binding == binding.id }
-                return .object(["items":try .encoding(docs)])
+                guard case .page = source, !child else { throw ComponentAdapterError.denied }
+                return try await gateway.documentRows(binding:binding, device:device, query:input["query"]?.stringValue, store:store)
             }
             guard let key = settings["dataset"]?.uuid, let owner = UUID(uuidString:binding.component) else { throw ComponentAdapterError.denied }
             if effects.isSubset(of:["read"]) {

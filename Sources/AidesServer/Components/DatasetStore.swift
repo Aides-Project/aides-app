@@ -14,7 +14,7 @@ enum ComponentSchema {
                 else if schema["additionalProperties"]?.boolValue == false || (strict && schema["properties"] != nil) { throw error }
             }
         case "array":
-            guard let items = value.arrayValue, items.count <= (schema["maxItems"]?.intValue ?? 10000) else { throw error }
+            guard let items = value.arrayValue, items.count >= (schema["minItems"]?.intValue ?? 0), items.count <= (schema["maxItems"]?.intValue ?? 10000) else { throw error }
             if let item = schema["items"] { for v in items { try check(v,item,strict:strict) } }
         case "string":
             guard let text = value.stringValue, text.count >= (schema["minLength"]?.intValue ?? 0),

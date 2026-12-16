@@ -340,3 +340,45 @@ private extension Policy {
                 OperationScope(workspace: workspace, device: nil, area: binding.area))
     }
 }
+
+extension OperationGateway {
+    /// Search only an active page's own copies. Re-authorize each document
+    /// separately, then require the same set and versions before projection.
+    func documentRows(binding: ComponentBinding, device: UUID, query: String?,
+                      store: StateStore<ServerState>) async throws -> CJ {
+        func authorized() async throws -> [LibraryDocument] {
+            let state = await store.snapshot()
+            _ = try policy.page(device, in:state)
+            let active = try state.activeBinding(binding.id)
+            guard active.generation == binding.generation,
+                  state.installed?[binding.component]?.definition(active)?["resources"]?.list.contains(where:{
+                      $0["type"] == .string("documents")
+                  }) == true else { throw ComponentAdapterError.denied }
+            return (state.documents ?? []).filter { $0.binding == binding.id }
+        }
+        let docs = try await authorized()
+        guard let query else {
+            return .object(["items":.array(docs.map { .object(["id":.id($0.id),"name":.string($0.name),"version":.int($0.version)]) })])
+        }
+        guard (1...200).contains(query.count) else { throw ComponentAdapterError.limit }
+        let deadline = ContinuousClock.now + .seconds(8)
+        var rows = [CJ]()
+        for doc in docs {
+            let current = await store.snapshot()
+            try current.requirePairedDevice(device)
+            let (resource,scope) = try policy.indexTarget(doc,in:current)
+            guard resource.binding.generation == binding.generation else { throw ComponentAdapterError.denied }
+            let hits = try observed("page_search",scope:scope,target:doc.id,key:TaskBasis.fingerprint(query)) {
+                let grant = ComponentRead(.document(resource),registry:registry,until:deadline)
+                return try LibrarySearch(query,in:grant.passages(doc),limit:4,index:grant.index(for:doc)).hits
+            }
+            for hit in hits {
+                rows.append(.object(["id":.id(doc.id),"name":.string(doc.name),"location":.string(hit.location.position),
+                                     "version":.int(doc.version),"text":.string(String(hit.text.prefix(1200)))]))
+            }
+            if rows.count >= 40 { break }
+        }
+        guard try await TaskBasis.fingerprint(authorized()) == TaskBasis.fingerprint(docs) else { throw ComponentAdapterError.conflict }
+        return .object(["items":.array(rows),"partial":.bool(rows.count >= 40)])
+    }
+}
