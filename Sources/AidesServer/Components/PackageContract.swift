@@ -24,6 +24,17 @@ extension ComponentJSON {
         let set = Set(allowed.components(separatedBy:" "))
         if let name = dict.keys.sorted().first(where: { !set.contains($0) }) { throw StorageError("unknownField: \(path)/\(name)") }
     }
+    func packageString(_ key:String,_ path:String) throws {
+        guard (try? field(key)) != nil else { throw StorageError("string: \(path)/\(key)") }
+    }
+
+    func packageArray(_ key:String,_ path:String, choices:Set<String>? = nil) throws -> [String] {
+        guard let array = self[key]?.arrayValue, let values = self[key]?.strings, array.count == values.count,
+              values.allSatisfy({ !$0.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && (choices?.contains($0) ?? true) })
+        else { throw StorageError("array: \(path)/\(key)") }
+        return values
+    }
+
     func entries(_ name: String, _ path: String) throws -> [CJ] {
         guard let value = self[name] else { return [] }
         guard let array = value.arrayValue else { throw StorageError("array: \(path)/\(name)") }
@@ -42,6 +53,14 @@ struct PackageContract {
 
     static func version(_ s: String) throws -> [Int] {
         guard s.wholeMatch(of: /(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?/) != nil else { throw StorageError("version") }
+        let base = s.prefix { $0 != "+" }
+        if let dash = base.firstIndex(of:"-") {
+            for identifier in base[base.index(after:dash)...].split(separator:".") {
+                if identifier.count > 1, identifier.first == "0", identifier.allSatisfy(\.isNumber) {
+                    throw StorageError("version")
+                }
+            }
+        }
         let numbers = s.prefix { $0 != "-" && $0 != "+" }.split(separator:".").compactMap { Int($0) }
         guard numbers.count == 3 else { throw StorageError("version") }
         return numbers
@@ -56,7 +75,7 @@ struct PackageContract {
             guard !bytes.isEmpty, String(data:bytes,encoding:.utf8) != nil else { throw StorageError("text: \(path)") }
             return bytes
         }
-        var manifest = try JSONDecoder().decode(CJ.self,from:read("component.json","component.json"))
+        var manifest = try PackageJSON.decode(read("component.json","component.json"),path:"component.json")
         try manifest.fields("$schema schemaVersion version minAidesVersion id name description icon keywords license homepage configuration connectors skills views widgets",root)
         guard manifest["schemaVersion"]?.intValue == 1 else { throw StorageError("schemaVersion: component.json#/schemaVersion") }
         guard Self.validID(manifest["id"]?.text ?? "") else { throw StorageError("id: component.json#/id") }
@@ -64,7 +83,12 @@ struct PackageContract {
             guard let parts = try? Self.version(manifest.field(k)), k != "minAidesVersion" || ![0,5,0].lexicographicallyPrecedes(parts)
             else { throw StorageError("version: \(root)/\(k)") }
         }
-        _ = try manifest.field("name")
+        try manifest.packageString("name",root)
+        for key in ["$schema","description","icon","license","homepage"] where manifest[key] != nil {
+            try manifest.packageString(key,root)
+        }
+        if manifest["keywords"] != nil { _ = try manifest.packageArray("keywords",root) }
+        if let config = manifest["configuration"] { try PackageSchema.validate(config,path:root+"/configuration") }
         var allowed:Set<String> = ["component.json"]
         var aliases = Set<String>()
         let groups = ["connectors","skills","views","widgets"]
@@ -78,10 +102,15 @@ struct PackageContract {
             for (i,item) in values.enumerated() {
                 let at = "\(root)/\(group)/\(i)"
                 try item.fields("id name entry description icon aliases examples requires optionalRequires",at)
+                if group != "skills" || item["name"] != nil { try item.packageString("name",at) }
+                for key in ["description","icon"] where item[key] != nil { try item.packageString(key,at) }
+                for key in ["aliases","examples","requires","optionalRequires"] where item[key] != nil {
+                    _ = try item.packageArray(key,at)
+                }
                 for key in ["requires","optionalRequires"] {
                     guard (item[key]?.list ?? []).allSatisfy({ aliases.contains($0.text) }) else { throw StorageError("dependency: \(at)/\(key)") }
                 }
-                let path = try item.field("entry"), id = try item.field("id")
+                let path = item["entry"]?.text ?? "", id = try item.field("id")
                 let prefix = group == "connectors" ? "connector" : group
                 guard path.hasPrefix(prefix+"/"), !path.contains(".."),
                       group == "skills" ? path == "skills/\(id)/SKILL.md" : path.hasSuffix(".json") else { throw StorageError("path: \(at)/entry") }
@@ -99,34 +128,38 @@ struct PackageContract {
                     values[i] = .object(fields)
                     allowed.formUnion(files.keys.filter { $0.hasPrefix("skills/\(id)/references/") && $0.hasSuffix(".md") })
                 } else {
-                    _ = try item.field("name")
-                    let body = try JSONDecoder().decode(CJ.self,from:data)
+                    let body = try PackageJSON.decode(data,path:path)
+                    if let config = body["configuration"] { try PackageSchema.validate(config,path:path+"#/configuration") }
                     if group == "connectors" {
                         try body.fields("configuration connections resources datasets operations events automations",path+"#")
-                        for name in ["connections","resources","datasets","events","automations"] { _ = try body.entries(name,path+"#") }
+                        for name in ["connections","resources","events","automations"] { _ = try body.entries(name,path+"#") }
+                        try PackageSchema.datasets(body,path:path+"#")
                         for (j,op) in try body.entries("operations",path+"#").enumerated() {
                             let loc = "\(path)#/operations/\(j)"
                             try op.fields("id name description examples input output resources connection effects availability execution verification limits",loc)
-                            _ = try op.field("name")
+                            try op.packageString("name",loc)
+                            for key in ["input","output","execution"] where op[key]?.objectValue == nil {
+                                throw StorageError("object: \(loc)/\(key)")
+                            }
+                            _ = try op.packageArray("effects",loc,choices:["read","create","update","delete","execute","outbound"])
+                            _ = try op.packageArray("availability",loc,choices:["agent","view","widget","automation","script"])
+                            try PackageSchema.validate(op["input"],path:loc+"/input")
+                            try PackageSchema.validate(op["output"],path:loc+"/output")
                             guard let execution = op["execution"], let adapter = execution["adapter"]?.stringValue,
                                   ["http","files","storage","javascript","cli","mcp","browser"].contains(adapter)
                             else { throw StorageError("adapter: \(loc)/execution/adapter") }
                             try ComponentExecutionContract.validate(op, in:body, path:loc)
-                            guard op["input"]?.objectValue != nil, op["output"]?.objectValue != nil,
-                                  op["effects"]?.arrayValue?.allSatisfy({ ["read","create","update","delete","execute","outbound"].contains($0.text) }) == true,
-                                  op["availability"]?.arrayValue?.allSatisfy({ ["agent","view","widget","automation","script"].contains($0.text) }) == true else { throw StorageError("operation: \(loc)") }
                             if adapter == "javascript" {
                                 let script = try execution.field("script")
                                 guard script.hasPrefix("connector/scripts/"), script.hasSuffix(".js") else { throw StorageError("path: \(loc)/execution/script") }
-                                _ = try read(script,loc+"/execution/script")
+                                let bytes = try read(script,loc+"/execution/script")
+                                guard !String(decoding:bytes,as:UTF8.self).trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
+                                else { throw StorageError("string: " + script) }
                                 allowed.insert(script)
                             }
                         }
                     } else {
-                        try body.fields("title layout dataSources state actions navigation configuration emptyState errorState accessibility size refresh target",path+"#")
-                        _ = try body.field("title")
-                        guard let controls = body["layout"]?.arrayValue, !controls.isEmpty else { throw StorageError("layout: \(path)#/layout") }
-                        try Self.controls(controls)
+                        try validatePage(body,path:path+"#")
                     }
                     definitions[path] = body
                 }
@@ -140,13 +173,5 @@ struct PackageContract {
             guard name.wholeMatch(of: /licenses\/[A-Za-z0-9_.-]+\.txt|assets\/[A-Za-z0-9_.-]+\.png/) != nil else { throw StorageError("undeclared: \(name)") }
         }
         return (try JSONDecoder().decode(ComponentManifest.self,from:JSONEncoder().encode(manifest)),definitions)
-    }
-
-    private static func controls(_ nodes:[CJ]) throws {
-        for node in nodes {
-            try node.fields("type id title text source fields children action options asset target visibleWhen accessibility","layout")
-            guard ["stack","row","group","text","icon","image","markdown","list","table","stat","form","input","toggle","picker","chart","calendar","code","diff","button","navigation"].contains(try node.field("type")) else { throw StorageError("layout: type") }
-            try controls(node["children"]?.list ?? [])
-        }
     }
 }
