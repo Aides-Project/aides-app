@@ -90,6 +90,8 @@ struct ComponentSettings: View {
         }
         if client.project == nil {
             ComponentDataSettings(client: client, revision: revision, confirmation: $confirmation, error: $error)
+            DatasetSharingSettings(areas: workspace.state.areas, client: client, revision: revision, confirmation: $confirmation)
+                .id(client.epoch)
             ComponentRules(workspace: workspace, client: client, revision: revision, confirmation: $confirmation, error: $error)
         } else { Text(L10n.text("Change project access in Area Settings.")).foregroundStyle(.secondary) }
     }

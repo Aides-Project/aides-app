@@ -178,6 +178,7 @@ extension OperationGateway {
         case "revision": return .object(["revision":.int(state.contextRevision ?? 0)])
         case "updates": return try await checkUpdates(device:device,service:service,distribution:distribution)
         case "catalog": return try state.componentCatalog(p)
+        case "share","unshare","shares": return try await manageShares(p,device:device,service:service)
         case "receipts": return try state.projectedReceipts(area:p.identifier("area"),device:device)
         case "page":
             let page = try state.activeBinding(p.identifier("binding"))

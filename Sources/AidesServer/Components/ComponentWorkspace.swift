@@ -7,9 +7,10 @@ struct ComponentWorkspace: Codable, Sendable {
     var connections = [UUID:CJ]()
     var rules = [UUID:CJ]()
     var receipts = [UUID:CJ]()
+    var shares: [UUID:CJ]?
     var directories = [UUID:String]()
     var hasData: Bool {
-        !settings.isEmpty || !datasets.isEmpty || !connections.isEmpty || !rules.isEmpty || !receipts.isEmpty
+        !settings.isEmpty || !datasets.isEmpty || !connections.isEmpty || !rules.isEmpty || !receipts.isEmpty || shares?.isEmpty == false
     }
 }
 
