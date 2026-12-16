@@ -20,9 +20,10 @@ actor JobRunner {
         followUp = ReplyFollowUp(gateway: gateway, registry: self.registry)
     }
 
-    func start() async {
+    func start(maintenance: (@Sendable (ModelGateway) async throws -> Void)? = nil) async {
         guard !started else { return }
         started = true
+        var nextMaintenance = ContinuousClock.now
         while !Task.isCancelled {
             do {
                 if running == nil, let claim = try await store.claimQueuedReply() {
@@ -33,6 +34,9 @@ actor JobRunner {
                         if outcome == .completed, !Task.isCancelled { await followUp.schedule(claim) }
                         if running?.owner == claim.owner { running = nil }
                     })
+                } else if running == nil, let maintenance, ContinuousClock.now >= nextMaintenance {
+                    nextMaintenance = ContinuousClock.now + .seconds(1)
+                    try await maintenance(gateway)
                 }
                 try await Task.sleep(for: .milliseconds(300))
             } catch is CancellationError {

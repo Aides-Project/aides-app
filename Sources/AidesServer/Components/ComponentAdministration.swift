@@ -39,7 +39,7 @@ extension ServerState {
         }
         return .object(["revision":.int(contextRevision ?? 0),"installations":.array(packages),"bindings":.array(rows),
                         "datasets":.array(sets),"connections":.array(Array(components.connections.values)),
-                        "rules":.array(components.rules.values.filter { $0["binding"]?.uuid.map(ids.contains) == true }),
+                        "rules":.array(components.rules.values.filter { $0["binding"]?.uuid.map(ids.contains) == true }.compactMap { automationProjection($0) }),
                         "documents":try .encoding((documents ?? []).filter { ids.contains($0.binding) })])
     }
 

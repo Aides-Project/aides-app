@@ -65,6 +65,9 @@ struct AidesService: Sendable {
         if let selection = snapshot.operationReviewer {
             await localModels.reviewer.apply(selection, at: snapshot.app.revision, library: localModels)
         }
+        if snapshot.components.rules.values.contains(where: { $0["status"]?.text == "running" }) {
+            try await store.update { try $0.recoverAutomations() }
+        }
         if snapshot.runs.contains(where: { $0.status == .running }) {
             try await store.update { state in
                 state.recoverChatQueue()
@@ -75,7 +78,7 @@ struct AidesService: Sendable {
     }
 
     func start() async {
-        await jobs.start()
+        await jobs.start { gateway in try await automationTick(gateway: gateway) }
     }
 
     func authenticatedDevice(_ request: Request) async throws -> UUID {

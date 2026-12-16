@@ -1,0 +1,228 @@
+import AidesCore
+import Foundation
+import Vapor
+
+/// A rule has its own origin. Neither a Chat nor a user Message is synthesized.
+/// Inputs are immutable and store only explicit configuration, never event payloads.
+struct AutomationRule: Codable, Sendable {
+    enum Trigger: String, Codable { case manual, schedule, data, external }
+    enum Status: String, Codable { case ready, queued, running, completed, failed, interrupted, paused, exhausted, revoked }
+    struct Event: Codable, Sendable {
+        let id: UUID
+        let key: String
+        let accepted: Int
+    }
+
+    let id: UUID
+    let workspace: UUID
+    let device: UUID
+    let binding: UUID
+    let bindingVersion: Int
+    let area: UUID
+    let name: String
+    let operation: String
+    let trigger: Trigger
+    let input: CJ
+    let timeZone: String
+    let schedule: String?
+    let weekday: Int?
+    let budget: Int
+    let model: UUID?
+    let lock: String
+    let dataset: UUID?
+    var dataRevision: Int?
+    var next: Int?
+    var version = 1
+    var enabled = true
+    var spent = 0
+    var events = [Event]()
+    var pending = [Event]()
+    var current: UUID?
+    var status = Status.ready
+    var result: CJ?
+    var call: UUID?
+    var modelCalls = 0
+    var tokens = 0
+
+    init(_ payload: CJ, device: UUID, state: ServerState, now: Date) throws {
+        id = UUID()
+        guard let workspace = state.workspaceID else { throw Abort(.conflict) }
+        self.workspace = workspace
+        self.device = device
+        binding = try payload.identifier("binding")
+        let granted = try state.activeBinding(binding)
+        area = granted.area
+        bindingVersion = granted.version
+        name = try AidesService.required(payload.field("name"), max: 80)
+        operation = try payload.field("operation")
+        guard let trigger = Trigger(rawValue: try payload.field("trigger")),
+              let timeZone = payload["timeZone"]?.stringValue, TimeZone(identifier: timeZone) != nil,
+              let budget = payload["budget"]?.intValue, (1...100).contains(budget),
+              payload["model"] == nil || payload["model"]?.uuid != nil,
+              let input = payload["input"], input.objectValue != nil, try JSONEncoder().encode(input).count <= 16_384
+        else { throw Abort(.badRequest) }
+        self.input = input
+        self.trigger = trigger
+        self.timeZone = timeZone
+        self.budget = budget
+        model = payload["model"]?.uuid
+        dataset = state.components.settings[binding]?["dataset"]?.uuid
+        if let dataset { dataRevision = state.components.datasets[dataset]?.revision }
+        if trigger == .data && dataRevision == nil { throw Abort(.badRequest) }
+        schedule = payload["schedule"]?.stringValue
+        weekday = payload["weekday"]?.intValue
+        if trigger == .schedule {
+            guard let schedule, schedule.wholeMatch(of: /([01][0-9]|2[0-3]):[0-5][0-9]/) != nil,
+                  payload["weekday"] == nil || (1...7).contains(weekday ?? 0) else { throw Abort(.badRequest) }
+            next = try Self.nextTime(schedule, zone: timeZone, weekday: weekday, after: now)
+        }
+        lock = try state.automationLock(binding: granted, operation: operation, input: input, device: device, model: model)
+    }
+
+    /// Strict matching skips nonexistent local times. Use the first occurrence on a
+    /// fall-back day, then exclude that local date when computing the next slot.
+    static func nextTime(_ schedule: String, zone: String, weekday: Int?, after: Date) throws -> Int {
+        guard let timeZone = TimeZone(identifier: zone) else { throw Abort(.badRequest) }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        var match = DateComponents()
+        match.weekday = weekday
+        match.hour = Int(schedule.prefix(2))
+        match.minute = Int(schedule.suffix(2))
+        match.second = 0
+        guard let date = calendar.nextDate(after: after, matching: match, matchingPolicy: .strict,
+                                           repeatedTimePolicy: .first) else { throw Abort(.badRequest) }
+        return Int(date.timeIntervalSince1970)
+    }
+
+    func validate(_ state: ServerState) throws {
+        let grant = try state.activeBinding(binding)
+        guard enabled, workspace == state.workspaceID, bindingVersion == grant.version, grant.area == area,
+              lock == (try state.automationLock(binding: grant, operation: operation, input: input, device: device, model: model))
+        else { throw Abort(.forbidden) }
+    }
+
+    @discardableResult
+    mutating func enqueue(key: String, now: Int) throws -> Bool {
+        if events.contains(where: { $0.key == key }) { return false }
+        guard enabled, spent + pending.count < budget, events.count < 100, pending.count < 16 else {
+            throw Abort(.tooManyRequests)
+        }
+        let event = Event(id: UUID(), key: key, accepted: now)
+        events.append(event)
+        pending.append(event)
+        if current == nil { status = .queued }
+        return true
+    }
+
+    func due(in state: ServerState, now: Int) -> Bool {
+        guard enabled, current == nil, spent < budget else { return false }
+        if !pending.isEmpty { return true }
+        if trigger == .schedule, let next, next <= now { return true }
+        if trigger == .data, let dataset { return dataRevision != state.components.datasets[dataset]?.revision }
+        return false
+    }
+
+    mutating func claim(in state: ServerState, at date: Date) throws -> UUID? {
+        let now = Int(date.timeIntervalSince1970)
+        guard due(in: state, now: now) else { return nil }
+        try validate(state)
+        if pending.isEmpty, let next, next <= now, let schedule {
+            self.next = try Self.nextTime(schedule, zone: timeZone, weekday: weekday, after: date)
+            // Past read-only slots collapse to one refresh. Never catch up a model invocation.
+            if model != nil && now - next >= 60 { return nil }
+            try enqueue(key: "schedule-\(next)", now: now)
+        }
+        if pending.isEmpty, trigger == .data {
+            guard let dataset, let revision = state.components.datasets[dataset]?.revision else { throw Abort(.forbidden) }
+            dataRevision = revision
+            try enqueue(key: "data-\(revision)", now: now)
+        }
+        guard !pending.isEmpty else { return nil }
+        let event = pending.removeFirst()
+        spent += 1
+        status = .running
+        current = event.id
+        call = nil
+        result = nil
+        return event.id
+    }
+}
+
+extension ServerState {
+    func automationLock(binding: ComponentBinding, operation: String, input: CJ, device: UUID, model: UUID?) throws -> String {
+        try requirePairedDevice(device)
+        guard binding.kind == .connector, binding.projects.isEmpty, binding.enabled,
+              let package = installed?[binding.component], let generation = package.generation,
+              let settings = components.settings[binding.id], settings["operations"]?.strings.contains(operation) == true,
+              let op = package.definition(binding)?["operations"]?.list.first(where: { $0["id"]?.text == operation }),
+              op["availability"]?.strings.contains("automation") == true,
+              op["effects"]?.strings == ["read"], let schema = op["input"] else { throw Abort(.forbidden) }
+        try ComponentSchema.check(input, schema)
+        var pins = [try TaskBasis.fingerprint(binding), try TaskBasis.fingerprint(settings), generation.uuidString,
+                    try TaskBasis.fingerprint(op), try TaskBasis.fingerprint(input), device.uuidString]
+        if let account = settings["connection"]?.uuid {
+            guard let connection = components.connections[account] else { throw Abort(.forbidden) }
+            pins.append(try TaskBasis.fingerprint(connection))
+        }
+        if let model {
+            guard let selected = app.models.first(where: { $0.id == model }),
+                  app.canUse(selected, interactively: false), selected.kind == .mlx || selected.kind == .mock else {
+                throw Abort(.forbidden, reason: "Choose an available local model for background summaries.")
+            }
+            pins.append(try TaskBasis.fingerprint(TaskBasis.Model(selected)))
+        }
+        return try TaskBasis.fingerprint(pins)
+    }
+
+    func automation(_ raw: CJ) throws -> AutomationRule {
+        try JSONDecoder().decode(AutomationRule.self, from: JSONEncoder().encode(raw))
+    }
+
+    func automationProjection(_ raw: CJ) -> CJ? {
+        guard let rule = try? automation(raw) else { return nil }
+        var result = (raw.objectValue ?? [:]).filter { key, _ in
+            ["id","name","binding","trigger","schedule","weekday","timeZone","operation","status","enabled",
+             "budget","spent","modelCalls","tokens"].contains(key)
+        }
+        if rule.enabled {
+            do { try rule.validate(self); result["result"] = rule.result }
+            catch { result["status"] = .string("revoked"); result["enabled"] = .bool(false) }
+        }
+        return .object(result)
+    }
+
+    mutating func editAutomation(_ payload: CJ, device: UUID) throws {
+        try requirePairedDevice(device)
+        if payload["action"]?.text == "automate" {
+            guard components.rules.count < 128 else { throw Abort(.tooManyRequests) }
+            let rule = try AutomationRule(payload, device: device, state: self, now: .now)
+            components.rules[rule.id] = try .encoding(rule)
+            return
+        }
+        let id = try payload.identifier("rule")
+        guard let raw = components.rules[id] else { throw Abort(.notFound) }
+        var rule = try automation(raw)
+        if payload["action"]?.text == "removeRule" {
+            components.rules[id] = nil
+            return
+        }
+        guard payload["action"]?.text == "pauseRule", let enabled = payload["enabled"]?.boolValue else { throw Abort(.badRequest) }
+        if enabled {
+            guard device == rule.device, rule.spent < rule.budget, !rule.enabled else { throw Abort(.forbidden) }
+            rule.enabled = true
+            try rule.validate(self)
+            if let schedule = rule.schedule {
+                rule.next = try AutomationRule.nextTime(schedule, zone: rule.timeZone, weekday: rule.weekday, after: .now)
+            }
+            if let dataset = rule.dataset { rule.dataRevision = components.datasets[dataset]?.revision }
+        }
+        rule.version += 1
+        rule.enabled = enabled
+        rule.pending.removeAll()
+        rule.current = nil
+        rule.result = nil
+        rule.status = enabled ? .ready : .paused
+        components.rules[id] = try .encoding(rule)
+    }
+}
