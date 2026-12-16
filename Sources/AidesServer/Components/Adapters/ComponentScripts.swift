@@ -38,26 +38,48 @@ extension ComponentAdapterHost {
         let child = try ComponentProcess(program: runner())
         defer { child.finish() }
         try await child.write(.object(["source":.string(source), "config": config, "resources": publicResources, "input":input]))
-        return try await withTaskCancellationHandler {
-            for index in 0...8 {
-                let line = try await child.receive(line: true)
-                guard let kind = line.first, let body = try? JSONDecoder().decode(ComponentJSON.self, from: line.dropFirst())
-                else { throw ComponentAdapterError.invalid }
-                switch kind {
-                case 61: // = final value
-                    guard try await child.wait() == 0 else { throw ComponentAdapterError.failed }
-                    return body
-                case 63: // ? requested read, not a capability
-                    guard index < 8, let id = body["id"]?.stringValue, allowed.contains(id),
-                          let arguments = body["input"], arguments.objectValue != nil else { throw ComponentAdapterError.denied }
-                    try await recheck(body)
-                    let response = try await read(id, arguments)
-                    try await recheck(body)
-                    try await child.write(response)
-                default: throw ComponentAdapterError.invalid
-                }
+        // A revoked binding or expired broker call must cancel the current
+        // child even when it is computing without asking for another read.
+        let until = ContinuousClock.now + .seconds(8)
+        return try await withThrowingTaskGroup(of: ComponentJSON.self) { jobs in
+            jobs.addTask {
+                try await withTaskCancellationHandler {
+                    try await serviceScript(child, allowed:allowed)
+                } onCancel: { child.finish() }
             }
-            throw ComponentAdapterError.limit
-        } onCancel: { child.finish() }
+            jobs.addTask {
+                let request = ComponentJSON.object(["execution":execution, "input":input])
+                while ContinuousClock.now < until {
+                    try await Task.sleep(for:.milliseconds(100))
+                    try await recheck(request)
+                }
+                throw ComponentAdapterError.limit
+            }
+            defer { jobs.cancelAll() }
+            guard let result = try await jobs.next() else { throw ComponentAdapterError.failed }
+            return result
+        }
+    }
+
+    private func serviceScript(_ child: ComponentProcess, allowed: Set<String>) async throws -> ComponentJSON {
+        for index in 0...8 {
+            let line = try await child.receive(line: true)
+            guard let kind = line.first, let body = try? JSONDecoder().decode(ComponentJSON.self, from: line.dropFirst())
+            else { throw ComponentAdapterError.invalid }
+            switch kind {
+            case 61: // = final value
+                guard try await child.wait() == 0 else { throw ComponentAdapterError.failed }
+                return body
+            case 63: // ? requested read, not a capability
+                guard index < 8, let id = body["id"]?.stringValue, allowed.contains(id),
+                      let arguments = body["input"], arguments.objectValue != nil else { throw ComponentAdapterError.denied }
+                try await recheck(body)
+                let response = try await read(id, arguments)
+                try await recheck(body)
+                try await child.write(response)
+            default: throw ComponentAdapterError.invalid
+            }
+        }
+        throw ComponentAdapterError.limit
     }
 }

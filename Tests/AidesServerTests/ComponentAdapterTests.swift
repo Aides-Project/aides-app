@@ -321,3 +321,17 @@ extension ComponentAdapterTests {
         await #expect(throws: ComponentAdapterError.conflict) { try await host.execute(operation:tool,input:empty) }
     }
 }
+
+extension ComponentAdapterTests {
+    @Test func revokeWhileScriptIsComputing() async throws {
+        var host = adapter()
+        let start = ContinuousClock.now
+        host.check = { _ in
+            if ContinuousClock.now - start >= .milliseconds(120) { throw ComponentAdapterError.denied }
+        }
+        host.script = "function main(){while(true){}}"
+        let run = try op(#"{"adapter":"javascript","script":"connector/scripts/compute.js"}"#)
+        await #expect(throws:ComponentAdapterError.denied) { try await host.execute(operation:run,input:empty) }
+        #expect(ContinuousClock.now - start < .seconds(2))
+    }
+}
