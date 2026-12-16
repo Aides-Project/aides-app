@@ -128,6 +128,24 @@ struct ComponentSources: View {
     @ViewState private var loading = false
     @ViewState private var repo = ""
     @ViewState private var version = ""
+    @ViewState private var notices: [ComponentJSON] = []
+
+    private var updateKey: [String] {
+        client.installations.filter { $0.text("source") == "github" && $0.text("updatePolicy") != "manual" }
+            .map { $0.fieldID + "|" + $0.text("digest") + "|" + $0.text("updatePolicy") }
+    }
+
+    private func checkUpdates() async {
+        notices = []
+        guard !updateKey.isEmpty else { return }
+        do {
+            let response = try await client.request("updates")
+            notices = response.items("updates")
+            if response["revision"]?.intValue != revision { await client.refresh(force: true) }
+        } catch is CancellationError {
+            return
+        } catch { self.error = L10n.error(error.localizedDescription) }
+    }
 
     var body: some View {
         Section(L10n.text("Install")) {
@@ -160,6 +178,7 @@ struct ComponentSources: View {
             Text(L10n.text("Installation grants no access. Choose resources and permissions in Area Settings."))
                 .font(.caption).foregroundStyle(.secondary)
         }
+        .task(id: updateKey) { await checkUpdates() }
         if client.installations.isEmpty { Text(L10n.text("No components added")) }
         ForEach(client.installations, id: \.fieldID) { item in
             Section(item["manifest"]?.fieldName ?? item.fieldID) {
@@ -167,6 +186,14 @@ struct ComponentSources: View {
                     .font(.callout).textSelection(.enabled)
                 if item.flag("invalid") { Text(L10n.text("Invalid package. Reinstall it.")).foregroundStyle(.orange) }
                 if item.text("source") == "github" {
+                    if let notice = notices.first(where: { $0.text("installation") == item.fieldID }) {
+                        switch notice.text("status") {
+                        case "available": Text(L10n.text("Update available · \(notice.text("version"))")).foregroundStyle(.tint)
+                        case "blocked": Text(L10n.text("Update paused. Check the repository owner and release integrity.")).foregroundStyle(.orange)
+                        case "unavailable": Text(L10n.text("Could not check for updates.")).foregroundStyle(.secondary)
+                        default: EmptyView()
+                        }
+                    }
                     Picker(L10n.text("Updates"), selection: Binding(get: { item["updatePolicy"]?.stringValue ?? "notify" },
                         set: { policy in
                             Task {
@@ -177,6 +204,10 @@ struct ComponentSources: View {
                         Text(L10n.text("Manual")).tag("manual")
                         Text(L10n.text("Notify")).tag("notify")
                         Text(L10n.text("Automatic")).tag("auto")
+                    }
+                    if item.text("updatePolicy") == "auto" {
+                        Text(L10n.text("Only version changes with no active grants can install automatically."))
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 DisclosureGroup(L10n.text("Package details")) {
@@ -195,8 +226,11 @@ struct ComponentSources: View {
                 }
                 HStack {
                     Button(item.flag("invalid") ? L10n.text("Repair…") : L10n.text("Update…")) {
-                        if item.text("source") == "github" { install(repo: item.text("repository"), version: "", target: item) }
-                        else { pick(item) }
+                        if item.text("source") == "github" {
+                            let notice = notices.first { $0.text("installation") == item.fieldID && $0.text("status") == "available" }
+                            install(repo: item.text("repository"), version: notice?.text("version") ?? "",
+                                    digest: notice?["digest"]?.stringValue, target: item)
+                        } else { pick(item) }
                     }
                     Spacer()
                     Button(L10n.text("Uninstall…"), role: .destructive) {
@@ -240,10 +274,11 @@ struct ComponentSources: View {
     private func install(repo: String, version: String, digest: String? = nil, target: ComponentJSON? = nil) {
         var body: ComponentClient.Payload = ["repository": .string(repo)]
         if !version.isEmpty { body["version"] = .string(version) }
-        if let digest { body["digest"] = .string(digest) }
+        if let digest { body[target == nil ? "digest" : "expectedDigest"] = .string(digest) }
         body["installation"] = target?["id"]
         confirmation = ComponentConfirmation(title: L10n.text("Install component?"),
-            summary: [repo, version, digest, target?.packageLabel].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n"),
+            summary: [repo, version, digest, target?.packageLabel,
+                      target == nil ? nil : L10n.text("Updating pauses affected bindings until you review them.")].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n"),
             button: L10n.text("Install")) {
             try await client.change("install", body, at: revision)
         }

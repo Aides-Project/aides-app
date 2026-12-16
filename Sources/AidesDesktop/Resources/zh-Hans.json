@@ -1153,5 +1153,11 @@
   "Access expired. Reload the page.": "访问权限已到期，请重新加载页面。",
   "Expires": "到期时间",
   "Revoked": "已撤销",
-  "Ready": "就绪"
+  "Ready": "就绪",
+  "Update available · [[1]]": "有可用更新 · [[1]]",
+  "Update paused. Check the repository owner and release integrity.": "更新已暂停，请核对仓库所有者和发布文件完整性。",
+  "Could not check for updates.": "无法检查更新。",
+  "Only version changes with no active grants can install automatically.": "只有版本号变化且没有生效授权时才会自动安装。",
+  "Updating pauses affected bindings until you review them.": "更新会暂停受影响的绑定，请在检查后重新启用。",
+  "Some results are incomplete.": "部分结果不完整。"
 }
