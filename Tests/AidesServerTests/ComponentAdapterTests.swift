@@ -310,10 +310,37 @@ extension ComponentAdapterTests {
         let digest = ComponentAdapterHost.digest(try Data(contentsOf:binary))
         let descriptor = try json(#"{"name":"inspect","inputSchema":{"type":"object"}}"#)
         let pin = ComponentAdapterHost.digest(try JSONEncoder.sortedComponent(descriptor))
-        let exec = #"{"adapter":"mcp","program":"\#(binary.path)","tool":"inspect","schemaDigest":"\#(pin)","arguments":[]}"#
+        let exec = #"{"adapter":"mcp","program":"fixture","tool":"inspect","schemaDigest":"\#(pin)","arguments":[]}"#
         let tool = try op(exec, effects:["read","execute"])
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let registry = ComponentRegistry(workspace:root)
+        var state = ServerState()
+        let area = Area(name:"MCP",icon:.book,sortOrder:0)
+        state.app.areas = [area]
+        let manifest = #"{"id":"sample","name":"Sample","schemaVersion":1,"minAidesVersion":"0.5.0","version":"1.0.0","connectors":[{"id":"local","name":"Local","entry":"connector/local.json"}]}"#
+        let connector = #"{"operations":[{"id":"inspect","name":"Inspect","effects":["read","execute"],"availability":["view"],"input":{"type":"object"},"output":{"type":"object"},"execution":\#(exec)}]}"#
+        let package = LocalImport(source:"test",files:["component.json":Data(manifest.utf8),"connector/local.json":Data(connector.utf8)])
+        try registry.install(package,state:&state)
+        let installation = try #require(state.installed?.keys.first)
+        var request: [String:Value] = ["area":.id(area.id), "installation":.string(installation), "entry":.string("local"),
+                                      "kind":.string("connector"), "operations":.array([.string("inspect")])]
+        #expect(throws:(any Error).self) { try state.saveBinding(.object(request),registry:registry) }
+        let token = UUID()
+        let bytes = try JSONEncoder().encode(["path":directory.path])
+        try bytes.write(to:registry.data.appending(path:token.uuidString+".directory"))
+        request["directoryToken"] = .id(token)
+        try state.saveBinding(.object(request),registry:registry)
+        let id = try #require(state.bindings?.first?.id)
+        let settings = try #require(state.components.settings[id])
+        let measured = try #require(settings["mcpPins"]?["inspect"])
+        #expect(measured["digest"] == .string(digest))
+        let view = try state.componentCatalog(.object(["area":.id(area.id)]))
+        #expect(view["bindings"]?.list.first?["mcpPins"] == nil)
         var host = adapter()
-        host.resource = .object(["program":.string(binary.path),"programDigest":.string(digest),"schemaDigest":.string(pin)])
+        host.directory = directory
+        host.resource = .object(["program":try #require(measured["program"]),"programDigest":try #require(measured["digest"]),
+                                 "schemaDigest":try #require(measured["schema"]), "directoryID":try #require(settings["directoryID"])])
         host.check = { _ in }
         let value = try await host.execute(operation:tool,input:empty)
         #expect(value["content"]?.arrayValue?.first?["text"] == .string("isolated"))

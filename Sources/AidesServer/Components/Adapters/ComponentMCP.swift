@@ -15,13 +15,9 @@ extension ComponentAdapterHost {
         defer { if let file = temporaryBinary { unlink(file.path); rmdir(file.deletingLastPathComponent().path) } }
         if let program {
             try Self.require(effects, ["execute"])
-            guard resource["program"] == .string(program), program.hasPrefix("/"),
-                  !program.contains("\0"), let digest = resource["programDigest"]?.stringValue else {
-                throw ComponentAdapterError.denied
-            }
-            let binary = URL(fileURLWithPath: program)
-            guard let bytes = try? ChatAttachmentFiles.read(binary.lastPathComponent, in: binary.deletingLastPathComponent(),
-                                                           maximumBytes: 32 << 20), Self.digest(bytes) == digest else {
+            guard resource["program"] == .string(program),
+                  let digest = resource["programDigest"]?.stringValue else { throw ComponentAdapterError.denied }
+            guard let bytes = try? localMCPProgram(program), Self.digest(bytes) == digest else {
                 throw ComponentAdapterError.conflict
             }
             // Execute only the measured bytes, even if the bound path changes.
@@ -48,6 +44,7 @@ extension ComponentAdapterHost {
             try await recheck(message)
             let data: Data
             if let child {
+                _ = try withDirectory { _ in () }
                 try await child.write(message)
                 if id == nil { return .null }
                 data = try await child.receive(line: true)
@@ -109,6 +106,30 @@ extension ComponentAdapterHost {
         } catch {
             if write { throw ComponentAdapterError.unknown }
             throw error
+        }
+    }
+}
+
+extension ComponentAdapterHost {
+    /// Only a user-selected directory and a manifest-declared leaf can supply
+    /// a local server. Reject scripts and quarantined downloads before copying.
+    func localMCPProgram(_ name: String) throws -> Data {
+        guard name.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9_.-]{0,127}/) != nil,
+              (try? ChatAttachmentFiles.validate(name:name)) != nil else { throw ComponentAdapterError.denied }
+        return try withDirectory { root in
+            let fd = openat(root,name,O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+            guard fd >= 0 else { throw ComponentAdapterError.denied }
+            let file = FileHandle(fileDescriptor:fd,closeOnDealloc:true)
+            defer { try? file.close() }
+            var metadata = stat()
+            guard fstat(fd,&metadata) == 0, metadata.st_mode & S_IFMT == S_IFREG,
+                  metadata.st_nlink == 1, metadata.st_size <= 32 << 20, metadata.st_mode & 0o111 != 0,
+                  metadata.st_mode & 0o022 == 0,
+                  fgetxattr(fd,"com.apple.quarantine",nil,0,0,0) == -1, errno == ENOATTR,
+                  let bytes = try file.read(upToCount:(32 << 20) + 1), metadata.st_size == bytes.count,
+                  bytes.starts(with:[0xcf,0xfa,0xed,0xfe]) || bytes.starts(with:[0xca,0xfe,0xba,0xbe])
+            else { throw ComponentAdapterError.denied }
+            return bytes
         }
     }
 }

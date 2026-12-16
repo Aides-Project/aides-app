@@ -92,7 +92,13 @@ private struct ComponentInvocation: Sendable {
         if let url = execution["url"]?.text, let domain = URL(string:url)?.host {
             resource["origin"] = .string("https://"+domain)
         }
-        if let pin = execution["schemaDigest"] { resource["schemaDigest"] = pin }
+        if adapter == "mcp" {
+            guard let pin = settings["mcpPins"]?[name], pin["schema"] == execution["schemaDigest"],
+                  pin["program"] == execution["program"] else { throw ComponentAdapterError.denied }
+            resource["schemaDigest"] = pin["schema"]
+            resource["program"] = pin["program"]
+            resource["programDigest"] = pin["digest"]
+        }
         let resources = settings["resources"]?.strings ?? []
         if let selector = args["resource"]?.stringValue ?? (resources.count == 1 ? resources.first : nil) {
             guard resources.contains(selector) else { throw ComponentAdapterError.denied }
@@ -194,7 +200,11 @@ private struct ComponentInvocation: Sendable {
                 state.components.receipts[id] = stamp
                 let fields = String(decoding:try JSONEncoder().encode(input),as:UTF8.self)
                 guard fields.utf8.count <= 8192 else { throw ComponentAdapterError.limit }
-                let target = op["execution"]?["url"]?.text ?? op["execution"]?["program"]?.text ?? op["execution"]?["collection"]?.text ?? name
+                var target = op["execution"]?["url"]?.text ?? op["execution"]?["program"]?.text ?? op["execution"]?["collection"]?.text ?? name
+                if let tool = op["execution"]?["tool"]?.stringValue {
+                    target += " · " + tool
+                    if let pin = settings["mcpPins"]?[name]?["digest"]?.stringValue { target += " · SHA-256 " + pin }
+                }
                 let account = settings["connection"]?.uuid.flatMap { state.components.connections[$0]?["name"]?.text } ?? ""
                 let summary = [name,effects.sorted().joined(separator:", "),target,account,settings["resources"]?.strings.joined(separator:", ") ?? "",fields]
                 return .object(["status":.string("waiting"),"approval":.id(id),"summary":.string(summary.joined(separator:"\n"))])

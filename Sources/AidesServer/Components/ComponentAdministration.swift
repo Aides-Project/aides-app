@@ -31,6 +31,7 @@ extension ServerState {
             fields.merge(try CJ.encoding(binding).objectValue ?? [:]) { _,new in new }
             fields.removeValue(forKey:"generation")
             fields.removeValue(forKey:"directoryID")
+            fields.removeValue(forKey:"mcpPins")
             fields["installation"] = .string(binding.component)
             if !bindingInTime(binding.id) { fields["enabled"] = .bool(false) }
             return .object(fields)
@@ -109,6 +110,35 @@ extension ServerState {
                 fields["directoryID"] = .string(try ComponentAdapterHost.directoryID(url))
                 components.directories[b.id] = url.path
             } else { fields["directoryID"] = components.settings[b.id]?["directoryID"] }
+            // A fresh local folder choice is required to pin any new executable.
+            // Unrelated edits cannot silently approve a replacement binary.
+            var pins = [String:CJ]()
+            for op in definition?["operations"]?.list ?? [] {
+                guard let name = op["id"]?.stringValue, raw["operations"]?.strings.contains(name) == true,
+                      let execution = op["execution"], execution["adapter"] == .string("mcp") else { continue }
+                var item = ["schema":try CJ.string(execution.field("schemaDigest"))]
+                if let program = execution["program"]?.stringValue {
+                    if raw["directoryToken"]?.uuid != nil {
+                        guard let directory = components.directories[b.id], let identity = fields["directoryID"] else {
+                            throw Abort(.forbidden)
+                        }
+                        var host = ComponentAdapterHost()
+                        host.directory = URL(fileURLWithPath:directory,isDirectory:true)
+                        host.resource = .object(["directoryID":identity])
+                        let bytes = try host.localMCPProgram(program)
+                        item["program"] = .string(program)
+                        item["digest"] = .string(ComponentAdapterHost.digest(bytes))
+                    } else {
+                        guard let old = components.settings[b.id]?["mcpPins"]?[name],
+                              old["schema"] == item["schema"], old["program"] == .string(program),
+                              old["digest"] != nil else { throw Abort(.conflict) }
+                        pins[name] = old
+                        continue
+                    }
+                }
+                pins[name] = .object(item)
+            }
+            if !pins.isEmpty { fields["mcpPins"] = .object(pins) }
             if let id = raw["dataset"]?.uuid {
                 guard let set = components.datasets[id], set.area == area else { throw Abort(.forbidden) }
                 if set.definition == ComponentDataset.documents {
