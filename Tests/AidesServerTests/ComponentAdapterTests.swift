@@ -335,3 +335,18 @@ extension ComponentAdapterTests {
         #expect(ContinuousClock.now - start < .seconds(2))
     }
 }
+
+extension ComponentAdapterTests {
+    @Test func reflectedEscapedTokenCannotReachCaller() async throws {
+        var host = adapter()
+        host.resource = try json(#"{"origin":"https://api.example.org"}"#)
+        host.check = { _ in }
+        host.credential = { "synthetic/secret" }
+        host.transport = { request in
+            try response(request,#"{"response":["Bearer synthetic\/secret"]}"#)
+        }
+        let lookup = try op(#"{"adapter":"http","method":"GET","url":"https://api.example.org/search"}"#,
+                            effects:["read","outbound"])
+        await #expect(throws:ComponentAdapterError.failed) { try await host.execute(operation:lookup,input:empty) }
+    }
+}

@@ -38,11 +38,16 @@ enum ComponentNetwork {
 /// one binding generation and one origin. No DOM code or subresource loads.
 private actor BrowserSessions {
     static let shared = BrowserSessions()
-    private var jars: [String:[String:String]] = [:]
+    private struct Cookie {
+        let value: String
+        let expires: Date
+    }
+    private var jars: [String:[String:Cookie]] = [:]
 
     func header(_ key: String) -> String? {
+        jars[key] = jars[key]?.filter { $0.value.expires > .now }
         guard let pairs = jars[key], !pairs.isEmpty else { return nil }
-        return pairs.map { $0.key + "=" + $0.value }.sorted().joined(separator: "; ")
+        return pairs.map { $0.key + "=" + $0.value.value }.sorted().joined(separator: "; ")
     }
 
     func remember(_ response: HTTPURLResponse, key: String) {
@@ -51,10 +56,10 @@ private actor BrowserSessions {
         if jars.count >= 64 { jars.removeAll() }
         for cookie in HTTPCookie.cookies(withResponseHeaderFields: ["Set-Cookie":raw], for:url)
         where cookie.domain == url.host && cookie.path == "/" && cookie.isSecure {
-            guard (jars[key]?.count ?? 0) < 16 else { continue }
-            if (cookie.expiresDate ?? .distantFuture) > .now {
-                jars[key,default: [:]][cookie.name] = cookie.value
-            } else { jars[key]?[cookie.name] = nil }
+            let expires = min(cookie.expiresDate ?? .distantFuture, Date.now.addingTimeInterval(1800))
+            if expires <= .now { jars[key]?[cookie.name] = nil; continue }
+            guard (jars[key]?.count ?? 0) < 16 || jars[key]?[cookie.name] != nil else { continue }
+            jars[key,default: [:]][cookie.name] = Cookie(value:cookie.value, expires:expires)
         }
     }
 
@@ -143,7 +148,13 @@ extension ComponentAdapterHost {
                 if response.statusCode == 409 || response.statusCode == 412 { throw ComponentAdapterError.conflict }
                 throw ComponentAdapterError.failed
             }
-            if let token, data.range(of: Data(token.utf8)) != nil { throw ComponentAdapterError.denied }
+            // A service can reflect a header in JSON with escaped characters.
+            // Check the decoded strings too, before offering any field to a caller.
+            if let token {
+                if data.range(of:Data(token.utf8)) != nil { throw ComponentAdapterError.denied }
+                if let decoded = try? JSONDecoder().decode(ComponentJSON.self, from:data),
+                   decoded.containsCredential(token) { throw ComponentAdapterError.denied }
+            }
             return (data, response)
         } catch ComponentAdapterError.conflict { throw ComponentAdapterError.conflict }
         catch {
@@ -233,5 +244,17 @@ extension JSONEncoder {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         return try encoder.encode(value)
+    }
+}
+
+private extension ComponentJSON {
+    func containsCredential(_ token: String) -> Bool {
+        switch self {
+        case .object(let members):
+            members.contains { $0.key.contains(token) || $0.value.containsCredential(token) }
+        case .array(let values): values.contains { $0.containsCredential(token) }
+        case .string(let value): value.contains(token)
+        default: false
+        }
     }
 }
