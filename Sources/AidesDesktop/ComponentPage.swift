@@ -90,17 +90,27 @@ struct ComponentPage {
         content.items("actions").first { $0.fieldID == id }
     }
 
-    static func parameters(_ operation: ComponentJSON, state: ComponentJSON, row: ComponentJSON) throws -> ComponentJSON {
-        let parameters = operation["input"]?.objectValue ?? [:]
-        return try .object(parameters.mapValues { value in
-            guard let key = value.stringValue else { return value }
+    static func parameters(_ operation: ComponentJSON, state: ComponentJSON, row: ComponentJSON,
+                           data: [String: ComponentJSON] = [:], result: ComponentJSON? = nil) throws -> ComponentJSON {
+        // Resolve only a single explicit reference. Payload strings returned by a service
+        // are values and cannot become a second template, executable code or an operation.
+        func resolve(_ value: ComponentJSON) throws -> ComponentJSON {
+            if let object = value.objectValue { return try .object(object.mapValues(resolve)) }
+            if let array = value.arrayValue { return try .array(array.map(resolve)) }
+            guard let key = value.stringValue, key.hasPrefix("$") else { return value }
+            let parts = key.components(separatedBy: ".")
             let resolved: ComponentJSON?
-            if key.hasPrefix("$row.") { resolved = row[String(key.dropFirst(5))] }
-            else if key.hasPrefix("$state.") { resolved = state[String(key.dropFirst(7))] }
-            else { return value }
+            switch parts.first {
+            case "$row" where parts.count == 2: resolved = row[parts[1]]
+            case "$state" where parts.count == 2: resolved = state[parts[1]]
+            case "$result" where parts.count == 2: resolved = result?[parts[1]]
+            case "$data" where parts.count == 3: resolved = data[parts[1]]?[parts[2]]
+            default: throw Invalid.unsupported
+            }
             guard let resolved else { throw Invalid.missingValue }
             return resolved
-        })
+        }
+        return try resolve(operation["input"] ?? .object([:]))
     }
 
     static func rows(_ response: ComponentJSON?) -> [ComponentJSON] {

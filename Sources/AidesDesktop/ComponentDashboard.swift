@@ -1,0 +1,252 @@
+import AidesCore
+import SwiftUI
+
+/// A separate component lease follows the paired workspace subscription. Checking
+/// its lightweight stamp does not load any page or execute a component.
+struct AreaDashboard: View {
+    let workspace: Workspace
+    let area: Area
+    @ViewState private var client: ComponentClient
+    @ViewState private var selection: String?
+
+    init(workspace: Workspace, area: Area) {
+        self.workspace = workspace
+        self.area = area
+        _client = ViewState(initialValue: ComponentClient(workspace: workspace, area: area.id))
+    }
+
+    private func available(_ kind: String) -> [ComponentJSON] {
+        client.bindings.filter {
+            $0.flag("enabled") && $0.text("kind") == kind && $0.items("projects").isEmpty
+        }.sorted { ($0["order"]?.intValue ?? 0) < ($1["order"]?.intValue ?? 0) }
+    }
+
+    var body: some View {
+        let views = available("view")
+        let widgets = available("widget")
+        VStack(alignment: .leading, spacing: 18) {
+            if !views.isEmpty {
+                HStack {
+                    Picker(area.name, selection: $selection) {
+                        Text(L10n.text("Dashboard")).tag(String?.none)
+                        ForEach(views, id: \.fieldID) { item in
+                            Text(label(item)).tag(Optional(item.fieldID))
+                        }
+                    }
+                    Spacer()
+                }
+            }
+            if let message = client.message {
+                Text(message).foregroundStyle(.secondary)
+                Button(L10n.text("Reload")) { Task { await client.refresh(force: true) } }
+            } else if let selected = views.first(where: { $0.fieldID == selection }) {
+                ScrollView { panel(selected, views: views) }
+            } else if widgets.isEmpty {
+                Text(L10n.text("There is no widgets here yet"))
+                    .desktopUIFont(.title2, weight: .bold)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 280), spacing: 16, alignment: .top)], spacing: 16) {
+                        ForEach(widgets, id: \.fieldID) { item in
+                            GroupBox { panel(item, views: views).padding(10) }
+                        }
+                    }
+                }
+            }
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .accessibilityIdentifier("area-dashboard")
+        .task(id: workspace.state.revision) {
+            if workspace.isConnected && !workspace.isPreview { await client.refresh() }
+        }
+        .onChange(of: workspace.isConnected) {
+            if !workspace.isConnected { client.invalidate() }
+            else { Task { await client.refresh() } }
+        }
+        .onDisappear { client.invalidate() }
+    }
+
+    private func panel(_ item: ComponentJSON, views: [ComponentJSON]) -> some View {
+        ComponentPanel(client: client, binding: item, label: label(item)) { target in
+            guard let id = ComponentPage.destination(target, from: item, in: views) else { return false }
+            selection = id
+            return true
+        }
+        .id(client.epoch.uuidString + item.fieldID)
+    }
+
+    private func label(_ binding: ComponentJSON) -> String {
+        let installation = client.installations.first { $0.fieldID == binding.text("installation") }
+        let origin = installation?.sourceLabel ?? ""
+        return binding.fieldName + " · " + origin
+    }
+}
+
+extension ComponentJSON {
+    var sourceLabel: String {
+        let verified = flag("official") && text("source") == "github"
+        let origin = text("source") == "github" ? text("repository") : L10n.text("Local")
+        return [verified ? L10n.text("Official") : L10n.text("Community"), origin, String(fieldID.prefix(8))]
+            .joined(separator: " · ")
+    }
+}
+
+private struct ComponentPanel: View {
+    let client: ComponentClient
+    let binding: ComponentJSON
+    let label: String
+    let navigate: (String) -> Bool
+    @ViewState private var page: ComponentPage?
+    @ViewState private var state = ComponentJSON.object([:])
+    @ViewState private var data = [String: ComponentJSON]()
+    @ViewState private var message: String?
+    @ViewState private var waiting: ComponentJSON?
+    @ViewState private var actionOutput: ComponentJSON?
+    @ViewState private var busy = false
+    @ViewState private var work: Task<Void, Never>?
+    @Environment(\.scenePhase) private var phase
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(page?.title ?? binding.fieldName).font(.title2).bold()
+                Spacer()
+                if busy { ProgressView().controlSize(.small) }
+                Button { launch { await refresh() } } label: {
+                    Label(L10n.text("Reload"), systemImage: "arrow.clockwise")
+                }.labelStyle(.iconOnly).disabled(busy || waiting != nil)
+            }
+            Text(label).font(.caption).foregroundStyle(.secondary)
+            if let message { Text(message).foregroundStyle(.orange).textSelection(.enabled) }
+            if let page {
+                if !page.sources.isEmpty && !busy && message == nil &&
+                    data.values.allSatisfy({ ComponentPage.rows($0).isEmpty }) {
+                    Text(page.content["emptyState"]?.stringValue ?? L10n.text("No results")).foregroundStyle(.secondary)
+                }
+                ComponentRenderer(page: page, data: data, state: $state, perform: perform, navigate: open)
+                    .disabled(busy || waiting != nil)
+                if let output = actionOutput {
+                    if let records = output["records"]?.arrayValue {
+                        Text(L10n.text("Review \(records.count) records before saving."))
+                    }
+                    DisclosureGroup(L10n.text("Result")) {
+                        Text(output.printable).textSelection(.enabled).font(.callout)
+                    }
+                }
+                if let target = page.content["target"]?.stringValue {
+                    Button(L10n.text("Open view")) { open(target) }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .alert(L10n.text("Aides · Review operation"), isPresented: Binding(get: { waiting != nil },
+            set: { if !$0 { waiting = nil } }), presenting: waiting) { approval in
+            Button(L10n.text("Allow once")) { resolve(approval, allow: true) }
+            Button(L10n.text("Deny"), role: .cancel) { resolve(approval, allow: false) }
+        } message: { approval in
+            Text(label + "\n" + approval.text("summary"))
+        }
+        .task {
+            await refresh()
+            guard binding.text("kind") == "widget", let seconds = page?.content["refresh"]?.intValue, seconds > 0 else { return }
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(min(86400, max(60, seconds)))) } catch { break }
+                if phase == .active, !busy, waiting == nil { await refresh() }
+            }
+        }
+        .onDisappear { work?.cancel(); work = nil }
+    }
+
+    private func launch(_ operation: @escaping @MainActor () async -> Void) {
+        guard !busy else { return }
+        work?.cancel()
+        work = Task { await operation() }
+    }
+
+    private func open(_ target: String) {
+        if !navigate(target) { message = L10n.text("Choose a compatible view in Area Settings.") }
+    }
+
+    private func refresh() async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            let result = try await client.pageRequest("page", binding: binding)
+            let loaded = try ComponentPage(result["page"] ?? .null, assets: result["assets"]?.objectValue ?? [:])
+            if page == nil {
+                state = loaded.content["state"] ?? .object([:])
+                for (key, value) in binding["configuration"]?.objectValue ?? [:] { state = state.updating(key, value) }
+            }
+            page = loaded
+            message = nil
+            var fresh = [String: ComponentJSON]()
+            for source in loaded.sources {
+                let response = try await invoke(source, row: .null, readOnly: true)
+                guard try process(response) else { return }
+                fresh[source.fieldID] = response["data"] ?? .null
+            }
+            data = fresh
+        } catch {
+            guard !Task.isCancelled else { return }
+            data = [:]
+            actionOutput = nil
+            message = [page?.content["errorState"]?.stringValue, L10n.error(error.localizedDescription)]
+                .compactMap { $0 }.joined(separator: "\n")
+        }
+    }
+
+    private func invoke(_ action: ComponentJSON, row: ComponentJSON, readOnly: Bool) async throws -> ComponentJSON {
+        try await client.pageRequest("invoke", binding: binding, fields: [
+            "operation": .string(action.text("operation")),
+            "input": try ComponentPage.parameters(action, state: state, row: row, data: readOnly ? [:] : data,
+                                                   result: readOnly ? nil : actionOutput),
+            "requestID": .string(UUID().uuidString), "readOnly": .bool(readOnly)
+        ])
+    }
+
+    private func perform(_ id: String, row: ComponentJSON) {
+        guard let action = page?.action(id) else { return }
+        launch { await apply { try await invoke(action, row: row, readOnly: false) } }
+    }
+
+    private func resolve(_ approval: ComponentJSON, allow: Bool) {
+        guard let id = approval["approval"] else { return }
+        launch {
+            await apply { try await client.pageRequest("approve", binding: binding,
+                fields: ["approval": id, "allow": .bool(allow)]) }
+        }
+    }
+
+    private func apply(_ operation: () async throws -> ComponentJSON) async {
+        busy = true
+        message = nil
+        do {
+            let response = try await operation()
+            busy = false
+            actionOutput = nil
+            if try process(response) {
+                actionOutput = response["data"]
+                await refresh()
+            }
+        } catch {
+            busy = false
+            if !Task.isCancelled { message = L10n.error(error.localizedDescription) }
+        }
+    }
+
+    private func process(_ response: ComponentJSON) throws -> Bool {
+        switch response.text("status") {
+        case "ok", "success", "empty": return true
+        case "waiting" where !response.text("approval").isEmpty && !response.text("summary").isEmpty:
+            waiting = response
+        case "unknown": actionOutput = nil; message = L10n.text("Delivery is unconfirmed. Check the destination before retrying.")
+        default:
+            throw ServerError.response(status: 400, message: response["message"]?.stringValue ?? L10n.text("Operation unavailable."))
+        }
+        return false
+    }
+}

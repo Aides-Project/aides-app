@@ -432,7 +432,8 @@ struct WorkspaceView: View {
                 AreaSettingsView(workspace: workspace, area: area)
                     .id(area.id)
             } else {
-                AreaDashboard()
+                AreaDashboard(workspace: workspace, area: area)
+                    .id(area.id)
             }
         } else if let draft = unsentChats[.home] {
             chatView(draft, destination: .home)

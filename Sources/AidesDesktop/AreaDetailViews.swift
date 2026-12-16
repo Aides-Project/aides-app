@@ -1,17 +1,6 @@
 import AidesCore
 import SwiftUI
 
-struct AreaDashboard: View {
-    var body: some View {
-        Text(L10n.text("There is no widgets here yet"))
-            .desktopUIFont(.title2, weight: .bold)
-            .multilineTextAlignment(.center)
-            .padding(24)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .accessibilityIdentifier("area-dashboard")
-    }
-}
-
 struct AreaSettingsView: View {
     let workspace: Workspace
     let area: Area
