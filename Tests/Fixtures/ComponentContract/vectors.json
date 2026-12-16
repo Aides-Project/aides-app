@@ -1,0 +1,68 @@
+[
+  {
+    "filename": "writing.zip",
+    "digest": "11594ba753939733ad18886b40aa659e8b2a3d0ecfd8468c1dc9aba357aa1f73",
+    "ok": true
+  },
+  {
+    "filename": "observations.zip",
+    "digest": "b27ea3a424158a6965db79824d2864d3f0eea16b6754b2e7f4efc89014d577d5",
+    "ok": true
+  },
+  {
+    "filename": "invalid-0.zip",
+    "digest": "581f4937977f798c405025640fe335b2d731fe02502ae5417b589555314f7ce9",
+    "ok": false,
+    "code": "schemaVersion",
+    "field": "component.json#/schemaVersion"
+  },
+  {
+    "filename": "invalid-1.zip",
+    "digest": "13b21ad2397e38c0e16bfd6a5dc6b6283541721c88be9c85398fc807dc47920a",
+    "ok": false,
+    "code": "id",
+    "field": "component.json#/id"
+  },
+  {
+    "filename": "invalid-2.zip",
+    "digest": "cec9c5402d70cee1745e1f586540cea8b956a5be350e36157d218c5897d02c4d",
+    "ok": false,
+    "code": "version",
+    "field": "component.json#/minAidesVersion"
+  },
+  {
+    "filename": "invalid-3.zip",
+    "digest": "05333f8dd30d4884162cb67efc1d5684e4686eaf3c1567c033c9da53a8ef20df",
+    "ok": false,
+    "code": "unknownField",
+    "field": "component.json#/permissions"
+  },
+  {
+    "filename": "invalid-4.zip",
+    "digest": "eba6982ff17c7df8750d1c3486e37fa1cf0bcd0ec179dd0d9f83e002e746f8c8",
+    "ok": false,
+    "code": "path",
+    "field": "component.json#/skills/0/entry"
+  },
+  {
+    "filename": "invalid-5.zip",
+    "digest": "d6f60b678dc2abb2e66e0fce5985b596457eb87580dc46560769dee8f44ded91",
+    "ok": false,
+    "code": "dependency",
+    "field": "component.json#/skills/0/requires"
+  },
+  {
+    "filename": "invalid-6.zip",
+    "digest": "7f3f44d2a4b559a15a1a935943e505eb2efce0820e0985b3a89e33ab89cc49f5",
+    "ok": false,
+    "code": "duplicate",
+    "field": "component.json#/skills/1/id"
+  },
+  {
+    "filename": "prototype.zip",
+    "digest": "35ef12cde52d5baff0edc9bff275cb9a8fd6c09972b7408576cc34272941591b",
+    "ok": false,
+    "code": "version",
+    "field": "component.json#/minAidesVersion"
+  }
+]
