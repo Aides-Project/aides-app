@@ -8,6 +8,7 @@ public struct ComponentEntry: Codable, Identifiable, Sendable {
     public let name: String
     public let entry: String
     public let description: String?
+    public let optionalRequires: [String]?
     public let requires: [String]?
     public let aliases: [String]?
     public let examples: [String]?
@@ -19,6 +20,8 @@ public struct ComponentManifest: Codable, Identifiable, Sendable {
     public let id: String
     public let name: String
     public let version: String
+    public let minAidesVersion: String?
+    public let configuration: ComponentJSON?
     public let connectors: [ComponentEntry]?
     public let skills: [ComponentEntry]?
     public let views: [ComponentEntry]?
@@ -35,7 +38,7 @@ public struct ComponentManifest: Codable, Identifiable, Sendable {
 public struct ComponentBinding: Codable, Identifiable, Sendable {
     public let id: UUID
     public let area: UUID
-    public let component: String
+    public var component: String
     public let kind: EntryKind
     public let entry: String
     public var enabled = true
@@ -56,7 +59,7 @@ public struct ComponentBinding: Codable, Identifiable, Sendable {
 
 public struct LibraryDocument: Codable, Identifiable, Sendable {
     public let id: UUID
-    public let binding: UUID
+    public var binding: UUID
     public let name: String
     public let digest: String
     package var generation: UUID? = UUID()
@@ -107,6 +110,12 @@ public struct LocalImport: Codable, Sendable {
     public let skipped: Int
     public var bytes: Int { files.values.reduce(0) { $0 + $1.count } }
 
+    package init(source: String, files: [String: Data]) {
+        self.source = source
+        self.files = files
+        skipped = 0
+    }
+
     public init(at folder: URL, documents: Bool = false) throws {
         source = Self.digest(Data(folder.standardizedFileURL.path.utf8))
         var collected: [String: Data] = [:]
@@ -130,14 +139,14 @@ public struct LocalImport: Codable, Sendable {
                 }
                 let ext = (name as NSString).pathExtension.lowercased()
                 if documents && !Self.formats.contains(ext) { excluded += 1; continue }
-                guard documents || ["md", "json"].contains(ext) else { throw StorageError("Unsupported package file.") }
-                let limit = documents ? 2_097_152 : 131_072
+                guard documents || ["md", "json", "txt", "png", "js"].contains(ext) else { throw StorageError("Unsupported package file.") }
+                let limit = documents ? 2_097_152 : 524_288
                 guard let data = try? ChatAttachmentFiles.read(name, in: root, maximumBytes: limit) else {
                     if documents { excluded += 1; continue }
                     throw StorageError("Unreadable component entry.")
                 }
                 size += data.count
-                guard size <= (documents ? 12_582_912 : 1_048_576) else { throw StorageError("Select a smaller folder.") }
+                guard size <= (documents ? 12_582_912 : 4_194_304) else { throw StorageError("Select a smaller folder.") }
                 collected[prefix + name] = data
             }
         }
