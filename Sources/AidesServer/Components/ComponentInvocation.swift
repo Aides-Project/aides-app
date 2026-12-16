@@ -1,0 +1,260 @@
+import AidesCore
+import Foundation
+import Vapor
+
+private enum InvocationSource: Sendable {
+    case page(ComponentBinding), rule(UUID), agent(ContextRequest)
+    var name: String {
+        switch self {
+        case .page(let page): page.kind.rawValue
+        case .rule: "automation"
+        case .agent: "agent"
+        }
+    }
+}
+
+private struct ComponentInvocation: Sendable {
+    let device: UUID
+    let source: InvocationSource
+    let binding: ComponentBinding
+    let payload: CJ
+    let settings: CJ
+    let id: UUID
+    let store: StateStore<ServerState>
+    let gateway: OperationGateway
+    let host: Host?
+    var transport: @Sendable (URLRequest) async throws -> (Data,HTTPURLResponse) = ComponentNetwork.deliver
+    var input: CJ { payload["input"] ?? .object([:]) }
+
+    func resolve(_ state:ServerState, name:String, child:Bool = false) throws -> CJ {
+        let invalid = ComponentAdapterError.denied
+        let current = try state.activeBinding(binding.id)
+        guard current.generation == binding.generation, current.version == binding.version,
+              binding.kind == .connector, binding.area == payload["area"]?.uuid,
+              let package = state.installed?[binding.component],
+              state.components.settings[binding.id] == settings,
+              settings["expires"]?.intValue ?? Int.max > Int(Date().timeIntervalSince1970),
+              settings["operations"]?.strings.contains(name) == true,
+              let op = package.definition(binding)?["operations"]?.list.first(where: { $0["id"]?.text == name }),
+              op["availability"]?.strings.contains(child ? "script" : source.name) == true,
+              let execution = op["execution"], let effects = op["effects"]?.strings, !effects.isEmpty else { throw invalid }
+        _ = try gateway.policy.page(device,in:state)
+        if let connection = settings["connection"]?.uuid {
+            guard let account = state.components.connections[connection],
+                  account["installation"]?.text == binding.component, account["entry"]?.text == binding.entry else { throw invalid }
+            if let url = execution["url"]?.text {
+                guard url.hasPrefix((try account.field("origin"))+"/") else { throw invalid }
+            }
+        } else if op["connection"] != nil { throw invalid }
+        if child || payload["readOnly"] == .bool(true) {
+            guard effects.contains("read"), Set(effects).isSubset(of:["read","outbound"]),
+                  execution["adapter"]?.text != "mcp" else { throw invalid }
+        }
+        switch source {
+        case .page(let original):
+            let page = try state.activeBinding(original.id)
+            guard page.generation == original.generation, page.version == payload["version"]?.intValue,
+                  try state.pageConnector(page).id == binding.id,
+                  let definition = package.definition(page) else { throw invalid }
+            let key = payload["readOnly"] == .bool(true) ? "dataSources" : "actions"
+            if !child && definition[key]?.list.contains(where: { $0["operation"]?.text == name }) != true { throw invalid }
+        case .agent(let request):
+            let scope = try gateway.policy.scope(for:request,in:state)
+            guard scope.area == binding.area, binding.projects.isEmpty || binding.projects.contains(where: { $0 == scope.project }),
+                  request.basis?.operationGrants?[binding.id.uuidString] == (try TaskBasis.fingerprint(settings)),
+                  request.basis?.allows(binding,package:package) == true, request.basis?.target.provider.isLocal == true,
+                  effects == ["read"], ["storage","javascript"].contains(execution["adapter"]?.text ?? "") else { throw invalid }
+        case .rule(let key):
+            guard let rule = state.components.rules[key], rule["enabled"] == .bool(true), rule["device"]?.uuid == device,
+                  rule["binding"]?.uuid == binding.id, rule["bindingVersion"]?.intValue == binding.version,
+                  rule["current"]?.uuid == id, rule["status"]?.text == "running",
+                  rule["operation"] == payload["operation"], rule["input"] == input,
+                  effects == ["read"] else { throw invalid }
+        }
+        return op
+    }
+
+    func execute(name:String, args:CJ, child:Bool = false) async throws -> CJ {
+        let state = await store.snapshot()
+        let op = try resolve(state,name:name,child:child)
+        guard let execution = op["execution"], let schema = op["input"], let output = op["output"],
+              let record = state.installed?[binding.component] else { throw ComponentAdapterError.invalid }
+        try ComponentSchema.check(args,schema)
+        let adapter = execution["adapter"]?.text
+        var client = ComponentAdapterHost()
+        client.transport = transport
+        client.bindingID = binding.generation ?? binding.id
+        client.operationID = id
+        client.config = settings["configuration"] ?? .object([:])
+        client.directory = state.components.directories[binding.id].map { URL(fileURLWithPath:$0) }
+        var resource = [String:CJ]()
+        resource["directoryID"] = settings["directoryID"]
+        if let url = execution["url"]?.text, let domain = URL(string:url)?.host {
+            resource["origin"] = .string("https://"+domain)
+        }
+        if let pin = execution["schemaDigest"] { resource["schemaDigest"] = pin }
+        let resources = settings["resources"]?.strings ?? []
+        if let selector = args["resource"]?.stringValue ?? (resources.count == 1 ? resources.first : nil) {
+            guard resources.contains(selector) else { throw ComponentAdapterError.denied }
+            let pair = selector.components(separatedBy:"/")
+            resource["resource"] = .string(selector)
+            if pair.count == 2 { resource["owner"] = .string(pair[0]); resource["repo"] = .string(pair[1]) }
+        } else if op["resources"]?.list.isEmpty == false { throw ComponentAdapterError.denied }
+        client.resource = .object(resource)
+        client.publicResources = settings["resources"] ?? .array([])
+        client.check = { _ in _ = try resolve(await store.snapshot(),name:name,child:child) }
+        client.credential = {
+            _ = try resolve(await store.snapshot(),name:name,child:child)
+            guard op["connection"] != nil else { return nil }
+            guard let host, let key = settings["connection"]?.uuid else { throw ComponentAdapterError.denied }
+            return try host.apiKey(for:key)
+        }
+        if adapter == "javascript" {
+            guard !child else { throw ComponentAdapterError.denied }
+            let code = try ComponentRead.entry(record,path:execution.field("script"),registry:gateway.registry)
+            client.script = String(decoding:code,as:UTF8.self)
+            client.read = { operation,input in
+                guard execution["reads"]?.strings.contains(operation) == true else { throw ComponentAdapterError.denied }
+                let next = try resolve(await store.snapshot(),name:operation,child:true)
+                if next["effects"]?.strings.contains("outbound") == true {
+                    guard op["effects"]?.strings.contains("outbound") == true,
+                          next["execution"]?["adapter"]?.text == "http",
+                          input.objectValue?.allSatisfy({ key,value in
+                              args[key] == value || (["page","per_page"].contains(key) && (1...100).contains(value.intValue ?? 0))
+                          }) == true else { throw ComponentAdapterError.denied }
+                }
+                return try await execute(name:operation,args:input,child:true)
+            }
+        }
+        client.storage = { execution, input in
+            let effects = Set(op["effects"]?.strings ?? [])
+            if execution["action"]?.text == "documents" {
+                let current = await store.snapshot()
+                _ = try resolve(current,name:name,child:child)
+                let docs = (current.documents ?? []).filter { $0.binding == binding.id }
+                return .object(["items":try .encoding(docs)])
+            }
+            guard let key = settings["dataset"]?.uuid, let owner = UUID(uuidString:binding.component) else { throw ComponentAdapterError.denied }
+            if effects.isSubset(of:["read"]) {
+                let current = await store.snapshot()
+                _ = try resolve(current,name:name,child:child)
+                guard var copy = current.components.datasets[key], copy.area == binding.area else { throw ComponentAdapterError.denied }
+                return try copy.perform(execution,input:input,effects:effects,installation:owner)
+            }
+            return try await store.update { current in
+                _ = try resolve(current,name:name,child:child)
+                guard var set = current.components.datasets[key], set.area == binding.area,
+                      current.components.receipts[id]?["status"]?.text == "dispatching" else { throw ComponentAdapterError.denied }
+                let result = try set.perform(execution,input:input,effects:effects,installation:owner)
+                try ComponentSchema.check(result,output,strict:false)
+                current.components.datasets[key] = set
+                current.components.receipts[id] = try receipt("ok",result:result)
+                current.contextRevision = (current.contextRevision ?? 0)+1
+                current.revise()
+                return result
+            }
+        }
+        let result = try await client.execute(operation:op,input:args)
+        try ComponentSchema.check(result,output,strict:false)
+        return result
+    }
+
+    func receipt(_ status:String, result:CJ? = nil) throws -> CJ {
+        var row:[String:CJ] = ["status":.string(status),"device":.id(device),"binding":.id(binding.id),
+            "version":.int(binding.version),"digest":.string(try TaskBasis.fingerprint(payload)),
+            "generation":binding.generation.map(CJ.id) ?? .null, "source":.string(source.name),
+            "operation":payload["operation"] ?? .null, "timestamp":.int(Int(Date().timeIntervalSince1970))]
+        if let result { row["resultDigest"] = .string(try TaskBasis.fingerprint(result)) }
+        if status == "waiting" { row["payload"] = payload }
+        return .object(row)
+    }
+
+    func dispatch(approval:Bool? = nil) async throws -> CJ {
+        let name = try payload.field("operation")
+        let op = try resolve(await store.snapshot(),name:name)
+        let effects = Set(op["effects"]?.strings ?? [])
+        let sensitive = !effects.isSubset(of:["read","outbound"]) || op["execution"]?["adapter"]?.text == "mcp" ||
+            (effects.contains("outbound") && payload["readOnly"] != .bool(true))
+        if sensitive {
+            let decision: CJ? = try await store.update { state in
+                _ = try resolve(state,name:name)
+                let previous = state.components.receipts[id]
+                let stamp = try receipt("waiting")
+                if let previous {
+                    guard previous["digest"] == stamp["digest"], previous["device"]?.uuid == device,
+                          previous["generation"] == stamp["generation"] else { throw Abort(.conflict) }
+                    guard previous["status"]?.text == "waiting" else {
+                        return .object(["status":previous["status"] == .string("dispatching") ? .string("unknown") : previous["status"] ?? .null])
+                    }
+                    guard let approval, let time = previous["timestamp"]?.intValue, Date().timeIntervalSince1970 < Double(time)+300 else { throw Abort(.conflict) }
+                    state.components.receipts[id] = try receipt(approval ? "dispatching" : "denied")
+                    return approval ? nil : .object(["status":.string("denied")])
+                }
+                guard approval == nil else { throw Abort(.conflict) }
+                state.components.receipts[id] = stamp
+                let fields = String(decoding:try JSONEncoder().encode(input),as:UTF8.self)
+                guard fields.utf8.count <= 8192 else { throw ComponentAdapterError.limit }
+                let target = op["execution"]?["url"]?.text ?? op["execution"]?["program"]?.text ?? op["execution"]?["collection"]?.text ?? name
+                let account = settings["connection"]?.uuid.flatMap { state.components.connections[$0]?["name"]?.text } ?? ""
+                let summary = [name,effects.sorted().joined(separator:", "),target,account,settings["resources"]?.strings.joined(separator:", ") ?? "",fields]
+                return .object(["status":.string("waiting"),"approval":.id(id),"summary":.string(summary.joined(separator:"\n"))])
+            }
+            if let decision { return decision }
+        }
+        do {
+            let data = try await execute(name:name,args:input)
+            if sensitive {
+                try await store.update { state in
+                    _ = try resolve(state,name:name)
+                    state.components.receipts[id] = try receipt("ok",result:data)
+                }
+            }
+            return .object(["status":.string("ok"),"data":data])
+        } catch {
+            if sensitive {
+                try await store.update { state in
+                    if state.components.receipts[id]?["status"]?.text == "dispatching" { state.components.receipts[id] = try receipt("unknown") }
+                }
+            }
+            throw error
+        }
+    }
+}
+
+extension OperationGateway {
+    func invokeAgent(store:StateStore<ServerState>, request:ContextRequest, binding:ComponentBinding, operation:String,input:CJ) async throws -> CJ {
+        let state = await store.snapshot()
+        guard let settings = state.components.settings[binding.id] else { throw ComponentAdapterError.denied }
+        let payload = CJ.object(["area":.id(binding.area),"operation":.string(operation),"input":input,"readOnly":.bool(true)])
+        return try await ComponentInvocation(device:request.deviceID,source:.agent(request),binding:binding,payload:payload,
+            settings:settings,id:UUID(),store:store,gateway:self,host:nil).execute(name:operation,args:input)
+    }
+}
+
+extension AidesService {
+    func invokeAutomation(_ payload:CJ, device:UUID, rule:UUID) async throws -> CJ {
+        let state = await store.snapshot()
+        let binding = try state.activeBinding(payload.identifier("binding"))
+        return try await invoke(payload,from:.rule(rule),binding:binding,device:device,in:state)
+    }
+
+    fileprivate func invoke(_ payload:CJ, from source:InvocationSource,binding:ComponentBinding, device:UUID,in state:ServerState,approval:Bool? = nil) async throws -> CJ {
+        guard let settings = state.components.settings[binding.id] else { throw ComponentAdapterError.denied }
+        let gateway = OperationGateway(registry:ComponentRegistry(workspace:host.directory))
+        return try await ComponentInvocation(device:device,source:source,binding:binding,payload:payload,settings:settings,
+            id:payload.identifier("requestID"),store:store,gateway:gateway,host:host).dispatch(approval:approval)
+    }
+
+    func invokePage(_ p:CJ,device:UUID) async throws -> CJ {
+        let state = await store.snapshot()
+        let page = try state.activeBinding(p.identifier("binding"))
+        let binding = try state.pageConnector(page)
+        if p["action"]?.text == "approve" {
+            guard let key = p["approval"]?.uuid, let original = state.components.receipts[key]?["payload"],
+                  original["binding"]?.uuid == page.id, original["requestID"]?.uuid == key,
+                  original["area"] == p["area"], original["version"] == p["version"], let allow = p["allow"]?.boolValue else { throw Abort(.conflict) }
+            return try await invoke(original,from:.page(page),binding:binding,device:device,in:state,approval:allow)
+        }
+        return try await invoke(p,from:.page(page),binding:binding,device:device,in:state)
+    }
+}
