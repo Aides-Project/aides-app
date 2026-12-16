@@ -34,7 +34,8 @@ struct TurnPreparation: Sendable {
         var turn: TurnSession
         do {
             turn = try await TurnSession(pin, latest: latestState, work: claim.run, model: model,
-                                         registry: registry, base: base, recovering: checkpoint != nil, now: clock.now)
+                                         registry: registry, base: base, recovering: checkpoint != nil, now: clock.now,
+                                         componentStore: enabled ? gateway.store : nil)
             if let checkpoint {
                 guard let evidence = checkpoint.evidence, let prior = checkpoint.decision,
                       let consumed = checkpoint.accounted, consumed <= state.consumedLookups(for: pin.taskID),

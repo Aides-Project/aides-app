@@ -16,6 +16,9 @@ private extension Policy {
         let invalid = StorageError("The requested source is not available for this operation.")
         let catalog = access.catalog
         switch read.operation {
+        case .read_operation:
+            // The asynchronous gateway owns component reads and their receipts.
+            throw invalid
         case .list_resources, .search_skills, .search_memory, .search_history:
             guard read.target == nil else { throw invalid }
             return .metadata

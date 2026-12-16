@@ -10,12 +10,14 @@ struct TurnCatalog: Sendable {
     /// metadata, including the connectors required by its selected methods.
     struct Filter {
         var documents = Set<UUID>()
+        var operations = Set<UUID>()
         var skills = Set<UUID>()
         var notes: Set<UUID>? = []
 
         init(_ uses: Set<SourceUse>) {
             for use in uses {
                 switch use {
+                case .operation(let location, _): operations.insert(location.id)
                 case .document(let id, _, _): documents.insert(id)
                 case .skill(let id, _, _): skills.insert(id)
                 case .note(let id, _): notes?.insert(id)
@@ -32,6 +34,7 @@ struct TurnCatalog: Sendable {
     }
 
     let scope: ResolvedScope
+    let operations: [ComponentContextRead]
     let skills: [Skill]
     let resources: [Resource]
     let notes: [ContextNote]
@@ -44,29 +47,34 @@ struct TurnCatalog: Sendable {
         let allowed = Set(selection?.approved ?? [])
         var filter = checking
         if requireSelections { filter?.include(selection) }
+        let includeOperations = local && basis?.operationGrants != nil && scope.areaID != nil && filter?.operations.isEmpty != true
         let includeDocuments = scope.areaID != nil && filter?.documents.isEmpty != true
         let includeSkills = scope.areaID != nil && filter?.skills.isEmpty != true
         let documentsInScope = includeDocuments ? (state.documents ?? []).filter {
             filter?.documents.contains($0.id) != false
         } : []
         let byBinding = Dictionary(grouping: documentsInScope, by: \.binding)
-        let bindings = (includeSkills || includeDocuments ? state.bindings ?? [] : []).filter { binding in
+        let bindings = (includeSkills || includeDocuments || includeOperations ? state.bindings ?? [] : []).filter { binding in
             guard binding.enabled, binding.area == scope.areaID,
                   binding.projects.isEmpty || binding.projects.contains(where: { $0 == scope.projectID }) else { return false }
             switch binding.kind {
             case .skill: guard filter?.skills.contains(binding.id) != false else { return false }
-            case .connector: guard includeSkills || byBinding[binding.id] != nil else { return false }
+            case .connector: guard includeSkills || byBinding[binding.id] != nil || (includeOperations && filter?.operations.contains(binding.id) != false) else { return false }
             default: return false
             }
             guard let package = state.installed?[binding.component] else { return false }
             return basis?.allows(binding, package: package) != false
         }
+        var available = [ComponentContextRead]()
         var methods = [Skill]()
         var documents = [Resource]()
         for binding in bindings {
             guard let package = state.installed?[binding.component],
                   let (_, entry) = package.manifest.entries.first(where: { $0.0 == binding.kind && $0.1.id == binding.entry }) else { continue }
             if binding.kind == .connector {
+                if includeOperations, let basis, filter?.operations.contains(binding.id) != false {
+                    available += try ComponentContextRead.available(binding, package: package, state: state, basis: basis, offset: available.count)
+                }
                 for doc in byBinding[binding.id] ?? [] {
                     guard basis?.allows(doc) != false, local || (binding.eligible && allowed.contains(doc.id)) else { continue }
                     documents.append(Resource(binding: binding, document: doc, handle: "r\(documents.count + 1)"))
@@ -87,6 +95,7 @@ struct TurnCatalog: Sendable {
         guard !requireSelections || Set(selection?.documents ?? []).isSubset(of: Set(documents.map { $0.document.id })) else {
             throw StorageError("Selected material is unavailable or has not been approved.")
         }
+        operations = available
         skills = methods
         resources = documents
         let candidates = filter?.notes?.compactMap { state.context.notes[$0] } ?? Array(state.context.notes.values)
@@ -207,6 +216,7 @@ extension ServerState {
         case .memory, .instruction: filter.notes?.insert(location.id)
         case .skill: filter.skills.insert(location.id)
         case .reference:
+            filter.operations.insert(location.id)
             filter.documents.insert(location.id)
             filter.skills.insert(location.id)
         default: break
@@ -221,6 +231,16 @@ extension ServerState {
         case .skill:
             return .method(try catalog.skill(location.id, version: location.version), nil, local)
         case .reference:
+            if local, location.position.hasPrefix("operation/") {
+                let parts = location.position.split(separator:"/")
+                guard parts.count == 4, let revision = Int(parts[2]), parts[3].count == 64,
+                      let operation = catalog.operations.first(where: {
+                          $0.binding.id == location.id && $0.binding.version == location.version &&
+                          $0.id == parts[1] && ($0.revision ?? -1) == revision
+                      }) else { throw invalid }
+                // A citation confirms provenance, never re-executes model input.
+                return .text(operation.title + "\nSHA-256 " + parts[3])
+            }
             if pin.selection?.reference == location.id, let reference = try selectedReference(pin, local: local) {
                 return .text(reference.text)
             }

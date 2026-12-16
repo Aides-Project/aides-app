@@ -32,7 +32,7 @@ struct VerifiedEvidence: Codable, Sendable {
             let query = (op.query ?? "").precomposedStringWithCompatibilityMapping
                 .trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"“”")))
                 .lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
-            let parameter = try TaskBasis.fingerprint(op.filter)
+            let parameter = try op.input.map(TaskBasis.fingerprint) ?? TaskBasis.fingerprint(op.filter)
             return try TaskBasis.fingerprint([op.op.rawValue, TaskBasis.fingerprint(target), query, parameter])
         }
     }
@@ -40,12 +40,14 @@ struct VerifiedEvidence: Codable, Sendable {
     /// The only checkpoint representation of a dependency. No SourceUse.history text,
     /// no paths, and no package contents. Resolve against the *new* authorized view.
     enum Dependency: Codable, Sendable {
+        case operation(SourceLocation, Int?)
         case directory(UUID, Int), excerpt(UUID, Int), full(UUID, Int)
         case skill(UUID, Int), entry(UUID, Int), supplement(UUID, Int, String)
         case note(UUID, Int), history(UUID, String), historyAvailable, memoryAvailable
 
         init(_ source: SourceUse) throws {
             switch source {
+            case let .operation(location, revision): self = .operation(location, revision)
             case let .document(id, version, .directory): self = .directory(id, version)
             case let .document(id, version, .excerpt): self = .excerpt(id, version)
             case let .document(id, version, .full): self = .full(id, version)
@@ -65,6 +67,7 @@ struct VerifiedEvidence: Codable, Sendable {
 
         func resolve(in access: TurnAccess) throws -> SourceUse {
             switch self {
+            case let .operation(location, revision): return .operation(location, revision)
             case let .directory(id, version): return .document(id, version, .directory)
             case let .excerpt(id, version): return .document(id, version, .excerpt)
             case let .full(id, version): return .document(id, version, .full)

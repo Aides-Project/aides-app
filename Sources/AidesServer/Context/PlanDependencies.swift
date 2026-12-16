@@ -8,6 +8,7 @@ enum SourceUse: Hashable, Sendable {
     enum DocumentUse: Hashable, Sendable { case directory, excerpt, full }
     enum MethodUse: Hashable, Sendable { case directory, entry, supplement(String) }
     case document(UUID, Int, DocumentUse)
+    case operation(SourceLocation, Int?)
     case skill(UUID, Int, MethodUse)
     case note(UUID, Int)
     case history(UUID, MessageRole, String)
@@ -180,6 +181,9 @@ struct TurnAccess {
         for use in uses {
             try Task.checkCancellation()
             switch use {
+            case let .operation(location, revision):
+                let entry = try catalog.operation(location)
+                guard local, revision == nil || entry.revision == revision else { throw changed }
             case let .document(id, version, access):
                 guard access != .full || fullDocuments.contains(id) else { throw changed }
                 _ = try catalog.resource(id, version: version)

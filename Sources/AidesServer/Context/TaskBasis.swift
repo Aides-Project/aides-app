@@ -43,6 +43,8 @@ struct TaskBasis: Codable, Sendable {
     let bindings: [String: String]
     let packages: [String: String]
     let documents: [String: String]
+    // Absent on older runs. Never grant operations from current settings on resume.
+    let operationGrants: [String: String]?
 
     static func fingerprint(_ value: some Encodable) throws -> String {
         let encoder = AppJSON.encoder()
@@ -90,6 +92,7 @@ extension ContextRequest {
         var bindings = [String: String]()
         var packages = [String: String]()
         var documents = [String: String]()
+        var grants = [String: String]()
         for note in state.context.notes.values where scope.path.contains(note.scope) &&
             note.status == .confirmed && note.revision <= cutoff && (note.expires ?? .distantFuture) > .now &&
             (local || (note.eligible && approved.contains(note.id))) {
@@ -102,6 +105,9 @@ extension ContextRequest {
                 packages[binding.component] = try TaskBasis.fingerprint(package)
             }
             bindings[binding.id.uuidString] = try TaskBasis.fingerprint(binding)
+            if local, binding.kind == .connector, let settings = state.components.settings[binding.id] {
+                grants[binding.id.uuidString] = try TaskBasis.fingerprint(settings)
+            }
         }
         let connectors = Set((state.bindings ?? []).filter {
             $0.kind == .connector && bindings[$0.id.uuidString] != nil && (local || $0.eligible)
@@ -126,7 +132,8 @@ extension ContextRequest {
             approvedCloud: work.approvedCloud, cloudPreferenceRevision: work.cloudPreferenceRevision,
             selectionDigest: try TaskBasis.fingerprint(selection), originDigest: try TaskBasis.fingerprint(message),
             attachmentDigest: try state.pendingChatAttachments?[taskID].map { try TaskBasis.fingerprint($0) },
-            reference: reference, notes: notes, bindings: bindings, packages: packages, documents: documents)
+            reference: reference, notes: notes, bindings: bindings, packages: packages, documents: documents,
+            operationGrants: grants.isEmpty ? nil : grants)
     }
 
     func validateFormat() throws {
