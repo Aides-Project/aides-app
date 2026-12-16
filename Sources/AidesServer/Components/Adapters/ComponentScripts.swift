@@ -21,7 +21,10 @@ extension ComponentAdapterHost {
         return .object(["exitCode":.number(Double(code)), "output":.string(text)])
     }
 
-    private static func runner() throws -> String {
+    private func runner() throws -> String {
+        #if DEBUG
+        if let testRunnerURL { return testRunnerURL.resolvingSymlinksInPath().path }
+        #endif
         guard let host = Bundle.main.executableURL else { throw ComponentAdapterError.unavailable }
         let url = host.resolvingSymlinksInPath().deletingLastPathComponent().appendingPathComponent("AidesComponentRunner")
         guard url.resolvingSymlinksInPath() == url, FileManager.default.isExecutableFile(atPath: url.path) else {
@@ -32,7 +35,7 @@ extension ComponentAdapterHost {
 
     func javascript(_ source: String, execution: ComponentJSON, input: ComponentJSON) async throws -> ComponentJSON {
         let allowed = try Set(execution.adapterStrings("reads"))
-        let child = try ComponentProcess(program: Self.runner())
+        let child = try ComponentProcess(program: runner())
         defer { child.finish() }
         try await child.write(.object(["source":.string(source), "config": config, "resources": publicResources, "input":input]))
         return try await withTaskCancellationHandler {

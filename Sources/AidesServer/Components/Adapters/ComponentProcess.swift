@@ -43,6 +43,9 @@ final class ComponentProcess: Sendable {
         guard fcntl(input.fileDescriptor, F_SETFL, O_NONBLOCK) == 0,
               fcntl(input.fileDescriptor, F_SETNOSIGPIPE, 1) == 0,
               fcntl(output.fileDescriptor, F_SETFL, O_NONBLOCK) == 0 else { throw ComponentAdapterError.unavailable }
+        guard let canonical = realpath(program, nil) else { throw ComponentAdapterError.unavailable }
+        defer { free(canonical) }
+        let program = String(cString:canonical)
         var command = ["/usr/bin/sandbox-exec", "-D", "PROGRAM=" + program]
         var profile = Self.policy
         if let directory {
@@ -58,6 +61,9 @@ final class ComponentProcess: Sendable {
         try? feed.fileHandleForReading.close()
         try? stream.fileHandleForWriting.close()
         let deadline = ContinuousClock.now + timeout
+        var clock = mach_timebase_info_data_t()
+        mach_timebase_info(&clock)
+        let cpu = 3_000_000_000 * UInt64(clock.denom) / UInt64(max(1, clock.numer))
         timer.schedule(deadline: .now() + .milliseconds(10), repeating: .milliseconds(10))
         timer.setEventHandler { [weak self] in
             guard let self else { return }
@@ -67,7 +73,9 @@ final class ComponentProcess: Sendable {
                 let size = Int32(MemoryLayout.size(ofValue: info))
                 let known = proc_pidinfo(pid, PROC_PIDTASKINFO, 0, &info, size) == size
                 state.missedChecks = known ? 0 : state.missedChecks + 1
-                if .now >= deadline || info.pti_resident_size > 96 << 20 { state.failure = .limit }
+                if .now >= deadline || info.pti_resident_size > 96 << 20 || info.pti_total_user + info.pti_total_system > cpu {
+                    state.failure = .limit
+                }
                 else if state.missedChecks > 5 { state.failure = .unavailable }
                 if state.failure != nil { kill(-pid, SIGKILL) }
             }
