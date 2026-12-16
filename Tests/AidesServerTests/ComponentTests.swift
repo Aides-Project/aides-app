@@ -52,7 +52,16 @@ struct ComponentTests {
         let file = registry.root.appending(path: record.directoryName + "/skills/review-spec/SKILL.md")
         try FileManager.default.removeItem(at: file)
         try FileManager.default.createSymbolicLink(at: file, withDestinationURL: Self.library.appending(path: "component.json"))
-        #expect(try gateway.inventory(state, device: device.id).invalid == [record.storageKey])
+        let invalid = try gateway.inventory(state, device: device.id).invalid
+        #expect(invalid == [record.storageKey])
+        let settings = try state.componentCatalog(.object([:]),invalid:Set(invalid))
+        let item = try #require(settings["installations"]?.list.first)
+        #expect(item["invalid"] == .bool(true))
+        #expect(Set(item["areas"]?.strings ?? []) == Set(state.app.areas.map { $0.id.uuidString }))
+        let selected = try #require(state.app.areas.first)
+        let scoped = try state.componentCatalog(.object(["area":.id(selected.id)]))
+        #expect(scoped["installations"]?.list.first?["areas"] == .array([]))
+        #expect(throws: (any Error).self) { try state.componentCatalog(.object(["area":.string("invalid")])) }
         #expect(throws: (any Error).self) { try LocalImport(at: registry.root.appending(path: record.directoryName)) }
     }
 }

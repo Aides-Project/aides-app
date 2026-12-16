@@ -3,9 +3,18 @@ import Foundation
 import Vapor
 
 extension ServerState {
-    func componentCatalog(_ query:CJ) throws -> CJ {
+    func componentCatalog(_ query:CJ, invalid:Set<String> = []) throws -> CJ {
         let area = query["area"]?.uuid, project = query["project"]?.uuid
+        guard (query["area"] == nil || area != nil), (query["project"] == nil || (project != nil && area != nil))
+        else { throw Abort(.badRequest) }
         if let area { _ = try chatArea(area, projectID:project) }
+        var usage = [String:Set<UUID>]()
+        if area == nil {
+            for binding in bindings ?? [] { usage[binding.component,default:[]].insert(binding.area) }
+            for set in components.datasets.values {
+                if let manager = set.manager { usage[manager.uuidString,default:[]].insert(set.area) }
+            }
+        }
         let packages = try (installed ?? [:]).values.sorted { $0.storageKey < $1.storageKey }.map { package -> CJ in
             var metadata = [String:CJ](), pages = [String:CJ]()
             for (kind,entry) in package.manifest.entries {
@@ -20,7 +29,8 @@ extension ServerState {
                             "source":.string(package.github == nil ? "local" : "github"),"official":.bool(package.github?.official == true),
                             "repository":.string(package.github?.repository ?? ""),"digest":.string(package.digest ?? ""),
                             "updatePolicy":.string(package.updatePolicy ?? "notify"),"connectors":.object(metadata),"pages":.object(pages),
-                            "invalid":.bool(package.definitions == nil)])
+                            "areas":.array((usage[package.storageKey] ?? []).map(\.uuidString).sorted().map(CJ.string)),
+                            "invalid":.bool(package.definitions == nil || invalid.contains(package.storageKey))])
         }
         let visible = (bindings ?? []).filter {
             $0.area == area && (project == nil || $0.projects.isEmpty || $0.projects.contains(where:{ $0 == project }))
@@ -39,8 +49,12 @@ extension ServerState {
         let sets = components.datasets.values.filter { $0.area == area && project == nil }.map { set in
             CJ.object(["id":.id(set.id),"name":.string(set.name),"area":.id(set.area),"revision":.int(set.revision),"manager":set.manager.map(CJ.id) ?? .null])
         }
+        let scopedAccounts = Set(rows.compactMap { $0["connection"]?.uuid })
+        let connections = components.connections.compactMap { id,row in
+            project == nil || scopedAccounts.contains(id) ? row : nil
+        }
         return .object(["revision":.int(contextRevision ?? 0),"installations":.array(packages),"bindings":.array(rows),
-                        "datasets":.array(sets),"connections":.array(Array(components.connections.values)),
+                        "datasets":.array(sets),"connections":.array(connections),
                         "rules":.array(components.rules.values.filter { $0["binding"]?.uuid.map(ids.contains) == true }.compactMap { automationProjection($0) }),
                         "documents":try .encoding((documents ?? []).filter { ids.contains($0.binding) })])
     }

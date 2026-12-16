@@ -236,8 +236,15 @@ struct ComponentSources: View {
                     }
                     Spacer()
                     Button(L10n.text("Uninstall…"), role: .destructive) {
+                        let areas = item.strings("areas").map { id in
+                            let name = workspace.state.areas.first { $0.id.uuidString == id }?.name ?? id
+                            return L10n.text("Area") + " · " + name
+                        }.sorted()
+                        let summary = [item.packageLabel] + areas + [
+                            L10n.text("Bindings will be removed. Your data stays in the workspace.")
+                        ]
                         confirmation = ComponentConfirmation(title: L10n.text("Uninstall component?"),
-                            summary: item.packageLabel + "\n" + L10n.text("Bindings will be removed. Your data stays in the workspace."),
+                            summary: summary.joined(separator: "\n"),
                             button: L10n.text("Uninstall"), destructive: true) {
                             try await client.change("uninstall", ["installation": .string(item.fieldID)], at: revision)
                         }

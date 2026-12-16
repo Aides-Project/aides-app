@@ -182,7 +182,14 @@ extension OperationGateway {
         switch action {
         case "revision": return .object(["revision":.int(state.contextRevision ?? 0)])
         case "updates": return try await checkUpdates(device:device,service:service,distribution:distribution)
-        case "catalog": return try state.componentCatalog(p)
+        case "catalog":
+            // Verify inactive files only in the explicit installation manager.
+            // Area dashboards, chat preparation and startup stay on the lazy path.
+            if p["area"] == nil, p["project"] == nil {
+                let invalid = try inventory(state,device:device).invalid
+                return try state.componentCatalog(p,invalid:Set(invalid))
+            }
+            return try state.componentCatalog(p)
         case "share","unshare","shares": return try await manageShares(p,device:device,service:service)
         case "receipts": return try state.projectedReceipts(area:p.identifier("area"),device:device)
         case "page":
