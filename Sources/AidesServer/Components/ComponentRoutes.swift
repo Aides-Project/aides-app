@@ -189,7 +189,7 @@ extension OperationGateway {
             let page = try state.activeBinding(p.identifier("binding"))
             guard [.view,.widget].contains(page.kind), page.area == p["area"]?.uuid, page.version == p["version"]?.intValue,
                   let package = state.installed?[page.component], let definition = package.definition(page) else { throw Abort(.forbidden) }
-            if definition["dataSources"]?.list.isEmpty == false { _ = try state.pageConnector(page) }
+            try state.checkPageDependencies(page,definition:definition)
             var assets = [String:CJ]()
             for path in package.hashes.keys where path.hasPrefix("assets/") {
                 assets[path] = .string(try ComponentRead.entry(package,path:path,registry:registry).base64EncodedString())

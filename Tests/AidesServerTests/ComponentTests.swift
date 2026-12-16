@@ -177,3 +177,47 @@ extension ComponentTests {
         }
     }
 }
+
+extension ComponentTests {
+    @Test func actionsNeedTheDeclaredConnectorEvenWithoutDataSources() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let registry = ComponentRegistry(workspace: root)
+        var state = ServerState()
+        let area = Area(name: "Test", icon: .book, sortOrder: 0)
+        state.app.areas.append(area)
+        let manifest = #"""
+        {"id":"demo","name":"Test","version":"1.0.0","minAidesVersion":"0.5.0","schemaVersion":1,
+        "connectors":[{"id":"first","name":"First","entry":"connector/first.json"},
+        {"id":"other","name":"Other","entry":"connector/other.json"}],
+        "views":[{"id":"check","name":"Check","entry":"views/check.json","requires":["connector:first"]}]}
+        """#
+        let view = #"""
+        {"title":"Test","layout":[{"type":"button","action":"show"}],"actions":[{"id":"show","operation":"inspect"}]}
+        """#
+        let operation = #"""
+        {"operations":[{"id":"inspect","name":"Inspect","effects":["read","execute"],"availability":["view"],
+        "input":{"type":"object"},"output":{"type":"object"},"execution":{"adapter":"cli","program":"/bin/pwd","arguments":["-P"]}}]}
+        """#
+        try registry.install(LocalImport(source:"test",files:["component.json":Data(manifest.utf8),
+            "connector/first.json":Data(operation.utf8),"connector/other.json":Data(operation.utf8),
+            "views/check.json":Data(view.utf8)]),state:&state)
+        let key = try #require(state.installed?.keys.first)
+        var page: [String:CJ] = ["kind":.string("view"),"entry":.string("check"),
+                                  "installation":.string(key),"area":.id(area.id)]
+        var draft = state
+        #expect(throws: (any Error).self) { try draft.saveBinding(.object(page),registry:registry) }
+        for name in ["other","first"] {
+            try state.bind(.init(area:area.id,component:key,kind:.connector,entry:name))
+            page["connector"] = .id(try #require(state.bindings?.last?.id))
+            draft = state
+            if name == "other" {
+                #expect(throws: (any Error).self) { try draft.saveBinding(.object(page),registry:registry) }
+            } else {
+                try draft.saveBinding(.object(page),registry:registry)
+                let saved = try #require(draft.bindings?.last)
+                #expect(try draft.pageConnector(saved).entry == "first")
+            }
+        }
+    }
+}

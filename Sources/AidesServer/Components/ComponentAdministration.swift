@@ -62,10 +62,25 @@ extension ServerState {
         guard [.view,.widget].contains(page.kind),
               let id = components.settings[page.id]?["connector"]?.uuid else { throw Abort(.forbidden) }
         let b = try activeBinding(id)
-        guard b.kind == .connector, b.area == page.area, b.component == page.component,
+        guard let entry = installed?[page.component]?.manifest.entries.first(where: {
+                  $0.0 == page.kind && $0.1.id == page.entry
+              })?.1, b.kind == .connector, b.area == page.area, b.component == page.component,
               b.projects.isEmpty || (!page.projects.isEmpty && Set(page.projects).isSubset(of:b.projects)),
               components.settings[page.id]?["connectorVersion"]?.intValue == b.version else { throw Abort(.forbidden) }
+        let required = (entry.requires ?? []).filter { $0.hasPrefix("connector:") }
+        let accepted = required.isEmpty ? (entry.optionalRequires ?? []) : required
+        guard accepted.contains("connector:" + b.entry) else { throw Abort(.forbidden) }
         return b
+    }
+
+    func checkPageDependencies(_ binding:ComponentBinding, definition:CJ) throws {
+        let requires = installed?[binding.component]?.manifest.entries.first(where: {
+            $0.0 == binding.kind && $0.1.id == binding.entry
+        })?.1.requires ?? []
+        if definition["dataSources"]?.list.isEmpty == false || definition["actions"]?.list.isEmpty == false ||
+            requires.contains(where:{ $0.hasPrefix("connector:") }) || components.settings[binding.id]?["connector"] != nil {
+            _ = try pageConnector(binding)
+        }
     }
 
     mutating func saveBinding(_ raw:CJ, registry:ComponentRegistry) throws {
@@ -155,11 +170,13 @@ extension ServerState {
                 }
             }
         }
-        if [.view,.widget].contains(kind), let connector = raw["connector"]?.uuid {
-            let provider = try activeBinding(connector)
-            fields["connectorVersion"] = .int(provider.version)
+        if [.view,.widget].contains(kind), b.enabled {
+            guard let definition else { throw Abort(.badRequest) }
+            if let connector = raw["connector"]?.uuid {
+                fields["connectorVersion"] = .int(try activeBinding(connector).version)
+            }
             components.settings[b.id] = .object(fields)
-            _ = try pageConnector(b)
+            try checkPageDependencies(b,definition:definition)
         }
         try bind(b)
         components.settings[b.id] = .object(fields)
