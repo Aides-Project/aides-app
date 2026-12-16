@@ -91,7 +91,7 @@ struct SettingsOverlay: View {
         case .models:
             ModelSettingsView(workspace: workspace, cloudDialog: $cloudDialog,
                               showsLocalCatalog: $showsLocalCatalog, localModels: localModels)
-        case .components: ComponentSettings(workspace: workspace)
+        case .components: ComponentSettings(workspace: workspace).id(workspace.workspaceResetRevision)
         case .memory: MemorySettingsView(workspace: workspace)
         case .devices: ServerDeviceSettingsView(workspace: workspace)
         case .appearance: AppearanceSettingsView()

@@ -1,0 +1,363 @@
+import AidesCore
+import AppKit
+import SwiftUI
+
+struct ComponentEntrySettings: View {
+    let workspace: Workspace
+    let client: ComponentClient
+    let revision: Int
+    let item: ComponentJSON
+    let entry: ComponentJSON
+    let kind: String
+    @Binding var confirmation: ComponentConfirmation?
+    @Binding var error: String?
+    @ViewState private var edit: BindingDraft?
+    @ViewState private var creatingAccount = false
+    @ViewState private var datasetName = ""
+
+    private var bound: [ComponentJSON] {
+        client.bindings.filter { $0.text("installation") == item.fieldID &&
+            $0.text("kind") == kind && $0.text("entry") == entry.fieldID }
+    }
+    private var connector: ComponentJSON? { kind == "connector" ? item["connectors"]?[entry.fieldID] : nil }
+    private var documents: Bool {
+        connector?.flag("supportsDocuments") == true ||
+            connector?.items("resources").contains { $0.text("type") == "documents" } == true
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(L10n.lookup(kind.capitalized + "s") + " · " + entry.fieldName).font(.headline)
+                Spacer()
+                if client.project == nil && (bound.isEmpty || kind != "skill") {
+                    Button(L10n.text("Add…")) {
+                        guard let area = client.area else { return }
+                        edit = BindingDraft(area: area, installation: item.fieldID, kind: kind, entry: entry)
+                    }
+                }
+            }
+            if !entry.text("description").isEmpty {
+                Text(entry.text("description")).font(.callout).foregroundStyle(.secondary)
+            }
+            if client.project == nil {
+                if connector?.items("connections").isEmpty == false {
+                    Button(L10n.text("Connect account…")) { creatingAccount = true }
+                        .disabled(!workspace.isLocalMode)
+                    if !workspace.isLocalMode { Text(L10n.text("Connect accounts on the host Mac.")).font(.caption) }
+                }
+                if connector?.items("datasets").isEmpty == false {
+                    HStack {
+                        TextField(L10n.text("Dataset name"), text: $datasetName)
+                        Button(L10n.text("Create dataset")) { createDataset() }.disabled(datasetName.trimmed.isEmpty)
+                    }
+                }
+            }
+            ForEach(bound, id: \.fieldID) { binding in
+                HStack {
+                    Label(binding.fieldName + " · " + String(binding.fieldID.prefix(8)), systemImage:
+                        binding.flag("enabled") ? "checkmark.circle" : "pause.circle")
+                    Spacer()
+                    if client.project == nil {
+                        Button(L10n.text("Edit…")) { edit = BindingDraft(existing: binding) }
+                        Button(L10n.text("Remove"), role: .destructive) {
+                            confirmation = ComponentConfirmation(title: L10n.text("Remove binding?"),
+                                summary: binding.fieldName + "\n" + L10n.text("Your data stays in the workspace."),
+                                button: L10n.text("Remove"), destructive: true) {
+                                try await client.change("remove", ["binding": .string(binding.fieldID)], at: revision)
+                            }
+                        }
+                    }
+                }
+                if documents && client.project == nil {
+                    Button(L10n.text("Import library folder…")) { importCopies(binding) }
+                        .disabled(!binding.flag("enabled") || !workspace.isLocalMode)
+                    ForEach(client.documents.filter { $0.text("binding") == binding.fieldID }, id: \.fieldID) { doc in
+                        HStack {
+                            Text(doc.fieldName).lineLimit(2)
+                            Spacer()
+                            Button(L10n.text("Remove copy"), role: .destructive) {
+                                guard let id = UUID(uuidString: doc.fieldID) else { return }
+                                confirmation = ComponentConfirmation(title: L10n.text("Remove copy?"),
+                                    summary: doc.fieldName, button: L10n.text("Remove"), destructive: true) {
+                                    try await libraryEdit(.deleteDocument(id))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .sheet(item: $edit) { draft in
+            ComponentBindingEditor(workspace: workspace, client: client, revision: revision, item: item,
+                                   entry: entry, draft: draft)
+        }
+        .sheet(isPresented: $creatingAccount) {
+            ComponentAccountEditor(workspace: workspace, client: client, revision: revision, item: item, entry: entry)
+        }
+    }
+
+    private func createDataset() {
+        guard let area = client.area else { return }
+        Task {
+            do {
+                try await client.change("createDataset", ["area": .string(area.uuidString), "name": .string(datasetName.trimmed),
+                    "installation": .string(item.fieldID), "entry": .string(entry.fieldID)], at: revision)
+                datasetName = ""
+            } catch { self.error = L10n.error(error.localizedDescription) }
+        }
+    }
+
+    private func libraryEdit(_ change: ComponentChange) async throws {
+        guard revision == client.revision else { throw ServerError.invalidResponse }
+        let _: ComponentCatalog = try await workspace.authenticated().post(["context","components"],
+            body: ComponentEdit(revision, change))
+        await client.refresh(force: true)
+    }
+
+    private func importCopies(_ binding: ComponentJSON) {
+        guard let id = UUID(uuidString: binding.fieldID) else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.resolvesAliases = false
+        panel.begin { result in
+            guard result == .OK, let url = panel.url else { return }
+            Task {
+                do {
+                    let batch = try await Task.detached { try LocalImport(at: url, documents: true) }.value
+                    confirmation = ComponentConfirmation(title: L10n.text("Import selected folder?"),
+                        summary: binding.fieldName + " · " + url.lastPathComponent + "\n" + batch.summary,
+                        button: L10n.text("Import")) {
+                        let token = UUID()
+                        let directory = try await workspace.componentHandoff()
+                        try await Task.detached { try batch.stage(in: directory, id: token) }.value
+                        try await libraryEdit(.importFiles(id, token))
+                    }
+                } catch { self.error = L10n.error(error.localizedDescription) }
+            }
+        }
+    }
+}
+
+struct BindingDraft: Identifiable {
+    let id = UUID()
+    var value: ComponentJSON
+    init(existing: ComponentJSON) { value = existing }
+    init(area: UUID, installation: String, kind: String, entry: ComponentJSON) {
+        value = .object(["area": .string(area.uuidString), "kind": .string(kind), "entry": .string(entry.fieldID),
+            "installation": .string(installation), "enabled": .bool(true), "name": .string(entry.fieldName),
+            "manual": .bool(kind == "skill"), "eligible": .bool(false), "projects": .array([]),
+            "operations": .array([]), "resources": .array([]), "configuration": .object([:])])
+    }
+
+    func candidates(for entry: ComponentJSON, in bindings: [ComponentJSON]) -> [ComponentJSON] {
+        let requirements = entry.strings("requires").filter { $0.hasPrefix("connector:") }
+        return bindings.filter { row in
+            row.text("kind") == "connector" && row.flag("enabled") && row.text("area") == value.text("area") &&
+            row.text("installation") == value.text("installation") &&
+            (requirements.isEmpty || requirements.contains("connector:" + row.text("entry")))
+        }
+    }
+}
+
+private struct ComponentBindingEditor: View {
+    let workspace: Workspace
+    let client: ComponentClient
+    let revision: Int
+    let item: ComponentJSON
+    let entry: ComponentJSON
+    @ViewState var draft: BindingDraft
+    @ViewState private var directory: URL?
+    @ViewState private var error: String?
+    @Environment(\.dismiss) private var dismiss
+
+    private var kind: String { draft.value.text("kind") }
+    private var connector: ComponentJSON? { item["connectors"]?[entry.fieldID] }
+    private var requiresConnector: Bool { entry.strings("requires").contains { $0.hasPrefix("connector:") } }
+    private var dependencies: [ComponentJSON] { draft.candidates(for: entry, in: client.bindings) }
+    private var missing: Bool {
+        requiresConnector && !dependencies.contains { $0.fieldID == draft.value.text("connector") }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            Text(entry.fieldName).font(.title2)
+            Text(item.packageLabel).font(.callout).foregroundStyle(.secondary)
+            if let error { Text(error).foregroundStyle(.orange) }
+            Form {
+                Section {
+                    TextField(L10n.text("Name"), text: string("name"))
+                    Toggle(L10n.text("Enabled"), isOn: flag("enabled"))
+                    if kind == "skill" { Toggle(L10n.text("Manual only"), isOn: flag("manual")) }
+                    if kind == "skill" || kind == "connector" {
+                        Toggle(L10n.text("Eligible for cloud approval"), isOn: flag("eligible"))
+                    }
+                    if kind == "widget" {
+                        Picker(L10n.text("Size"), selection: string("size", fallback: "medium")) {
+                            ForEach(["small","medium","large"], id: \.self) { Text(L10n.lookup($0.capitalized)).tag($0) }
+                        }
+                        let order = draft.value["order"]?.intValue ?? 0
+                        Stepper(L10n.text("Position \(order)"), value: Binding(get: { order }, set: {
+                            put("order", .number(Double($0)))
+                        }), in: 0...100)
+                    }
+                    if kind != "connector" && (requiresConnector || !dependencies.isEmpty) {
+                        link("connector", L10n.text("Connector"), dependencies)
+                        if missing { Text(L10n.text("Missing dependency")).foregroundStyle(.orange) }
+                    }
+                }
+                if kind == "connector", let connector { access(connector) }
+                if let schema = (kind == "connector" ? connector?["configuration"] : item["pages"]?[entry.fieldID]?["configuration"]) {
+                    ComponentConfiguration(schema: schema, value: Binding(get: { draft.value["configuration"] ?? .object([:]) },
+                        set: { put("configuration", $0) }), references: references)
+                }
+                if kind == "connector" || kind == "skill" {
+                    Section(L10n.text("Limit to projects")) {
+                        Text(L10n.text("No selection allows the whole Area.")).font(.caption)
+                        ForEach(workspace.state.projects.filter { $0.areaID == client.area }) { project in
+                            Toggle(project.name, isOn: includes("projects", project.id.uuidString))
+                        }
+                    }
+                }
+            }.formStyle(.grouped)
+            HStack {
+                Button(L10n.text("Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
+                Spacer()
+                Button(L10n.text("Save")) { save() }.buttonStyle(.desktopFlatProminent)
+                    .disabled(client.busy || draft.value.text("name").trimmed.isEmpty || (missing && draft.value.flag("enabled")))
+            }
+        }.padding().frame(width: 480, height: 500)
+    }
+
+    @ViewBuilder private func access(_ connector: ComponentJSON) -> some View {
+        Section(L10n.text("Resources")) {
+            if !connector.items("connections").isEmpty {
+                link("connection", L10n.text("Account"), client.connections.filter {
+                    $0.text("installation") == item.fieldID && $0.text("entry") == entry.fieldID
+                })
+            }
+            if !connector.items("datasets").isEmpty || connector.items("resources").contains(where: { $0.text("type") == "documents" }) {
+                link("dataset", L10n.text("Dataset"), client.datasets)
+            }
+            if !connector.items("resources").isEmpty {
+                TextField(L10n.text("Resource identifiers, one per line"), text: Binding(
+                    get: { draft.value.strings("resources").joined(separator: "\n") },
+                    set: { put("resources", .array($0.components(separatedBy: "\n").map(ComponentJSON.string))) }
+                ), axis: .vertical).lineLimit(2...6)
+            }
+            if connector.items("operations").contains(where: { ["files","cli","mcp"].contains($0["execution"]?.text("adapter") ?? "") }) {
+                Button(directory?.lastPathComponent ?? L10n.text("Choose folder…")) {
+                    let panel = NSOpenPanel()
+                    panel.canChooseDirectories = true
+                    panel.canChooseFiles = false
+                    panel.resolvesAliases = false
+                    panel.begin { result in if result == .OK { directory = panel.url } }
+                }.disabled(!workspace.isLocalMode)
+                if let directory { Text(directory.path).textSelection(.enabled).font(.caption) }
+            }
+        }
+        Section(L10n.text("Allowed operations")) {
+            ForEach(connector.items("operations"), id: \.fieldID) { operation in
+                Toggle(operation.permissionLabel, isOn: includes("operations", operation.fieldID))
+            }
+        }
+    }
+
+    private var references: [String:[ComponentJSON]] {
+        let accounts = client.connections.filter {
+            $0.text("installation") == item.fieldID && $0.text("entry") == entry.fieldID
+        }
+        let resources = draft.value.strings("resources").map { ComponentJSON.object(["id": .string($0)]) }
+        return ["account": accounts, "credential": accounts, "connection": accounts,
+                "dataset": client.datasets, "resource": resources]
+    }
+
+    private func link(_ key: String, _ title: String, _ choices: [ComponentJSON]) -> some View {
+        Picker(title, selection: string(key, optional: true)) {
+            Text(L10n.text("None")).tag("")
+            if !draft.value.text(key).isEmpty && !choices.contains(where: { $0.fieldID == draft.value.text(key) }) {
+                Text(L10n.text("Unavailable")).tag(draft.value.text(key))
+            }
+            ForEach(choices, id: \.fieldID) { Text($0.fieldName + " · " + String($0.fieldID.prefix(8))).tag($0.fieldID) }
+        }
+    }
+
+    private func put(_ key: String, _ value: ComponentJSON?) { draft.value = draft.value.updating(key, value) }
+    private func flag(_ key: String) -> Binding<Bool> {
+        Binding(get: { draft.value.flag(key) }, set: { put(key, .bool($0)) })
+    }
+    private func string(_ key: String, fallback: String = "", optional: Bool = false) -> Binding<String> {
+        Binding(get: { draft.value[key]?.stringValue ?? fallback }, set: { put(key, $0.isEmpty && optional ? nil : .string($0)) })
+    }
+    private func includes(_ key: String, _ id: String) -> Binding<Bool> {
+        Binding(get: { draft.value.strings(key).contains(id) }, set: { value in
+            var set = Set(draft.value.strings(key))
+            if value { set.insert(id) } else { set.remove(id) }
+            put(key, .array(set.sorted().map(ComponentJSON.string)))
+        })
+    }
+
+    private func save() {
+        Task {
+            do {
+                var binding = draft.value
+                let resources = binding.strings("resources").map(\.trimmed).filter { !$0.isEmpty }
+                binding = binding.updating("resources", .array(resources.map(ComponentJSON.string)))
+                if let directory {
+                    let token = UUID()
+                    let root = try await workspace.componentHandoff().appending(path: "Context")
+                    try LocalImport.makeDirectory(root)
+                    let data = try JSONEncoder().encode(["path": directory.path])
+                    try data.write(to: root.appending(path: token.uuidString + ".directory"), options: .withoutOverwriting)
+                    binding = binding.updating("directoryToken", .string(token.uuidString))
+                }
+                try await client.change("bind", ["binding": binding], at: revision)
+                dismiss()
+            } catch { self.error = L10n.error(error.localizedDescription) }
+        }
+    }
+}
+
+private struct ComponentAccountEditor: View {
+    let workspace: Workspace
+    let client: ComponentClient
+    let revision: Int
+    let item: ComponentJSON
+    let entry: ComponentJSON
+    @ViewState private var account = ""
+    @ViewState private var origin = ""
+    @ViewState private var secret = ""
+    @ViewState private var error: String?
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(L10n.text("Connect account")).font(.title2)
+            Text(item.packageLabel).font(.caption).foregroundStyle(.secondary)
+            TextField(L10n.text("Account name"), text: $account)
+            TextField(L10n.text("Service origin"), text: $origin, prompt: Text("https://api.example.com"))
+            SecureField(L10n.text("Access token"), text: $secret)
+            if let error { Text(error).foregroundStyle(.orange) }
+            HStack {
+                Button(L10n.text("Cancel")) { dismiss() }
+                Spacer()
+                Button(L10n.text("Connect")) { connect() }
+                    .disabled(client.busy || !workspace.isLocalMode || secret.isEmpty || account.trimmed.isEmpty || !origin.hasPrefix("https://"))
+            }
+        }.padding(24).frame(width: 440).textFieldStyle(.roundedBorder)
+        .onDisappear { secret = "" }
+    }
+
+    private func connect() {
+        Task {
+            defer { secret = "" }
+            do {
+                guard workspace.isLocalMode, try workspace.authenticated().endpoint.isLoopback else { throw ServerError.insecureAddress }
+                try await client.change("connect", ["installation": .string(item.fieldID), "entry": .string(entry.fieldID),
+                    "origin": .string(origin.trimmed), "name": .string(account.trimmed), "secret": .string(secret)], at: revision)
+                dismiss()
+            } catch { self.error = L10n.error(error.localizedDescription) }
+        }
+    }
+}

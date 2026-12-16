@@ -68,3 +68,38 @@ struct ComponentClientTests {
         #expect(submitted.items("records") == [row])
     }
 }
+
+extension ComponentClientTests {
+    @Test func newBindingsAreOptInAndCannotUseSameIDForkOrOtherArea() {
+        let area = UUID()
+        let entry = ComponentJSON.object(["id": .string("view"), "requires": .array([.string("connector:bank")])])
+        let draft = BindingDraft(area: area, installation: "one", kind: "view", entry: entry)
+        #expect(draft.value["id"] == nil)
+        #expect(!draft.value.flag("eligible"))
+        #expect(draft.value.items("operations").isEmpty)
+        let skill = BindingDraft(area: area, installation: "one", kind: "skill", entry: entry)
+        #expect(skill.value.flag("manual"))
+        let binding = ComponentJSON.object(["kind": .string("connector"), "entry": .string("bank"),
+            "installation": .string("one"), "area": .string(area.uuidString), "enabled": .bool(true)])
+        let list = [binding, binding.updating("area", .string(UUID().uuidString)),
+                    binding.updating("installation", .string("fork")), binding.updating("enabled", .bool(false)),
+                    binding.updating("entry", .string("other"))]
+        #expect(draft.candidates(for: entry, in: list) == [binding])
+    }
+
+    @Test func staleEditsAndFailedPostsNeverRetry() async throws {
+        var posts = 0
+        let client = ComponentClient(area: nil) { payload in
+            if payload["action"] == .string("catalog") {
+                return .object(["revision": .number(2), "installations": .array([])])
+            }
+            posts += 1
+            throw ServerError.invalidResponse
+        }
+        await client.refresh()
+        try? await client.change("bind", [:], at: 1)
+        #expect(posts == 0)
+        try? await client.change("bind", [:], at: 2)
+        #expect(posts == 1)
+    }
+}

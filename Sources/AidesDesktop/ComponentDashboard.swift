@@ -60,10 +60,10 @@ struct AreaDashboard: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .accessibilityIdentifier("area-dashboard")
         .task(id: workspace.state.revision) {
-            if workspace.isConnected && !workspace.isPreview { await client.refresh() }
+            if workspace.isConnected && workspace.connectionError == nil && !workspace.isPreview { await client.refresh() }
         }
-        .onChange(of: workspace.isConnected) {
-            if !workspace.isConnected { client.invalidate() }
+        .onChange(of: workspace.isConnected && workspace.connectionError == nil) {
+            if !workspace.isConnected || workspace.connectionError != nil { client.invalidate() }
             else { Task { await client.refresh() } }
         }
         .onDisappear { client.invalidate() }
