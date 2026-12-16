@@ -1,4 +1,6 @@
 {
+  "Skipped duplicates · [[1]]": "跳过重复记录 · [[1]]",
+  "Conflicting IDs · [[1]]": "存在冲突的 ID · [[1]]",
   "Back": "返回",
   "Operation receipts": "操作回执",
   "Pending approvals and unknown results": "待审批与结果未知",

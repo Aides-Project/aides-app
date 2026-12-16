@@ -30,6 +30,32 @@ struct ComponentPageTests {
         #expect(throws: ComponentPage.Invalid.self) { try ComponentPage.parameters(op, state: .null, row: row) }
     }
 
+    @Test func editsAndFailedPreviewsInvalidatePreviouslyReviewedRecords() throws {
+        let review = try json(#"{"input":{"csv":"$state.csv"}}"#)
+        let save = try json(#"{"input":{"records":"$result.records","revision":"$result.revision"}}"#)
+        let preview = try json(#"{"records":[{"id":"a"}],"revision":7}"#)
+        var form = ComponentActionForm()
+        form.fields = try json(#"{"csv":"a"}"#)
+        #expect(!ComponentActionForm.ready(save, result: form.result))
+        form.result = preview
+        #expect(ComponentActionForm.ready(save, result: form.result))
+        form.fields = try json(#"{"csv":"b"}"#)
+        #expect(form.result == nil)
+        #expect(throws: ComponentPage.Invalid.self) { try form.begin(save, row: .null, data: [:]) }
+
+        form.result = preview
+        let input = try form.begin(review, row: .null, data: [:])
+        #expect(input["csv"] == .string("b"))
+        // The second request failed and returned no replacement.
+        #expect(form.result == nil)
+        #expect(throws: ComponentPage.Invalid.self) { try form.begin(save, row: .null, data: [:]) }
+        #expect(!ComponentActionForm.ready(save, result: preview.updating("records", .array([]))))
+        form.result = preview
+        let request = try form.begin(save, row: .null, data: [:])
+        #expect(request == preview)
+        #expect(throws: ComponentPage.Invalid.self) { try form.begin(save, row: .null, data: [:]) }
+    }
+
     @Test func navigationIsBoundToOneInstallationAndAccount() throws {
         let view = try json(#"{"kind":"view","enabled":true,"entry":"history","id":"v","area":"a","installation":"i","connector":"work"}"#)
         let others = [view.updating("area", .string("elsewhere")), view.updating("installation", .string("fork")),

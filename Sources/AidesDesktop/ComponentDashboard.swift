@@ -126,11 +126,10 @@ private struct ComponentPanel: View {
     let label: String
     let navigate: (String) -> Bool
     @ViewState private var page: ComponentPage?
-    @ViewState private var state = ComponentJSON.object([:])
+    @ViewState private var form = ComponentActionForm()
     @ViewState private var data = [String: ComponentJSON]()
     @ViewState private var message: String?
     @ViewState private var waiting: ComponentJSON?
-    @ViewState private var actionOutput: ComponentJSON?
     @ViewState private var busy = false
     @ViewState private var work: Task<Void, Never>?
     @Environment(\.scenePhase) private var phase
@@ -141,7 +140,7 @@ private struct ComponentPanel: View {
                 Text(page?.title ?? binding.fieldName).font(.title2).bold()
                 Spacer()
                 if busy { ProgressView().controlSize(.small) }
-                Button { launch { await refresh() } } label: {
+                Button { launch { form.result = nil; await refresh() } } label: {
                     Label(L10n.text("Reload"), systemImage: "arrow.clockwise")
                 }.labelStyle(.iconOnly).disabled(busy || waiting != nil)
             }
@@ -152,9 +151,10 @@ private struct ComponentPanel: View {
                     data.values.allSatisfy({ ComponentPage.rows($0).isEmpty }) {
                     Text(page.content["emptyState"]?.stringValue ?? L10n.text("No results")).foregroundStyle(.secondary)
                 }
-                ComponentRenderer(page: page, data: data, state: $state, perform: perform, navigate: open)
+                ComponentRenderer(page: page, data: data, state: $form.fields, result: form.result,
+                                  perform: perform, navigate: open)
                     .disabled(busy || waiting != nil)
-                if let output = actionOutput {
+                if let output = form.result {
                     ComponentResult(output: output)
                 }
                 if let target = page.content["target"]?.stringValue {
@@ -199,8 +199,10 @@ private struct ComponentPanel: View {
             let result = try await client.pageRequest("page", binding: binding)
             let loaded = try ComponentPage(result["page"] ?? .null, assets: result["assets"]?.objectValue ?? [:])
             if page == nil {
-                state = loaded.content["state"] ?? .object([:])
-                for (key, value) in binding["configuration"]?.objectValue ?? [:] { state = state.updating(key, value) }
+                form.fields = loaded.content["state"] ?? .object([:])
+                for (key, value) in binding["configuration"]?.objectValue ?? [:] {
+                    form.fields = form.fields.updating(key, value)
+                }
             }
             page = loaded
             message = nil
@@ -217,17 +219,18 @@ private struct ComponentPanel: View {
         } catch {
             guard !Task.isCancelled else { return }
             data = [:]
-            actionOutput = nil
+            form.result = nil
             message = [page?.content["errorState"]?.stringValue, L10n.error(error.localizedDescription)]
                 .compactMap { $0 }.joined(separator: "\n")
         }
     }
 
     private func invoke(_ action: ComponentJSON, row: ComponentJSON, readOnly: Bool) async throws -> ComponentJSON {
-        try await client.pageRequest("invoke", binding: binding, fields: [
+        let input = try readOnly ? ComponentPage.parameters(action, state: form.fields, row: row)
+            : form.begin(action, row: row, data: data)
+        return try await client.pageRequest("invoke", binding: binding, fields: [
             "operation": .string(action.text("operation")),
-            "input": try ComponentPage.parameters(action, state: state, row: row, data: readOnly ? [:] : data,
-                                                   result: readOnly ? nil : actionOutput),
+            "input": input,
             "requestID": .string(UUID().uuidString), "readOnly": .bool(readOnly)
         ])
     }
@@ -247,17 +250,19 @@ private struct ComponentPanel: View {
 
     private func apply(_ operation: () async throws -> ComponentJSON) async {
         busy = true
+        let submitted = form.fields
         message = nil
         do {
             let response = try await operation()
             busy = false
-            actionOutput = nil
+            form.result = nil
             if try process(response) {
-                actionOutput = response["data"]
+                if submitted == form.fields { form.result = response["data"] }
                 await refresh()
             }
         } catch {
             busy = false
+            form.result = nil
             if !Task.isCancelled { message = L10n.error(error.localizedDescription) }
         }
     }
@@ -267,7 +272,8 @@ private struct ComponentPanel: View {
         case "ok", "success", "empty": return true
         case "waiting" where !response.text("approval").isEmpty && !response.text("summary").isEmpty:
             waiting = response
-        case "unknown": actionOutput = nil; message = L10n.text("Delivery is unconfirmed. Check the destination before retrying.")
+        case "denied": break
+        case "unknown": form.result = nil; message = L10n.text("Delivery is unconfirmed. Check the destination before retrying.")
         default:
             throw ServerError.response(status: 400, message: response["message"]?.stringValue ?? L10n.text("Operation unavailable."))
         }
@@ -291,6 +297,7 @@ private struct ComponentResult: View {
             } else if let items = output["records"]?.arrayValue ?? output["items"]?.arrayValue {
                 if output["records"] != nil {
                     Text(L10n.text("Review \(items.count) records before saving."))
+                    proposalSummary
                 }
                 if items.isEmpty { Text(L10n.text("No results")).foregroundStyle(.secondary) }
                 ForEach(items.indices.prefix(500), id: \.self) { index in
@@ -304,6 +311,17 @@ private struct ComponentResult: View {
             } else {
                 Text(output.printable).textSelection(.enabled).font(.callout)
             }
+        }
+    }
+
+    @ViewBuilder private var proposalSummary: some View {
+        if let duplicates = output["duplicates"]?.intValue, duplicates > 0 {
+            Text(L10n.text("Skipped duplicates · \(duplicates)"))
+        }
+        let conflicts = output.strings("conflicts")
+        if !conflicts.isEmpty {
+            Text(L10n.text("Conflicting IDs · \(conflicts.joined(separator: ", "))"))
+                .foregroundStyle(.orange).textSelection(.enabled)
         }
     }
 }

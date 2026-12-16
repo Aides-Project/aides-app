@@ -6,6 +6,7 @@ struct ComponentRenderer: View {
     let page: ComponentPage
     let data: [String: ComponentJSON]
     @Binding var state: ComponentJSON
+    var result: ComponentJSON?
     let perform: (String, ComponentJSON) -> Void
     let navigate: (String) -> Void
 
@@ -80,7 +81,8 @@ struct ComponentRenderer: View {
             })
         case "button":
             return AnyView(Button(title) { perform(action, .null) }
-                .disabled(page.action(action) == nil).accessibilityIdentifier("component-action-" + action))
+                .disabled(page.action(action).map { !ComponentActionForm.ready($0, result: result) } ?? true)
+                .accessibilityIdentifier("component-action-" + action))
         case "navigation":
             return AnyView(Button { navigate(node.text("target")) } label: {
                 Label(title, systemImage: "arrow.right")

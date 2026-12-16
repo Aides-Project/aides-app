@@ -28,6 +28,35 @@ extension ComponentJSON {
     }
 }
 
+/// A review belongs to the current form only. Taking its output consumes it even
+/// if validation or delivery fails, so a failed second preview cannot revive it.
+struct ComponentActionForm {
+    var fields: ComponentJSON = .object([:]) {
+        didSet { if oldValue != fields { result = nil } }
+    }
+    var result: ComponentJSON?
+
+    mutating func begin(_ action: ComponentJSON, row: ComponentJSON,
+                        data: [String: ComponentJSON]) throws -> ComponentJSON {
+        let previous = result
+        result = nil
+        guard Self.ready(action, result: previous) else { throw ComponentPage.Invalid.missingValue }
+        return try ComponentPage.parameters(action, state: fields, row: row, data: data, result: previous)
+    }
+
+    static func ready(_ action: ComponentJSON, result: ComponentJSON?) -> Bool {
+        func resolved(_ value: ComponentJSON) -> Bool {
+            if let fields = value.objectValue { return fields.values.allSatisfy(resolved) }
+            if let array = value.arrayValue { return array.allSatisfy(resolved) }
+            guard let key = value.stringValue, key.hasPrefix("$result.") else { return true }
+            let field = String(key.dropFirst("$result.".count))
+            guard let resolved = result?[field] else { return false }
+            return field != "records" || resolved.arrayValue?.isEmpty == false
+        }
+        return resolved(action["input"] ?? .object([:]))
+    }
+}
+
 /// A page is interpreted as data. There is no URL loader, template evaluator or script bridge.
 /// Validate the complete tree before rendering **or requesting any data source**.
 struct ComponentPage {
