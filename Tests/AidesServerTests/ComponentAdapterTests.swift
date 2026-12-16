@@ -351,15 +351,34 @@ extension ComponentAdapterTests {
 
 extension ComponentAdapterTests {
     @Test func revokeWhileScriptIsComputing() async throws {
-        var host = adapter()
-        let start = ContinuousClock.now
-        host.check = { _ in
-            if ContinuousClock.now - start >= .milliseconds(120) { throw ComponentAdapterError.denied }
+        actor Access {
+            private var ready = false
+            private(set) var revokedAt: ContinuousClock.Instant?
+
+            func signalReady() { ready = true }
+
+            func check(_ request: Value) throws {
+                // Let the ready read and its postflight check complete. Revoke
+                // just after the first successful poll, then deny the next one.
+                guard ready, request["execution"] != nil else { return }
+                if revokedAt != nil { throw ComponentAdapterError.denied }
+                revokedAt = .now
+            }
         }
-        host.script = "function main(){while(true){}}"
-        let run = try op(#"{"adapter":"javascript","script":"connector/scripts/compute.js"}"#)
+        let access = Access()
+        var host = adapter()
+        host.check = { try await access.check($0) }
+        host.read = { id, _ in
+            guard id == "ready" else { throw ComponentAdapterError.invalid }
+            await access.signalReady()
+            return .bool(true)
+        }
+        host.script = "function main(input, sdk){sdk.operations.read('ready', {}); while(true){}}"
+        let run = try op(#"{"adapter":"javascript","script":"connector/scripts/compute.js","reads":["ready"]}"#)
         await #expect(throws:ComponentAdapterError.denied) { try await host.execute(operation:run,input:empty) }
-        #expect(ContinuousClock.now - start < .seconds(2))
+        let stopped = ContinuousClock.now
+        let revokedAt = try #require(await access.revokedAt)
+        #expect(stopped - revokedAt < .seconds(2))
     }
 }
 
