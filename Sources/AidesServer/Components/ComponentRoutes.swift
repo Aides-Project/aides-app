@@ -206,7 +206,7 @@ extension OperationGateway {
                 try bytes.write(to:cache,options:.atomic)
                 return index
             } catch { return try decodeIndex(LocalImport.read(cache,limit:5_242_880)) }
-        case "export":
+        case "export","migrationPreview":
             var copy = state
             return try copy.editDataset(p,in:registry)
         default: break

@@ -217,15 +217,35 @@ extension ServerState {
                 components.datasets[id] = nil
                 bindings?.removeAll { $0.id == id }
                 documents?.removeAll { $0.binding == id }
-            case "transfer":
+            case "transfer","migrationPreview":
                 let owner = try payload.identifier("installation")
-                guard let package = installed?[owner.uuidString],
-                      package.definitions?.values.contains(where:{ $0["datasets"]?.list.contains(set.definition) == true }) == true else { throw Abort(.conflict) }
-                set.manager = owner
-                set.revision += 1
+                guard let package = installed?[owner.uuidString], package.installation == owner,
+                      set.revision < Int.max else { throw Abort(.conflict) }
+                let compatible = package.definitions?.values.contains(where:{ $0["datasets"]?.list.contains(set.definition) == true }) == true
+                if action == "migrationPreview" {
+                    guard payload["area"]?.uuid == set.area else { throw Abort(.forbidden) }
+                    if compatible { return .object(["compatible":.bool(true)]) }
+                    let prepared = try preparedMigration(payload,source:set,package:package)
+                    return .object(["migration":prepared.ticket])
+                }
+                let migrating = payload["migration"] != nil
+                if let ticket = payload["migration"] {
+                    let prepared = try preparedMigration(payload,source:set,package:package)
+                    guard !compatible, prepared.ticket == ticket else { throw Abort(.conflict) }
+                    try Task.checkCancellation()
+                    set = prepared.candidate
+                } else {
+                    guard compatible else { throw Abort(.conflict) }
+                    set.manager = owner
+                    set.revision += 1
+                }
                 components.datasets[id] = set
                 for i in (bindings ?? []).indices {
                     if let b = bindings?[i], components.settings[b.id]?["dataset"]?.uuid == id {
+                        if migrating {
+                            bindings?[i].enabled = false
+                            bindings?[i].eligible = false
+                        }
                         bindings?[i].version += 1
                         bindings?[i].generation = UUID()
                     }
