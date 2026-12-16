@@ -69,6 +69,15 @@ final class ComponentProcess: Sendable {
             guard let self else { return }
             state.withLock { state in
                 guard state.exit == nil, state.failure == nil else { return }
+                // A short-lived child may have exited before its reader was
+                // rescheduled. A zombie has no resource sample. Reap it here
+                // under the same lock as wait() before counting missed probes.
+                var status:Int32 = 0
+                if waitpid(pid, &status, WNOHANG) == pid {
+                    let signal = status & 127
+                    state.exit = signal == 0 ? (status >> 8) & 255 : 128 + signal
+                    return
+                }
                 var info = proc_taskinfo()
                 let size = Int32(MemoryLayout.size(ofValue: info))
                 let known = proc_pidinfo(pid, PROC_PIDTASKINFO, 0, &info, size) == size
