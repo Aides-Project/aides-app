@@ -42,6 +42,7 @@ extension OperationGateway {
             try await store.update { state in
                 for i in (state.bindings ?? []).indices {
                     guard let binding = state.bindings?[i], invalid.contains(binding.component), binding.enabled,
+                          state.installed?[binding.component]?.definitions != nil,
                           state.installed?[binding.component]?.generation == current.installed?[binding.component]?.generation
                     else { continue }
                     state.bindings?[i].enabled = false

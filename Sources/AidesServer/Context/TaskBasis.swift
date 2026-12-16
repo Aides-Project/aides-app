@@ -60,8 +60,19 @@ struct TaskBasis: Codable, Sendable {
 
     func allows(_ binding: ComponentBinding, package: InstalledComponent) -> Bool {
         guard binding.enabled, binding.component == package.storageKey,
-              let stamp = bindings[binding.id.uuidString], let entry = packages[binding.component] else { return false }
-        return stamp == (try? Self.fingerprint(binding)) && entry == (try? Self.fingerprint(package))
+              let stamp = bindings[binding.id.uuidString] else { return false }
+        if let entry = packages[binding.component] {
+            return stamp == (try? Self.fingerprint(binding)) && entry == (try? Self.fingerprint(package))
+        }
+        // In v2 only the package key differed. Compare the original bytes
+        // against BOTH frozen commitments. Never recalculate the authority.
+        guard operationGrants == nil, binding.kind == .connector, package.definitions == nil,
+              let entry = packages[package.manifest.id] else { return false }
+        var prior = binding
+        prior.component = package.manifest.id
+        var archived = package
+        archived.installation = nil
+        return stamp == (try? Self.fingerprint(prior)) && entry == (try? Self.fingerprint(archived))
     }
 
     func allows(_ doc: LibraryDocument) -> Bool {

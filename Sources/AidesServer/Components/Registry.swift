@@ -98,7 +98,7 @@ extension ServerState {
         try requireArea(proposal.area)
         guard let package = installed?[proposal.component],
               let (_, entry) = package.manifest.entries.first(where: { $0.0 == proposal.kind && $0.1.id == proposal.entry }),
-              package.storageKey == proposal.component,
+              package.storageKey == proposal.component, package.definitions != nil,
               proposal.projects.allSatisfy({ id in app.projects.contains { $0.id == id && $0.areaID == proposal.area } })
         else { throw Abort(.badRequest) }
         var all = bindings ?? []

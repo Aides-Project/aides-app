@@ -147,6 +147,7 @@ extension ServerState {
                         documents?[i].binding = b.id
                         documents?[i].generation = UUID()
                     }
+                    bindings?.removeAll { $0.id == id }
                     components.datasets[id] = nil
                     fields["dataset"] = nil
                 } else {
@@ -214,6 +215,7 @@ extension ServerState {
             case "deleteDataset":
                 guard !components.settings.values.contains(where:{ $0["dataset"]?.uuid == id }) else { throw Abort(.conflict) }
                 components.datasets[id] = nil
+                bindings?.removeAll { $0.id == id }
                 documents?.removeAll { $0.binding == id }
             case "transfer":
                 let owner = try payload.identifier("installation")

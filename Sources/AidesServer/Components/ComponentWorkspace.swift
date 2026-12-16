@@ -32,7 +32,7 @@ extension ServerState {
         for binding in bindings ?? [] where ids.contains(binding.id) {
             let docs = (documents ?? []).filter { $0.binding == binding.id }
             if !docs.isEmpty {
-                var set = ComponentDataset(area:binding.area,name:components.settings[binding.id]?["name"]?.text ?? binding.entry,
+                var set = ComponentDataset(id:binding.id,area:binding.area,name:components.settings[binding.id]?["name"]?.text ?? binding.entry,
                                            definition:ComponentDataset.documents)
                 set.documentIDs = docs.map(\.id)
                 set.source = UUID(uuidString:binding.component)
@@ -46,14 +46,13 @@ extension ServerState {
     }
 
     /// No published operation or account can be inferred from prototype metadata.
-    /// Keep the original grants as audit records only. Re-link by explicit consent.
+    /// Keep document-only provenance. Never run a prototype package. Re-link by explicit consent.
     mutating func quarantinePrototype() throws {
         let originals = installed ?? [:]
         var mapping = [String:String]()
         installed = [:]
         for (key,var record) in originals {
             record.installation = UUID()
-            record.generation = UUID()
             record.github = nil
             record.definitions = nil
             mapping[key] = record.storageKey
@@ -67,6 +66,14 @@ extension ServerState {
         bindings = old.map { original in
             var b = original
             b.component = mapping[b.component] ?? UUID().uuidString
+            // A host-owned document source has no executable entries. Keep
+            // its ID and scope exactly so a frozen read can prove continuity.
+            if original.kind == .connector, original.generation != nil,
+               let package = originals[original.component], package.generation != nil,
+               package.manifest.id == original.component,
+               package.manifest.connectors?.contains(where:{ $0.id == original.entry }) == true {
+                return b
+            }
             b.enabled = false
             b.eligible = false
             b.generation = UUID()
