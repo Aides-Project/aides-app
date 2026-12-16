@@ -257,8 +257,22 @@ extension AidesService {
     fileprivate func invoke(_ payload:CJ, from source:InvocationSource,binding:ComponentBinding, device:UUID,in state:ServerState,approval:Bool? = nil,delivery:ComponentDelivery = .init()) async throws -> CJ {
         guard let settings = state.components.settings[binding.id] else { throw ComponentAdapterError.denied }
         let gateway = OperationGateway(registry:ComponentRegistry(workspace:host.directory))
-        return try await ComponentInvocation(device:device,source:source,binding:binding,payload:payload,settings:settings,
-            id:payload.identifier("requestID"),store:store,gateway:gateway,host:host,delivery:delivery).dispatch(approval:approval)
+        let invocation = try ComponentInvocation(device:device,source:source,binding:binding,payload:payload,settings:settings,
+            id:payload.identifier("requestID"),store:store,gateway:gateway,host:host,delivery:delivery)
+        guard case .page(let page) = source, page.kind == .widget, payload["action"] == .string("invoke"),
+              payload["readOnly"] == .bool(true), approval == nil else {
+            return try await invocation.dispatch(approval:approval)
+        }
+        let name = try payload.field("operation")
+        func authorizedKey(_ snapshot:ServerState) throws -> String {
+            let operation = try invocation.resolve(snapshot,name:name)
+            return try WidgetReads.key(page:page,connector:binding,operation:operation,input:invocation.input,state:snapshot)
+        }
+        let key = try authorizedKey(state)
+        let response = try await widgetReads.join(key:key) { try await invocation.dispatch() }
+        try Task.checkCancellation()
+        guard try authorizedKey(await store.snapshot()) == key else { throw ComponentAdapterError.denied }
+        return response
     }
 
     func invokePage(_ p:CJ,device:UUID,delivery:ComponentDelivery = .init()) async throws -> CJ {

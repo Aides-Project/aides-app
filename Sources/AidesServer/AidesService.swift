@@ -8,6 +8,7 @@ struct AidesService: Sendable {
     let host: Host
     let store: StateStore<ServerState>
     let jobs: JobRunner
+    let widgetReads = WidgetReads()
     let chatGPT: ChatGPTConnection
     let localModels: LocalModelLibrary
     let cloudCatalog: @Sendable (CloudConnectionMethod, String) async throws -> [CloudModel]
