@@ -17,29 +17,34 @@ struct AidesDesktopApp: App {
     }
 
     var body: some Scene {
-        WindowGroup(CloudPreviewData.isPreview ? "Aides Preview" : "Aides") {
-            WorkspaceView(workspace: workspace, updates: updates)
-                .buttonStyle(.desktopFlat)
-                .menuStyle(.borderlessButton)
-                .font(typography.uiFont(.body))
-                .environment(\.desktopTypography, typography)
-                .environment(\.locale, L10n.locale)
-                .preferredColorScheme(appearance.colorScheme)
-                .frame(minWidth: CloudPreviewData.isPreview ? 540 : 820, minHeight: 550)
-                .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
-                    workspace.stopContextPreview()
-                }
-                .task {
-                    guard !workspace.isPreview else { return }
-                    updates.start()
-                    await workspace.restore()
-                }
+        WindowGroup(CloudPreviewData.isPreview || ComponentPreview.requested ? "Aides Preview" : "Aides") {
+            if ComponentPreview.requested {
+                ComponentPreview()
+                    .environment(\.locale, L10n.locale)
+            } else {
+                WorkspaceView(workspace: workspace, updates: updates)
+                    .buttonStyle(.desktopFlat)
+                    .menuStyle(.borderlessButton)
+                    .font(typography.uiFont(.body))
+                    .environment(\.desktopTypography, typography)
+                    .environment(\.locale, L10n.locale)
+                    .preferredColorScheme(appearance.colorScheme)
+                    .frame(minWidth: CloudPreviewData.isPreview ? 540 : 820, minHeight: 550)
+                    .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+                        workspace.stopContextPreview()
+                    }
+                    .task {
+                        guard !workspace.isPreview else { return }
+                        updates.start()
+                        await workspace.restore()
+                    }
+            }
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1230, height: 800)
         .commands {
             CommandGroup(after: .appInfo) {
-                if !workspace.isPreview && updates.isAvailable {
+                if !ComponentPreview.requested && !workspace.isPreview && updates.isAvailable {
                     Button(L10n.text("Check for Updates…")) { updates.check() }
                 }
             }
