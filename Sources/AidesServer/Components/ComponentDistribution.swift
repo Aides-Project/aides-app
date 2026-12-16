@@ -13,7 +13,11 @@ struct ComponentDistribution: Sendable {
     var fetch: @Sendable (String) async throws -> Data = { path in
         guard let url = URL(string:path) else { throw StorageError("Invalid release location.") }
         let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForResource = 45
+        config.urlCache = nil
+        config.urlCredentialStorage = nil
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        config.timeoutIntervalForResource = 20
         let session = URLSession(configuration:config,delegate:ReleaseSession(),delegateQueue:nil)
         defer { session.invalidateAndCancel() }
         let (stream,response) = try await session.bytes(from:url)
@@ -60,6 +64,7 @@ struct ComponentDistribution: Sendable {
         let checksum = try await fetch(prefix+filename+".sha256")
         guard String(decoding:checksum,as:UTF8.self).split(whereSeparator:\.isWhitespace).first == Substring(digest),
               file["digest"] == nil || file["digest"] == .string("sha256:"+digest),
+              request["expectedDigest"] == nil || request["expectedDigest"]?.text == digest,
               request["digest"] == nil || (request["digest"]?.text == digest && owner == 368857922)
         else { throw bad }
         let package = try ComponentArchive.unpack(data)

@@ -175,6 +175,7 @@ extension OperationGateway {
         let principal = try policy.page(device,in:state)
         switch action {
         case "revision": return .object(["revision":.int(state.contextRevision ?? 0)])
+        case "updates": return try await checkUpdates(device:device,service:service,distribution:distribution)
         case "catalog": return try state.componentCatalog(p)
         case "page":
             let page = try state.activeBinding(p.identifier("binding"))
