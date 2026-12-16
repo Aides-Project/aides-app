@@ -1,4 +1,6 @@
 {
+  "Review required · [[1]]": "需要复核 · [[1]]",
+  "The connector changed. Open Area Settings, check the connection, then edit and save this view or widget again.": "连接器已更改。请在领域设置中核对连接，再编辑并重新保存此视图或小组件。",
   "Skipped duplicates · [[1]]": "跳过重复记录 · [[1]]",
   "Conflicting IDs · [[1]]": "存在冲突的 ID · [[1]]",
   "Back": "返回",

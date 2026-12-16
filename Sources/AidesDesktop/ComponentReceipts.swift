@@ -54,6 +54,7 @@ final class ComponentReceiptInbox {
             let response = try await client.request("receipts", ["area": .string(area.uuidString)])
             guard let rows = response["items"]?.arrayValue else { throw ServerError.invalidResponse }
             let bindings = Dictionary(client.bindings.map { ($0.fieldID, $0) }, uniquingKeysWith: { first, _ in first })
+            var sources = [String: ComponentPagePresentation]()
             var seen = Set<UUID>()
             snapshot = rows.compactMap { row in
                 guard let id = UUID(uuidString: row.fieldID), seen.insert(id).inserted,
@@ -64,13 +65,12 @@ final class ComponentReceiptInbox {
                       let page = bindings[row.text("binding")],
                       page.flag("enabled"), page["version"]?.intValue == version,
                       ["view", "widget"].contains(page.text("kind")), page.items("projects").isEmpty,
-                      let connector = bindings[page.text("connector")],
-                      connector.flag("enabled"), connector.text("kind") == "connector",
-                      connector["installation"] == page["installation"], connector.items("projects").isEmpty,
-                      connector["version"] == page["connectorVersion"] else { return nil }
-                let origin = client.installations.first { $0.fieldID == page.text("installation") }?.sourceLabel
+                      page["connector"]?.stringValue != nil else { return nil }
+                let info = sources[page.fieldID] ?? client.pagePresentation(page)
+                sources[page.fieldID] = info
+                guard !info.needsReview else { return nil }
                 return Item(id: id, status: status, operation: row.text("operation"), summary: row.text("summary"),
-                            binding: page, source: [page.fieldName, origin].compactMap { $0 }.joined(separator: " · "),
+                            binding: page, source: info.label,
                             timestamp: row["timestamp"]?.intValue.map { Date(timeIntervalSince1970: Double($0)) },
                             expires: row["expires"]?.intValue.map { Date(timeIntervalSince1970: Double($0)) })
             }

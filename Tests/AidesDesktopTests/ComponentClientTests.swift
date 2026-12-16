@@ -9,17 +9,18 @@ struct ComponentClientTests {
         let area = UUID()
         let binding = ComponentJSON.object(["id": .string(UUID().uuidString), "version": .number(1),
              "area": .string(area.uuidString), "enabled": .bool(true)])
-        var revision = 0
+        @MainActor final class Stamp { var revision = 0 }
+        let stamp = Stamp()
         var continuation: CheckedContinuation<ComponentJSON, Never>?
         var catalogs = 0
         let client = ComponentClient(area: area) { payload in
             switch payload["action"] {
             case .string("invoke"): return await withCheckedContinuation { continuation = $0 }
-            case .string("revision"): return .object(["revision": .number(Double(revision))])
+            case .string("revision"): return .object(["revision": .number(Double(stamp.revision))])
             default:
                 catalogs += 1
-                return .object(["revision": .number(Double(revision)), "installations": .array([]),
-                                "bindings": .array(revision == 0 ? [binding] : [])])
+                return .object(["revision": .number(Double(stamp.revision)), "installations": .array([]),
+                                "bindings": .array(stamp.revision == 0 ? [binding] : [])])
             }
         }
         await client.refresh()
@@ -27,7 +28,7 @@ struct ComponentClientTests {
         #expect(catalogs == 1)
         let task = Task { try? await client.pageRequest("invoke", binding: binding) }
         while continuation == nil { await Task.yield() }
-        revision += 1
+        stamp.revision += 1
         await client.refresh()
         #expect(catalogs == 2)
         #expect(client.bindings.isEmpty)
@@ -116,5 +117,68 @@ extension ComponentClientTests {
         await client.refresh()
         #expect(client.catalog == nil)
         #expect(client.bindings.isEmpty)
+    }
+}
+
+extension ComponentClientTests {
+    @Test func stalePageNeverLoadsOrDisplaysTheReplacementAccount() async throws {
+        let area = UUID()
+        let connector = ComponentJSON.object(["id": .string("repository"), "kind": .string("connector"),
+            "area": .string(area.uuidString), "entry": .string("repository"), "installation": .string("app"),
+            "enabled": .bool(true), "version": .number(2), "connection": .string("a"),
+            "resources": .array([.string("team/demo")])])
+        let page = ComponentJSON.object(["id": .string("pulls"), "name": .string("Pull requests"),
+            "area": .string(area.uuidString), "installation": .string("app"), "kind": .string("view"),
+            "enabled": .bool(true), "version": .number(1), "connector": .string("repository"),
+            "connectorVersion": .number(2), "configuration": .object(["resource": .string("team/demo")])])
+        var current = connector
+        var loads = 0
+        let client = ComponentClient(area: area) { payload in
+            if payload["action"] == .string("page") { loads += 1; return .object([:]) }
+            return .object(["revision": current["version"] ?? .null, "installations": .array([]),
+                "bindings": .array([current, page]), "connections": .array([
+                    .object(["id": .string("a"), "entry": .string("repository"), "installation": .string("app"),
+                             "name": .string("Work")]),
+                    .object(["id": .string("b"), "entry": .string("repository"), "installation": .string("app"),
+                             "name": .string("Personal")])
+                ])])
+        }
+        await client.refresh()
+        let display = client.pagePresentation(page)
+        #expect(!display.needsReview && display.label.contains("Work") && display.label.contains("team/demo"))
+        _ = try await client.pageRequest("page", binding: page)
+        current = current.updating("version", .number(3)).updating("connection", .string("b"))
+        await client.refresh(force: true)
+        let stale = client.pagePresentation(page)
+        #expect(stale.needsReview && !stale.label.contains("Personal") && !stale.label.contains("team/demo"))
+        await #expect(throws: ComponentPagePresentation.ReviewRequired.self) {
+            try await client.pageRequest("page", binding: page)
+        }
+        #expect(loads == 1)
+        let updated = page.updating("connectorVersion", .number(3))
+        #expect(client.pagePresentation(updated).label.contains("Personal"))
+    }
+
+    @Test func ledgerLabelsIdentifyEachDatasetAndExcludeOtherProjects() async {
+        let area = UUID()
+        let entry = ComponentJSON.object(["id": .string("ledger"), "requires": .array([.string("connector:ledger")])])
+        let draft = BindingDraft(area: area, installation: "app", kind: "view", entry: entry)
+        let first = ComponentJSON.object(["id": .string("one"), "name": .string("Ledger"), "version": .number(2),
+            "kind": .string("connector"), "area": .string(area.uuidString), "entry": .string("ledger"),
+            "installation": .string("app"), "enabled": .bool(true), "dataset": .string("dataset1")])
+        let second = first.updating("id", .string("two")).updating("dataset", .string("dataset2"))
+        let bindings = [first, second, first.updating("projects", .array([.string(UUID().uuidString)]))]
+        #expect(draft.candidates(for: entry, in: bindings) == [first, second])
+        let client = ComponentClient(area: area) { _ in
+            .object(["revision": .number(1), "installations": .array([]), "bindings": .array(bindings),
+                     "datasets": .array([
+                        .object(["id": .string("dataset1"), "area": .string(area.uuidString), "name": .string("Travel")]),
+                        .object(["id": .string("dataset2"), "area": .string(area.uuidString), "name": .string("Household")])
+                     ])])
+        }
+        await client.refresh()
+        let page = draft.value.updating("connectorVersion", .number(2))
+        #expect(client.pagePresentation(page.updating("connector", .string("one"))).label.contains("Travel"))
+        #expect(client.pagePresentation(page.updating("connector", .string("two"))).label.contains("Household"))
     }
 }

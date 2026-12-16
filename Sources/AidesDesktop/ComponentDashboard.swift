@@ -17,12 +17,8 @@ struct AreaDashboard: View {
     }
 
     private func available(_ kind: String) -> [ComponentJSON] {
-        let active = Set(client.bindings.filter {
-            $0.flag("enabled") && $0.text("kind") == "connector" && $0.items("projects").isEmpty
-        }.map(\.fieldID))
-        return client.bindings.filter {
-            $0.flag("enabled") && $0.text("kind") == kind && $0.items("projects").isEmpty &&
-            ($0["connector"] == nil || active.contains($0.text("connector")))
+        client.bindings.filter {
+            $0.flag("enabled") && $0.text("kind") == kind && $0.items("projects").isEmpty
         }.sorted { ($0["order"]?.intValue ?? 0) < ($1["order"]?.intValue ?? 0) }
     }
 
@@ -42,16 +38,18 @@ struct AreaDashboard: View {
                         Picker(area.name, selection: $selection) {
                             Text(L10n.text("Dashboard")).tag(String?.none)
                             ForEach(views, id: \.fieldID) { item in
-                                Text(label(item)).tag(Optional(item.fieldID))
+                                let info = client.pagePresentation(item)
+                                Text(info.needsReview ? L10n.text("Review required · \(info.label)") : info.label)
+                                    .tag(Optional(item.fieldID))
                             }
-                        }
+                        }.lineLimit(1).frame(minWidth: 0, maxWidth: .infinity)
                     }
                     Spacer()
                     Button {
                         showingReceipts = true
                     } label: {
                         Label(L10n.text("Operation receipts"), systemImage: "tray")
-                    }
+                    }.fixedSize()
                 }
             }
             if let message = client.message {
@@ -95,19 +93,22 @@ struct AreaDashboard: View {
         .onDisappear { client.invalidate() }
     }
 
-    private func panel(_ item: ComponentJSON, views: [ComponentJSON]) -> some View {
-        ComponentPanel(client: client, binding: item, label: label(item)) { target in
-            guard let id = ComponentPage.destination(target, from: item, in: views) else { return false }
-            selection = id
-            return true
+    @ViewBuilder private func panel(_ item: ComponentJSON, views: [ComponentJSON]) -> some View {
+        let info = client.pagePresentation(item)
+        if info.needsReview {
+            VStack(alignment: .leading, spacing: 8) {
+                Label(info.label, systemImage: "exclamationmark.triangle").font(.headline)
+                Text(ComponentPagePresentation.ReviewRequired().localizedDescription).foregroundStyle(.secondary)
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            ComponentPanel(client: client, binding: item, label: info.label) { target in
+                let live = views.filter { !client.pagePresentation($0).needsReview }
+                guard let id = ComponentPage.destination(target, from: item, in: live) else { return false }
+                selection = id
+                return true
+            }
+            .id(client.epoch.uuidString + item.fieldID)
         }
-        .id(client.epoch.uuidString + item.fieldID)
-    }
-
-    private func label(_ binding: ComponentJSON) -> String {
-        let installation = client.installations.first { $0.fieldID == binding.text("installation") }
-        let origin = installation?.sourceLabel ?? ""
-        return binding.fieldName + " · " + origin
     }
 }
 

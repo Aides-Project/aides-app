@@ -140,10 +140,61 @@ final class ComponentClient {
     func pageRequest(_ action: String, binding: ComponentJSON, fields: Payload = [:]) async throws -> ComponentJSON {
         guard let area, binding.flag("enabled"), bindings.contains(binding),
               let version = binding["version"], let id = binding["id"] else { throw CancellationError() }
+        guard !pagePresentation(binding).needsReview else { throw ComponentPagePresentation.ReviewRequired() }
         var body = fields
         body["binding"] = id
         body["version"] = version
         body["area"] = .string(area.uuidString)
         return try await request(action, body)
+    }
+}
+
+struct ComponentPagePresentation {
+    let label: String
+    let needsReview: Bool
+
+    struct ReviewRequired: LocalizedError {
+        var errorDescription: String? {
+            L10n.text("The connector changed. Open Area Settings, check the connection, then edit and save this view or widget again.")
+        }
+    }
+}
+
+extension ComponentClient {
+    /// Never label a frozen page with the account or dataset of a newer grant.
+    func pagePresentation(_ page: ComponentJSON) -> ComponentPagePresentation {
+        let package = installations.first { $0.fieldID == page.text("installation") }
+        let entry = package?["manifest"]?.items(page.text("kind") + "s").first { $0.fieldID == page.text("entry") }
+        func display(_ details: [String] = [], review: Bool = false) -> ComponentPagePresentation {
+            let names = [page.fieldName] + details + [package?.sourceLabel].compactMap { $0 }
+            return ComponentPagePresentation(label: names.joined(separator: " · "), needsReview: review)
+        }
+        guard let id = page["connector"]?.stringValue else {
+            return display(review: entry?.strings("requires").contains { $0.hasPrefix("connector:") } == true)
+        }
+        guard let connector = bindings.first(where: { $0.fieldID == id }),
+              connector.flag("enabled"), connector.text("kind") == "connector",
+              connector.text("area") == page.text("area"), connector.items("projects").isEmpty,
+              connector["installation"] == page["installation"],
+              let version = page["connectorVersion"]?.intValue, connector["version"]?.intValue == version else {
+            return display(review: true)
+        }
+        var details = [String]()
+        if let account = connector["connection"]?.stringValue {
+            guard let connection = connections.first(where: {
+                $0.fieldID == account && $0["installation"] == connector["installation"] && $0["entry"] == connector["entry"]
+            }) else { return display(review: true) }
+            details.append(connection.fieldName)
+        }
+        if let resource = page["configuration"]?["resource"]?.stringValue {
+            guard connector.strings("resources").contains(resource) else { return display(review: true) }
+            details.append(resource)
+        }
+        if let id = connector["dataset"]?.stringValue {
+            guard let dataset = datasets.first(where: { $0.fieldID == id }) else { return display(review: true) }
+            details.append(dataset.fieldName + " · " + String(id.prefix(8)))
+        }
+        details.append(connector.fieldName + " · " + String(id.prefix(8)))
+        return display(details)
     }
 }

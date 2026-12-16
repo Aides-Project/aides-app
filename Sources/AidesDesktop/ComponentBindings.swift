@@ -153,10 +153,12 @@ struct BindingDraft: Identifiable {
 
     func candidates(for entry: ComponentJSON, in bindings: [ComponentJSON]) -> [ComponentJSON] {
         let requirements = entry.strings("requires").filter { $0.hasPrefix("connector:") }
+        let accepted = requirements.isEmpty ? entry.strings("optionalRequires") : requirements
+        let isPage = ["view", "widget"].contains(value.text("kind"))
         return bindings.filter { row in
             row.text("kind") == "connector" && row.flag("enabled") && row.text("area") == value.text("area") &&
             row.text("installation") == value.text("installation") &&
-            (requirements.isEmpty || requirements.contains("connector:" + row.text("entry")))
+            (!isPage || row.items("projects").isEmpty) && accepted.contains("connector:" + row.text("entry"))
         }
     }
 }
@@ -177,7 +179,12 @@ private struct ComponentBindingEditor: View {
     private var requiresConnector: Bool { entry.strings("requires").contains { $0.hasPrefix("connector:") } }
     private var dependencies: [ComponentJSON] { draft.candidates(for: entry, in: client.bindings) }
     private var missing: Bool {
-        requiresConnector && !dependencies.contains { $0.fieldID == draft.value.text("connector") }
+        guard requiresConnector || draft.value["connector"] != nil else { return false }
+        guard let current = dependencies.first(where: { $0.fieldID == draft.value.text("connector") }) else { return true }
+        if let resource = draft.value["configuration"]?["resource"]?.stringValue {
+            return !current.strings("resources").contains(resource)
+        }
+        return false
     }
 
     var body: some View {
