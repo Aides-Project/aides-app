@@ -29,11 +29,31 @@ struct ComponentDataset: Codable, Sendable {
 }
 
 extension ServerState {
+    /// Both management protocols must revoke the same grants. The caller
+    /// removes the retired credential files only after the database commits.
+    mutating func uninstallComponent(_ key: String) {
+        let ids = Set((bindings ?? []).filter { $0.component == key }.map(\.id))
+        detach(ids)
+        bindings?.removeAll { ids.contains($0.id) }
+        installed?[key] = nil
+        components.connections = components.connections.filter { $0.value["installation"]?.text != key }
+        for id in components.datasets.keys where components.datasets[id]?.manager?.uuidString == key {
+            components.datasets[id]?.manager = nil
+        }
+    }
+
     mutating func detach(_ ids: Set<UUID>) {
         for binding in bindings ?? [] where ids.contains(binding.id) {
             let docs = (documents ?? []).filter { $0.binding == binding.id }
-            if !docs.isEmpty {
-                var set = ComponentDataset(id:binding.id,area:binding.area,name:components.settings[binding.id]?["name"]?.text ?? binding.entry,
+            // Prototype quarantine already saved the document set. Preserve
+            // it when retiring the last reference. A legacy client-supplied
+            // binding ID cannot overwrite any unrelated dataset.
+            let existing = components.datasets[binding.id]
+            let detached = existing?.area == binding.area && existing?.definition == ComponentDataset.documents
+                && Set(existing?.documentIDs ?? []) == Set(docs.map(\.id))
+            if !docs.isEmpty && !detached {
+                let id = existing == nil ? binding.id : UUID()
+                var set = ComponentDataset(id:id,area:binding.area,name:components.settings[binding.id]?["name"]?.text ?? binding.entry,
                                            definition:ComponentDataset.documents)
                 set.documentIDs = docs.map(\.id)
                 set.source = UUID(uuidString:binding.component)

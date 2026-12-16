@@ -77,8 +77,7 @@ extension ComponentRegistry {
         case .uninstall(let id, let areas):
             let bindings = (state.bindings ?? []).filter { $0.component == id }
             guard UUID(uuidString:id) != nil, let installed = state.installed?[id], Set(areas) == Set(bindings.map(\.area)) else { throw Abort(.conflict) }
-            removeLibraries(Set(bindings.map(\.id)), state: &state)
-            state.installed?[id] = nil
+            state.uninstallComponent(id)
             deleted.append(root.appending(path: installed.directoryName))
         case .bind(var binding):
             if UUID(uuidString:binding.component) == nil {
@@ -87,13 +86,16 @@ extension ComponentRegistry {
                 binding.component = match.storageKey
             }
             guard binding.kind == .skill || binding.kind == .connector, state.components.settings[binding.id] == nil,
+                  state.components.datasets[binding.id] == nil,
                   state.documents?.contains(where:{ $0.binding == binding.id }) != true || state.bindings?.contains(where:{$0.id == binding.id}) == true
             else { throw Abort(.conflict) }
             if binding.enabled, let installed = state.installed?[binding.component] { try verifyContents(installed) }
             try state.bind(binding)
         case .remove(let id): removeLibraries([id], state: &state)
         case .deleteDocument(let id):
-            guard state.documents?.contains(where: { $0.id == id }) == true else { throw Abort(.notFound) }
+            guard let document = state.documents?.first(where: { $0.id == id }) else { throw Abort(.notFound) }
+            guard state.components.datasets[document.binding] == nil,
+                  try state.activeBinding(document.binding).kind == .connector else { throw Abort(.forbidden) }
             state.documents?.removeAll { $0.id == id }
             deleted.append(file(id))
         case .importFiles(let binding, let token):
@@ -148,9 +150,12 @@ func registerComponentRoutes(_ api: RoutesBuilder, service: AidesService) {
         let device = try await service.authenticatedDevice(request)
         let edit = try decode(ComponentEdit.self, request)
         do {
-            let removed = try await service.store.update { state in
-                try gateway.apply(edit, device: device, state: &state)
+            let (removed, retired) = try await service.store.update { state in
+                let prior = Set(state.components.connections.keys)
+                let files = try gateway.apply(edit, device: device, state: &state)
+                return (files, prior.subtracting(state.components.connections.keys))
             }
+            for id in retired { try service.host.deleteAPIKey(for:id) }
             for url in removed where url.deletingLastPathComponent().resolvingSymlinksInPath().path == url.deletingLastPathComponent().path {
                 try? FileManager.default.removeItem(at: url)
                 if UUID(uuidString: url.lastPathComponent) != nil {
@@ -241,14 +246,7 @@ extension OperationGateway {
             case "uninstall":
                 let key = try p.identifier("installation").uuidString
                 guard current.installed?[key] != nil else { throw Abort(.notFound) }
-                let ids = Set((current.bindings ?? []).filter { $0.component == key }.map(\.id))
-                current.detach(ids)
-                current.bindings?.removeAll { ids.contains($0.id) }
-                current.installed?[key] = nil
-                current.components.connections = current.components.connections.filter { $0.value["installation"]?.text != key }
-                for id in current.components.datasets.keys where current.components.datasets[id]?.manager?.uuidString == key {
-                    current.components.datasets[id]?.manager = nil
-                }
+                current.uninstallComponent(key)
             case "bind":
                 guard let raw = p["binding"] else { throw Abort(.badRequest) }
                 if raw["enabled"]?.boolValue != false, let key = raw["installation"]?.uuid,
