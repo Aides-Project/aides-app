@@ -166,7 +166,7 @@ struct ComponentSources: View {
                         }
                         Spacer()
                         Button(L10n.text("Install")) {
-                            install(repo: entry.text("repository"), version: entry.text("version"), digest: entry.text("digest"))
+                            install(repo: entry.text("repository"), version: entry.text("version"), digest: entry.text("digest"), catalogEntry: entry)
                         }
                     }
                 }
@@ -273,11 +273,13 @@ struct ComponentSources: View {
         }
     }
 
-    private func install(repo: String, version: String, digest: String? = nil, target: ComponentJSON? = nil) {
+    private func install(repo: String, version: String, digest: String? = nil, target: ComponentJSON? = nil,
+                         catalogEntry: ComponentJSON? = nil) {
         var body: ComponentClient.Payload = ["repository": .string(repo)]
         if !version.isEmpty { body["version"] = .string(version) }
         if let digest { body[target == nil ? "digest" : "expectedDigest"] = .string(digest) }
         body["installation"] = target?["id"]
+        body["catalogEntry"] = catalogEntry
         confirmation = ComponentConfirmation(title: L10n.text("Install component?"),
             summary: [repo, version, digest, target?.packageLabel,
                       target == nil ? nil : L10n.text("Updating pauses affected bindings until you review them.")].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n"),

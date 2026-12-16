@@ -6,6 +6,15 @@ import Testing
 private actor MockReleaseSource {
     private var version = "1.0.0"
     private var transferred = false
+    private var index: CJ?
+    private var officialID = 123
+    private var immutable = true
+
+    func publish(_ entries:[CJ], repositoryID:Int = 123, immutable:Bool = true) {
+        index = .object(["schemaVersion":.int(1),"entries":.array(entries)])
+        officialID = repositoryID
+        self.immutable = immutable
+    }
     private(set) var requests: [String] = []
     func configure(_ version: String, transferred: Bool = false) {
         self.version = version
@@ -14,14 +23,17 @@ private actor MockReleaseSource {
 
     func fetch(_ url: String) throws -> Data {
         requests.append(url)
-        if url.hasPrefix("https://raw.githubusercontent.com/") { throw URLError(.notConnectedToInternet) }
+        if url.hasPrefix("https://raw.githubusercontent.com/") {
+            guard let index else { throw URLError(.notConnectedToInternet) }
+            return try JSONEncoder().encode(index)
+        }
         let official = url.contains("Aides-Project/")
         let repository = official ? "Aides-Project/comp-writing" : "Community/fork"
         let base = "https://api.github.com/repos/" + repository
         if url == base {
             let owner = official ? 368857922 : transferred ? 1002 : 1001
-            let record = CJ.object(["id": .int(official ? 123 : 456), "full_name": .string(repository),
-                                    "owner": .object(["id": .int(owner)])])
+            let record = CJ.object(["id": .int(official ? officialID : 456), "full_name": .string(repository),
+                                    "private":.bool(false), "owner": .object(["id": .int(owner),"type":.string("Organization")])])
             return try JSONEncoder().encode(record)
         }
         let name = "writing-" + version + ".zip"
@@ -35,10 +47,11 @@ private actor MockReleaseSource {
         guard url == base + "/releases/latest" || url == base + "/releases/tags/v" + version else {
             throw URLError(.badURL)
         }
-        let release = CJ.object(["tag_name": .string("v" + version), "draft": .bool(false), "prerelease": .bool(false),
+        let sidecarDigest = LocalImport.digest(Data((digest+"  "+name).utf8))
+        let release = CJ.object(["immutable": .bool(official && immutable),"tag_name": .string("v" + version), "draft": .bool(false), "prerelease": .bool(false),
             "assets": .array([
                 .object(["name": .string(name), "browser_download_url": .string(asset), "digest": .string("sha256:" + digest)]),
-                .object(["name": .string(name + ".sha256"), "browser_download_url": .string(asset + ".sha256")])
+                .object(["name": .string(name + ".sha256"), "digest": .string("sha256:" + sidecarDigest), "browser_download_url": .string(asset + ".sha256")])
             ])])
         return try JSONEncoder().encode(release)
     }
@@ -166,5 +179,40 @@ struct ComponentUpdateTests {
                 "expectedDigest": .string("different")])
         }
         #expect(await f.service.store.snapshot().installed?[fork.storageKey]?.generation == fork.generation)
+    }
+
+    @Test func catalogPinsRepositoryIdentityReleaseAndReviewedBytes() async throws {
+        let f = try await Fixture()
+        defer { f.dispose() }
+        let repo = "Aides-Project/comp-writing"
+        let digest = "11594ba753939733ad18886b40aa659e8b2a3d0ecfd8468c1dc9aba357aa1f73"
+        let fields: [String:CJ] = ["id":.string("writing"),"name":.string("Writing"),
+            "ownerID":.int(368857922),"repositoryID":.int(123),"repository":.string(repo),
+            "version":.string("1.0.0"),"minAidesVersion":.string("0.5.0"),
+            "filename":.string("writing-1.0.0.zip"),"digest":.string(digest)]
+        let entry = CJ.object(fields)
+        let request: [String:CJ] = ["repository":.string(repo),"version":.string("1.0.0"),
+                                     "digest":.string(digest),"catalogEntry":entry]
+        await f.remote.publish([entry],repositoryID:333)
+        await #expect(throws:(any Error).self) { try await f.perform("install",request) }
+        await f.remote.publish([entry],immutable:false)
+        await #expect(throws:(any Error).self) { try await f.perform("install",request) }
+        await #expect(throws:(any Error).self) { try await f.install(repo) }
+        await f.remote.publish([entry,entry])
+        await #expect(throws:(any Error).self) { try await f.perform("install",request) }
+        await f.remote.publish([])
+        await #expect(throws:(any Error).self) { try await f.perform("install",request) }
+        await f.remote.publish([entry])
+        for field in ["id","filename","digest","repositoryID","minAidesVersion"] {
+            var changed = fields
+            changed[field] = .string("modified")
+            let altered = request.merging(["catalogEntry":.object(changed)]) { _,new in new }
+            await #expect(throws:(any Error).self) { try await f.perform("install",altered) }
+        }
+        #expect(await f.service.store.snapshot().installed?.isEmpty != false)
+        try await f.perform("install",request)
+        let state = await f.service.store.snapshot()
+        #expect(state.installed?.values.first?.github?.repositoryID == 123)
+        #expect(state.installed?.values.first?.digest == digest)
     }
 }
