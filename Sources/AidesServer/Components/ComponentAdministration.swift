@@ -25,13 +25,14 @@ extension ServerState {
         let visible = (bindings ?? []).filter {
             $0.area == area && (project == nil || $0.projects.isEmpty || $0.projects.contains(where:{ $0 == project }))
         }
-        let ids = Set(visible.map(\.id))
+        let ids = Set(visible.filter { bindingInTime($0.id) }.map(\.id))
         let rows = try visible.map { binding -> CJ in
             var fields = components.settings[binding.id]?.objectValue ?? [:]
             fields.merge(try CJ.encoding(binding).objectValue ?? [:]) { _,new in new }
             fields.removeValue(forKey:"generation")
             fields.removeValue(forKey:"directoryID")
             fields["installation"] = .string(binding.component)
+            if !bindingInTime(binding.id) { fields["enabled"] = .bool(false) }
             return .object(fields)
         }
         let sets = components.datasets.values.filter { $0.area == area && project == nil }.map { set in
@@ -43,8 +44,14 @@ extension ServerState {
                         "documents":try .encoding((documents ?? []).filter { ids.contains($0.binding) })])
     }
 
+    func bindingInTime(_ id: UUID, now: Date = .now) -> Bool {
+        guard let limit = components.settings[id]?["expires"] else { return true }
+        guard let seconds = limit.intValue else { return false }
+        return Double(seconds) > now.timeIntervalSince1970
+    }
+
     func activeBinding(_ id:UUID) throws -> ComponentBinding {
-        guard let binding = bindings?.first(where:{ $0.id == id && $0.enabled }),
+        guard bindingInTime(id), let binding = bindings?.first(where:{ $0.id == id && $0.enabled }),
               installed?[binding.component]?.definitions != nil else { throw Abort(.forbidden) }
         try requireArea(binding.area)
         return binding
@@ -78,7 +85,11 @@ extension ServerState {
         let projects = raw["projects"]?.list ?? []
         b.projects = projects.compactMap(\.uuid)
         guard b.projects.count == projects.count else { throw Abort(.badRequest) }
-        var fields = (raw.objectValue ?? [:]).filter { ["name","operations","connection","resources","dataset","configuration","connector","size","order"].contains($0.key) }
+        var fields = (raw.objectValue ?? [:]).filter { ["name","operations","connection","resources","dataset","configuration","connector","size","order","expires"].contains($0.key) }
+        if let expiry = raw["expires"] {
+            guard let seconds = expiry.intValue, seconds < 253_402_300_800,
+                  !b.enabled || Double(seconds) > Date.now.timeIntervalSince1970 else { throw Abort(.badRequest) }
+        }
         let definition = package.definition(b)
         if let schema = definition?["configuration"] { try ComponentSchema.check(raw["configuration"] ?? .object([:]),schema) }
         if kind == .connector {

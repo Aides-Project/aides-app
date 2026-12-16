@@ -98,7 +98,7 @@ extension ContextRequest {
             (local || (note.eligible && approved.contains(note.id))) {
             notes[note.id.uuidString] = try TaskBasis.fingerprint(note)
         }
-        for binding in state.bindings ?? [] where binding.enabled && binding.area == scope.areaID &&
+        for binding in state.bindings ?? [] where binding.enabled && state.bindingInTime(binding.id) && binding.area == scope.areaID &&
             (binding.projects.isEmpty || binding.projects.contains(where: { $0 == scope.projectID })) {
             guard let package = state.installed?[binding.component] else { continue }
             if packages[binding.component] == nil {

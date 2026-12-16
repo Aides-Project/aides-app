@@ -329,7 +329,7 @@ private extension Policy {
         guard let workspace = state.workspaceID,
               let current = state.documents?.first(where: { $0.id == doc.id }),
               try TaskBasis.fingerprint(current) == TaskBasis.fingerprint(doc),
-              let binding = state.bindings?.first(where: { $0.id == current.binding && $0.enabled && $0.kind == .connector }),
+              let binding = try? state.activeBinding(current.binding), binding.kind == .connector,
               state.app.areas.contains(where: { $0.id == binding.area }),
               binding.projects.allSatisfy({ id in state.app.projects.contains { $0.id == id && $0.areaID == binding.area } }),
               let package = state.installed?[binding.component], package.storageKey == binding.component,
