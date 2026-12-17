@@ -359,6 +359,45 @@ struct ComponentUpdateTests {
         #expect(await f.service.store.snapshot().installed?.count == 1)
     }
 
+    @Test func legacyGitHubOriginRetainsItsBindingAndRejectsRecreatedRepository() async throws {
+        let f = try await Fixture()
+        defer { f.dispose() }
+        // An existing installation has exactly the old GitHub metadata and no catalog watermark.
+        let bytes = try await f.remote.archive("1.0.0")
+        try await f.perform("install", ["zip":.string(bytes.base64EncodedString())])
+        let identity = try #require(await f.service.store.snapshot().installed?.keys.first)
+        let digest = LocalImport.digest(bytes)
+        try await f.service.store.update { state in
+            state.installed?[identity]?.github = ComponentOrigin(repository:"Aides-Project/comp-writing",
+                ownerID:368857922, repositoryID:123, version:"1.0.0", digest:digest)
+            state.installed?[identity]?.digest = digest
+        }
+        try await f.perform("bind", ["binding":.object(["area":.id(f.area.id), "kind":.string("skill"),
+            "entry":.string("example"), "installation":.string(identity)])])
+        let previous = await f.service.store.snapshot()
+        let grant = try #require(previous.bindings?.first)
+        try await f.remote.publish()
+        #expect(try await f.check().isEmpty)
+        #expect(await f.remote.requests == [OfficialCatalog.url])
+        let intact = await f.service.store.snapshot()
+        #expect(intact.installed?[identity]?.generation == previous.installed?[identity]?.generation)
+        #expect(intact.bindings?.first?.id == grant.id && intact.bindings?.first?.enabled == true)
+        #expect(intact.bindings?.first?.version == grant.version && intact.contextRevision == previous.contextRevision)
+        for changes: [String:CJ] in [["repositoryID":.int(333)], ["digest":.string(String(repeating:"0",count:64))]] {
+            try await f.remote.publish(changes:changes)
+            #expect(try await f.perform("index")["selections"]?["writing"]?["status"] == .string("blocked"))
+            let request = try await f.selection()
+            await #expect(throws:(any Error).self) { try await f.perform("install", request) }
+        }
+        try await f.remote.publish("1.0.1")
+        let upgrade = try await f.selection()
+        try await f.perform("install", upgrade)
+        let final = await f.service.store.snapshot()
+        #expect(final.installed?[identity]?.generation != previous.installed?[identity]?.generation)
+        #expect(final.bindings?.first?.enabled == false && final.bindings?.first?.version == grant.version + 1)
+        #expect(await f.remote.requests.allSatisfy { $0.hasPrefix("https://registry.aides.dev/") })
+    }
+
     @Test func hostCompatibilityUsesServerBuild() throws {
         #expect(try PackageContract.supports(AidesVersion.current))
         #expect(try PackageContract.supports("0.5.0", host: "0.6.0"))
@@ -366,7 +405,7 @@ struct ComponentUpdateTests {
     }
 
     /// Set AIDES_VERIFY_REGISTRY to "production" for a public readback or to
-    /// an isolated publisher fixture directory (payload.json + comp-*/dist).
+    /// an isolated published mirror (test-keyring.json, v1/index.json, packages/).
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_VERIFY_REGISTRY"] != nil))
     func verifyFiveOfficialPackages() async throws {
         let location = try #require(ProcessInfo.processInfo.environment["AIDES_VERIFY_REGISTRY"])
@@ -377,22 +416,11 @@ struct ComponentUpdateTests {
             source = ComponentDistribution()
         } else {
             let folder = URL(fileURLWithPath: location)
-            let key = Curve25519.Signing.PrivateKey()
-            let input = try PackageJSON.decode(Data(contentsOf: folder.appending(path: "payload.json")), path: "registry")
-            var fields = try #require(input.objectValue)
-            let formatter = ISO8601DateFormatter()
-            fields["issuedAt"] = .string(formatter.string(from: .now))
-            fields["expiresAt"] = .string(formatter.string(from: Date.now.addingTimeInterval(86400)))
-            let bytes = try JSONEncoder().encode(fields)
-            let document = try JSONEncoder().encode(["keyId":"test", "payload":bytes.base64EncodedString(),
-                "signature":key.signature(for: bytes).base64EncodedString()])
-            source = ComponentDistribution(keys: ["test":key.publicKey.rawRepresentation.base64EncodedString()]) { path in
-                if path == OfficialCatalog.url { return document }
-                guard let row = input["entries"]?.list.first(where: {
-                    path == "https://registry.aides.dev/packages/" + ($0["id"]?.text ?? "") + "/" +
-                        ($0["version"]?.text ?? "") + "/" + ($0["filename"]?.text ?? "")
-                }) else { throw URLError(.badURL) }
-                return try Data(contentsOf: folder.appending(path: "comp-" + row.field("id") + "/dist/" + row.field("filename")))
+            let keys = try JSONDecoder().decode([String:String].self, from: Data(contentsOf: folder.appending(path: "test-keyring.json")))
+            source = ComponentDistribution(keys: keys) { path in
+                let root = "https://registry.aides.dev/"
+                guard path.hasPrefix(root), !path.contains("..") else { throw URLError(.badURL) }
+                return try Data(contentsOf: folder.appending(path: String(path.dropFirst(root.count))))
             }
         }
         for id in ["library","finance","calendar","github","terminal"] {
