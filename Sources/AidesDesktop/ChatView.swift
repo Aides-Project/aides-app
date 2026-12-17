@@ -243,10 +243,12 @@ struct ChatView: View {
             .mask(alignment: .top) {
                 VStack(spacing: 0) {
                     LinearGradient(
-                        stops: [.init(color: .clear, location: 0.25), .init(color: .black, location: 1)],
+                        // Leave the title and its menu clear, including when a
+                        // copy control scrolls behind the title's baseline.
+                        stops: [.init(color: .clear, location: 0.65), .init(color: .black, location: 1)],
                         startPoint: .top, endPoint: .bottom
                     )
-                    .frame(height: headerHeight)
+                    .frame(height: headerHeight + 14)
                     Color.black
                 }
             }
@@ -654,7 +656,7 @@ private struct ChatMessageView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(message.text)
                             .font(.system(size: typography.contentSize))
-                            .lineSpacing(5)
+                            .lineSpacing(typography.contentSize * 0.30)
                             .textSelection(.enabled)
                         if let attachments = message.attachments {
                             ForEach(attachments) { attachment in
@@ -679,7 +681,7 @@ private struct ChatMessageView: View {
             } else {
                 Text(systemMessageText)
                     .desktopUIFont(.body)
-                    .lineSpacing(5)
+                    .lineSpacing(typography.uiSize * 0.30)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
