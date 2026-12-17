@@ -30,7 +30,7 @@ struct AidesDesktopApp: App {
                     .environment(\.desktopTypography, typography)
                     .environment(\.locale, L10n.locale)
                     .preferredColorScheme(appearance.colorScheme)
-                    .frame(minWidth: CloudPreviewData.isPreview ? 540 : 820, minHeight: 550)
+                    .frame(minWidth: CloudPreviewData.isPreview ? 540 : 820, minHeight: 522)
                     .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
                         workspace.stopContextPreview()
                     }

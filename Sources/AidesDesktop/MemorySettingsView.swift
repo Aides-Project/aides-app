@@ -18,9 +18,9 @@ struct MemorySettingsView: View {
                 Section {
                     Picker(L10n.text("Scope"), selection: $scope) {
                         Text(L10n.text("Global")).tag(ContextScope.global)
-                        ForEach(workspace.state.areas) { Text("Area · " + $0.name).tag(ContextScope.area($0.id)) }
+                        ForEach(workspace.state.areas) { Text(L10n.text("Area") + " · " + $0.name).tag(ContextScope.area($0.id)) }
                         ForEach(workspace.state.projects) { Text(L10n.text("Project") + " · " + $0.name).tag(ContextScope.project($0.id)) }
-                        ForEach(workspace.state.chats) { Text("Chat · " + chatTitle($0)).tag(ContextScope.chat($0.id)) }
+                        ForEach(workspace.state.chats) { Text(L10n.text("Chat") + " · " + chatTitle($0)).tag(ContextScope.chat($0.id)) }
                     }.disabled(draft != nil && message == nil)
                     if message == nil {
                         Toggle(L10n.text("Automatic chat memory"), isOn: Binding(get: { !settings.disabled.contains(scope) },
@@ -77,6 +77,7 @@ struct MemorySettingsView: View {
             Button(L10n.text("Reload")) { Task { await reload() } }
         }
         .formStyle(.grouped)
+        .preference(key: SettingsDraftKey.self, value: draft != nil)
         .task {
             scope = initial
             if let message { draft = ContextNote(scope: initial, value: message.text, source: message.id) }
