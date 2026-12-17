@@ -1,0 +1,110 @@
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { bundle, metadata, feed, verifyPair, publicKey, compare, requireValid, repository, sha } from './artifacts.mjs'
+import { downloads } from './downloads.mjs'
+import { github } from './bridge.mjs'
+
+function checkAdvance(m,prior) {
+  requireValid(compare(m.version,prior.version)>0 && m.build>prior.build,'Both version and Sparkle build must increase')
+}
+async function confirmWrite(store,path,bytes,before) {
+  if (!before?.bytes.equals(bytes)) await store.put(path,bytes,before?.etag)
+  const result=await store.get(path)
+  requireValid(result?.bytes.equals(bytes),'Origin changed at '+path)
+  await store.confirm(path,bytes)
+  return result
+}
+async function ensureUnchanged(store,path,expected) {
+  const actual=await store.get(path)
+  requireValid(actual?.etag===expected?.etag && (!expected || actual.bytes.equals(expected.bytes)),
+    'Concurrent publication detected at '+path)
+}
+function checkLegacy(legacy,input) {
+  requireValid(legacy.build>=9 && compare(legacy.version,'0.5.0')>=0,'Unexpected GitHub release regression')
+  if (legacy.version===input.m.version) {
+    requireValid(legacy.bridge && legacy.tag===input.tag && legacy.digest===input.m.sha256
+      && legacy.xml.equals(input.xml),'An incompatible GitHub release already exists')
+  } else checkAdvance(input.m,legacy)
+}
+
+// The workflow verifies the tag and Developer ID, notarization, stapling, and
+// Sparkle signatures before this step. Keep the exact same inputs on retry.
+export async function deliver(input,{store,github,commit,save,key=publicKey}) {
+  const {m,xml,record,sums,dmg}=input
+  await github.validateTag(input.tag,commit)
+  const legacy=await github.latest()
+  checkLegacy(legacy,input)
+  const oldFeed=await store.get('appcast.xml'),oldRecord=await store.get('latest.json')
+  const resuming=oldFeed?.bytes.equals(xml), complete=oldRecord?.bytes.equals(record)
+  if (oldRecord) {
+    const previous=metadata(oldRecord.bytes)
+    requireValid(oldFeed,'Missing prior appcast. Recover the pointer before retrying.')
+    if (complete) requireValid(resuming,'Unexpected stable feed for this version')
+    else {
+      checkAdvance(m,previous)
+      if (!resuming) verifyPair(previous,feed(oldFeed.bytes,key))
+    }
+    requireValid(legacy.bridge || complete,'Finish the previous GitHub bridge before advancing again')
+  } else {
+    requireValid(!oldFeed || resuming,'Incomplete prior release. Retry the original bundle.')
+    requireValid(!legacy.bridge,'The public bridge exists but the new stable metadata is missing')
+  }
+  if (legacy.bridge) {
+    const prior=metadata(oldRecord.bytes)
+    requireValid(compare(prior.version,legacy.version)>=0 && prior.build>=legacy.build,
+      'Current channel precedes the GitHub bridge')
+  }
+  await store.notes(m.releaseNotesURL)
+  const paths = [[m.filename,dmg],['SHA256SUMS.txt',sums],['release.json',record]]
+  for (const [name,bytes] of paths) {
+    const path=m.version+'/'+name
+    const before=await store.get(path)
+    requireValid(!before||before.bytes.equals(bytes),'Cannot replace immutable '+path)
+    await confirmWrite(store,path,bytes,before)
+  }
+
+  const finishBridge=legacy.bridge ? undefined : await github.stage(input,commit)
+  await save(oldFeed,oldRecord)
+  await github.validateTag(input.tag,commit)
+  await ensureUnchanged(store,'appcast.xml',oldFeed)
+  await ensureUnchanged(store,'latest.json',oldRecord)
+  const promoted=await confirmWrite(store,'appcast.xml',xml,oldFeed)
+  await ensureUnchanged(store,'appcast.xml',promoted)
+  const latest=await confirmWrite(store,'latest.json',record,oldRecord)
+  await ensureUnchanged(store,'appcast.xml',promoted)
+  await ensureUnchanged(store,'latest.json',latest)
+  if (finishBridge) await finishBridge()
+  else {
+    const current=await github.latest()
+    requireValid(current.bridge && current.id===legacy.id && current.xml.equals(legacy.xml)
+      && current.digest===legacy.digest,'Legacy channel changed during publication')
+  }
+  return {version:m.version,build:m.build,sha256:m.sha256,commit,
+    bridge:finishBridge?input.tag:legacy.tag,changed:Boolean(finishBridge||!complete)}
+}
+
+function recovery(root) {
+  return async (previousFeed,previousRecord)=>{
+    const dir=join(root,'aides-macos-recovery')
+    mkdirSync(dir,{recursive:true,mode:0o700})
+    const inventory={}
+    for (const [file,item] of [['appcast.xml',previousFeed],['latest.json',previousRecord]]) {
+      inventory[file]=item?{etag:item.etag,sha256:sha(item.bytes)}:null
+      if (item) writeFileSync(join(dir,file),item.bytes,{flag:'wx',mode:0o600})
+    }
+    writeFileSync(join(dir,'previous.json'),JSON.stringify(inventory,null,2)+'\n',{flag:'wx',mode:0o600})
+  }
+}
+
+async function main() {
+  const [directory,tag]=process.argv.slice(2),env=process.env
+  requireValid(process.argv.length===4 && directory && tag,'Usage: node scripts/macos/deliver/publish.mjs dist TAG')
+  requireValid(env.GITHUB_ACTIONS==='true' && env.GITHUB_REPOSITORY===repository &&
+    env.GITHUB_EVENT_NAME==='push' && env.GITHUB_REF==='refs/tags/'+tag && env.RUNNER_TEMP
+    && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(env.GITHUB_SHA),'Require a trusted macOS release tag workflow')
+  const input=bundle(directory,tag)
+  const summary=await deliver(input,{store:downloads(env),github:github(env.GH_TOKEN),
+    commit:env.GITHUB_SHA,save:recovery(env.RUNNER_TEMP)})
+  console.log(JSON.stringify(summary))
+}
+if (import.meta.main) await main()
