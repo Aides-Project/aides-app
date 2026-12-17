@@ -26,8 +26,8 @@ struct ChatMarkdownView: View {
 
     private func spacing(before index: Int, in document: ChatMarkdownDocument) -> CGFloat {
         guard index > 0 else { return 0 }
-        if document.sections[index - 1].isHeading { return bodySize * 1.25 }
-        return document.sections[index].isListItem ? 5 : bodySize * 0.85
+        if document.sections[index - 1].isHeading { return bodySize * 0.75 }
+        return document.sections[index].isListItem ? 5 : bodySize * 0.7
     }
 
     @ViewBuilder
@@ -64,11 +64,11 @@ struct ChatMarkdownView: View {
                         .background(index.isMultiple(of: 2) ? Color.primary.opacity(0.045) : Color.clear)
                     }
                 }
-                .clipShape(.rect(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.quaternary))
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .clipped()
+            // Keep the outer edge stationary while the columns scroll beneath it.
+            .frame(maxWidth: widths.reduce(0, +), alignment: .leading)
+            .clipShape(.rect(cornerRadius: 9))
+            .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(.quaternary).allowsHitTesting(false) }
         }
     }
 
@@ -80,17 +80,24 @@ struct ChatMarkdownView: View {
                 .font(.system(size: bodySize * max(1.0, 1.62 - Double(level - 1) * 0.14) - 2, weight: .semibold))
                 .accessibilityAddTraits(.isHeader)
         case .codeBlock:
-            ScrollView(.horizontal) {
-                let code = String(block.text.characters)
-                Text(verbatim: code.hasSuffix("\n") ? String(code.dropLast()) : code)
-                    .font(.system(size: codeSize, design: .monospaced))
-                    .fixedSize(horizontal: true, vertical: false)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 11)
+            let code = String(block.text.characters)
+            HStack(alignment: .top, spacing: 4) {
+                ScrollView(.horizontal) {
+                    Text(verbatim: code.hasSuffix("\n") ? String(code.dropLast()) : code)
+                        .font(.system(size: codeSize, design: .monospaced))
+                        .lineSpacing(codeSize * 0.24)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.leading, 14)
+                        .padding(.trailing, 6)
+                        .padding(.vertical, 12)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                ChatCopyButton(value: code, label: L10n.text("Copy code"))
+                    .disabled(streaming)
+                    .padding(5)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .clipped()
-            .background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 8))
+            .background(.primary.opacity(0.055))
+            .clipShape(.rect(cornerRadius: 10))
         case .thematicBreak:
             Rectangle().fill(.quaternary).frame(height: 1).accessibilityHidden(true)
         default:
@@ -116,7 +123,7 @@ struct ChatMarkdownView: View {
                     .textRenderer(InlineCodeBackground(horizontalInset: inlineCodeInset))
             }
         }
-        .lineSpacing(4)
+        .lineSpacing(bodySize * 0.30)
         .fixedSize(horizontal: false, vertical: true)
     }
 
@@ -390,5 +397,33 @@ struct ChatMarkdownDocument {
         }
         table.rows[table.rows.count - 1].cells[cell.column] = text
         sections.append(.table(table))
+    }
+}
+
+struct ChatCopyButton: View {
+    let value: String
+    let label: String
+    @ViewState private var copied = false
+
+    var body: some View {
+        Button {
+            NSPasteboard.general.clearContents()
+            copied = NSPasteboard.general.setString(value, forType: .string)
+        } label: {
+            Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                .desktopUIFont(.callout)
+                .foregroundStyle(.secondary)
+                .frame(width: 28, height: 28)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .help(copied ? L10n.text("Copied") : label)
+        .accessibilityLabel(copied ? L10n.text("Copied") : label)
+        .task(id: copied) {
+            if copied {
+                try? await Task.sleep(for: .milliseconds(1400))
+                if !Task.isCancelled { copied = false }
+            }
+        }
     }
 }

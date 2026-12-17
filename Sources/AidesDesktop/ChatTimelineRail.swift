@@ -124,6 +124,7 @@ struct ChatTimelineRail: View {
     let toggleBookmark: (UUID) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.desktopTypography) private var typography
     @Environment(\.chatTimelineWindowHeight) private var windowHeight
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hoveredID: UUID?
@@ -175,7 +176,7 @@ struct ChatTimelineRail: View {
                     let tickY = scale.position(ofTick: scale.tick(for: hovered)) - offset
                     if (0...viewport.height).contains(tickY) || overPreview {
                         let width = min(295, max(1, geometry.size.width - Self.gutter - 12))
-                        let height: CGFloat = 100
+                        let height = max(104, 52 + 4 * typography.uiSize)
                         let proposedTop = top + tickY - height / 2
                         let cardTop = max(0, min(proposedTop, geometry.size.height - height))
                         preview(messages[hovered])
@@ -362,7 +363,7 @@ struct ChatTimelineRail: View {
                 } label: {
                     Image(systemName: saved ? "bookmark.fill" : "bookmark")
                         .foregroundStyle(saved ? Color.accentColor : Color.secondary)
-                        .frame(width: 24, height: 22)
+                        .frame(width: 26, height: 24)
                 }
                 .buttonStyle(.plain)
                 .help(name)
@@ -375,7 +376,7 @@ struct ChatTimelineRail: View {
                     .contentTransition(reduceMotion ? .identity : .opacity)
                     .animation(reduceMotion ? nil : .linear(duration: 0.06), value: message.id)
                     .desktopUIFont(.body)
-                    .lineLimit(3)
+                    .lineLimit(3, reservesSpace: true)
                     .multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }

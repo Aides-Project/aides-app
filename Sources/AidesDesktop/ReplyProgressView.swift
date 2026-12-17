@@ -91,13 +91,22 @@ struct ReplyProgressView: View {
     }
 
     private func disclosure(_ event: TaskProgress?) -> some View {
-        let title = event.map { L10n.text($0.headline) } ?? fallbackTitle
+        let title: String
+        if task.status == .completed, let final = event ?? history.events.last,
+           final.verified > 0 || final.missing > 0 {
+            title = L10n.text("Checked: \(final.verified) · Missing: \(final.missing)")
+        } else if task.status == .completed {
+            title = L10n.text("Reply saved")
+        } else {
+            title = event.map { L10n.text($0.headline) } ?? fallbackTitle
+        }
         return Button {
             expanded.toggle()
         } label: {
             HStack(spacing: 5) {
                 Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                    .font(.caption2)
+                    .desktopUIFont(.caption2)
+                    .frame(width: 13)
                     .accessibilityHidden(true)
                 Text(title)
                     .multilineTextAlignment(.leading)
@@ -126,7 +135,7 @@ struct ReplyProgressView: View {
             }
             ForEach(history.events, id: \.sequence) { step in
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(step.date, style: .time).monospacedDigit().fixedSize()
+                    Text(step.date.formatted(.dateTime.hour().minute().second().locale(L10n.locale))).monospacedDigit().fixedSize()
                     VStack(alignment: .leading, spacing: 3) {
                         Text(step.status == .completed ? L10n.text("Reply saved") : L10n.text(step.headline))
                         if step.hasStep && (step.verified > 0 || step.missing > 0) {

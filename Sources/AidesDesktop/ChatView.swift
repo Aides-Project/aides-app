@@ -37,7 +37,7 @@ struct ChatView: View {
     @Environment(\.desktopTypography) private var typography
 
     private let chatWidth: CGFloat = 736
-    private let headerHeight: CGFloat = 45
+    private let headerHeight: CGFloat = 50
 
     @ViewState private var showContext = false
     @ViewState private var remember: Message?
@@ -188,7 +188,7 @@ struct ChatView: View {
         return ScrollViewReader { scroll in
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    LazyVStack(alignment: .leading, spacing: 44) {
+                    LazyVStack(alignment: .leading, spacing: 30) {
                         ForEach(messages) { message in
                             VStack(alignment: .leading, spacing: 4) {
                                 let streaming = hasPreview && message.id == preview?.id
@@ -209,7 +209,11 @@ struct ChatView: View {
                                         .id(ReplyProgressView.Identity(taskID: task.id))
                                 }
                                 if message.role == .assistant && !streaming {
-                                    UsedContext(workspace: workspace, messageID: message.id)
+                                    HStack(alignment: .top, spacing: 6) {
+                                        ChatCopyButton(value: message.text, label: L10n.text("Copy reply"))
+                                        UsedContext(workspace: workspace, messageID: message.id)
+                                            .padding(.top, 5)
+                                    }
                                 }
                             }.id(message.id)
                         }
@@ -385,9 +389,7 @@ struct ChatView: View {
                     showContext = true
                 }
             }
-            if !draftAttachments.isEmpty {
-                draftAttachmentList
-            }
+            if !draftAttachments.isEmpty { draftAttachmentList }
             if let attachmentWarning {
                 Text(attachmentWarning)
                     .desktopUIFont(.caption)
@@ -592,12 +594,12 @@ struct ChatComposerCard<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     var body: some View {
+        let card = RoundedRectangle(cornerRadius: 17, style: .continuous)
         VStack(alignment: .trailing, spacing: 10, content: content)
             .padding(12)
-            .background(.background, in: .rect(cornerRadius: 16))
+            .background(.background, in: card)
             .overlay {
-                RoundedRectangle(cornerRadius: 16)
-                    .strokeBorder(.separator, lineWidth: 1)
+                card.strokeBorder(.separator, lineWidth: 1)
                     .allowsHitTesting(false)
             }
             .frame(maxWidth: 736)
@@ -642,7 +644,6 @@ private struct ChatMessageView: View {
     let isPreview: Bool
 
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.displayScale) private var displayScale
     @Environment(\.desktopTypography) private var typography
 
     var body: some View {
@@ -665,11 +666,11 @@ private struct ChatMessageView: View {
                     }
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 16)
-                    .padding(.vertical, 11 + 1 / displayScale)
+                    .padding(.vertical, 12)
                     .foregroundStyle(colorScheme == .dark ? Color(red: 0.86, green: 0.96, blue: 0.89) : Color(red: 0.09, green: 0.22, blue: 0.15))
                     .background(
                         colorScheme == .dark ? Color(red: 0.13, green: 0.25, blue: 0.20) : Color(red: 0.85, green: 0.95, blue: 0.89),
-                        in: .rect(cornerRadius: 20)
+                        in: .rect(cornerRadius: 17)
                     )
                     .frame(maxWidth: 514, alignment: .trailing)
                 }
