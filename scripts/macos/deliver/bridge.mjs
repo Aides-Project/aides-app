@@ -112,7 +112,8 @@ export function github(token,request=fetch,pause=delay,key=publicKey) {
       requireValid(matches(latest) && latest.assets.length===assets.length,'Draft changed during publication')
       for (const [name,data] of assets) {
         const a=asset(latest,name)
-        requireValid(a.digest==='sha256:'+sha(data) && a.size===data.length,'Unexpected draft digest for '+name)
+        requireValid(a.size===data.length && (a.digest ? a.digest==='sha256:'+sha(data)
+          : (await bytes(releases+'/assets/'+a.id,data.length,true)).equals(data)), 'Unexpected draft digest for '+name)
       }
     }
     await inspect()

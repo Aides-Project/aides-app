@@ -51,8 +51,10 @@ export async function deliver(input,{store,github,commit,save,key=publicKey}) {
   }
   if (legacy.bridge) {
     const prior=metadata(oldRecord.bytes)
-    requireValid(compare(prior.version,legacy.version)>=0 && prior.build>=legacy.build,
-      'Current channel precedes the GitHub bridge')
+    if (prior.version===legacy.version) {
+      requireValid(prior.build===legacy.build && prior.sha256===legacy.digest,
+        'The same bridge version has different bytes on GitHub and the current channel')
+    } else checkAdvance(prior,legacy)
   }
   await store.notes(m.releaseNotesURL)
   const paths = [[m.filename,dmg],['SHA256SUMS.txt',sums],['release.json',record]]
@@ -66,6 +68,11 @@ export async function deliver(input,{store,github,commit,save,key=publicKey}) {
   const finishBridge=legacy.bridge ? undefined : await github.stage(input,commit)
   await save(oldFeed,oldRecord)
   await github.validateTag(input.tag,commit)
+  if (finishBridge) {
+    const before=await github.latest()
+    requireValid(before.id===legacy.id && before.xml.equals(legacy.xml) && before.digest===legacy.digest,
+      'Legacy channel changed before promotion')
+  }
   await ensureUnchanged(store,'appcast.xml',oldFeed)
   await ensureUnchanged(store,'latest.json',oldRecord)
   const promoted=await confirmWrite(store,'appcast.xml',xml,oldFeed)

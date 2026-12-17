@@ -1,0 +1,19 @@
+# Stable macOS delivery
+
+Run `node --test scripts/macos/deliver/*.test.mjs` at the repository root on Node.js 24. The transport fixtures are in memory, use ephemeral Ed25519 keys and never issue network requests. They exercise the two distinct update entry points, a second simulated build, interruptions and stale writes. The synthetic bytes cannot pass the production trust check.
+
+The protected macOS release workflow calls `node scripts/macos/deliver/publish.mjs dist "$GITHUB_REF_NAME"` after validation of the tag source, Apple signature, notarization, staple, packaged executables and Sparkle signatures. The dist directory must contain only the final DMG, SHA256SUMS.txt, release.json and appcast.xml. The script rechecks the signatures using the trusted legacy Sparkle public key. The version-specific notes must already be public.
+
+Restrict R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY to object reads and writes in aides-downloads. Supply CLOUDFLARE_ACCOUNT_ID and the release repository token GH_TOKEN only during delivery. Optionally set CLOUDFLARE_ZONE_ID and a zone-scoped CACHE_PURGE_TOKEN for exact URL refreshes. No credential is sent to a public read or redirected asset destination.
+
+## Order and recovery
+
+1. Verify the current tag and both legacy public paths, including the signed feed, matching DMG and checksum. Compare version and build independently. Read the preceding stable metadata and feed from R2.
+2. Publish each immutable object conditionally. Reuse existing identical bytes. Require full public read-back and a successful second-half DMG range request. Stop on any conflict.
+3. For the first transition, create a marked GitHub draft and verify identical assets by downloading them. An unrelated draft, changed asset or duplicate tag blocks promotion. Subsequent releases check that the bridge still works without changing it.
+4. Retain the previous pointers and digest inventory from the runner's aides-macos-recovery directory in the release evidence. Advance the signed appcast first, then latest.json. Each update requires the original ETag or a previously absent object. Verify the origin and public bytes after each change.
+5. Only after both updates succeed, publish the draft and verify both legacy paths again. Reconcile the website from the public release record.
+
+On failure, pause promotion and inspect origin objects, public caches and draft contents. Preserve the original signed four files and recovery evidence. If only a public cache is stale, purge the affected URL and recheck it. Resume from exactly the same signed bytes in a trusted release run. Rebuilding or stapling again can change those bytes. A lost response to a write requires read-back before a retry.
+
+If a release must be withdrawn, confirm the previous signed feed and metadata still match a safe downloadable version. With publishing paused, compare the current ETags and restore those two verified pointers with conditional writes. Refresh only their public URLs and repeat the compatibility checks. If this was the first bridge, keep the previous GitHub assets available and repair the bridge before retiring them. Preserve immutable objects, audit history and existing user data. Restrict access to affected downloads separately and ship a corrected higher version and build for users already upgraded.
