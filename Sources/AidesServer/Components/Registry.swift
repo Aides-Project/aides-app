@@ -47,8 +47,9 @@ struct ComponentRegistry: Sendable {
 
     /// Publish into a fresh generation. SQLite is the only active pointer.
     /// An interrupted update leaves an unreferenced copy, never a torn installation.
+    @discardableResult
     func install(_ package: LocalImport, state: inout ServerState, using grant: borrowing ComponentAdministration,
-                 replacing: UUID? = nil, origin: ComponentOrigin? = nil) throws {
+                 replacing: UUID? = nil, origin: ComponentOrigin? = nil) throws -> InstalledComponent {
         try grant.check(self, in: state)
         let (manifest, definitions) = try PackageContract(files: package.files).validate()
         let previous = state.installed?[replacing?.uuidString ?? ""]
@@ -66,7 +67,7 @@ struct ComponentRegistry: Sendable {
             if let previous {
                 if previous.manifest.version == manifest.version {
                     guard previous.digest == origin.digest else { throw Abort(.conflict,reason:"Release content changed.") }
-                    if (try? LocalImport(at:root.appending(path:previous.directoryName)).files.mapValues(LocalImport.digest)) == previous.hashes { return }
+                    if (try? LocalImport(at:root.appending(path:previous.directoryName)).files.mapValues(LocalImport.digest)) == previous.hashes { return previous }
                 } else {
                     guard try PackageContract.precedes(previous.manifest.version, manifest.version) else { throw Abort(.conflict) }
                 }
@@ -97,6 +98,7 @@ struct ComponentRegistry: Sendable {
             state.bindings?[i].version += 1
             state.bindings?[i].generation = UUID()
         }
+        return record
     }
 
 }

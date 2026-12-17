@@ -141,14 +141,19 @@ struct ComponentUpdateTests {
         }
 
         func install(_ name: String) async throws -> InstalledComponent {
+            let receipt: CJ
             if name.hasPrefix("Aides-Project/") {
                 try await remote.publish()
-                try await perform("install", selection())
+                receipt = try await perform("install", selection())
             } else {
-                try await perform("install", ["repository": .string(name)])
+                receipt = try await perform("install", ["repository": .string(name)])
             }
             let state = await service.store.snapshot()
-            return try #require(state.installed?.values.first { $0.github?.repository == name })
+            let package = try #require(state.installed?.values.first { $0.github?.repository == name })
+            #expect(receipt["installation"]?.uuid == package.installation)
+            #expect(receipt["generation"]?.uuid == package.generation)
+            #expect(state.bindings?.contains { $0.component == package.storageKey } != true)
+            return package
         }
 
         func check() async throws -> [CJ] {
