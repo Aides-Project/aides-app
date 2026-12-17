@@ -181,7 +181,8 @@ struct AidesService: Sendable {
         }
     }
 
-    func selectChatModel(_ modelID: UUID, in chatID: UUID, deviceID: UUID) async throws -> AppState {
+    func selectChatModel(_ modelID: UUID, in chatID: UUID, deviceID: UUID,
+                         expecting route: ChatModelRoute? = nil, previous: UUID? = nil) async throws -> AppState {
         try await change { state in
             guard state.app.devices.contains(where: { $0.id == deviceID }) else { throw Abort(.unauthorized) }
             guard let index = state.app.chats.firstIndex(where: { $0.id == chatID && $0.archivedAt == nil }) else {
@@ -189,6 +190,11 @@ struct AidesService: Sendable {
             }
             guard state.app.models.contains(where: { $0.id == modelID && state.app.canUse($0, interactively: true) }) else {
                 throw Abort(.badRequest, reason: "Choose an available chat model.")
+            }
+            if let route {
+                guard state.app.chats[index].modelID == previous, route.modelID == modelID, route.available(in: state.app) else {
+                    throw Abort(.conflict, reason: "The model or its connection changed. Choose a model again.")
+                }
             }
             state.app.chats[index].modelID = modelID
         }
@@ -217,6 +223,11 @@ struct AidesService: Sendable {
             guard let model = state.app.models.first(where: { $0.id == selectedID && state.app.canUse($0, interactively: true) }),
                   input.modelID != nil || model.kind.isLocal else {
                 throw Abort(.badRequest, reason: "Choose a chat model before sending.")
+            }
+            if let route = input.expectedRoute {
+                guard route.modelID == model.id, route.available(in: state.app) else {
+                    throw Abort(.conflict, reason: "The model or its connection changed. Choose a model again.")
+                }
             }
             if !model.kind.isLocal {
                 _ = try Self.required(text, max: 20_000)

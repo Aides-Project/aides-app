@@ -107,7 +107,8 @@ private func registerChatRoutes(_ api: RoutesBuilder, service: AidesService) {
     api.post(":id", "model") { request in
         let device = try await service.authenticatedDevice(request)
         let input = try decode(ChatModelSelection.self, request)
-        return try await json(service.selectChatModel(input.modelID, in: id(request), deviceID: device))
+        return try await json(service.selectChatModel(input.modelID, in: id(request), deviceID: device,
+                                                      expecting: input.expectedRoute, previous: input.previousModelID))
     }
     api.on(.POST, ":id", "messages", body: .collect(maxSize: "768kb")) { request in
         let device = try await service.authenticatedDevice(request)

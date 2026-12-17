@@ -28,8 +28,13 @@ struct NewMessage: Decodable {
     let toolkitMailAccountID: String?
     var selection: TurnSelection? = nil
     var operation: ProjectIntent? = nil
+    var expectedRoute: ChatModelRoute? = nil
 }
-struct ChatModelSelection: Decodable { let modelID: UUID }
+struct ChatModelSelection: Decodable {
+    let modelID: UUID
+    let expectedRoute: ChatModelRoute?
+    let previousModelID: UUID?
+}
 struct ArchiveChat: Decodable { let report: String? }
 struct SettingsChange: Decodable {
     let defaultModelID: UUID?
