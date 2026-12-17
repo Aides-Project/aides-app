@@ -192,7 +192,7 @@ extension ComponentClient {
         let package = installations.first { $0.fieldID == page.text("installation") }
         let entry = package?["manifest"]?.items(page.text("kind") + "s").first { $0.fieldID == page.text("entry") }
         func display(_ details: [String] = [], review: Bool = false) -> ComponentPagePresentation {
-            let names = [page.fieldName] + details + [package?.sourceLabel].compactMap { $0 }
+            let names = [entryTitle(page)] + details + [package?.sourceLabel].compactMap { $0 }
             return ComponentPagePresentation(label: names.joined(separator: " · "), needsReview: review)
         }
         guard let id = page["connector"]?.stringValue else {
@@ -220,7 +220,7 @@ extension ComponentClient {
             guard let dataset = datasets.first(where: { $0.fieldID == id }) else { return display(review: true) }
             details.append(dataset.fieldName + " · " + String(id.prefix(8)))
         }
-        details.append(connector.fieldName + " · " + String(id.prefix(8)))
+        details.append(entryTitle(connector) + " · " + String(id.prefix(8)))
         return display(details)
     }
 }
@@ -245,11 +245,21 @@ extension ComponentClient {
         }
     }
 
+    func entryTitle(_ item: ComponentJSON) -> String {
+        let package = installations.first { $0.fieldID == item.text("installation") }
+        let definition = package?["manifest"]?.items(item.text("kind") + "s").first { $0.fieldID == item.text("entry") }
+        let name = item.text("name").trimmed
+        if !name.isEmpty, name != definition?.fieldName { return name }
+        if DesktopLocalization.shared.language.resolved == .simplifiedChinese,
+           let translated = item["presentationTitleZH"]?.stringValue, !translated.isEmpty { return translated }
+        return definition?.fieldName ?? (name.isEmpty ? item.text("entry") : name)
+    }
+
     func destinations(_ kind: String = "view") -> [AreaDestination] {
         let items = pages(kind)
         let titles = items.map { item in
             let nickname = item["widgetLayout"]?.text("name").trimmed ?? ""
-            return nickname.isEmpty ? item.fieldName : nickname
+            return nickname.isEmpty ? entryTitle(item) : nickname
         }
         let names = items.enumerated().map { index, item -> String in
             let title = titles[index]

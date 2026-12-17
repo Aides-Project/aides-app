@@ -144,7 +144,7 @@ struct ComponentEntrySettings: View {
 struct BindingDraft: Identifiable {
     let id = UUID()
     var value: ComponentJSON
-    init(existing: ComponentJSON) { value = existing.updating("widgetLayout", nil) }
+    init(existing: ComponentJSON) { value = existing.updating("widgetLayout", nil).updating("presentationTitleZH", nil) }
     init(area: UUID, installation: String, kind: String, entry: ComponentJSON) {
         value = .object(["area": .string(area.uuidString), "kind": .string(kind), "entry": .string(entry.fieldID),
             "installation": .string(installation), "enabled": .bool(true), "name": .string(entry.fieldName),

@@ -45,6 +45,12 @@ extension ServerState {
             fields.removeValue(forKey:"generation")
             fields.removeValue(forKey:"directoryID")
             fields.removeValue(forKey:"mcpPins")
+            if [.widget, .view].contains(binding.kind),
+               let page = installed?[binding.component]?.definition(binding),
+               let title = page["title"]?.stringValue,
+               let translation = page["translations"]?[title]?.stringValue {
+                fields["presentationTitleZH"] = .string(translation)
+            }
             if binding.kind == .widget { fields["widgetLayout"] = components.widgetLayout?[binding.id] }
             fields["installation"] = .string(binding.component)
             if !bindingInTime(binding.id) { fields["enabled"] = .bool(false) }

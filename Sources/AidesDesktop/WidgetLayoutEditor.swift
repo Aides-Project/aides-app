@@ -36,7 +36,7 @@ struct WidgetLayoutDraft: Identifiable {
             guard let version = widget["version"]?.intValue else { return nil }
             let settings = widget["widgetLayout"]
             return Row(id: widget.fieldID, version: version, installation: widget.text("installation"),
-                       title: widget.fieldName, source: client.pagePresentation(widget).label,
+                       title: client.entryTitle(widget), source: client.pagePresentation(widget).label,
                        size: widget.widgetSize, name: settings?.text("name") ?? "",
                        hidden: settings?.flag("hidden") == true)
         }
