@@ -74,6 +74,10 @@ struct WidgetLayoutEditor: View {
     @Environment(\.dismiss) private var dismiss
     @ViewState private var failure: String?
     @ViewState private var submitting = false
+    @FocusState private var selectedRow: String?
+    @ViewState private var frames: [String: CGRect] = [:]
+    @GestureState private var dropTarget: String?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var outdated: Bool {
         client.revision != draft.revision || client.widgetRevision != draft.widgetRevision
@@ -92,6 +96,7 @@ struct WidgetLayoutEditor: View {
                         if let fresh = WidgetLayoutDraft(client) { draft = fresh; failure = nil }
                     }
                 }
+                Spacer()
             } else {
                 ScrollView {
                     VStack(spacing: 12) {
@@ -100,7 +105,7 @@ struct WidgetLayoutEditor: View {
                                 controls($row, index: index)
                             }
                         }
-                    }.padding(4)
+                    }.padding(4).coordinateSpace(name: draft.id)
                 }
                 if !draft.valid { Text(L10n.text("Use up to 80 characters.")).foregroundStyle(.orange) }
             }
@@ -118,16 +123,35 @@ struct WidgetLayoutEditor: View {
         .frame(width: 600, height: 450)
         .disabled(submitting)
         .interactiveDismissDisabled(submitting || draft.changed)
+        .background {
+            if !outdated, failure == nil, !submitting {
+                Button(L10n.text("Move up")) { moveSelected(by: -1) }
+                    .keyboardShortcut(.upArrow, modifiers: [.command, .option])
+                    .frame(width: 0,height: 0).clipped().accessibilityHidden(true)
+                Button(L10n.text("Move down")) { moveSelected(by: 1) }
+                    .keyboardShortcut(.downArrow, modifiers: [.command, .option])
+                    .frame(width: 0,height: 0).clipped().accessibilityHidden(true)
+            }
+        }
+        .onAppear { selectedRow = draft.rows.first(where: { !$0.hidden })?.id }
+    }
+
+    private func moveSelected(by step: Int) {
+        guard let selectedRow, let index = draft.rows.firstIndex(where: { $0.id == selectedRow }) else { return }
+        draft.move(selectedRow, to: index + step)
+        self.selectedRow = selectedRow
     }
 
     private func controls(_ row: Binding<WidgetLayoutDraft.Row>, index: Int) -> some View {
         let item = row.wrappedValue
+        let coordinateSpace = draft.id
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Image(systemName: "line.3.horizontal")
                     .foregroundStyle(.secondary)
                     .frame(width: 26, height: 26)
-                    .draggable(draft.id.uuidString + item.id)
+                    .contentShape(.rect)
+                    .gesture(reorder(item.id))
                     .accessibilityLabel(L10n.text("Drag to reorder"))
                 Text(item.title).desktopUIFont(.headline).lineLimit(1).help(item.title)
                 Spacer()
@@ -140,16 +164,24 @@ struct WidgetLayoutEditor: View {
                 Button(L10n.text(item.hidden ? "Add" : "Remove")) { row.hidden.wrappedValue.toggle() }
             }
             Text(item.source).desktopUIFont(.caption).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+                .lineLimit(2).help(item.source)
             if !item.hidden {
                 TextField(L10n.text("Display name"), text: row.name, prompt: Text(item.title))
                     .textFieldStyle(.roundedBorder)
+                    .focused($selectedRow, equals: item.id)
+                    .onKeyPress(keys: [.upArrow, .downArrow]) { key in
+                        guard key.modifiers.isSuperset(of: [.command, .option]),
+                              (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() != true
+                        else { return .ignored }
+                        moveSelected(by: key.key == .upArrow ? -1 : 1)
+                        return .handled
+                    }
                 HStack {
                     Picker(L10n.text("Size"), selection: row.size) {
                         ForEach(["small", "medium", "large"], id: \.self) { key in
                             Text(L10n.lookup(key.capitalized)).tag(key)
                         }
-                    }
+                    }.pickerStyle(.segmented)
                     Spacer()
                     Button(L10n.text("Change data source…")) { dismiss(); configure(item.installation) }
                         .disabled(draft.changed)
@@ -159,11 +191,31 @@ struct WidgetLayoutEditor: View {
         }
         .padding(14)
         .background(.primary.opacity(0.045), in: .rect(cornerRadius: 12))
-        .dropDestination(for: String.self) { values, _ in
-            guard values.count == 1, let dragged = draft.rows.first(where: { draft.id.uuidString + $0.id == values[0] }) else { return false }
-            draft.move(dragged.id, to: index)
-            return true
+        .overlay {
+            if dropTarget == item.id {
+                RoundedRectangle(cornerRadius: 12).strokeBorder(.tint, lineWidth: 2).allowsHitTesting(false)
+            }
         }
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(coordinateSpace)) } action: {
+            frames[item.id] = $0
+        }
+    }
+
+    // Local drags never publish a binding identifier to a system pasteboard.
+    private func reorder(_ id: String) -> some Gesture {
+        DragGesture(minimumDistance: 5, coordinateSpace: .named(draft.id))
+            .updating($dropTarget) { event, target, _ in
+                target = self.target(at: event.location)
+            }
+            .onEnded { event in
+                guard let destination = target(at: event.location),
+                      let index = draft.rows.firstIndex(where: { $0.id == destination }) else { return }
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) { draft.move(id, to: index) }
+            }
+    }
+
+    private func target(at point: CGPoint) -> String? {
+        draft.rows.first { row in frames[row.id]?.insetBy(dx: 0, dy: -6).contains(point) == true }?.id
     }
 
     private func save() {
