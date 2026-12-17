@@ -5,7 +5,7 @@ import AidesCore
 /// Check decoded keys first, including escape aliases and Unicode normalization.
 /// The decoder remains responsible for parsing values and validating the grammar.
 enum PackageJSON {
-    static func decode(_ data: Data, path: String) throws -> CJ {
+    static func decode(_ data: Data, path: String, maxDepth: Int = 36, unsignedIntegersOnly: Bool = false) throws -> CJ {
         let bytes = Array(data)
         let invalid = StorageError("json: " + path)
         var scopes = [Set<String>]()
@@ -25,7 +25,7 @@ enum PackageJSON {
         while i < bytes.count {
             switch bytes[i] {
             case 123, 91:
-                guard scopes.count < 36 else { throw StorageError("size: " + path) }
+                guard scopes.count < maxDepth else { throw StorageError("size: " + path) }
                 scopes.append([])
             case 125, 93:
                 guard scopes.popLast() != nil else { throw invalid }
@@ -48,6 +48,10 @@ enum PackageJSON {
                         throw StorageError("duplicate: " + path)
                     }
                 }
+            case 45, 46, 43, 69, 101:
+                // Signed catalogs only contain nonnegative decimal integers.
+                // JSONDecoder would also accept exponents and rounded fractions.
+                if unsignedIntegersOnly { throw invalid }
             case 0: throw invalid // No auto-detection of UTF-16/32 inside a UTF-8 package.
             default: break
             }

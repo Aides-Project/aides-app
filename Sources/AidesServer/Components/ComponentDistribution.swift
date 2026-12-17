@@ -4,12 +4,17 @@ import Foundation
 private final class ReleaseSession: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        if task.originalRequest?.url?.host == "registry.aides.dev" {
+            completionHandler(nil)
+            return
+        }
         let allowed = ["github.com","release-assets.githubusercontent.com","objects.githubusercontent.com"]
         completionHandler(request.url?.scheme == "https" && allowed.contains(request.url?.host ?? "") ? request : nil)
     }
 }
 
 struct ComponentDistribution: Sendable {
+    var keys = OfficialCatalog.trustedKeys
     var fetch: @Sendable (String) async throws -> Data = { path in
         guard let url = URL(string:path) else { throw StorageError("Invalid release location.") }
         let config = URLSessionConfiguration.ephemeral
@@ -21,7 +26,8 @@ struct ComponentDistribution: Sendable {
         let session = URLSession(configuration:config,delegate:ReleaseSession(),delegateQueue:nil)
         defer { session.invalidateAndCancel() }
         let (stream,response) = try await session.bytes(from:url)
-        guard (response as? HTTPURLResponse)?.statusCode == 200, response.expectedContentLength <= 5_242_880 else {
+        guard (response as? HTTPURLResponse)?.statusCode == 200, response.expectedContentLength <= 5_242_880,
+              url.host != "registry.aides.dev" || response.url == url else {
             throw StorageError("Release unavailable.")
         }
         var result = Data()
