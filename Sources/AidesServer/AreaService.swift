@@ -3,7 +3,7 @@ import Foundation
 import Vapor
 
 extension AidesService {
-    func createArea(_ input: NewArea, deviceID: UUID) async throws -> AppState {
+    func createArea(_ input: AreaDetails, deviceID: UUID) async throws -> AppState {
         let name = try Self.required(input.name, max: 80)
         return try await change { state in
             try state.requirePairedDevice(deviceID)
@@ -12,11 +12,12 @@ extension AidesService {
                 throw Abort(.conflict, reason: "This Area already exists.")
             }
             // Areas are appended only, so the saved count determines the next position.
-            state.app.areas.append(Area(id: id, name: name, icon: input.icon, sortOrder: state.app.areas.count))
+            state.app.areas.append(Area(id: id, name: name, icon: input.symbol ?? input.icon,
+                                        sortOrder: state.app.areas.count, tint: input.color ?? .monochrome))
         }
     }
 
-    func editArea(_ id: UUID, input: AreaEdit, deviceID: UUID) async throws -> AppState {
+    func editArea(_ id: UUID, input: AreaDetails, deviceID: UUID) async throws -> AppState {
         let name = try Self.required(input.name, max: 80)
         return try await change { state in
             try state.requirePairedDevice(deviceID)
@@ -24,7 +25,20 @@ extension AidesService {
                 throw Abort(.notFound, reason: "This Area no longer exists.")
             }
             state.app.areas[index].name = name
-            state.app.areas[index].icon = input.icon
+            // A legacy rename echoes the fallback symbol and has no color field.
+            if let symbol = input.symbol { state.app.areas[index].icon = symbol }
+            else if input.icon != state.app.areas[index].icon.fallback { state.app.areas[index].icon = input.icon }
+            if let color = input.color { state.app.areas[index].tint = color }
+        }
+    }
+
+    func moveArea(_ move: AreaMove, deviceID: UUID) async throws -> AppState {
+        try await change { state in
+            try state.requirePairedDevice(deviceID)
+            guard let areas = move.applying(to: state.app.areas) else {
+                throw Abort(.conflict, reason: "Area order changed. Try again.")
+            }
+            state.app.areas = areas
         }
     }
 

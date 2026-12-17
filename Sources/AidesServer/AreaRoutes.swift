@@ -1,13 +1,18 @@
 import Vapor
+import AidesCore
 
 func registerAreaRoutes(_ api: RoutesBuilder, service: AidesService) {
     api.post("areas") { request in
         let device = try await service.authenticatedDevice(request)
-        return try await json(service.createArea(decode(NewArea.self, request), deviceID: device))
+        return try await json(service.createArea(decode(AreaDetails.self, request), deviceID: device))
+    }
+    api.post("areas", "order", "move") { request in
+        let device = try await service.authenticatedDevice(request)
+        return try await json(service.moveArea(decode(AreaMove.self, request), deviceID: device))
     }
     api.post("areas", ":id") { request in
         let device = try await service.authenticatedDevice(request)
-        return try await json(service.editArea(id(request), input: decode(AreaEdit.self, request), deviceID: device))
+        return try await json(service.editArea(id(request), input: decode(AreaDetails.self, request), deviceID: device))
     }
     api.post("projects") { request in
         let device = try await service.authenticatedDevice(request)

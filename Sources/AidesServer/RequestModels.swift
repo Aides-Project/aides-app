@@ -13,8 +13,7 @@ struct NewChat: Decodable {
     let id: UUID?
     var automaticallyTitle: Bool? = nil
 }
-struct NewArea: Decodable { let id: UUID?; let name: String; let icon: AreaIcon }
-struct AreaEdit: Decodable { let name: String; let icon: AreaIcon }
+
 struct NewProject: Decodable { let id: UUID?; let name: String; let areaID: UUID }
 struct ProjectAreaChange: Decodable { let areaID: UUID }
 struct NewMessage: Decodable {
