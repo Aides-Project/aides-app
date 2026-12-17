@@ -222,6 +222,7 @@ struct ChatModelPicker: View {
             if old.trimmed.isEmpty && !new.trimmed.isEmpty { savedPosition = firstVisible ?? highlighted }
             highlighted = searchActive ? results.first?.id : preferredRow
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat-model-picker")
     }
 

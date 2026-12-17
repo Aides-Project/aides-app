@@ -41,6 +41,7 @@ struct AreaDashboard: View {
         .padding(.top, 16)
         .padding(.bottom, 18)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("area-dashboard")
         .sheet(item: $editor, onDismiss: {
             if let nextSetup { setup = nextSetup; self.nextSetup = nil }

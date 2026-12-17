@@ -112,6 +112,7 @@ struct ChatSearchOverlay: View {
                        height: min(420, max(0, geometry.size.height - 80)))
                 .desktopModalCard(in: colorScheme, material: .regular)
                 .offset(y: -min(36, geometry.size.height * 0.05))
+                .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("chat-search-overlay")
             }
         }

@@ -156,6 +156,7 @@ struct CloudProviderSettings: View {
                 connectionActions(connection)
             }
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("cloud-connection-\(method.rawValue)")
     }
 

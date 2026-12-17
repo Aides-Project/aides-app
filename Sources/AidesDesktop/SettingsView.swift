@@ -64,6 +64,9 @@ struct SettingsOverlay: View {
                 }
                 .frame(width: width, height: height)
                 .desktopModalCard(in: colorScheme)
+                // Give the card its own AX node so its identifier doesn't replace
+                // the return button and other descendants' identifiers.
+                .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("settings-overlay")
                 .onPreferenceChange(SettingsDraftKey.self) { dirty = $0 }
                 .alert(L10n.text("Discard unsaved changes?"), isPresented: Binding(
