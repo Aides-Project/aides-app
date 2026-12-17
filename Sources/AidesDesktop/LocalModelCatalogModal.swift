@@ -51,8 +51,8 @@ struct LocalModelCatalogModal: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(L10n.text("Add local models")).desktopUIFont(.title2, weight: .semibold)
-                    Text(L10n.text("Downloads are managed on the Mac running App Server."))
+                    Text(L10n.text("Download model")).desktopUIFont(.title2, weight: .semibold)
+                    Text(workspace.isLocalMode ? L10n.text("Runs on this Mac") : L10n.text("Runs on the remote Mac · \(workspace.address)"))
                         .desktopUIFont(.callout)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)

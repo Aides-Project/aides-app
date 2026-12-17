@@ -61,7 +61,7 @@ enum L10n {
     }
 
     private static func translation(for key: String) -> String? {
-        chineseModels[key] ?? chinese[key] ?? chineseErrors[key]
+        interface[key] ?? chineseErrors[key]
     }
 
     /// Translates app-defined errors from current and older servers. Unrecognized
@@ -81,9 +81,11 @@ enum L10n {
     }
 
     private static let placeholder = try! NSRegularExpression(pattern: #"\[\[([1-9][0-9]*)\]\]"#)
-    private static let chinese = load("zh-Hans")
+    static let interfaceFiles = ["zh-Hans", "Models.zh-Hans", "Chat.zh-Hans", "AreaNavigation.zh-Hans", "Renderer.zh-Hans"]
+    private static let interface = interfaceFiles.reduce(into: [String: String]()) { result, file in
+        result.merge(load(file)) { first, _ in first }
+    }
     private static let chineseErrors = load("Errors.zh-Hans")
-    private static let chineseModels = load("Models.zh-Hans")
     private static let errorTemplates: [ErrorTemplate] = chineseErrors.keys.sorted {
         $0.count == $1.count ? $0 < $1 : $0.count > $1.count
     }.compactMap { key in

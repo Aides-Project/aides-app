@@ -13,6 +13,10 @@ struct LocalModelsSettings: View {
 
     var body: some View {
         Section {
+            Label(workspace.isLocalMode ? L10n.text("Runs on this Mac") : L10n.text("Runs on the remote Mac · \(workspace.address)"),
+                  systemImage: workspace.isLocalMode ? "desktopcomputer" : "network")
+                .desktopUIFont(.callout).foregroundStyle(.secondary)
+                .textSelection(.enabled)
             if library.isLoading {
                 ProgressView().controlSize(.small)
                     .accessibilityLabel(L10n.text("Loading local models…"))
@@ -47,7 +51,7 @@ struct LocalModelsSettings: View {
                 .padding(.vertical, 3)
             }
         } header: {
-            ModelsSectionHeading(title: L10n.text("Local Models"), accessibilityID: "local-add-models") {
+            ModelsSectionHeading(title: L10n.text("Local Models"), actionTitle: L10n.text("Download model"), accessibilityID: "local-add-models") {
                 library.clearActionError()
                 openCatalog()
             }

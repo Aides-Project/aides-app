@@ -30,12 +30,12 @@ struct DesktopTypography: Equatable, Sendable {
         var baseSize: CGFloat {
             switch self {
             case .largeTitle: 26
-            case .title2: 17
+            case .title2: 20
             case .title3: 15
             case .headline, .body: 13
             case .callout: 12
-            case .caption: 10
-            case .caption2: 9
+            case .caption: 11
+            case .caption2: 10
             }
         }
     }

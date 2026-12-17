@@ -107,7 +107,7 @@ struct CloudProviderSettings: View {
                 legacyConnections
             }
         } header: {
-            ModelsSectionHeading(title: L10n.text("Cloud Models"), accessibilityID: "cloud-add-models") {
+            ModelsSectionHeading(title: L10n.text("Cloud Models"), actionTitle: L10n.text("Connect provider"), accessibilityID: "cloud-add-models") {
                 workspace.cloudError = nil
                 dialog = .add
             }
@@ -239,6 +239,7 @@ struct CloudProviderModal: View {
     @Environment(\.openURL) private var openURL
     @ViewState private var provider: CloudProvider?
     @ViewState private var method: CloudConnectionMethod?
+    @Environment(\.desktopTypography) private var typography
     @ViewState private var key = ""
     @ViewState private var signInStarted = false
 
@@ -253,7 +254,7 @@ struct CloudProviderModal: View {
     }
 
     private var title: String {
-        guard dialog.replacing, let method else { return L10n.text("Add Models") }
+        guard dialog.replacing, let method else { return L10n.text("Connect provider") }
         return method == .chatGPTSubscription ? L10n.text("Sign in again") : L10n.text("Replace key")
     }
 
@@ -262,7 +263,7 @@ struct CloudProviderModal: View {
 
     var body: some View {
         ModelsModalCard(preferredHeight: { cardWidth in
-            let initialChooserHeight: CGFloat = cardWidth < 476 ? 405 : 365
+            let initialChooserHeight: CGFloat = cardWidth < 518 || typography.uiSize > 16 ? 450 : 365
             return dialog.replacing ? 340 : (provider == nil ? initialChooserHeight : 515)
         }, dismiss: close) {
             VStack(spacing: 0) {
@@ -336,7 +337,7 @@ struct CloudProviderModal: View {
     private var providerPicker: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(L10n.text("Provider")).desktopUIFont(.headline)
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 8)], alignment: .leading, spacing: 8) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: max(152, typography.uiSize * 10)), spacing: 8)], alignment: .leading, spacing: 8) {
                 ForEach(CloudProvider.allCases, id: \.self) { item in
                     Button {
                         selectProvider(item)
@@ -345,10 +346,10 @@ struct CloudProviderModal: View {
                             CloudSeriesLogo(provider: item)
                             CloudSeriesTitle(provider: item, prominence: .callout)
                             Spacer(minLength: 0)
-                            if provider == item {
-                                Image(systemName: "checkmark").imageScale(.small)
-                                    .foregroundStyle(Color.accentColor)
-                            }
+                            Image(systemName: "checkmark").imageScale(.small)
+                                .foregroundStyle(Color.accentColor)
+                                .opacity(provider == item ? 1 : 0)
+                                .accessibilityHidden(true)
                         }
                         .padding(.horizontal, 9)
                         .padding(.vertical, 6)
@@ -487,15 +488,16 @@ struct CloudProviderModal: View {
 
 struct ModelsSectionHeading: View {
     let title: String
+    let actionTitle: String
     let accessibilityID: String
     let add: () -> Void
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(title).desktopUIFont(.headline)
+            Text(title).desktopUIFont(.title3, weight: .semibold)
             Spacer(minLength: 8)
             Button(action: add) {
-                Label(L10n.text("Add Models"), systemImage: "plus")
+                Label(actionTitle, systemImage: "plus")
             }
             .buttonStyle(.desktopFlat)
             .accessibilityIdentifier(accessibilityID)
@@ -534,27 +536,33 @@ private struct CloudSeriesTitle: View {
         Text(provider.modelSeries)
             .desktopUIFont(prominence, weight: .semibold)
             .lineLimit(1)
+            .minimumScaleFactor(0.85)
+            .help(provider.modelSeries)
     }
 }
 
-private struct CloudSeriesLogo: View {
+struct CloudSeriesLogo: View {
     let provider: CloudProvider
+    var size: CGFloat = 29
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         Group {
             if let image = Self.images[provider] {
                 Image(nsImage: image)
+                    .renderingMode(provider == .openAI || provider == .xAI ? .template : .original)
                     .resizable()
                     .scaledToFit()
-                    .frame(width: 21, height: 21)
+                    .foregroundStyle(.primary)
+                    .frame(width: size * 0.76, height: size * 0.76)
             } else {
                 Image(systemName: "cpu")
                     .font(.system(size: 15))
                     .foregroundStyle(.gray)
             }
         }
-        .frame(width: 29, height: 29)
-        .background(.white, in: .rect(cornerRadius: 6))
+        .frame(width: size, height: size)
+        .background(.primary.opacity(scheme == .dark ? 0.08 : 0.035), in: .rect(cornerRadius: size * 0.23))
         .accessibilityHidden(true)
     }
 

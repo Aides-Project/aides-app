@@ -20,6 +20,7 @@ final class Workspace {
     private(set) var draftApprovals: [UUID: ApprovalMode] = [:]
     var projectSelections: [UUID: ProjectSelection] = [:]
     var turnSelections: [UUID: TurnSelection] = [:]
+    var chatRoutesSeen: [UUID: ChatModelRoute] = [:]
     var cloudError: String?
     var error: String?
     var connectionError: String?
@@ -411,6 +412,7 @@ final class Workspace {
         draftApprovals.removeAll()
         projectSelections.removeAll()
         turnSelections.removeAll()
+        chatRoutesSeen.removeAll()
         newInvite = nil
         drafts = ReplyDrafts()
         taskProgress = initial.sync?.progress
@@ -424,6 +426,7 @@ final class Workspace {
         draftApprovals.removeAll()
         projectSelections.removeAll()
         turnSelections.removeAll()
+        chatRoutesSeen.removeAll()
         chatGPTStatusTask?.cancel()
         chatGPTStatusTask = nil
         cloudError = nil
@@ -649,21 +652,21 @@ final class Workspace {
         }
     }
 
-    func createArea(name: String, icon: AreaIcon) async -> UUID? {
+    func createArea(name: String, icon: AreaIcon, tint: AreaTint = .monochrome) async -> UUID? {
         let id = UUID()
         await perform {
             if isPreview {
                 try updatePreviewWorkspace { next in
-                    next.areas.append(Area(id: id, name: name, icon: icon, sortOrder: next.areas.count))
+                    next.areas.append(Area(id: id, name: name, icon: icon, sortOrder: next.areas.count, tint: tint))
                 }
             } else {
-                try await update(["areas"], AreaCreationRequest(id: id, name: name, icon: icon))
+                try await update(["areas"], AreaDetails(id: id, name: name, icon: icon, tint: tint))
             }
         }
         return state.areas.contains { $0.id == id } ? id : nil
     }
 
-    func updateArea(id: UUID, name: String, icon: AreaIcon) async -> Area? {
+    func updateArea(id: UUID, name: String, icon: AreaIcon, tint: AreaTint = .monochrome) async -> Area? {
         var saved: Area?
         await perform {
             if isPreview {
@@ -671,13 +674,26 @@ final class Workspace {
                 try updatePreviewWorkspace { next in
                     next.areas[index].name = name
                     next.areas[index].icon = icon
+                    next.areas[index].tint = tint
                 }
             } else {
-                try await update(["areas", id.uuidString], AreaEditRequest(name: name, icon: icon))
+                try await update(["areas", id.uuidString], AreaDetails(name: name, icon: icon, tint: tint))
             }
             saved = state.areas.first { $0.id == id }
         }
         return saved
+    }
+
+    func moveArea(_ id: UUID, up: Bool) async {
+        let move = AreaMove(in: state.areas, id: id, up: up)
+        await perform {
+            if isPreview {
+                guard let reordered = move.applying(to: state.areas) else { return }
+                try updatePreviewWorkspace { $0.areas = reordered }
+            } else {
+                try await update(["areas", "order", "move"], move)
+            }
+        }
     }
 
     func createProject(name: String, areaID: UUID) async -> Bool {
@@ -743,10 +759,31 @@ final class Workspace {
         apply(next)
     }
 
-    func selectModel(_ modelID: UUID, in chatID: UUID) async {
-        await perform {
-            try await update(chatRoutes.path(.model, in: chatID), ChatModelSelection(modelID: modelID))
+    /// Keep failures inside the picker. A successful transport alone does not
+    /// confirm the saved selection when another device is editing the same chat.
+    func selectModel(_ modelID: UUID, in chatID: UUID, expecting route: ChatModelRoute,
+                     previous: UUID?) async throws {
+        guard !isWorking, let session = ChatSession(self), route.modelID == modelID,
+              route.available(in: state), let index = state.chats.firstIndex(where: { $0.id == chatID }),
+              state.chats[index].modelID == previous, state.chats[index].archivedAt == nil else {
+            throw ChatModelProblem.changed
         }
+        isWorking = true
+        defer { isWorking = false }
+        if isPreview {
+            try updatePreviewWorkspace { $0.chats[index].modelID = modelID }
+        } else {
+            let request = ChatModelSelection(modelID: modelID, expectedRoute: route, previousModelID: previous)
+            let response: AppState = try await authenticated().post(chatRoutes.path(.model, in: chatID), body: request)
+            guard ChatSession(self) == session else { throw CancellationError() }
+            apply(response)
+            guard response.chats.contains(where: { $0.id == chatID && $0.modelID == modelID }) else {
+                throw ChatModelProblem.changed
+            }
+        }
+        guard state.chats.contains(where: { $0.id == chatID && $0.modelID == modelID && $0.archivedAt == nil }),
+              route.available(in: state) else { throw ChatModelProblem.changed }
+        chatRoutesSeen[chatID] = route
     }
 
     func chooseApproval(_ mode: ApprovalMode, for chat: Chat, confirmed: Bool = false) async {
@@ -810,6 +847,13 @@ final class Workspace {
     ) async -> Bool {
         var sent = false
         await perform {
+            let source = draftID ?? chatID
+            guard let route = chatRoutesSeen[source], route.modelID == modelID,
+                  approveCloud == !route.kind.isLocal, route.available(in: state),
+                  let model = state.chatModels.first(where: { $0.id == modelID }),
+                  ChatSendCheck.attachments(attachments, model: model) == nil else {
+                throw ChatModelProblem.changed
+            }
             if isPreview {
                 guard let index = state.chats.firstIndex(where: { $0.id == chatID }) else { return }
                 try updatePreviewWorkspace { next in
@@ -819,20 +863,21 @@ final class Workspace {
                 sent = true
                 return
             }
-            let source = draftID ?? chatID
             let operation = try await prepareOperation(chatID: chatID, draftID: source, modelID: modelID, approveCloud: approveCloud)
+            guard route.available(in: state) else { throw ChatModelProblem.changed }
             try await update(
                 chatRoutes.path(attachments.isEmpty ? .messages : .attachments, in: chatID),
                 MessageRequest(
                     text: message, modelID: modelID, approveCloud: approveCloud,
-                    selection: turnSelections[chatID],
-                    cloudPreferenceRevision: approveCloud && turnSelections[chatID]?.approvePreference == true
-                        ? turnSelections[chatID]?.preferenceRevision : nil,
-                    attachments: attachments.isEmpty ? nil : attachments, operation: operation
+                    selection: turnSelections[source],
+                    cloudPreferenceRevision: approveCloud && turnSelections[source]?.approvePreference == true
+                        ? turnSelections[source]?.preferenceRevision : nil,
+                    attachments: attachments.isEmpty ? nil : attachments, operation: operation, expectedRoute: route
                 )
             )
             projectSelections[source] = nil
-            turnSelections[chatID] = nil
+            turnSelections[source] = nil
+            if source != chatID { chatRoutesSeen[source] = nil }
             sent = true
         }
         return sent
@@ -901,7 +946,7 @@ final class Workspace {
         await perform { try await update(["tasks", taskID.uuidString, "cancel"], EmptyRequest()) }
     }
 
-    func saveSettings(modelID: UUID?, preference: String, reviewModelID: UUID?, clearReviewModel: Bool) async {
+    func saveSettings(modelID: UUID?, preference: String?, reviewModelID: UUID?, clearReviewModel: Bool) async {
         await perform {
             let input = SettingsRequest(
                 defaultModelID: modelID, preference: preference,
@@ -947,15 +992,6 @@ private struct EmptyRequest: Encodable {}
 private struct HealthResponse: Decodable & Sendable { let status: String }
 private struct PairRequest: Encodable { let code: String; let name: String }
 private struct InviteResponse: Decodable & Sendable { let code: String }
-private struct AreaCreationRequest: Encodable {
-    let id: UUID
-    let name: String
-    let icon: AreaIcon
-}
-private struct AreaEditRequest: Encodable {
-    let name: String
-    let icon: AreaIcon
-}
 private struct ProjectCreationRequest: Encodable {
     let id: UUID
     let name: String
@@ -966,7 +1002,11 @@ private struct ArchiveRequest: Encodable { let report: String? }
 private struct ChatGPTAction: Encodable {}
 private struct ChatGPTSignIn: Decodable { let url: URL }
 private struct ChatGPTSignOut: Decodable { let state: AppState; let revoked: Bool }
-private struct ChatModelSelection: Encodable { let modelID: UUID }
+private struct ChatModelSelection: Encodable {
+    let modelID: UUID
+    var expectedRoute: ChatModelRoute?
+    var previousModelID: UUID?
+}
 
 private struct MessageRequest: Encodable {
     let text: String
@@ -976,12 +1016,13 @@ private struct MessageRequest: Encodable {
     let cloudPreferenceRevision: Int?
     let attachments: [ChatFileAttachment]?
     let operation: ProjectIntent?
+    let expectedRoute: ChatModelRoute
 }
 private struct ReplyPreferenceRequest: Encodable { let preference: String }
 
 private struct SettingsRequest: Encodable {
     let defaultModelID: UUID?
-    let preference: String
+    let preference: String?
     let reviewModelID: UUID?
     let clearReviewModel: Bool
 }
