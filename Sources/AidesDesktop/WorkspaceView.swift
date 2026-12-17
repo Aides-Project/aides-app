@@ -70,6 +70,9 @@ struct WorkspaceView: View {
                 if !readyForInstall && workspace.finishedInitialRestore { installs.invalidate() }
             }
             .onChange(of: workspace.workspaceResetRevision) { installs.invalidate() }
+            .onChange(of: workspace.deviceID) { old, new in
+                if old != nil && old != new { installs.invalidate() }
+            }
             .sheet(item: $installs.review) { target in
                 OfficialInstallSheet(workspace: workspace, target: target) { area in
                     guard readyForInstall, workspace.state.areas.contains(where: { $0.id == area }) else { return }

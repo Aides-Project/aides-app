@@ -27,9 +27,10 @@ final class ComponentClient {
 
     convenience init(workspace: Workspace, area: UUID?, project: UUID? = nil) {
         let reset = workspace.workspaceResetRevision
-        let device = workspace.deviceID
         self.init(area: area, project: project) { payload in
-            guard workspace.isConnected, workspace.deviceID == device, workspace.workspaceResetRevision == reset else { throw CancellationError() }
+            // A settings window can exist before the initial pair has finished.
+            guard workspace.isConnected, let device = workspace.deviceID,
+                  workspace.workspaceResetRevision == reset else { throw CancellationError() }
             let result: ComponentJSON = try await workspace.authenticated().post(["components","manage"], body: payload)
             guard workspace.isConnected, workspace.deviceID == device, workspace.workspaceResetRevision == reset else { throw CancellationError() }
             return result
