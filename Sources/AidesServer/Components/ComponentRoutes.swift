@@ -181,7 +181,8 @@ extension OperationGateway {
         let state = await service.store.snapshot()
         let principal = try policy.page(device,in:state)
         switch action {
-        case "revision": return .object(["revision":.int(state.contextRevision ?? 0)])
+        case "revision": return .object(["revision":.int(state.contextRevision ?? 0),
+                                         "widgetRevision":.int(state.components.widgetRevision ?? 0)])
         case "updates": return try await checkUpdates(device:device,service:service,distribution:distribution)
         case "catalog":
             // Verify inactive files only in the explicit installation manager.
@@ -219,9 +220,13 @@ extension OperationGateway {
         let result = try await service.store.checkedUpdate(check: { current, tx in
             try source?.checkCommit(p, state: current, tx: tx)
         }) { current -> CJ in
-            try current.editContext(revision,device:device)
             let grant = ComponentAdministration(workspace:registry.workspace,identity:principal.workspace,device:device,expiry:.now + .seconds(30))
             try grant.check(registry,in:current)
+            if action == "widgetLayout" {
+                try current.saveWidgetLayout(p, device: device)
+                return .object([:])
+            }
+            try current.editContext(revision,device:device)
             switch action {
             case "install":
                 guard let source else { throw Abort(.badRequest) }

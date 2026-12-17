@@ -45,6 +45,7 @@ extension ServerState {
             fields.removeValue(forKey:"generation")
             fields.removeValue(forKey:"directoryID")
             fields.removeValue(forKey:"mcpPins")
+            if binding.kind == .widget { fields["widgetLayout"] = components.widgetLayout?[binding.id] }
             fields["installation"] = .string(binding.component)
             if !bindingInTime(binding.id) { fields["enabled"] = .bool(false) }
             return .object(fields)
@@ -57,6 +58,7 @@ extension ServerState {
             project == nil || scopedAccounts.contains(id) ? row : nil
         }
         return .object(["revision":.int(contextRevision ?? 0),"installations":.array(packages),"bindings":.array(rows),
+                        "widgetRevision":.int(components.widgetRevision ?? 0),
                         "datasets":.array(sets),"connections":.array(connections),
                         "rules":.array(components.rules.values.filter { $0["binding"]?.uuid.map(ids.contains) == true }.compactMap { automationProjection($0) }),
                         "documents":try .encoding((documents ?? []).filter { ids.contains($0.binding) })])

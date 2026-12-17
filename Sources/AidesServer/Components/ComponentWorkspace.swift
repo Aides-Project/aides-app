@@ -2,6 +2,8 @@ import Foundation
 import AidesCore
 
 struct ComponentWorkspace: Codable, Sendable {
+    var widgetRevision: Int?
+    var widgetLayout: [UUID:CJ]?
     var settings = [UUID:CJ]()
     var datasets = [UUID:ComponentDataset]()
     var connections = [UUID:CJ]()
@@ -60,6 +62,7 @@ extension ServerState {
                 components.datasets[set.id] = set
                 for i in (documents ?? []).indices where documents?[i].binding == binding.id { documents?[i].binding = set.id }
             }
+            components.widgetLayout?[binding.id] = nil
             components.settings.removeValue(forKey:binding.id)
             components.directories.removeValue(forKey:binding.id)
             components.rules = components.rules.filter { $0.value["binding"]?.uuid != binding.id }
