@@ -130,6 +130,17 @@ struct LibrarySearch {
         return true
     }
 
+    static func hasIndex(_ partition: LibraryPartition) -> Bool {
+        var db: OpaquePointer?
+        defer { sqlite3_close(db) }
+        let flags = SQLITE_OPEN_READONLY | SQLITE_OPEN_NOFOLLOW
+        var info = stat()
+        let path = sqlitePath(partition.url)
+        return lstat(path, &info) == 0 && info.st_mode & S_IFMT == S_IFREG && info.st_nlink == 1 &&
+            sqlite3_open_v2(path, &db, flags, nil) == SQLITE_OK && matches(db, partition: partition) &&
+            sqlite3_exec(db, "SELECT rowid FROM docs LIMIT 1", nil, nil, nil) == SQLITE_OK
+    }
+
     private static func bm25(_ query: String, _ corpus: [Passage], index: LibraryPartition?) -> [Int]? {
         let terms = tokens(query, query: true).prefix(48)
         guard !terms.isEmpty else { return [] }

@@ -142,7 +142,21 @@ private struct ComponentInvocation: Sendable {
                 let current = await store.snapshot()
                 _ = try resolve(current,name:name,child:child)
                 guard case .page = source, !child else { throw ComponentAdapterError.denied }
-                return try await gateway.documentRows(binding:binding, device:device, query:input["query"]?.stringValue, store:store)
+                let preview = input["document"] != nil || input["version"] != nil
+                let detailed = input["metadata"]?.boolValue == true
+                if preview || detailed {
+                    guard payload["presentationVersion"]?.intValue == NativePresentation.version,
+                          case .page(let page) = source, record.definition(page)?["presentationVersion"]?.intValue == NativePresentation.version,
+                          let properties = schema["properties"],
+                          !preview || (!detailed && input["query"] == nil && input["document"]?.uuid != nil &&
+                              input["version"]?.intValue != nil && properties["document"]?["format"]?.text == "uuid" &&
+                              properties["version"]?["type"]?.text == "integer"),
+                          !detailed || properties["metadata"]?["type"]?.text == "boolean" else {
+                        throw ComponentAdapterError.denied
+                    }
+                }
+                return try await gateway.documentRows(binding:binding, device:device, query:input["query"]?.stringValue,
+                    document:input["document"]?.uuid, version:input["version"]?.intValue, detailed:detailed, store:store)
             }
             guard let key = settings["dataset"]?.uuid, let owner = UUID(uuidString:binding.component) else { throw ComponentAdapterError.denied }
             if effects.isSubset(of:["read"]) {

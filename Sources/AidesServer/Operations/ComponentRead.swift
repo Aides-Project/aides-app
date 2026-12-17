@@ -1,5 +1,6 @@
 import AidesCore
 import Foundation
+import Darwin
 import Vapor
 
 /// Only the policy can resolve a model-facing locator to one of the current
@@ -346,6 +347,7 @@ extension OperationGateway {
     /// Search only an active page's own copies. Re-authorize each document
     /// separately, then require the same set and versions before projection.
     func documentRows(binding: ComponentBinding, device: UUID, query: String?,
+                      document: UUID? = nil, version: Int? = nil, detailed: Bool = false,
                       store: StateStore<ServerState>) async throws -> CJ {
         func authorized() async throws -> [LibraryDocument] {
             let state = await store.snapshot()
@@ -358,11 +360,57 @@ extension OperationGateway {
             return (state.documents ?? []).filter { $0.binding == binding.id }
         }
         let docs = try await authorized()
+        let deadline = ContinuousClock.now + .seconds(8)
+        if document != nil || version != nil {
+            guard let document, let version, query == nil, !detailed,
+                  let doc = docs.first(where: { $0.id == document && $0.version == version }) else {
+                throw ComponentAdapterError.denied
+            }
+            let (resource, scope) = try policy.indexTarget(doc, in: await store.snapshot())
+            guard resource.binding.generation == binding.generation else { throw ComponentAdapterError.denied }
+            let pieces = try observed("page_preview", scope: scope, target: doc.id, key: doc.digest) {
+                try ComponentRead(.document(resource), registry: registry, until: deadline).passages(doc)
+            }
+            let rows = pieces.prefix(3).map { part in
+                CJ.object(["id":.id(doc.id), "version":.int(doc.version), "name":.string(doc.name),
+                           "location":.string(part.location.position), "text":.string(String(part.text.prefix(1200)))])
+            }
+            guard try await TaskBasis.fingerprint(authorized()) == TaskBasis.fingerprint(docs) else {
+                throw ComponentAdapterError.conflict
+            }
+            return .object(["items":.array(rows),"partial":.bool(pieces.count > 3 || pieces.prefix(3).contains { $0.text.count > 1200 })])
+        }
         guard let query else {
-            return .object(["items":.array(docs.map { .object(["id":.id($0.id),"name":.string($0.name),"version":.int($0.version)]) })])
+            var rows = [CJ]()
+            for doc in docs {
+                var row: [String:CJ] = ["id":.id(doc.id),"name":.string(doc.name),"version":.int(doc.version)]
+                if detailed {
+                    let (resource, scope) = try policy.indexTarget(doc, in: await store.snapshot())
+                    guard resource.binding.generation == binding.generation else { throw ComponentAdapterError.denied }
+                    try observed("page_copy_metadata",scope:scope,target:doc.id,key:doc.digest) {
+                        let grant = ComponentRead(.document(resource),registry:registry,until:deadline)
+                        let file = registry.file(doc.id)
+                        row["type"] = .string((doc.name as NSString).pathExtension.uppercased())
+                        // Only metadata of the imported copy is available, never that of the external original.
+                        try ChatAttachmentFiles.withDirectory(in: file.deletingLastPathComponent()) { directory in
+                            var info = stat()
+                            if fstatat(directory, file.lastPathComponent, &info, AT_SYMLINK_NOFOLLOW) == 0,
+                               info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1 {
+                                let date = Date(timeIntervalSince1970:Double(info.st_mtimespec.tv_sec))
+                                row["updated"] = .string(ISO8601DateFormatter().string(from:date))
+                                row["indexed"] = .bool(LibrarySearch.hasIndex(try grant.index(for:doc)))
+                            }
+                        }
+                    }
+                }
+                rows.append(.object(row))
+            }
+            guard try await TaskBasis.fingerprint(authorized()) == TaskBasis.fingerprint(docs) else {
+                throw ComponentAdapterError.conflict
+            }
+            return .object(["items":.array(rows)])
         }
         guard (1...200).contains(query.count) else { throw ComponentAdapterError.limit }
-        let deadline = ContinuousClock.now + .seconds(8)
         var rows = [CJ]()
         for doc in docs {
             let current = await store.snapshot()
