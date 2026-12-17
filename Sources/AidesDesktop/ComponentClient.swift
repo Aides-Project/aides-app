@@ -158,8 +158,23 @@ final class ComponentClient {
         }?.text("status")
     }
 
-    func pageRequest(_ action: String, binding: ComponentJSON, fields: Payload = [:]) async throws -> ComponentJSON {
+    /// The timer retains the original widget while layout edits keep the page alive.
+    /// Only presentation may drift. Never follow a replacement grant or a hidden card.
+    private func visibleWidget(matching original: ComponentJSON) throws -> ComponentJSON {
+        let matches = bindings.filter { $0.fieldID == original.fieldID }
+        guard matches.count == 1, let current = matches.first, current.flag("enabled"),
+              current.items("projects").isEmpty, current["widgetLayout"]?.flag("hidden") != true,
+              current.updating("widgetLayout", nil) == original.updating("widgetLayout", nil),
+              !pagePresentation(current).needsReview else { throw CancellationError() }
+        return current
+    }
+
+    func pageRequest(_ action: String, binding original: ComponentJSON, fields: Payload = [:]) async throws -> ComponentJSON {
+        let widgetRead = original.text("kind") == "widget" &&
+            (action == "page" || (action == "invoke" && fields["readOnly"] == .bool(true)))
+        let binding = widgetRead ? try visibleWidget(matching: original) : original
         guard let area, binding.flag("enabled"), bindings.contains(binding),
+              action == "approve" || binding["widgetLayout"]?.flag("hidden") != true,
               let version = binding["version"], let id = binding["id"] else { throw CancellationError() }
         guard !pagePresentation(binding).needsReview else { throw ComponentPagePresentation.ReviewRequired() }
         var body = fields
@@ -171,6 +186,7 @@ final class ComponentClient {
         if action == "approve" || result.text("status") == "waiting" || result.text("status") == "unknown" {
             activityChanged()
         }
+        if widgetRead { _ = try visibleWidget(matching: original) }
         return result
     }
 }
