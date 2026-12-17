@@ -130,7 +130,9 @@ struct PresentationCalendar: View {
                     .allowsHitTesting(false)
             }
         }
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(weekSpace)) } action: {
+        .onGeometryChange(for: CGRect.self) { [weekSpace] proxy in
+            proxy.frame(in: .named(weekSpace))
+        } action: {
             dayFrames[day] = $0
         }
         .onDisappear { dayFrames[day] = nil }
