@@ -7,11 +7,17 @@ struct ComponentSettings: View {
     let workspace: Workspace
     @ViewState private var client: ComponentClient
     @ViewState private var selected = ""
+    private let setup: ComponentSetupTarget?
+    private let open: ((WorkspacePage) -> Void)?
     @ViewState private var error: String?
     @ViewState private var confirmation: ComponentConfirmation?
 
-    init(workspace: Workspace, areaID: UUID? = nil, projectID: UUID? = nil) {
+    init(workspace: Workspace, areaID: UUID? = nil, projectID: UUID? = nil, installationID: String? = nil,
+         setup: ComponentSetupTarget? = nil, open: ((WorkspacePage) -> Void)? = nil) {
+        self.setup = setup
+        self.open = open
         self.workspace = workspace
+        _selected = ViewState(initialValue: installationID ?? "")
         _client = ViewState(initialValue: ComponentClient(workspace: workspace, area: areaID, project: projectID))
     }
 
@@ -23,6 +29,14 @@ struct ComponentSettings: View {
             if let revision = client.revision {
                 if client.area == nil {
                     ComponentSources(workspace: workspace, client: client, revision: revision, confirmation: $confirmation, error: $error)
+                } else if let setup, let open {
+                    if setup.valid(in: workspace), let item = client.installations.first(where: setup.matches) {
+                        ComponentNextStep(client: client, target: setup, open: open)
+                        entries(item, revision: revision)
+                    } else {
+                        Label(L10n.text("This installation changed. Reopen the component to continue."),
+                              systemImage: "exclamationmark.triangle")
+                    }
                 } else {
                     areaContents(revision)
                 }
@@ -57,6 +71,15 @@ struct ComponentSettings: View {
         } message: { Text($0.summary) }
     }
 
+    private func entries(_ item: ComponentJSON, revision: Int) -> some View {
+        ForEach(["connector","skill","view","widget"], id: \.self) { kind in
+            ForEach(item["manifest"]?.items(kind + "s") ?? [], id: \.fieldID) { entry in
+                ComponentEntrySettings(workspace: workspace, client: client, revision: revision, item: item,
+                    entry: entry, kind: kind, confirmation: $confirmation, error: $error)
+            }
+        }
+    }
+
     @ViewBuilder
     private func areaContents(_ revision: Int) -> some View {
         Section {
@@ -78,12 +101,7 @@ struct ComponentSettings: View {
                     if item.flag("invalid") {
                         Text(L10n.text("Invalid package. Reinstall it.")).foregroundStyle(.orange)
                     } else {
-                        ForEach(["connector","skill","view","widget"], id: \.self) { kind in
-                            ForEach(item["manifest"]?.items(kind + "s") ?? [], id: \.fieldID) { entry in
-                                ComponentEntrySettings(workspace: workspace, client: client, revision: revision, item: item,
-                                    entry: entry, kind: kind, confirmation: $confirmation, error: $error)
-                            }
-                        }
+                        entries(item, revision: revision)
                     }
                 }
             }
@@ -129,6 +147,8 @@ struct ComponentSources: View {
     @Environment(\.reviewOfficialComponent) private var reviewOfficialComponent
     @ViewState private var index: ComponentJSON?
     @ViewState private var loading = false
+    @ViewState private var setup: ComponentSetupTarget?
+    @Environment(\.componentSetupNavigation) private var setupNavigation
     @ViewState private var repo = ""
     @ViewState private var version = ""
     @ViewState private var notices: [ComponentJSON] = []
@@ -152,7 +172,11 @@ struct ComponentSources: View {
 
     var body: some View {
         Section(L10n.text("Install")) {
-            HStack {
+            Label(workspace.isLocalMode ? L10n.text("Runs on this Mac") :
+                    L10n.text("Runs on the remote Mac · \(workspace.address)"),
+                  systemImage: workspace.isLocalMode ? "desktopcomputer" : "network")
+                .textSelection(.enabled)
+            SettingsActions {
                 Button(L10n.text("Official catalog")) { loadIndex() }.disabled(loading)
                 Button(L10n.text("Import ZIP or folder…")) { pick(nil) }
                 Link(L10n.text("Marketplace"), destination: AidesSite.page("marketplace"))
@@ -190,12 +214,22 @@ struct ComponentSources: View {
             Text(L10n.text("Installation grants no access. Choose resources and permissions in Area Settings."))
                 .font(.caption).foregroundStyle(.secondary)
         }
+        .sheet(item: $setup) { target in
+            ComponentSetupFlow(workspace: workspace, target: target, close: { setup = nil }) { area, page in
+                setup = nil
+                setupNavigation?.open(area, page)
+            }.frame(width: 610, height: 500)
+        }
         .task(id: updateKey) { await checkUpdates() }
         if client.installations.isEmpty { Text(L10n.text("No components added")) }
         ForEach(client.installations, id: \.fieldID) { item in
             Section(item["manifest"]?.fieldName ?? item.fieldID) {
                 Text(item.sourceLabel + " · " + (item["manifest"]?.text("version") ?? ""))
                     .font(.callout).textSelection(.enabled)
+                if let target = ComponentSetupTarget(item, device: workspace.deviceID, reset: workspace.workspaceResetRevision) {
+                    Button(L10n.text("Set up in an Area")) { setup = target }
+                        .accessibilityIdentifier("setup-installation-" + item.fieldID)
+                }
                 if item.flag("invalid") { Text(L10n.text("Invalid package. Reinstall it.")).foregroundStyle(.orange) }
                 if item.text("source") == "github" {
                     if let notice = notices.first(where: { $0.text("installation") == item.fieldID }) {
@@ -295,6 +329,16 @@ struct ComponentSources: View {
         }
     }
 
+    private func installAndLocate(_ payload: ComponentClient.Payload) async throws {
+        let device = workspace.deviceID
+        let reset = workspace.workspaceResetRevision
+        let receipt = try await client.change("install", payload, at: revision)
+        guard device == workspace.deviceID, reset == workspace.workspaceResetRevision else { return }
+        // Older servers return no receipt. Leave their verified installation list
+        // available for explicit selection instead of guessing from the short ID.
+        setup = ComponentSetupTarget.resolve(receipt, in: client.installations, device: device, reset: reset)
+    }
+
     private func loadIndex() {
         loading = true
         Task {
@@ -331,7 +375,7 @@ struct ComponentSources: View {
             summary: [repo, version, digest, target?.packageLabel,
                       target == nil ? nil : L10n.text("Updating pauses affected bindings until you review them.")].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n"),
             button: L10n.text("Install")) {
-            try await client.change("install", body, at: revision)
+            try await installAndLocate(body)
         }
     }
 
@@ -354,7 +398,7 @@ struct ComponentSources: View {
                             try batch.stage(in: workspace, id: token)
                             var body: ComponentClient.Payload = ["token": .string(token.uuidString)]
                             body["installation"] = target?["id"]
-                            try await client.change("install", body, at: revision)
+                            try await installAndLocate(body)
                         }
                     } else {
                         let bytes = try LocalImport.read(url, limit: 5_242_880)
@@ -362,7 +406,7 @@ struct ComponentSources: View {
                             summary: summary + "\nSHA-256 · " + LocalImport.digest(bytes), button: L10n.text("Install")) {
                             var body: ComponentClient.Payload = ["zip": .string(bytes.base64EncodedString())]
                             body["installation"] = target?["id"]
-                            try await client.change("install", body, at: revision)
+                            try await installAndLocate(body)
                         }
                     }
                 } catch { self.error = L10n.error(error.localizedDescription) }

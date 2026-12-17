@@ -1,0 +1,45 @@
+import Foundation
+import Testing
+import AidesCore
+@testable import AidesDesktop
+
+struct ComponentSetupTests {
+    let instance = UUID()
+    let generation = UUID()
+    let device = UUID()
+    private func row(_ id: UUID, _ generation: UUID, invalid: Bool = false) -> ComponentJSON {
+        .object(["id": .string(id.uuidString), "generation": .string(generation.uuidString),
+                 "manifest": .object(["id": .string("example"), "name": .string("Example")]),
+                 "invalid": .bool(invalid)])
+    }
+    private var receipt: ComponentJSON {
+        .object(["installation": .string(instance.uuidString), "generation": .string(generation.uuidString)])
+    }
+
+    @Test func setupRequiresUnambiguousConfirmedGeneration() throws {
+        let selected = row(instance, generation)
+        let fork = row(UUID(), generation)
+        let candidates = [fork, selected]
+        let match = try #require(ComponentSetupTarget.resolve(receipt, in: candidates, device: device, reset: 2))
+        #expect(match.matches(selected))
+        #expect(!match.matches(fork))
+        #expect(!match.matches(row(instance,UUID())))
+        #expect(!match.matches(row(instance,generation,invalid:true)))
+        #expect(ComponentSetupTarget.resolve(receipt, in: [selected, selected], device: device, reset: 2) == nil)
+        #expect(ComponentSetupTarget.resolve(receipt, in: [fork], device: device, reset: 2) == nil)
+        #expect(ComponentSetupTarget.resolve(.object([:]), in: candidates, device: device, reset: 2) == nil)
+        #expect(ComponentSetupTarget.resolve(receipt, in: candidates, device: nil, reset: 2) == nil)
+    }
+
+    @MainActor @Test func changingDeviceOrLosingConnectionInvalidatesSetup() throws {
+        let workspace = Workspace(preview: true)
+        workspace.deviceID = device
+        let target = try #require(ComponentSetupTarget(row(instance,generation),device:device,reset:0))
+        #expect(target.valid(in: workspace))
+        workspace.deviceID = UUID()
+        #expect(!target.valid(in: workspace))
+        workspace.deviceID = device
+        workspace.isConnected = false
+        #expect(!target.valid(in: workspace))
+    }
+}

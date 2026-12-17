@@ -14,6 +14,9 @@ struct OfficialInstallSheet: View {
     @ViewState private var review: OfficialReview?
     @ViewState private var busy = false
     @ViewState private var error: String?
+    @ViewState private var installed: ComponentSetupTarget?
+    @ViewState private var setup: ComponentSetupTarget?
+    @Environment(\.componentSetupNavigation) private var setupNavigation
     @ViewState private var finished = false
 
     init(workspace: Workspace, target: OfficialInstallRequest, openArea: @escaping (UUID) -> Void) {
@@ -24,97 +27,138 @@ struct OfficialInstallSheet: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            PageHeading(review?.entry?.fieldName ?? target.id, description: L10n.text("Official catalog"))
-            if let error { Text(error).foregroundStyle(.orange).textSelection(.enabled) }
-            if let review {
-                if finished {
-                    Label(L10n.text("Installed"), systemImage: "checkmark.circle")
-                    Text(L10n.text("Choose an Area to set up entries, resources and permissions."))
-                    if workspace.state.areas.isEmpty {
-                        Text(L10n.text("Create an Area, then open Area Settings → Components.")).foregroundStyle(.secondary)
-                    } else {
-                        Menu(L10n.text("Open Area Settings")) {
-                            ForEach(workspace.state.areas) { area in
-                                Button(area.name) { dismiss(); openArea(area.id) }
-                            }
-                        }
-                    }
-                } else {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 12) {
-                            Text(review.statusLabel).font(.headline)
-                            if review.index.flag("cached") {
-                                Text(L10n.error(review.index.text("reason"))).foregroundStyle(.orange)
-                                Text(L10n.text("Catalog issued at \(review.index.text("issuedAt"))")).font(.caption)
-                            }
-                            LabeledContent(L10n.text("App Server"), value: workspace.address)
-                            LabeledContent(L10n.text("Workspace"), value: review.index.text("workspaceID"))
-                            if let item = review.entry { details(item) }
-                        }
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    Text(L10n.text("Installation grants no access. Choose resources and permissions in Area Settings."))
-                        .font(.callout).foregroundStyle(.secondary)
+        Group {
+            if let setup {
+                ComponentSetupFlow(workspace: workspace, target: setup, close: { dismiss() }) { area, page in
+                    dismiss()
+                    if let setupNavigation { setupNavigation.open(area, page) }
+                    else { openArea(area) }
                 }
-            }
-            HStack {
-                if busy { ProgressView().controlSize(.small) }
-                if !finished { Button(L10n.text("Reload")) { Task { await load() } }.disabled(busy) }
-                Spacer()
-                Button(finished ? L10n.text("Done") : L10n.text("Cancel")) { dismiss() }
-                    .keyboardShortcut(.cancelAction).disabled(client.busy)
-                if let review, let request = review.request, !finished {
-                    Button(review.actionLabel) {
-                        Task { await confirm(request, revision: review.revision) }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(busy)
-                }
+            } else {
+                summary
             }
         }
-        .padding(24)
-        .frame(width: 560)
-        .frame(height: finished ? 252 : 504)
+        .frame(width: 610, height: 500)
+        .buttonStyle(.desktopFlat)
         .interactiveDismissDisabled(client.busy)
         .task { await load() }
         .onDisappear { client.invalidate() }
     }
 
-    @ViewBuilder
-    private func details(_ item: ComponentJSON) -> some View {
-        Text(item.text("description"))
-        HStack {
-            if let url = AidesSite.source(item.text("repository")) {
-                Link(item.text("repository"), destination: url)
-            }
-            Spacer()
-            if let url = AidesSite.marketplace(item.fieldID) { Link(L10n.text("Marketplace"), destination: url) }
-        }
-        LabeledContent(L10n.text("Version"), value: item.text("version"))
-        LabeledContent(L10n.text("Requires Aides"), value: item.text("minAidesVersion"))
-        if let id = review?.request?["installation"]?.stringValue {
-            LabeledContent(L10n.text("Installation"), value: id)
-            Text(L10n.text("Updating pauses affected bindings until you review them.")).foregroundStyle(.orange)
-        }
-        Text("SHA-256 · " + item.text("digest")).font(.caption)
-        Divider()
-        Text(L10n.text("Entries")).font(.headline)
-        ForEach(Array(item.items("entries").enumerated()), id: \.offset) { _, entry in
-            Text(L10n.lookup(entry.text("kind").capitalized) + " · " + entry.fieldID)
-        }
-        if !item.items("capabilities").isEmpty {
-            Text(L10n.text("Capabilities and permissions")).font(.headline)
-            ForEach(Array(item.items("capabilities").enumerated()), id: \.offset) { _, op in
-                VStack(alignment: .leading, spacing: 4) {
-                    Text([op.text("connector"), op.text("operation"), op.text("adapter")].joined(separator: " · "))
-                    Text(op.strings("effects").joined(separator: ", ") + " · " + op.strings("availability").joined(separator: ", "))
-                    let scope = op.strings("resources") + ["connection", "destination", "program"].compactMap { op[$0]?.stringValue }
-                    if !scope.isEmpty { Text(scope.joined(separator: " · ")) }
+    private var summary: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                PageHeading(review?.entry?.fieldName ?? target.id, description: L10n.text("Official catalog"))
+                if let item = review?.entry {
+                    Text(verbatim: item.text("version")).monospacedDigit()
+                        .foregroundStyle(.secondary)
                 }
-                .font(.callout)
+            }.padding(.horizontal, 22).padding(.vertical, 16)
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 13) {
+                    if let error { Text(error).foregroundStyle(.orange) }
+                    if let review {
+                        Label(finished ? L10n.text("Installed") : review.statusLabel,
+                              systemImage: installed != nil ? "checkmark.circle" : "shippingbox")
+                            .desktopUIFont(.title3, weight: .semibold)
+                        if review.index.flag("cached") {
+                            Text(L10n.error(review.index.text("reason"))).foregroundStyle(.orange)
+                            Text(L10n.text("Catalog issued at \(review.index.text("issuedAt"))")).desktopUIFont(.caption)
+                        }
+                        if let item = review.entry { details(item, in: review) }
+                    }
+                }
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 22).padding(.vertical, 16)
             }
+            Divider()
+            VStack(alignment: .leading, spacing: 12) {
+                Label(L10n.text("Installation grants no access. Choose resources and permissions in Area Settings."),
+                      systemImage: "lock")
+                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    if busy { ProgressView().controlSize(.small) }
+                    if installed == nil { Button(L10n.text("Reload")) { Task { await load() } }.disabled(busy) }
+                    Spacer()
+                    Button(installed == nil ? L10n.text("Cancel") : L10n.text("Set up later")) { dismiss() }
+                        .keyboardShortcut(.cancelAction).disabled(client.busy)
+                    if let installed {
+                        Button(L10n.text("Set up in an Area")) { setup = installed }
+                            .accessibilityIdentifier("official-configure")
+                            .buttonStyle(.desktopFlatProminent)
+                            .disabled(!installed.valid(in: workspace) || busy)
+                    } else if let review, let request = review.request, !finished {
+                        Button(review.actionLabel) {
+                            Task { await confirm(request, revision: review.revision) }
+                        }
+                        .accessibilityIdentifier("official-confirm")
+                        .buttonStyle(.desktopFlatProminent)
+                        .disabled(busy)
+                    }
+                }
+            }.padding(.horizontal, 22).padding(.vertical, 14)
+        }
+    }
+
+    @ViewBuilder
+    private func details(_ item: ComponentJSON, in review: OfficialReview) -> some View {
+        Text(verbatim: item.text("description")).fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: 8) {
+            LabeledContent(L10n.text("Source")) {
+                if let url = AidesSite.source(item.text("repository")) {
+                    Link(item.text("repository"), destination: url)
+                }
+            }
+            LabeledContent(L10n.text("App Server"), value: workspace.isLocalMode
+                           ? L10n.text("This Mac") : workspace.address)
+            LabeledContent(L10n.text("Workspace"), value: String(review.index.text("workspaceID").prefix(8)))
+            LabeledContent(L10n.text("Requires Aides"), value: item.text("minAidesVersion"))
+        }
+        .desktopUIFont(.callout)
+        if !finished, review.request?["installation"] != nil {
+            Label(L10n.text("Updating pauses affected bindings until you review them."),
+                  systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+        }
+        ForEach(client.installations.filter {
+            $0["manifest"]?.fieldID == target.id && (!$0.isOfficial || $0["repositoryID"] != item["repositoryID"])
+        }, id: \.fieldID) { other in
+            Label(L10n.text("Separate installation with the same ID · \(other.sourceLabel)"),
+                  systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+        }
+        Divider()
+        Text(L10n.text("Capabilities and permissions")).desktopUIFont(.headline)
+        let entries = item.items("entries")
+        Text(EntryKindLabels.summary(entries)).desktopUIFont(.callout)
+        ForEach(Array(item.items("capabilities").enumerated()), id: \.offset) { _, op in
+            VStack(alignment: .leading, spacing: 4) {
+                Text(verbatim: op.text("operation") + " · " + EntryKindLabels.effects(op))
+                    .desktopUIFont(.body, weight: .medium)
+                let scope = op.strings("resources") + ["connection", "destination", "program"].compactMap { op[$0]?.stringValue }
+                if !scope.isEmpty { Text(verbatim: scope.joined(separator: " · ")).textSelection(.enabled) }
+                Text(verbatim: op.text("adapter") + " · " + op.strings("availability").joined(separator: ", "))
+                    .foregroundStyle(.secondary)
+            }.desktopUIFont(.callout).fixedSize(horizontal: false, vertical: true)
+        }
+        DisclosureGroup(L10n.text("Technical details")) {
+            VStack(alignment: .leading, spacing: 8) {
+                SettingsDetail(L10n.text("Workspace"), value: review.index.text("workspaceID"))
+                if let id = installed?.id.uuidString ?? review.request?["installation"]?.stringValue {
+                    SettingsDetail(L10n.text("Installation"), value: id)
+                }
+                if let id = item["repositoryID"]?.intValue {
+                    SettingsDetail(L10n.text("Repository ID"), value: String(id))
+                }
+                SettingsDetail("SHA-256", value: item.text("digest"))
+                ForEach(Array(entries.enumerated()), id: \.offset) { _, entry in
+                    Text(verbatim: entry.text("kind") + " · " + entry.fieldID)
+                }
+                if let url = AidesSite.marketplace(item.fieldID) { Link(L10n.text("Marketplace"), destination: url) }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, 8)
         }
     }
 
@@ -123,12 +167,20 @@ struct OfficialInstallSheet: View {
         busy = true
         defer { busy = false }
         error = nil
+        installed = nil
+        finished = false
         review = nil
         await client.refresh(force: true)
         guard let revision = client.revision else { error = client.message; return }
         do {
             let index = try await client.request("index")
-            review = try OfficialReview(index: index, target: target, device: device, installations: client.installations, revision: revision)
+            let validated = try OfficialReview(index: index, target: target, device: device, installations: client.installations, revision: revision)
+            guard workspace.deviceID == device else { throw CancellationError() }
+            review = validated
+            if validated.status == "installed", let receipt = index["selections"]?[target.id] {
+                installed = ComponentSetupTarget.resolve(receipt, in: client.installations,
+                    device: device, reset: workspace.workspaceResetRevision)
+            }
         } catch is CancellationError { return }
         catch { self.error = L10n.error(error.localizedDescription) }
     }
@@ -138,8 +190,19 @@ struct OfficialInstallSheet: View {
         busy = true
         defer { busy = false }
         do {
-            try await client.change("install", request, at: revision)
+            let device = workspace.deviceID
+            let reset = workspace.workspaceResetRevision
+            let receipt = try await client.change("install", request, at: revision)
+            guard device == workspace.deviceID, reset == workspace.workspaceResetRevision else { throw CancellationError() }
             finished = true
+            if let instance = ComponentSetupTarget.resolve(receipt, in: client.installations, device: device, reset: reset),
+               let row = client.installations.first(where: instance.matches), row.isOfficial,
+               row["repositoryID"] == review?.entry?["repositoryID"], row["manifest"]?.fieldID == target.id,
+               row["digest"] == review?.entry?["digest"] {
+                installed = instance
+            } else {
+                error = L10n.text("Reload to verify the installed component before setup.")
+            }
         } catch is CancellationError { return }
         catch {
             // A changed target or an uncertain transport result requires another read.
@@ -171,5 +234,19 @@ extension OfficialReview {
         case "unlisted": L10n.text("This component is not in the official catalog.")
         default: L10n.text("Update paused. Check the repository owner and release integrity.")
         }
+    }
+}
+
+private enum EntryKindLabels {
+    static func summary(_ entries: [ComponentJSON]) -> String {
+        [("connector","Connector"),("skill","Skill"),("view","View"),("widget","Widget")].compactMap { key, label in
+            entries.contains(where: { $0.text("kind") == key }) ? L10n.lookup(label) : nil
+        }.joined(separator: " · ")
+    }
+
+    static func effects(_ op: ComponentJSON) -> String {
+        let names = ["read":"Read", "create":"Create", "update":"Update", "delete":"Delete",
+                     "execute":"Execute", "outbound":"Send data"]
+        return op.strings("effects").map { L10n.lookup(names[$0] ?? $0) }.joined(separator: " · ")
     }
 }

@@ -55,8 +55,9 @@ struct ComponentEntrySettings: View {
             }
             ForEach(bound, id: \.fieldID) { binding in
                 HStack {
-                    Label(binding.fieldName + " · " + String(binding.fieldID.prefix(8)), systemImage:
+                    Label(binding.fieldName, systemImage:
                         binding.flag("enabled") ? "checkmark.circle" : "pause.circle")
+                        .help(binding.fieldID)
                     Spacer()
                     if client.project == nil {
                         Button(L10n.text("Edit…")) { edit = BindingDraft(existing: binding) }
@@ -143,7 +144,7 @@ struct ComponentEntrySettings: View {
 struct BindingDraft: Identifiable {
     let id = UUID()
     var value: ComponentJSON
-    init(existing: ComponentJSON) { value = existing }
+    init(existing: ComponentJSON) { value = existing.updating("widgetLayout", nil) }
     init(area: UUID, installation: String, kind: String, entry: ComponentJSON) {
         value = .object(["area": .string(area.uuidString), "kind": .string(kind), "entry": .string(entry.fieldID),
             "installation": .string(installation), "enabled": .bool(true), "name": .string(entry.fieldName),
@@ -208,7 +209,7 @@ private struct ComponentBindingEditor: View {
                     if kind == "skill" || kind == "connector" {
                         Toggle(L10n.text("Eligible for cloud approval"), isOn: flag("eligible"))
                     }
-                    if kind == "widget" {
+                    if kind == "widget" && client.widgetRevision == nil {
                         Picker(L10n.text("Size"), selection: string("size", fallback: "medium")) {
                             ForEach(["small","medium","large"], id: \.self) { Text(L10n.lookup($0.capitalized)).tag($0) }
                         }
