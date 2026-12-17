@@ -48,13 +48,22 @@ struct ChatSearchOverlay: View {
                             .textFieldStyle(.plain)
                             .focused($searchFocused)
                             .accessibilityIdentifier("chat-search-input")
-                            .onSubmit { if let current { openChat(current.id) } }
+                            .onSubmit {
+                                // AppKit can retain the original field action across
+                                // highlight changes. Resolve the current state here.
+                                let live = matchingChats(chats, query: query)
+                                if let id = live.first(where: { $0.id == selected })?.id ?? live.first?.id {
+                                    openChat(id)
+                                }
+                            }
                             .onKeyPress(keys: [.upArrow, .downArrow]) { press in
-                                guard let current, let index = results.firstIndex(where: { $0.id == current.id }),
+                                let live = matchingChats(chats, query: query)
+                                guard !live.isEmpty,
                                       (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() != true
                                 else { return .ignored }
                                 let offset = press.key == .upArrow ? -1 : 1
-                                selected = results[min(results.count - 1, max(0, index + offset))].id
+                                let index = live.firstIndex { $0.id == selected } ?? 0
+                                selected = live[min(live.count - 1, max(0, index + offset))].id
                                 return .handled
                             }
                         Text(scope).lineLimit(1).help(scope).desktopUIFont(.callout, weight: .medium)

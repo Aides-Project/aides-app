@@ -3,6 +3,29 @@ import SwiftUI
 // Use the SwiftUI property wrapper on both full Xcode and Command Line Tools.
 typealias ViewState<Value> = SwiftUI.State<Value>
 
+struct WorkspaceChatCommand {
+    let perform: @MainActor () -> Void
+}
+
+extension FocusedValues {
+    @Entry var createWorkspaceChat: WorkspaceChatCommand?
+}
+
+struct WorkspaceCommands: Commands {
+    @FocusedValue(\.createWorkspaceChat) private var newChat
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some Commands {
+        CommandGroup(replacing: .newItem) {
+            Button(L10n.text("New Chat")) { newChat?.perform() }
+                .keyboardShortcut("n")
+                .disabled(newChat == nil)
+            Button(L10n.text("New Window")) { openWindow(id: "aides-workspace") }
+                .keyboardShortcut("n", modifiers: [.command, .option])
+        }
+    }
+}
+
 @main
 struct AidesDesktopApp: App {
     @ViewState private var workspace = Workspace(preview: CloudPreviewData.isPreview)
@@ -17,7 +40,7 @@ struct AidesDesktopApp: App {
     }
 
     var body: some Scene {
-        WindowGroup(CloudPreviewData.isPreview || ComponentPreview.requested ? "Aides Preview" : "Aides") {
+        WindowGroup(CloudPreviewData.isPreview || ComponentPreview.requested ? "Aides Preview" : "Aides", id: "aides-workspace") {
             if ComponentPreview.requested {
                 ComponentPreview()
                     .environment(\.locale, L10n.locale)
@@ -44,6 +67,7 @@ struct AidesDesktopApp: App {
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1230, height: 800)
         .commands {
+            WorkspaceCommands()
             CommandGroup(replacing: .help) {
                 Button(L10n.text("Aides Help")) { NSWorkspace.shared.open(AidesSite.page("docs/getting-started")) }
                 Button(L10n.text("Marketplace")) { NSWorkspace.shared.open(AidesSite.page("marketplace")) }

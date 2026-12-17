@@ -6,6 +6,7 @@ struct AreaDetailsFields: View {
     @Binding var icon: AreaIcon
 
     @Binding var tint: AreaTint
+    var submitName: () -> Void = {}
     @ViewState private var search = ""
     @AppStorage("aides.recentAreaIcons") private var recent = ""
 
@@ -22,6 +23,7 @@ struct AreaDetailsFields: View {
         VStack(alignment: .leading, spacing: 12) {
             TextField(L10n.text("Name"), text: $name)
                 .textFieldStyle(.roundedBorder).accessibilityIdentifier("area-name")
+                .onSubmit(submitName)
             HStack {
                 Label(L10n.text("Icon"), systemImage: icon.rawValue)
                     .desktopUIFont(.callout, weight: .medium)
@@ -140,10 +142,24 @@ struct NewAreaSheet: View {
     @ViewState private var icon = AreaIcon.folder
     @ViewState private var tint = AreaTint.monochrome
 
+    @ViewState private var submitting = false
+
+    private func create() {
+        guard !submitting, !workspace.isWorking, !name.trimmed.isEmpty, name.trimmed.count <= 80 else { return }
+        submitting = true
+        Task {
+            defer { submitting = false }
+            if let id = await workspace.createArea(name: name.trimmed, icon: icon, tint: tint) {
+                dismiss()
+                onCreated(id)
+            }
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             PageHeading(L10n.text("New Area"))
-            AreaDetailsFields(name: $name, icon: $icon, tint: $tint)
+            AreaDetailsFields(name: $name, icon: $icon, tint: $tint, submitName: create)
 
             if let error = workspace.error {
                 Text(L10n.error(error))
@@ -156,14 +172,7 @@ struct NewAreaSheet: View {
                 Spacer()
                 Button(L10n.text("Cancel")) { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                Button(L10n.text("Create")) {
-                    Task {
-                        if let id = await workspace.createArea(name: name.trimmed, icon: icon, tint: tint) {
-                            dismiss()
-                            onCreated(id)
-                        }
-                    }
-                }
+                Button(L10n.text("Create"), action: create)
                 .buttonStyle(.desktopFlatProminent)
                 .keyboardShortcut(.defaultAction)
                 .disabled(name.trimmed.isEmpty || name.trimmed.count > 80 || workspace.isWorking)
@@ -182,11 +191,23 @@ struct NewProjectSheet: View {
     @Environment(\.dismiss) private var dismiss
     @ViewState private var name = ""
 
+    @ViewState private var submitting = false
+
+    private func create() {
+        guard !submitting, !workspace.isWorking, !name.trimmed.isEmpty, name.trimmed.count <= 120 else { return }
+        submitting = true
+        Task {
+            defer { submitting = false }
+            if await workspace.createProject(name: name.trimmed, areaID: areaID) { dismiss() }
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             PageHeading(L10n.text("New Project"))
             TextField(L10n.text("Name"), text: $name)
                 .textFieldStyle(.roundedBorder)
+                .onSubmit(create)
 
             if let error = workspace.error {
                 Text(L10n.error(error))
@@ -199,13 +220,7 @@ struct NewProjectSheet: View {
                 Spacer()
                 Button(L10n.text("Cancel")) { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                Button(L10n.text("Create")) {
-                    Task {
-                        if await workspace.createProject(name: name.trimmed, areaID: areaID) {
-                            dismiss()
-                        }
-                    }
-                }
+                Button(L10n.text("Create"), action: create)
                 .buttonStyle(.desktopFlatProminent)
                 .keyboardShortcut(.defaultAction)
                 .disabled(name.trimmed.isEmpty || name.trimmed.count > 120 || workspace.isWorking)

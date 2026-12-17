@@ -31,6 +31,11 @@ struct WorkspaceView: View {
 
     private var showsModelDialog: Bool { cloudDialog != nil || showsLocalCatalog }
     private var canCreate: Bool { workspace.isConnected && !workspace.isConnectionBusy && !workspace.isWorking }
+    private var allowsWorkspaceCommands: Bool {
+        canCreate && !showsSettings && !showsModelDialog && !showsChatSearch &&
+        creationSheet == nil && installs.review == nil
+    }
+
     private var currentArea: Area? { workspace.state.areas.first { $0.id == navigation.location.areaID } }
     private var scope: AreaScope? {
         guard let area = currentArea, let session = ChatSession(workspace) else { return nil }
@@ -125,6 +130,11 @@ struct WorkspaceView: View {
                 navigate(to: .area(area))
                 navigation.show(page)
             })
+            .focusedSceneValue(\.createWorkspaceChat, allowsWorkspaceCommands ? WorkspaceChatCommand {
+                guard allowsWorkspaceCommands, NSApp.keyWindow?.sheetParent == nil,
+                      NSApp.keyWindow?.attachedSheet == nil else { return }
+                showComposer(at: .init(location: navigation.location, projectID: nil))
+            } : nil)
             .modifier(AreaSubscription(workspace: workspace, scope: scope, lease: $areaSession, navigation: $navigation))
     }
 
@@ -179,6 +189,18 @@ struct WorkspaceView: View {
         }
     }
 
+    private func cycleArea(_ delta: Int) {
+        let destinations: [WorkspaceLocation] = [.home] + Area.ordered(workspace.state.areas).map { .area($0.id) }
+        guard let index = destinations.firstIndex(of: navigation.location) else { return }
+        navigate(to: destinations[(index + delta + destinations.count) % destinations.count])
+    }
+
+    private func cyclePage(_ delta: Int) {
+        let targets: [WorkspacePage] = [.dashboard] + pages.map { .component($0.id) } + [.activity]
+        let index = targets.firstIndex { $0 == navigation.page } ?? 0
+        navigation.show(targets[(index + delta + targets.count) % targets.count])
+    }
+
     private var keyboardCommands: some View {
         Group {
             Button(L10n.text("New Chat")) {
@@ -188,7 +210,15 @@ struct WorkspaceView: View {
                 .keyboardShortcut("f", modifiers: [.command, .shift])
             Button(L10n.text("New Area")) { creationSheet = .area }
                 .keyboardShortcut("a", modifiers: [.command, .option])
+            Button(L10n.text("Previous Area")) { cycleArea(-1) }
+                .keyboardShortcut(.upArrow, modifiers: [.command, .option])
+            Button(L10n.text("Next Area")) { cycleArea(1) }
+                .keyboardShortcut(.downArrow, modifiers: [.command, .option])
             if let area = currentArea {
+                Button(L10n.text("Previous page")) { cyclePage(-1) }
+                    .keyboardShortcut(.leftArrow, modifiers: [.command, .option])
+                Button(L10n.text("Next page")) { cyclePage(1) }
+                    .keyboardShortcut(.rightArrow, modifiers: [.command, .option])
                 Button(L10n.text("New Project")) { creationSheet = .project(area.id) }
                     .keyboardShortcut("p", modifiers: [.command, .shift])
                 Button(L10n.text("Activity")) { navigation.show(.activity) }
@@ -197,7 +227,7 @@ struct WorkspaceView: View {
                     .keyboardShortcut("d", modifiers: [.command, .shift])
             }
         }
-        .disabled(!canCreate || creationSheet != nil || installs.review != nil)
+        .disabled(!allowsWorkspaceCommands)
         .frame(width: 0, height: 0).clipped().accessibilityHidden(true)
     }
 
