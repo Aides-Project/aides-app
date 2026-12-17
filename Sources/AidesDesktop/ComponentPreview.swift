@@ -47,13 +47,13 @@ struct ComponentPreview: View {
                     Text(fixture.page.title).font(.title)
                     switch fixture.mode {
                     case "denied": Text(L10n.text("Access denied."))
-                    case "error": Text(fixture.page.content["errorState"]?.stringValue ?? L10n.text("Could not load data."))
+                    case "error": Text(fixture.page.errorMessage ?? L10n.text("Could not load data."))
                     default:
                         if fixture.mode == "empty" || (fixture.data.isEmpty && !fixture.page.sources.isEmpty) {
-                            Text(fixture.page.content["emptyState"]?.stringValue ?? L10n.text("No results"))
+                            Text(fixture.page.emptyMessage ?? L10n.text("No results"))
                         }
                         ComponentRenderer(page: fixture.page, data: fixture.data, state: $state,
-                            perform: { id, _ in lastAction = id }, navigate: { lastAction = $0 })
+                            perform: { id, _ in lastAction = id }, navigate: { lastAction = $0 }, preview:true)
                         if !lastAction.isEmpty { Text(lastAction).foregroundStyle(.secondary) }
                     }
                 } else { Text(L10n.text("Unsupported component page.")) }

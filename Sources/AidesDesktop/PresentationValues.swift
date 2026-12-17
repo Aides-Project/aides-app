@@ -1,0 +1,128 @@
+import AidesCore
+import Foundation
+
+struct PageColumn {
+    let key: String
+    let spec: ComponentJSON
+    let label: String
+    let unit: String?
+    let unitOne: String?
+    var detailOnly: Bool { spec.flag("detail") }
+    var format: String { spec.text("format") }
+    var numeric: Bool { ["decimal","currency","percent"].contains(format) }
+
+    init(_ key: String, in node: ComponentJSON, page: ComponentPage) {
+        self.key = key
+        spec = node["columns"]?[key] ?? .null
+        label = page.localize(spec["label"]?.stringValue ?? key)
+        unit = spec["unit"]?.stringValue.map(page.localize)
+        unitOne = spec["unitOne"]?.stringValue.map(page.localize)
+    }
+
+    func display(_ value: ComponentJSON?, locale: Locale = L10n.locale) -> String {
+        guard let value, value != .null else { return "—" }
+        let text = value.printable
+        if numeric {
+            guard text.utf8.count <= 40, text.wholeMatch(of: /-?[0-9]{1,28}(?:\.[0-9]{1,8})?/) != nil,
+                  let amount = Decimal(string: text, locale: Locale(identifier:"en_US_POSIX")) else { return text }
+            let scale = spec["scale"]?.intValue ?? 2
+            var number = format == "percent" ? amount * 100 : amount
+            var rounded = Decimal()
+            NSDecimalRound(&rounded, &number, scale, .plain)
+            let parts = String(describing: abs(rounded)).split(separator: ".")
+            guard let integer = parts.first else { return text }
+            let fraction = parts.count > 1 ? String(parts[1]) : ""
+            var digits = ""
+            for (offset, digit) in integer.enumerated() {
+                if offset > 0, (integer.count - offset).isMultiple(of: 3) {
+                    digits += locale.groupingSeparator ?? ","
+                }
+                digits.append(digit)
+            }
+            if scale > 0 {
+                digits += (locale.decimalSeparator ?? ".") + fraction + String(repeating: "0", count: max(0, scale - fraction.count))
+            }
+            let sign = rounded < 0 ? "−" : (rounded > 0 && spec.flag("signed") ? "+" : "")
+            let prefix = format == "currency" ? spec.text("currency") + " " : ""
+            let suffix = format == "percent" ? "%" : ""
+            let countUnit = abs(rounded) == 1 ? (unitOne ?? unit) : unit
+            return sign + prefix + digits + suffix + (countUnit.map { " " + $0 } ?? "")
+        }
+        if format == "date", let date = CivilDate.parse(text) {
+            return date.formatted(.dateTime.year().month(.abbreviated).day().locale(locale))
+        }
+        if format == "dateTime", let date = ISO8601DateFormatter().date(from: text) {
+            let utc = spec.text("timeZone") == "UTC"
+            let formatter = DateFormatter()
+            formatter.locale = locale
+            formatter.timeZone = utc ? TimeZone(secondsFromGMT: 0) : TimeZone.current
+            formatter.dateStyle = .medium
+            formatter.timeStyle = .short
+            return formatter.string(from: date) + (utc ? " UTC" : "")
+        }
+        if case let .bool(flag) = value { return flag ? L10n.text("Yes") : L10n.text("No") }
+        return text
+    }
+}
+
+/// One shared axis for all values. Normalize before adding magnitudes to avoid overflow.
+struct SignedAxis {
+    let zero: Double
+    private let extent: Double
+    private let span: Double
+    init(_ values: [Double]) {
+        let finite = values.filter(\.isFinite)
+        let left = max(0, -(finite.min() ?? 0))
+        let right = max(0, finite.max() ?? 0)
+        extent = max(left, right) == 0 ? 1 : max(left, right)
+        let normalized = left / extent + right / extent
+        span = normalized == 0 ? 1 : normalized
+        zero = normalized == 0 ? 0.5 : left / extent / span
+    }
+
+    func position(_ value: Double) -> Double {
+        guard value.isFinite else { return zero }
+        return min(1, max(0, zero + value / extent / span))
+    }
+}
+
+/// All-day values are Gregorian calendar keys, never elapsed seconds since UTC midnight.
+enum CivilDate {
+    static var calendar: Calendar {
+        var result = Calendar(identifier:.gregorian)
+        result.timeZone = .current
+        return result
+    }
+
+    static func key(_ date: Date) -> String {
+        let parts = calendar.dateComponents([.year,.month,.day], from: date)
+        return String(format:"%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
+    }
+
+    static func parse(_ text: String) -> Date? {
+        let parts = text.split(separator:"-").compactMap { Int($0) }
+        guard parts.count == 3, (1...9999).contains(parts[0]), (1...12).contains(parts[1]),
+              (1...31).contains(parts[2]),
+              let date = calendar.date(from:DateComponents(year:parts[0],month:parts[1],day:parts[2],hour:12)),
+              key(date) == text else { return nil }
+        return date
+    }
+}
+
+struct CalendarDraft: Identifiable {
+    let id = UUID()
+    let original: ComponentJSON?
+    var day: Date
+    var title: String
+
+    init(day: Date, original: ComponentJSON? = nil) {
+        self.day = day
+        self.original = original
+        title = original?.text("title") ?? ""
+    }
+
+    var record: ComponentJSON {
+        let row = original ?? .object(["id":.string(id.uuidString),"title":.string(title.trimmingCharacters(in:.whitespacesAndNewlines))])
+        return row.updating("date",.string(CivilDate.key(day)))
+    }
+}

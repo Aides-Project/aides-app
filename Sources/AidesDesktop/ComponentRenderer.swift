@@ -24,19 +24,43 @@ struct ComponentRenderer: View {
     var binding: ComponentJSON? = nil
     var connector: ComponentJSON? = nil
     var documents: [ComponentJSON] = []
+    var preview = false
+
+    @ViewState private var editing: ComponentJSON?
+    @ViewState private var submittedRow: ComponentJSON?
+    @Environment(\.componentReference) private var reference
 
     var body: some View {
-        controls(page.controls)
-            .environment(\.openURL, OpenURLAction { _ in .discarded })
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel(page.content["accessibility"]?.stringValue ?? page.title)
+        VStack(alignment:.leading, spacing:16) {
+            if let editing {
+                HStack {
+                    Button { self.editing = nil } label: {
+                        Label(L10n.text("Back"),systemImage:"chevron.left")
+                    }.buttonStyle(.desktopFlat).keyboardShortcut(.cancelAction)
+                    Text(page.localize(editing.text("title"))).desktopUIFont(.headline)
+                    Spacer()
+                }
+                controls(editing.items("children"),row:.null)
+            } else {
+                controls(page.controls,row:.null)
+            }
+            if page.rendersResult, result != nil, let resultAction,
+               !page.hasResult(for:resultAction) {
+                Label(L10n.text("Completed"),systemImage:"checkmark.circle")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth:.infinity,alignment:.leading)
+        .environment(\.openURL, OpenURLAction { _ in .discarded })
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(page.content["accessibility"]?.stringValue.map(page.localize) ?? page.title)
     }
 
-    private func controls(_ nodes: [ComponentJSON]) -> some View {
+    private func controls(_ nodes: [ComponentJSON], row: ComponentJSON) -> some View {
         ForEach(nodes.indices, id: \.self) { index in
             let node = nodes[index]
             if node["visibleWhen"] == nil || state.flag(node.text("visibleWhen")) {
-                control(node)
+                control(node, row:row)
             }
         }
     }
@@ -45,25 +69,99 @@ struct ComponentRenderer: View {
         Binding(get: { state[key]?.printable ?? "" }, set: { state = state.updating(key, .string($0)) })
     }
 
-    private func control(_ node: ComponentJSON) -> AnyView {
-        let title = node.text("title")
+    private func control(_ node: ComponentJSON, row: ComponentJSON) -> AnyView {
+        let title = page.localize(node.text("title"))
         let fields = node.strings("fields")
         let response = data[node.text("source")]
         let rows = ComponentPage.rows(response)
-        let text = fields.first.flatMap { rows.first?[$0]?.printable } ?? node["text"]?.stringValue ?? title
+        let columns = fields.map { PageColumn($0, in:node, page:page) }
+        let raw = node["text"]?.stringValue.map(page.localize) ?? title
+        let text = columns.first.map { $0.display(response?[$0.key] ?? rows.first?[$0.key]) } ?? raw
         let key = node.fieldID
         let action = node.text("action")
         let children = node.items("children")
-        switch node.text("type") {
-        case "row": return AnyView(HStack(alignment: .top, spacing: 12) { controls(children) })
-        case "stack": return AnyView(VStack(alignment: .leading, spacing: 12) { controls(children) })
+        let kind = node.text("type")
+        switch kind {
+        case "row":
+            return AnyView(ViewThatFits(in:.horizontal) {
+                HStack(alignment:.top,spacing:16) { controls(children,row:row) }.fixedSize(horizontal:true,vertical:false)
+                VStack(alignment:.leading,spacing:10) { controls(children,row:row) }
+            })
+        case "stack": return AnyView(VStack(alignment:.leading,spacing:12) { controls(children,row:row) })
         case "group", "form":
-            return AnyView(GroupBox(title) {
-                VStack(alignment: .leading, spacing: 10) { controls(children) }
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(6)
+            return AnyView(VStack(alignment:.leading,spacing:10) {
+                if !title.isEmpty { Text(title).desktopUIFont(.headline) }
+                controls(children,row:row)
+            }.frame(maxWidth:.infinity,alignment:.leading).padding(12)
+             .background(.primary.opacity(0.035),in:RoundedRectangle(cornerRadius:10)))
+        case "sheet":
+            return AnyView(HStack {
+                Spacer()
+                Button { editing = node } label: {
+                    Label(title,systemImage:"square.and.pencil")
+                }.buttonStyle(.desktopFlat)
+            })
+        case "binding":
+            let context = key.isEmpty ? page.assets["$directoryName"]?.stringValue ?? connector?["name"]?.stringValue :
+                binding?["configuration"]?[key]?.stringValue
+            return AnyView(HStack(alignment:.firstTextBaseline) {
+                Text(title).foregroundStyle(.secondary)
+                Text(context ?? (preview ? L10n.text("Configured on the host") : L10n.text("Check the binding"))).fontWeight(.medium).textSelection(.enabled)
             })
         case "text": return AnyView(Text(text).textSelection(.enabled))
-        case "icon": return AnyView(Image(systemName: text).accessibilityLabel(node.text("accessibility")))
+        case "icon": return AnyView(Image(systemName:text).accessibilityLabel(page.localize(node.text("accessibility"))))
+        case "stat":
+            return AnyView(VStack(alignment:.leading,spacing:5) {
+                Text(title).desktopUIFont(.callout).foregroundStyle(.secondary)
+                Text(text).desktopUIFont(.largeTitle,weight:.semibold).monospacedDigit()
+                    .lineLimit(1).minimumScaleFactor(0.65).textSelection(.enabled).help(text)
+            }.padding(.trailing,12))
+        case "input":
+            if let entry = page.action(action) {
+                return AnyView(PageSearch(title:title, label:page.localize(entry.fieldName), text:value(key)) {
+                    perform(action,row)
+                })
+            }
+            return AnyView(TextField(title,text:value(key),axis:.vertical)
+                .lineLimit(2...8).textFieldStyle(.roundedBorder).accessibilityLabel(title))
+        case "toggle":
+            return AnyView(Toggle(title,isOn:Binding(get:{state.flag(key)},set:{state = state.updating(key,.bool($0))})))
+        case "picker":
+            return AnyView(Picker(title,selection:value(key)) {
+                Text(L10n.text("None")).tag("")
+                ForEach(node.strings("options"),id:\.self) { Text(page.localize($0)).tag($0) }
+            }.fixedSize())
+        case "button":
+            let ready = page.action(action).map { ComponentActionForm.ready($0,result:result) } ?? false
+            return AnyView(Button(title) { submittedRow = row; perform(action,row) }
+                .buttonStyle(.desktopFlat)
+                .disabled(!ready || (row != .null && result != nil && resultAction == action && submittedRow == row))
+                .accessibilityIdentifier("component-action-"+action))
+        case "navigation":
+            return AnyView(Button { navigate(node.text("target")) } label: {
+                Label(title,systemImage:"arrow.right")
+            })
+        case "list","table":
+            let entry = page.action(action)
+            return AnyView(PresentationRows(table:kind == "table",title:title,columns:columns,rows:rows,
+                action:entry.map { page.localize($0.fieldName) },perform:{perform(action,$0)},
+                reference:useReference(node), reset:{
+                    submittedRow = nil
+                    state = ComponentPage.reset(children, in:state, defaults:page.content["state"])
+                }, editor:{ item in
+                    AnyView(VStack(alignment:.leading,spacing:10) { controls(children,row:item) })
+                }))
+        case "calendar":
+            let create = node.text("createAction")
+            return AnyView(PresentationCalendar(rows:rows, writable:page.action(action) != nil,
+                canCreate:page.action(create) != nil, saved:result != nil && (resultAction == create || resultAction == action),
+                create:{perform(create,$0)}, move:{perform(action,$0)}, preview:preview))
+        case "chart":
+            return AnyView(PresentationBars(title:title,rows:rows,columns:columns))
+        case "result":
+            guard let result, resultAction == action, row == .null || row == submittedRow else { return AnyView(EmptyView()) }
+            return AnyView(PresentationResult(node:node,title:title,result:result,columns:columns,
+                query:state.text(node.text("highlight")),reference:useReference(node)))
         case "image":
             if let value = page.assets[node.text("asset")]?.stringValue, value.utf8.count <= 700_000,
                let bytes = Data(base64Encoded: value), bytes.starts(with: [137,80,78,71,13,10,26,10]),
@@ -79,36 +177,6 @@ struct ComponentRenderer: View {
             var rich = (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
             rich.link = nil
             return AnyView(Text(rich).textSelection(.enabled))
-        case "stat":
-            return AnyView(VStack(alignment: .leading) {
-                Text(title).font(.callout).foregroundStyle(.secondary)
-                Text(response?[fields.first ?? ""]?.printable ?? (rows.isEmpty ? "—" : text)).font(.title).monospacedDigit()
-            })
-        case "input":
-            return AnyView(TextField(title, text: value(key), axis: .vertical).lineLimit(1...8).textFieldStyle(.roundedBorder))
-        case "toggle":
-            return AnyView(Toggle(title, isOn: Binding(get: { state.flag(key) },
-                set: { state = state.updating(key, .bool($0)) })))
-        case "picker":
-            return AnyView(Picker(title, selection: value(key)) {
-                Text(L10n.text("None")).tag("")
-                ForEach(node.strings("options"), id: \.self) { Text($0).tag($0) }
-            })
-        case "button":
-            return AnyView(Button(title) { perform(action, .null) }
-                .disabled(page.action(action).map { !ComponentActionForm.ready($0, result: result) } ?? true)
-                .accessibilityIdentifier("component-action-" + action))
-        case "navigation":
-            return AnyView(Button { navigate(node.text("target")) } label: {
-                Label(title, systemImage: "arrow.right")
-            })
-        case "list", "table":
-            return AnyView(ComponentRows(table: node.text("type") == "table", title: title,
-                fields: fields, rows: rows, action: page.action(action)) { perform(action, $0) })
-        case "calendar":
-            return AnyView(ComponentCalendar(rows: rows, writable: page.action(action) != nil) { perform(action, $0) })
-        case "chart":
-            return AnyView(ComponentBars(title: title, rows: rows, fields: fields))
         case "code", "diff":
             let lines = String(text.prefix(100_000)).components(separatedBy: "\n")
             return AnyView(ScrollView(.horizontal) {
@@ -122,128 +190,53 @@ struct ComponentRenderer: View {
         default: return AnyView(Text(L10n.text("Unsupported component page.")))
         }
     }
-}
 
-private struct ComponentRows: View {
-    let table: Bool
-    let title: String
-    let fields: [String]
-    let rows: [ComponentJSON]
-    let action: ComponentJSON?
-    let perform: (ComponentJSON) -> Void
-    @ViewState private var search = ""
-    @ViewState private var detail: ComponentJSON?
-
-    private var matches: [ComponentJSON] {
-        guard !search.isEmpty else { return rows }
-        return rows.filter { row in fields.contains { row[$0]?.printable.localizedCaseInsensitiveContains(search) == true } }
-    }
-
-    var body: some View {
-        let items = matches
-        VStack(alignment: .leading, spacing: 10) {
-            if !title.isEmpty { Text(title).font(.headline) }
-            if rows.count > 6 { TextField(L10n.text("Filter"), text: $search).textFieldStyle(.roundedBorder) }
-            if table {
-                HStack {
-                    ForEach(fields, id: \.self) { Text($0).font(.caption).frame(maxWidth: .infinity, alignment: .leading) }
-                    if let action { Button(action.fieldName) {}.hidden().accessibilityHidden(true) }
-                }.foregroundStyle(.secondary)
-            }
-            ForEach(items.indices, id: \.self) { i in
-                let item = items[i]
-                HStack {
-                    Button { detail = detail == item ? nil : item } label: {
-                        let layout = table ? AnyLayout(HStackLayout()) : AnyLayout(VStackLayout(alignment: .leading))
-                        layout {
-                            ForEach(fields, id: \.self) { key in
-                                Text(item[key]?.printable ?? "—").lineLimit(2)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                        }.contentShape(Rectangle())
-                    }.buttonStyle(.plain)
-                    if let action { Button(action.fieldName) { perform(item) } }
-                }
-                if detail == item {
-                    ForEach(fields, id: \.self) { key in
-                        LabeledContent(key, value: item[key]?.printable ?? "—").textSelection(.enabled)
-                    }
-                }
-                Divider()
-            }
+    private func useReference(_ node: ComponentJSON) -> ((ComponentJSON) -> (() -> Void)?)? {
+        guard node.flag("documents"), let reference, let connector, connector.flag("enabled"),
+              connector["id"] == binding?["connector"], connector["installation"] == binding?["installation"],
+              connector["version"] == binding?["connectorVersion"], connector["area"] == binding?["area"] else { return nil }
+        return { item in
+            guard let copy = ComponentPage.documentIdentity(item, in:documents, binding:connector.fieldID) else { return nil }
+            return { reference(copy.id,copy.version) }
         }
     }
 }
 
-private struct ComponentBars: View {
-    let title: String
-    let rows: [ComponentJSON]
-    let fields: [String]
-    var body: some View {
-        let values = rows.prefix(50).map { Double($0[fields.last ?? "value"]?.printable ?? "") ?? 0 }
-            .map { $0.isFinite ? abs($0) : 0 }
-        let maximum = max(values.max() ?? 1, 0.000001)
-        VStack(alignment: .leading) {
-            Text(title).font(.headline)
-            ForEach(values.indices, id: \.self) { i in
-                let item = rows[i]
-                HStack {
-                    Text(item[fields.first ?? "label"]?.printable ?? "").lineLimit(1).frame(maxWidth: 110, alignment: .leading)
-                    GeometryReader { geometry in
-                        Capsule().fill(Color.accentColor).frame(width: geometry.size.width * values[i] / maximum)
-                    }.frame(height: 8)
-                    Text(item[fields.last ?? "value"]?.printable ?? "").monospacedDigit()
-                }.accessibilityElement(children: .combine)
-            }
-        }
+/// Busy page refresh disables the field on first appearance. Consume focus
+/// only after SwiftUI has attached and enabled the initial control.
+struct InitialPageFocus {
+    private var requested = false
+    mutating func request(enabled: Bool, cancelled: Bool) -> Bool {
+        guard enabled, !cancelled, !requested else { return false }
+        requested = true
+        return true
     }
 }
 
-/// Drag payloads are transient local identifiers. The date displayed never changes
-/// optimistically. A successful server refresh is the only way to move an event.
-private struct ComponentCalendar: View {
-    let rows: [ComponentJSON]
-    let writable: Bool
-    let reschedule: (ComponentJSON) -> Void
-    @ViewState private var date = Date()
-    @ViewState private var token = UUID().uuidString
+private struct PageSearch: View {
+    let title: String
+    let label: String
+    @Binding var text: String
+    let search: () -> Void
+    @FocusState private var focused: Bool
+    @Environment(\.isEnabled) private var enabled
+    @ViewState private var initial = InitialPageFocus()
 
-    private func key(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd"
-        return formatter.string(from: date)
-    }
-
+    private var blank: Bool { text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty }
     var body: some View {
-        let days = (0..<7).compactMap { Calendar.current.date(byAdding: .day, value: $0, to: date) }
-        VStack(alignment: .leading) {
-            DatePicker(L10n.text("Start date"), selection: $date, displayedComponents: .date)
-            ForEach(days, id: \.self) { day in
-                let dayKey = key(day)
-                HStack(alignment: .top) {
-                    Text(day, format: .dateTime.weekday().day().month()).frame(width: 110, alignment: .leading)
-                    VStack(alignment: .leading) {
-                        ForEach(rows.indices, id: \.self) { i in
-                            if rows[i].text("date") == dayKey {
-                                let label = Text(rows[i].text("title")).padding(4).background(.tint.opacity(0.1), in: .rect(cornerRadius: 5))
-                                if writable { label.draggable(token + String(i)) } else { label }
-                            }
-                        }
-                    }
-                    Spacer()
-                }
-                .padding(6).frame(minHeight: 36).contentShape(Rectangle())
-                .dropDestination(for: String.self) { items, _ in
-                    guard writable, let payload = items.first, payload.hasPrefix(token),
-                          let index = Int(payload.dropFirst(token.count)), rows.indices.contains(index),
-                          rows[index].text("date") != dayKey else { return false }
-                    token = UUID().uuidString
-                    reschedule(rows[index].updating("date", .string(dayKey)))
-                    return true
-                }
-                Divider()
-            }
-        }.onChange(of: rows) { token = UUID().uuidString }
+        HStack {
+            Image(systemName:"magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+            TextField(title,text:$text).textFieldStyle(.plain).focused($focused)
+                .accessibilityIdentifier("component-search-field")
+                .onSubmit { if !blank { search() } }.accessibilityLabel(title)
+            Button(label,action:search).buttonStyle(.desktopFlat).disabled(blank)
+        }
+        .padding(8)
+        .background(.primary.opacity(0.045),in:RoundedRectangle(cornerRadius:9))
+        .task(id: enabled) {
+            guard enabled else { return }
+            await Task.yield()
+            if initial.request(enabled:enabled,cancelled:Task.isCancelled) { focused = true }
+        }
     }
 }

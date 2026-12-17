@@ -58,13 +58,14 @@ package enum NativePresentation {
                 guard let specs = columns.objectValue else { throw invalid }
                 for (name, column) in specs {
                     guard fields.contains(name), let spec = column.objectValue,
-                          Set(spec.keys).isSubset(of: ["label","format","scale","signed","currency","timeZone","unit","detail"]),
+                          Set(spec.keys).isSubset(of: ["label","format","scale","signed","currency","timeZone","unit","unitOne","detail"]),
                           text(column["label"]?.stringValue) else { throw invalid }
                     let format = (column["format"] ?? .string("text")).stringValue ?? ""
                     guard ["text","decimal","currency","percent","date","dateTime","path","lines"].contains(format) else { throw invalid }
                     if let scale = spec["scale"], !(0...8).contains(scale.intValue ?? -1) { throw invalid }
                     for key in ["signed","detail"] where spec[key] != nil && spec[key]?.boolValue == nil { throw invalid }
                     if let unit = spec["unit"], !text(unit.stringValue) { throw invalid }
+                    if let unitOne = spec["unitOne"], spec["unit"] == nil || !text(unitOne.stringValue) { throw invalid }
                     if spec["scale"] != nil || spec["signed"] != nil {
                         guard ["decimal","currency","percent"].contains(format) else { throw invalid }
                     }

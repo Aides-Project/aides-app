@@ -83,3 +83,94 @@ struct ComponentPageTests {
         #expect(throws: ComponentPage.Invalid.self) { try ComponentPreview.Fixture(arguments: ["--component-preview"]) }
     }
 }
+
+extension ComponentPageTests {
+    @Test func signedChartUsesOneAxisAndNeverTreatsNegativeAsPositive() {
+        let negative = SignedAxis([-10,-5,0])
+        #expect(negative.zero == 1)
+        #expect(negative.position(-10) == 0)
+        #expect(negative.position(-5) == 0.5)
+        let mixed = SignedAxis([-20,60])
+        #expect(mixed.zero == 0.25)
+        #expect(mixed.position(-20) == 0)
+        #expect(mixed.position(60) == 1)
+        let flat = SignedAxis([0,0,.nan])
+        #expect(flat.zero == 0.5 && flat.position(0) == flat.zero)
+        let extremes = SignedAxis([-Double.greatestFiniteMagnitude,Double.greatestFiniteMagnitude])
+        #expect(extremes.zero == 0.5 && extremes.position(.greatestFiniteMagnitude) == 1)
+    }
+
+    @Test func displayKeepsDecimalPrecisionAndNeverInfersCurrency() throws {
+        let page = try ComponentPage(json(#"""
+          {"title":"Test","presentationVersion":2,"layout":[
+            {"type":"table","fields":["amount","share","total","day"],"columns":{
+              "amount":{"label":"Amount","format":"decimal","signed":true,"scale":2},
+              "share":{"label":"Share","format":"percent","scale":1},
+              "total":{"label":"Total","format":"currency","currency":"AUD"},
+              "day":{"label":"Day","format":"date"}
+            }}
+          ]}
+        """#))
+        let node = try #require(page.controls.first)
+        func field(_ name: String, _ source: String) -> String {
+            PageColumn(name,in:node,page:page).display(.string(source),locale:Locale(identifier:"en_US"))
+        }
+        #expect(field("amount","-0.125") == "−0.13")
+        #expect(field("amount","0") == "0.00")
+        #expect(field("amount","900719925474099312345678.21") == "+900,719,925,474,099,312,345,678.21")
+        #expect(field("share","0.25") == "25.0%")
+        #expect(field("total","1") == "AUD 1.00")
+        #expect(field("amount","19.2x") == "19.2x")
+        #expect(field("day","2026-02-30") == "2026-02-30")
+    }
+
+    @Test func civilDatesAndDraftIdentitiesSurviveRetriesAndDaylightSaving() throws {
+        let first = try #require(CivilDate.parse("2026-10-04"))
+        let second = try #require(CivilDate.calendar.date(byAdding:.day,value:1,to:first))
+        var draft = CalendarDraft(day:first)
+        draft.title = "Example"
+        let original = draft.record
+        #expect(original.text("date") == "2026-10-04")
+        draft.day = second
+        #expect(original.fieldID == draft.record.fieldID)
+        #expect(draft.record.text("date") == "2026-10-05")
+        #expect(CalendarDraft(day:first).record.fieldID != original.fieldID)
+        let observed = original.updating("version",.number(6))
+        let moved = CalendarDraft(day:second,original:observed).record
+        #expect(moved.fieldID == original.fieldID && moved["version"]?.intValue == 6)
+        #expect(moved.text("date") == "2026-10-05")
+    }
+
+    @Test func changingRowsDiscardsOnlyNestedDraftFields() throws {
+        let input = try json(#"{"type":"stack","children":[{"type":"input","id":"body"}]}"#)
+        let old = try json(#"{"resource":"work/demo","body":"review for #1","filter":"one"}"#)
+        let next = ComponentPage.reset([input],in:old,defaults:try json(#"{"body":""}"#))
+        #expect(next.text("body") == "")
+        #expect(next["resource"] == old["resource"] && next["filter"] == old["filter"])
+        let post = try json(#"{"input":{"resource":"$state.resource","body":"$state.body","number":"$row.number"}}"#)
+        let row = try json(#"{"number":2}"#)
+        let sent = try ComponentPage.parameters(post,state:next,row:row)
+        #expect(sent["number"]?.intValue == 2 && sent.text("body").isEmpty)
+    }
+
+    @Test func referencesRequireAnExactHostOwnedProjection() throws {
+        let id = UUID()
+        let item = ComponentJSON.object(["id":.string(id.uuidString),"version":.number(4),"name":.string("Sample.md")])
+        let trusted = item.updating("binding",.string("here"))
+        #expect(ComponentPage.documentIdentity(item,in:[trusted],binding:"here")?.id == id)
+        #expect(ComponentPage.documentIdentity(item,in:[trusted],binding:"elsewhere") == nil)
+        #expect(ComponentPage.documentIdentity(item.updating("version",.number(5)),in:[trusted],binding:"here") == nil)
+        #expect(ComponentPage.documentIdentity(item.updating("name",.string("Other.md")),in:[trusted],binding:"here") == nil)
+        #expect(ComponentPage.documentIdentity(item,in:[],binding:"here") == nil)
+    }
+}
+
+extension ComponentPageTests {
+    @Test func focusWaitsForEnabledFieldAndDoesNotStealOnRefresh() {
+        var policy = InitialPageFocus()
+        let outcomes = [(false,false), (true,true), (true,false), (false,false), (true,false)].map {
+            policy.request(enabled:$0.0,cancelled:$0.1)
+        }
+        #expect(outcomes == [false,false,true,false,false])
+    }
+}

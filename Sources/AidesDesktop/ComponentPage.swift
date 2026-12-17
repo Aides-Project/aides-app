@@ -53,7 +53,7 @@ struct ComponentActionForm {
             guard let key = value.stringValue, key.hasPrefix("$result.") else { return true }
             let field = String(key.dropFirst("$result.".count))
             guard let resolved = result?[field] else { return false }
-            return field != "records" || resolved.arrayValue?.isEmpty == false
+            return resolved.arrayValue?.isEmpty != true
         }
         return resolved(action["input"] ?? .object([:]))
     }
@@ -116,6 +116,14 @@ struct ComponentPage {
         self.assets = assets
     }
 
+    func hasResult(for id: String) -> Bool {
+        func matches(_ node: ComponentJSON) -> Bool {
+            (node.text("type") == "result" && node.text("action") == id) ||
+                node.items("children").contains(where:matches)
+        }
+        return controls.contains(where:matches)
+    }
+
     func action(_ id: String) -> ComponentJSON? {
         content.items("actions").first { $0.fieldID == id }
     }
@@ -158,5 +166,27 @@ struct ComponentPage {
             $0.text("entry") == target && $0.text("connector") == current.text("connector")
         }
         return candidates.count == 1 ? candidates.first?.fieldID : nil
+    }
+}
+
+extension ComponentPage {
+    /// Never trust a component's result title or a model-supplied document key.
+    static func documentIdentity(_ row: ComponentJSON, in documents: [ComponentJSON],
+                                 binding: String) -> (id: UUID, version: Int)? {
+        guard let id = UUID(uuidString: row.fieldID), let version = row["version"]?.intValue,
+              documents.contains(where: {
+                  $0.fieldID == id.uuidString && $0.text("binding") == binding &&
+                      $0["version"]?.intValue == version && $0.text("name") == row.text("name")
+              }) else { return nil }
+        return (id, version)
+    }
+
+    /// Changing the selected row discards that editor's draft, never the page configuration.
+    static func reset(_ nodes: [ComponentJSON], in state: ComponentJSON, defaults: ComponentJSON?) -> ComponentJSON {
+        nodes.reduce(state) { value,node in
+            let editable = ["input","toggle","picker"].contains(node.text("type"))
+            let restored = editable ? value.updating(node.fieldID,defaults?[node.fieldID]) : value
+            return reset(node.items("children"), in:restored, defaults:defaults)
+        }
     }
 }
