@@ -1,0 +1,75 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { sha } from './artifacts.mjs'
+
+const scripts=resolve(import.meta.dirname,'..')
+const path='/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin'
+const run=(file,args,env,cwd)=>spawnSync('bash',[join(scripts,file),...args],{
+  cwd,env:{PATH:path,...env},encoding:'utf8'
+})
+
+test('a missing signing identity, changed key or disabled notarization cannot start a production build',()=>{
+  const args=['Aides-Project/aides-app','0.6.0','10','/no-test-products']
+  const fake={
+    AIDES_UPDATE_PUBLIC_KEY:'coNeb5xea8czBpJQH8QKpH24RrR60wJlcLfPEjySKss=',
+    AIDES_CODESIGN_IDENTITY:'Developer ID Application: Test',
+    AIDES_NOTARIZE:'1',AIDES_SPARKLE_PRIVATE_KEY:'test-secret',AIDES_DEVELOPER_ID_P12:'test-secret',
+    AIDES_DEVELOPER_ID_PASSWORD:'test-secret',AIDES_NOTARY_P8:'test-secret',
+    AIDES_NOTARY_KEY_ID:'test-secret',AIDES_NOTARY_ISSUER:'test-secret'
+  }
+  for (const patch of [{AIDES_NOTARIZE:'0'},{AIDES_CODESIGN_IDENTITY:'-'},{AIDES_UPDATE_PUBLIC_KEY:'different'},
+    {AIDES_NOTARY_P8:''},{AIDES_DEVELOPER_ID_PASSWORD:''},{AIDES_SPARKLE_PRIVATE_KEY:''}]) {
+    const result=run('release.sh',args,{...fake,...patch})
+    assert.equal(result.status,1)
+    assert.match(result.stderr,/Production requires|configuration is missing/)
+    assert.doesNotMatch(result.stdout+result.stderr,/test-secret/)
+  }
+  const accepted=run('release.sh',args,fake)
+  assert.equal(accepted.status,1)
+  assert.match(accepted.stderr,/Missing tested release products/)
+})
+
+test('a delivery-only retry restores exactly the approved artifact from its run',t=>{
+  const scratch=mkdtempSync(join(tmpdir(),'aides-macos-artifact-'))
+  t.after(()=>rmSync(scratch,{recursive:true,force:true}))
+  const bin=join(scratch,'bin')
+  mkdirSync(bin)
+  // Only the two read calls below exist in this fake CLI.
+  writeFileSync(join(bin,'gh'),`#!/bin/bash
+set -eu
+[[ "$1" == api ]]
+case "$2" in
+  'repos/Aides-Project/aides-app/actions/runs/42/artifacts?name=macos-signed-42') cat "$RUNNER_TEMP/metadata.json" ;;
+  'repos/Aides-Project/aides-app/actions/artifacts/55/zip') cat "$RUNNER_TEMP/package.zip" ;;
+  *) exit 75 ;;
+esac
+`,{mode:0o755})
+  const dmg='Aides-0.6.0-arm64.dmg'
+  const files={[dmg]:'fixture','appcast.xml':'signed test feed','release.json':'{}',
+    'SHA256SUMS.txt':sha('fixture')+'  '+dmg+'\n'}
+  for (const [file,data] of Object.entries(files)) writeFileSync(join(scratch,file),data)
+  execFileSync('zip',['-q','package.zip',...Object.keys(files)],{cwd:scratch,env:{PATH:path}})
+  const digest='sha256:'+sha(readFileSync(join(scratch,'package.zip')))
+  const commit='0'.repeat(40)
+  const env={PATH:bin+':'+path,RUNNER_TEMP:scratch,GITHUB_REPOSITORY_ID:'1467282281',
+    GITHUB_REPOSITORY:'Aides-Project/aides-app',GITHUB_RUN_ID:'42',GITHUB_REF_NAME:'v0.6.0',GITHUB_SHA:commit}
+  const artifact={id:55,digest,name:'macos-signed-42',expired:false,
+    workflow_run:{id:42,repository_id:1467282281,head_sha:commit}}
+  function restore(override={}) {
+    writeFileSync(join(scratch,'metadata.json'),JSON.stringify({artifacts:[{...artifact,...override}]}))
+    return run('restore-release.sh',[],env,scratch)
+  }
+  for (const patch of [{expired:true},{workflow_run:{...artifact.workflow_run,id:43}},
+    {workflow_run:{...artifact.workflow_run,head_sha:'1'.repeat(40)}},{digest:'sha256:'+'0'.repeat(64)}]) {
+    assert.notEqual(restore(patch).status,0)
+    assert.equal(existsSync(join(scratch,'dist')),false)
+  }
+  const result=restore()
+  assert.equal(result.status,0,result.stderr)
+  for (const [file,value] of Object.entries(files)) assert.equal(readFileSync(join(scratch,'dist',file),'utf8'),value)
+  assert.notEqual(restore().status,0)
+})

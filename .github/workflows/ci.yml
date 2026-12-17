@@ -23,12 +23,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
       - name: Verify packaging scripts
         run: |
-          for script in scripts/macos/{aides-service,package.sh,preview.sh,prepare-mlx-metal.sh,verify-mlx-dmg.sh,appcast.sh,release.sh,restore-ci-products.sh}; do
+          for script in scripts/macos/{aides-service,package.sh,preview.sh,prepare-mlx-metal.sh,verify-mlx-dmg.sh,appcast.sh,release.sh,restore-ci-products.sh,restore-release.sh,verify-release.sh}; do
             bash -n "$script"
           done
           plutil -lint scripts/macos/Info.plist
+          node --test scripts/macos/deliver/*.test.mjs
       - name: Run package tests
         run: |
           swift build --product AidesComponentRunner
@@ -70,6 +75,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
       - name: Build development DMG, including the updater
         run: |
           if ! xcrun --sdk macosx metal --version >/dev/null 2>&1; then
@@ -79,6 +88,8 @@ jobs:
           git diff --exit-code -- Package.resolved
       - name: Verify the bundled MLX App Server
         run: bash scripts/macos/verify-mlx-dmg.sh dist/*-development.dmg
+      - name: Sign and verify two isolated Sparkle fixtures
+        run: node scripts/macos/deliver/sparkle-check.mjs
       - name: Upload development DMG
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -13,12 +13,15 @@ concurrency:
 
 jobs:
   release:
+    if: github.repository_id == '1467282281'
+    outputs:
+      build: ${{ steps.plan.outputs.build }}
     runs-on: macos-26
     timeout-minutes: 60
     environment: macos-release
     permissions:
       actions: read
-      contents: write
+      contents: read
     env:
       AIDES_ENABLE_SPARKLE: '1'
     steps:
@@ -26,6 +29,10 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
       - name: Verify release tag
         env:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
@@ -35,6 +42,13 @@ jobs:
             exit 1
           fi
           git merge-base --is-ancestor "$GITHUB_SHA" "refs/remotes/origin/$DEFAULT_BRANCH"
+          git diff --exit-code -- Package.resolved
+          node --test scripts/macos/deliver/*.test.mjs
+      - name: Verify old clients and allocate a monotonically increasing build
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/macos/deliver/plan.mjs
       - name: Prepare Metal toolchain
         run: |
           if ! xcrun --sdk macosx metal --version >/dev/null 2>&1; then
@@ -60,15 +74,21 @@ jobs:
             echo "products=$RUNNER_TEMP/ci-products" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          swift test
+          swift build --product AidesComponentRunner
+          swift test --no-parallel
           swift build -c release -Xlinker -rpath -Xlinker '@executable_path/../Frameworks' --product AidesDesktop
           swift build -c release -Xlinker -rpath -Xlinker '@executable_path/../Frameworks' --product AidesServer
           swift build -c release --product AidesComponentRunner
           products="$(swift build -c release --show-bin-path)"
           printf 'products=%s\n' "$products" >> "$GITHUB_OUTPUT"
+      - name: Verify pinned dependencies and rehearse the Sparkle update
+        run: |
+          git diff --exit-code -- Package.resolved
+          node scripts/macos/deliver/sparkle-check.mjs
       - name: Package and sign the update
         env:
           PRODUCTS_DIR: ${{ steps.build.outputs.products }}
+          RELEASE_BUILD: ${{ steps.plan.outputs.build }}
           AIDES_DEVELOPER_ID_P12: ${{ secrets.AIDES_DEVELOPER_ID_P12 }}
           AIDES_DEVELOPER_ID_PASSWORD: ${{ secrets.AIDES_DEVELOPER_ID_PASSWORD }}
           AIDES_CODESIGN_IDENTITY: ${{ vars.AIDES_CODESIGN_IDENTITY }}
@@ -78,12 +98,67 @@ jobs:
           AIDES_NOTARY_ISSUER: ${{ vars.AIDES_NOTARY_ISSUER }}
           AIDES_UPDATE_PUBLIC_KEY: ${{ vars.AIDES_UPDATE_PUBLIC_KEY }}
           AIDES_SPARKLE_PRIVATE_KEY: ${{ secrets.AIDES_SPARKLE_PRIVATE_KEY }}
-        run: scripts/macos/release.sh "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" "$GITHUB_RUN_NUMBER" "$PRODUCTS_DIR"
+        run: scripts/macos/release.sh "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" "$RELEASE_BUILD" "$PRODUCTS_DIR"
       - name: Verify the bundled MLX App Server
         run: bash scripts/macos/verify-mlx-dmg.sh dist/*.dmg
-      - name: Publish release assets
+      - name: Keep the exact stapled bytes for delivery retries
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: macos-signed-${{ github.run_id }}
+          path: |
+            dist/Aides-*-arm64.dmg
+            dist/appcast.xml
+            dist/release.json
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  deliver:
+    needs: release
+    environment: macos-release
+    runs-on: macos-26
+    timeout-minutes: 40
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Recover this run's verified release
         env:
           GH_TOKEN: ${{ github.token }}
+        run: bash scripts/macos/restore-release.sh
+      - name: Verify the final archive, ticket, signing identity and signatures
+        env:
+          RELEASE_BUILD: ${{ needs.release.outputs.build }}
+        run: bash scripts/macos/verify-release.sh dist/*.dmg "$GITHUB_REF_NAME" "$RELEASE_BUILD"
+      - name: Publish immutable files and promote signed updates
+        env:
+          GH_TOKEN: ${{ github.token }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_ZONE_ID: ${{ vars.CLOUDFLARE_ZONE_ID }}
+          CACHE_PURGE_TOKEN: ${{ secrets.CACHE_PURGE_TOKEN }}
+        run: node scripts/macos/deliver/publish.mjs dist "$GITHUB_REF_NAME"
+      - name: Preserve the previous public channel for recovery
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: macos-recovery-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/aides-macos-recovery/
+          if-no-files-found: ignore
+          retention-days: 30
+      - name: Request an independent website rescan when authorized
+        env:
+          GH_TOKEN: ${{ secrets.WEBSITE_DISPATCH_TOKEN }}
         run: |
-          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --latest \
-            dist/*.dmg dist/appcast.xml dist/SHA256SUMS.txt
+          if [[ -n "$GH_TOKEN" ]]; then
+            gh api repos/Aides-Project/website/dispatches -X POST -f event_type=macos-published ||
+              echo "::warning::Website sync notification failed. Retry the website job."
+          fi
