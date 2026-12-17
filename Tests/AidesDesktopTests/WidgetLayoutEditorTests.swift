@@ -57,13 +57,13 @@ struct WidgetLayoutEditorTests {
 
     @Test func layoutRevisionAloneRefreshesTheCatalogWithoutRotatingAnActivePageLease() async {
         let area = UUID()
-        var next = 1.0
+        var calls = 0
         let client = ComponentClient(area: area) { _ in
-            .object(["revision": .number(6), "widgetRevision": .number(next), "installations": .array([])])
+            calls += 1
+            return .object(["revision": .number(6), "widgetRevision": .number(calls == 1 ? 1 : 2), "installations": .array([])])
         }
         await client.refresh()
         let original = client.epoch
-        next += 1
         await client.refresh()
         #expect(client.widgetRevision == 2 && client.epoch == original)
     }

@@ -58,7 +58,7 @@ extension ServerState {
             project == nil || scopedAccounts.contains(id) ? row : nil
         }
         return .object(["revision":.int(contextRevision ?? 0),"installations":.array(packages),"bindings":.array(rows),
-                        "widgetRevision":.int(components.widgetRevision ?? 0),
+                        "widgetRevision":.int(components.widgetRevision ?? 0),"activity":.bool(true),
                         "datasets":.array(sets),"connections":.array(connections),
                         "rules":.array(components.rules.values.filter { $0["binding"]?.uuid.map(ids.contains) == true }.compactMap { automationProjection($0) }),
                         "documents":try .encoding((documents ?? []).filter { ids.contains($0.binding) })])

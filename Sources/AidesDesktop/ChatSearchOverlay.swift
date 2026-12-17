@@ -16,21 +16,23 @@ struct ChatSearchButton: View {
         .help(L10n.text("Search chats"))
         .accessibilityLabel(L10n.text("Search chats"))
         .accessibilityIdentifier("open-chat-search")
-        .keyboardShortcut("f", modifiers: [.command, .shift])
     }
 }
 
 struct ChatSearchOverlay: View {
     let chats: [Chat]
+    let scope: String
     let close: () -> Void
     let openChat: (UUID) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
     @ViewState private var query = ""
+    @ViewState private var selected: UUID?
     @FocusState private var searchFocused: Bool
 
     var body: some View {
         let results = matchingChats(chats, query: query)
+        let current = results.first(where: { $0.id == selected }) ?? results.first
         GeometryReader { geometry in
             ZStack {
                 DesktopSurface.modalBackdrop(in: colorScheme)
@@ -46,7 +48,18 @@ struct ChatSearchOverlay: View {
                             .textFieldStyle(.plain)
                             .focused($searchFocused)
                             .accessibilityIdentifier("chat-search-input")
-                            .onSubmit { if let first = results.first { openChat(first.id) } }
+                            .onSubmit { if let current { openChat(current.id) } }
+                            .onKeyPress(keys: [.upArrow, .downArrow]) { press in
+                                guard let current, let index = results.firstIndex(where: { $0.id == current.id }),
+                                      (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() != true
+                                else { return .ignored }
+                                let offset = press.key == .upArrow ? -1 : 1
+                                selected = results[min(results.count - 1, max(0, index + offset))].id
+                                return .handled
+                            }
+                        Text(scope).lineLimit(1).help(scope).desktopUIFont(.callout, weight: .medium)
+                            .foregroundStyle(.secondary).padding(.horizontal, 9).padding(.vertical, 4)
+                            .background(.primary.opacity(0.06), in: .capsule)
                         Button(action: close) {
                             Image(systemName: "xmark")
                                 .foregroundStyle(.secondary)
@@ -61,37 +74,34 @@ struct ChatSearchOverlay: View {
                     .padding(16)
 
                     Divider()
-                    ScrollView {
-                        LazyVStack(spacing: 4) {
-                            if results.isEmpty {
-                                Text(L10n.text(query.trimmed.isEmpty ? "No chats yet." : "No matching chats"))
-                                    .desktopUIFont(.callout)
-                                    .foregroundStyle(.secondary)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(10)
-                            }
-                            ForEach(results) { chat in
-                                ChatSidebarRow(chat: chat, selected: false, icon: chat.icon) {
-                                    openChat(chat.id)
+                    ScrollViewReader { proxy in
+                        ScrollView {
+                            LazyVStack(spacing: 4) {
+                                if results.isEmpty {
+                                    Text(L10n.text(query.trimmed.isEmpty ? "No chats yet." : "No matching chats"))
+                                        .desktopUIFont(.callout)
+                                        .foregroundStyle(.secondary)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .padding(10)
+                                }
+                                ForEach(results) { chat in
+                                    ChatSidebarRow(chat: chat, selected: chat.id == current?.id, icon: chat.icon) {
+                                        openChat(chat.id)
+                                    }.id(chat.id)
                                 }
                             }
+                            .padding(8)
                         }
-                        .padding(8)
+                        .defaultScrollAnchor(.top)
+                        .id(query)
+                        .onChange(of: query) { selected = nil }
+                        .onChange(of: selected) { if let selected { proxy.scrollTo(selected) } }
                     }
-                    .defaultScrollAnchor(.top)
-                    .id(query)
                 }
                 .defaultFocus($searchFocused, true)
                 .frame(width: min(620, max(0, geometry.size.width - 48)),
                        height: min(420, max(0, geometry.size.height - 80)))
-                .background(.regularMaterial, in: .rect(cornerRadius: 16))
-                .clipShape(.rect(cornerRadius: 16))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 16)
-                        .strokeBorder(.primary.opacity(0.12))
-                        .allowsHitTesting(false)
-                }
-                .shadow(color: .black.opacity(0.17), radius: 22, y: 10)
+                .desktopModalCard(in: colorScheme, material: .regular)
                 .offset(y: -min(36, geometry.size.height * 0.05))
                 .accessibilityIdentifier("chat-search-overlay")
             }

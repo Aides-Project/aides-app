@@ -52,6 +52,21 @@ struct WidgetLayoutTests {
             .object(["action": .string("widgetLayout"), "area": .id(area), "items": .array(rows),
                      "revision": .int(before.contextRevision ?? 0), "widgetRevision": .int(revision)])
         }
+        var history = before
+        let approval = UUID()
+        let widget = widgets[0]
+        history.components.receipts[approval] = .object([
+            "status": .string("ok"), "operation": .string("recent"), "area": .id(first.id),
+            "page": .id(widget.id), "pageGeneration": .id(try #require(widget.generation)), "pageVersion": .int(widget.version),
+            "device": .id(main.id), "binding": .id(source.id), "generation": .id(try #require(source.generation)),
+            "version": .int(source.version), "timestamp": .int(123), "payload": .string("private")])
+        let projected = try history.projectedActivity(area: first.id, device: main.id)
+        #expect(projected["recent"]?.list.count == 1)
+        #expect(projected["recent"]?.list.first?["payload"] == nil)
+        #expect(try history.projectedActivity(area: other.id, device: main.id)["recent"]?.list.isEmpty == true)
+        #expect(try history.projectedActivity(area: first.id, device: peer.id)["recent"]?.list.isEmpty == true)
+        try history.bind(source)
+        #expect(try history.projectedActivity(area: first.id, device: main.id)["recent"]?.list.isEmpty == true)
         let edit = request([visible, hidden], area: first.id)
         var injection = try #require(visible.objectValue)
         injection["enabled"] = .bool(true)

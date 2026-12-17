@@ -14,6 +14,7 @@ struct ChatSidebar: View {
     let newChat: (UUID?) -> Void
     let archiveChat: (UUID) -> Void
     let openChat: (UUID) -> Void
+    @Binding var scroll: ScrollPosition
     @ViewState private var listContentHeight: CGFloat = 0
 
     var body: some View {
@@ -30,7 +31,10 @@ struct ChatSidebar: View {
                         .frame(height: max(14, viewport.size.height - listContentHeight))
                         .accessibilityHidden(true)
                     }
-                }
+                }.scrollPosition($scroll)
+            }
+            if let area {
+                area.activityButton().padding(.horizontal, 8).padding(.vertical, 10)
             }
         }
     }
@@ -48,17 +52,15 @@ struct ChatSidebar: View {
     }
 
     private var sections: some View {
-        VStack(alignment: .leading, spacing: 17) {
+        VStack(alignment: .leading, spacing: 12) {
             if let area {
                 AreaSidebar(
                     area: area, chats: chats, selection: selection, canEdit: canEdit,
                     newChat: newChat, archiveChat: archiveChat, openChat: openChat
                 )
             }
-            ChatSidebarSection(title: L10n.text("Chats")) {
-                ChatSidebarAction(title: L10n.text("New Chat"), icon: newChatSymbol) { newChat(nil) }
-                    .disabled(!canEdit)
-                    .keyboardShortcut("n", modifiers: [.command, .shift])
+            ChatSidebarSection(title: L10n.text("Chats"), add: canEdit ? { newChat(nil) } : nil,
+                               addTitle: L10n.text("New Chat")) {
                 ChatSidebarRows(
                     chats: area == nil ? chats : chats.filter { $0.projectID == nil }, selection: selection,
                     canArchive: canEdit, archiveChat: archiveChat, openChat: openChat
@@ -102,37 +104,24 @@ struct ChatSidebar: View {
 
 struct ChatSidebarSection<Content: View>: View {
     let title: String
+    var add: (() -> Void)?
+    var addTitle: String
     @ViewBuilder let content: () -> Content
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(title)
-                .desktopUIFont(.callout, weight: .medium)
-                .foregroundStyle(.secondary)
-                .accessibilityAddTraits(.isHeader)
-                .padding(.horizontal, 8)
+            HStack {
+                Text(title).desktopUIFont(.callout, weight: .medium).accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 4)
+                Button { add?() } label: {
+                    Image(systemName: "plus").desktopUIFont(.body, weight: .medium)
+                        .frame(width: 24, height: 24).contentShape(.rect)
+                }.buttonStyle(.plain).disabled(add == nil)
+                    .help(addTitle).accessibilityLabel(addTitle)
+            }.foregroundStyle(.secondary).padding(.leading, 8).padding(.trailing, 2)
             content()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
-struct ChatSidebarAction: View {
-    let title: String
-    let icon: String
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Label(title, systemImage: icon)
-                .desktopUIFont(.body, weight: .regular)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 6)
-                .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(title)
     }
 }
 
@@ -190,7 +179,7 @@ struct SidebarListRow<Content: View>: View {
 
     @ViewState private var isHovering = false
     @ViewState private var hoveredIcon: String?
-    private enum Control: Hashable { case row, action }
+    private enum Control: Hashable { case row, settings, action }
     @FocusState private var focusedControl: Control?
 
     var body: some View {
@@ -210,12 +199,12 @@ struct SidebarListRow<Content: View>: View {
             .focused($focusedControl, equals: .row)
             .accessibilityAddTraits(selected ? .isSelected : [])
 
-            if let rowActions, isHovering || focusedControl != nil {
+            if let rowActions {
                 HStack(spacing: 3) {
                     switch rowActions {
                     case let .project(enabled, settings, newChat):
                         rowButton("folder.badge.gearshape", title: "Project Settings", enabled: enabled, action: settings)
-                        rowButton("ellipsis", title: "More actions", enabled: false, action: {})
+                            .focused($focusedControl, equals: .settings)
                         rowButton(newChatSymbol, title: "New Chat", enabled: enabled, action: newChat)
                             .focused($focusedControl, equals: .action)
                     case let .archive(enabled, archive):
@@ -225,11 +214,13 @@ struct SidebarListRow<Content: View>: View {
                     }
                 }
                 .padding(.trailing, 4)
+                .opacity(isHovering || focusedControl != nil ? 1 : 0.001)
+                .allowsHitTesting(isHovering || focusedControl != nil)
             }
         }
         .background(
-            selected ? DesktopSurface.selection : isHovering ? DesktopSurface.selection.opacity(0.88) : .clear,
-            in: .rect(cornerRadius: 7)
+            selected ? DesktopSurface.selection : isHovering ? Color.primary.opacity(0.065) : .clear,
+            in: .rect(cornerRadius: 8)
         )
         .contentShape(.rect)
         .onHover { inside in
@@ -249,7 +240,7 @@ struct SidebarListRow<Content: View>: View {
                 .frame(width: 21, height: 23)
                 .contentShape(.rect)
         }
-        .buttonStyle(SidebarIconButtonStyle())
+        .buttonStyle(.plain)
         .accessibilityLabel(caption)
         .disabled(!enabled)
         .onHover { inside in
@@ -264,11 +255,7 @@ struct SidebarListRow<Content: View>: View {
         }
     }
 
-    private struct SidebarIconButtonStyle: ButtonStyle {
-        func makeBody(configuration: Configuration) -> some View {
-            configuration.label
-        }
-    }
+
 }
 
 struct SidebarActionHint: PreferenceKey {

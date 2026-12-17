@@ -1,114 +1,147 @@
 import AidesCore
 import SwiftUI
 
-/// A separate component lease follows the paired workspace subscription. Checking
-/// its lightweight stamp does not load any page or execute a component.
 struct AreaDashboard: View {
     let workspace: Workspace
     let area: Area
-    @ViewState private var client: ComponentClient
-    @ViewState private var selection: String?
-    @ViewState private var showingReceipts = false
-
-    init(workspace: Workspace, area: Area) {
-        self.workspace = workspace
-        self.area = area
-        _client = ViewState(initialValue: ComponentClient(workspace: workspace, area: area.id))
+    let session: AreaSession
+    let selection: WorkspacePage?
+    let show: (WorkspacePage) -> Void
+    let openChat: (UUID) -> Void
+    let openSettings: () -> Void
+    @ViewState private var editor: WidgetLayoutDraft?
+    @ViewState private var setup: Setup?
+    @ViewState private var nextSetup: Setup?
+    private struct Setup: Identifiable {
+        let id = UUID()
+        let installation: String?
     }
 
-    private func available(_ kind: String) -> [ComponentJSON] {
-        client.bindings.filter {
-            $0.flag("enabled") && $0.text("kind") == kind && $0.items("projects").isEmpty
-        }.sorted { ($0["order"]?.intValue ?? 0) < ($1["order"]?.intValue ?? 0) }
-    }
+    private var client: ComponentClient { session.client }
 
     var body: some View {
-        let views = available("view")
-        let widgets = available("widget")
-        VStack(alignment: .leading, spacing: 18) {
-            if showingReceipts {
-                Button {
-                    showingReceipts = false
-                } label: {
-                    Label(L10n.text("Back"), systemImage: "chevron.left")
-                }
-            } else if !views.isEmpty || !widgets.isEmpty {
-                HStack {
-                    if !views.isEmpty {
-                        Picker(area.name, selection: $selection) {
-                            Text(L10n.text("Dashboard")).tag(String?.none)
-                            ForEach(views, id: \.fieldID) { item in
-                                let info = client.pagePresentation(item)
-                                Text(info.needsReview ? L10n.text("Review required · \(info.label)") : info.label)
-                                    .tag(Optional(item.fieldID))
-                            }
-                        }.lineLimit(1).frame(minWidth: 0, maxWidth: .infinity)
-                    }
-                    Spacer()
-                    Button {
-                        showingReceipts = true
-                    } label: {
-                        Label(L10n.text("Operation receipts"), systemImage: "tray")
+        VStack(alignment: .leading, spacing: 16) {
+            if let message = client.message {
+                Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(.secondary)
+                Button(L10n.text("Reload")) { Task { await client.refresh(force: true) } }
+            } else if client.revision == nil && !workspace.isPreview {
+                ProgressView().controlSize(.small)
+            } else if selection == .activity {
+                ComponentReceipts(inbox: session.inbox,
+                                  feed: AreaRunFeed(workspace: workspace, area: area.id), openChat: openChat)
+            } else if case let .component(id) = selection,
+                      let selected = client.pages("view").first(where: { $0.fieldID == id }) {
+                ScrollView { panel(selected) }
+                    .id(id)
+            } else {
+                dashboard
+            }
+        }
+        .padding(.horizontal, 24)
+        .padding(.top, 16)
+        .padding(.bottom, 18)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .accessibilityIdentifier("area-dashboard")
+        .sheet(item: $editor, onDismiss: {
+            if let nextSetup { setup = nextSetup; self.nextSetup = nil }
+        }) { draft in
+            WidgetLayoutEditor(client: client, draft: draft) { installation in
+                nextSetup = Setup(installation: installation)
+            }
+        }
+        .sheet(item: $setup, onDismiss: {
+            Task { await client.refresh() }
+        }) { target in
+            ContextSettingsSheet(workspace: workspace, area: area.id, installationID: target.installation)
+        }
+    }
+
+    private var dashboard: some View {
+        let widgets = client.pages("widget")
+        let visible = widgets.filter { $0["widgetLayout"]?.flag("hidden") != true }
+        return VStack(alignment: .leading, spacing: 20) {
+            HStack {
+                PageHeading(L10n.text("Dashboard"))
+                if !widgets.isEmpty && client.widgetRevision != nil {
+                    Button { editor = WidgetLayoutDraft(client) } label: {
+                        Label(L10n.text("Edit Dashboard"), systemImage: "slider.horizontal.3")
+                    }.fixedSize().accessibilityIdentifier("edit-dashboard")
+                } else if !client.installations.isEmpty {
+                    Button { setup = Setup(installation: nil) } label: {
+                        Label(L10n.text("Configure widgets…"), systemImage: "plus")
                     }.fixedSize()
                 }
             }
-            if let message = client.message {
-                Text(message).foregroundStyle(.secondary)
-                Button(L10n.text("Reload")) { Task { await client.refresh(force: true) } }
-            } else if showingReceipts {
-                if client.revision != nil {
-                    ComponentReceipts(client: client).id(client.epoch)
-                } else { ProgressView() }
-            } else if let selected = views.first(where: { $0.fieldID == selection }) {
-                ScrollView { panel(selected, views: views) }
-            } else if widgets.isEmpty {
-                Text(L10n.text("There is no widgets here yet"))
-                    .desktopUIFont(.title2, weight: .bold)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if visible.isEmpty {
+                emptyState(hiddenWidgets: !widgets.isEmpty)
             } else {
-                ScrollView {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 280), spacing: 16, alignment: .top)], spacing: 16) {
-                        ForEach(widgets, id: \.fieldID) { item in
-                            GroupBox {
-                                panel(item, views: views).padding(10)
-                                    .frame(minHeight: item.text("size") == "large" ? 300 :
-                                        item.text("size") == "small" ? 100 : 180, alignment: .top)
+                GeometryReader { geometry in
+                    let width: CGFloat = visible.contains { $0.widgetSize == "large" } ? 430 : 288
+                    let count = min(visible.count, max(1, Int((geometry.size.width + 16) / (width + 16))))
+                    let columns = Array(repeating: GridItem(.flexible(minimum: 0), spacing: 16, alignment: .top),
+                                        count: count)
+                    ScrollView {
+                        LazyVGrid(columns: columns, spacing: 16) {
+                            ForEach(visible, id: \.fieldID) { item in
+                                panel(item)
+                                    .frame(minHeight: item.widgetSize == "large" ? 285 :
+                                        item.widgetSize == "small" ? 105 : 175, alignment: .topLeading)
+                                    .padding(16)
+                                    .background(Color.primary.opacity(0.035), in: .rect(cornerRadius: 14))
+                                    .clipShape(.rect(cornerRadius: 14))
+                                    .overlay {
+                                        RoundedRectangle(cornerRadius: 14)
+                                            .strokeBorder(.primary.opacity(0.095)).allowsHitTesting(false)
+                                    }
                             }
-                        }
+                        }.padding(.bottom, 16)
                     }
                 }
             }
         }
-        .padding(24)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .accessibilityIdentifier("area-dashboard")
-        .task(id: workspace.state.revision) {
-            if workspace.isConnected && workspace.connectionError == nil && !workspace.isPreview { await client.refresh() }
-        }
-        .onChange(of: workspace.isConnected && workspace.connectionError == nil) {
-            if !workspace.isConnected || workspace.connectionError != nil { client.invalidate() }
-            else { Task { await client.refresh() } }
-        }
-        .onDisappear { client.invalidate() }
     }
 
-    @ViewBuilder private func panel(_ item: ComponentJSON, views: [ComponentJSON]) -> some View {
-        let info = client.pagePresentation(item)
-        if info.needsReview {
-            VStack(alignment: .leading, spacing: 8) {
-                Label(info.label, systemImage: "exclamationmark.triangle").font(.headline)
-                Text(ComponentPagePresentation.ReviewRequired().localizedDescription).foregroundStyle(.secondary)
-            }.frame(maxWidth: .infinity, alignment: .leading)
-        } else {
-            ComponentPanel(client: client, binding: item, label: info.label) { target in
-                let live = views.filter { !client.pagePresentation($0).needsReview }
-                guard let id = ComponentPage.destination(target, from: item, in: live) else { return false }
-                selection = id
-                return true
-            }
-            .id(client.epoch.uuidString + item.fieldID)
+    private func emptyState(hiddenWidgets: Bool) -> some View {
+        let view = client.destinations().first
+        let locked = client.bindings.contains {
+            $0.items("projects").isEmpty && ["view", "widget"].contains($0.text("kind"))
+                && (!$0.flag("enabled") || client.pagePresentation($0).needsReview)
         }
+        return VStack(spacing: 12) {
+            Image(systemName: locked ? "lock" : "square.grid.2x2")
+                .font(.system(size: 28, weight: .light)).foregroundStyle(.secondary)
+            if client.installations.isEmpty {
+                Text(L10n.text("Install components to add widgets."))
+                Button(L10n.text("Browse components"), action: openSettings)
+            } else if hiddenWidgets {
+                Text(L10n.text("All widgets are hidden."))
+                Button(L10n.text("Add widgets")) { editor = WidgetLayoutDraft(client) }
+            } else if locked {
+                Text(L10n.text("Review access to show your widgets and pages."))
+                Button(L10n.text("Review access")) { setup = Setup(installation: nil) }
+            } else if let view {
+                Text(L10n.text("No widgets yet. Your pages are available."))
+                Button(L10n.text("Open \(view.name)")) { show(.component(view.id)) }
+            } else {
+                Text(L10n.text("Choose what to use in this Area."))
+                Button(L10n.text("Configure components")) { setup = Setup(installation: nil) }
+            }
+        }
+        .desktopUIFont(.body)
+        .buttonStyle(.desktopFlatProminent)
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func panel(_ item: ComponentJSON) -> some View {
+        let title = client.destinations(item.text("kind")).first { $0.id == item.fieldID }?.name ?? item.fieldName
+        return ComponentPanel(client: client, binding: item, alias: title,
+                              label: client.pagePresentation(item).label) { target in
+            guard let id = ComponentPage.destination(target, from: item, in: client.pages("view")) else { return false }
+            show(.component(id))
+            return true
+        }
+        .id(client.epoch.uuidString + item.fieldID)
     }
 }
 
@@ -124,6 +157,7 @@ extension ComponentJSON {
 private struct ComponentPanel: View {
     let client: ComponentClient
     let binding: ComponentJSON
+    let alias: String
     let label: String
     let navigate: (String) -> Bool
     @ViewState private var page: ComponentPage?
@@ -132,44 +166,87 @@ private struct ComponentPanel: View {
     @ViewState private var message: String?
     @ViewState private var waiting: ComponentJSON?
     @ViewState private var busy = false
+    @ViewState private var uncertain = false
+    @ViewState private var showingSource = false
     @ViewState private var work: Task<Void, Never>?
     @Environment(\.scenePhase) private var phase
 
+    private var isWidget: Bool { binding.text("kind") == "widget" }
+    private var destination: String? {
+        guard isWidget, let target = page?.content["target"]?.stringValue,
+              ComponentPage.destination(target, from: binding, in: client.pages("view")) != nil else { return nil }
+        return target
+    }
+
+    private var title: String {
+        guard let page else { return alias }
+        let installation = client.installations.first { $0.fieldID == binding.text("installation") }
+        let entryName = installation?["manifest"]?.items(binding.text("kind") + "s")
+            .first { $0.fieldID == binding.text("entry") }?.fieldName
+        if alias == entryName || alias.isEmpty || alias == binding.fieldID { return page.title }
+        return alias
+    }
+
+    private var heading: some View {
+        Text(title).desktopUIFont(isWidget ? .title3 : .title2, weight: .semibold)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text(page?.title ?? binding.fieldName).font(.title2).bold()
-                Spacer()
-                if busy { ProgressView().controlSize(.small) }
+            HStack(alignment: .center, spacing: 8) {
+                if let destination {
+                    Button { open(destination) } label: { heading }.buttonStyle(.plain)
+                        .help(L10n.text("Open view"))
+                } else { heading }
+                ProgressView().controlSize(.small).opacity(busy ? 1 : 0).accessibilityHidden(!busy)
+                Button { showingSource.toggle() } label: {
+                    Label(L10n.text("Source details"), systemImage: "info.circle")
+                }.labelStyle(.iconOnly).help(L10n.text("Source details"))
+                .popover(isPresented: $showingSource) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(label)
+                        Text(binding.text("installation"))
+                        Text(binding.fieldID)
+                    }.textSelection(.enabled).frame(width: 320, alignment: .leading).padding(16)
+                }
                 Button { launch { form.result = nil; await refresh() } } label: {
                     Label(L10n.text("Reload"), systemImage: "arrow.clockwise")
-                }.labelStyle(.iconOnly).disabled(busy || waiting != nil)
-            }
-            Text(label).font(.caption).foregroundStyle(.secondary)
+                }.labelStyle(.iconOnly).help(L10n.text("Reload")).disabled(busy || waiting != nil)
+            }.buttonStyle(.plain)
             if let message { Text(message).foregroundStyle(.orange).textSelection(.enabled) }
             if let page {
                 if !page.sources.isEmpty && !busy && message == nil &&
                     data.values.allSatisfy({ ComponentPage.rows($0).isEmpty }) {
-                    Text(page.content["emptyState"]?.stringValue ?? L10n.text("No results")).foregroundStyle(.secondary)
+                    Text(page.emptyMessage ?? L10n.text("No results")).foregroundStyle(.secondary)
                 }
                 ComponentRenderer(page: page, data: data, state: $form.fields, result: form.result,
-                                  perform: perform, navigate: open)
-                    .disabled(busy || waiting != nil)
-                if let output = form.result {
+                                  resultAction: form.actionID, perform: perform, navigate: open, binding: binding,
+                                  connector: client.bindings.first { $0.fieldID == binding.text("connector") },
+                                  documents: client.documents)
+                    .disabled(busy || waiting != nil || uncertain)
+                if let output = form.result, !page.rendersResult {
                     ComponentResult(output: output)
                 }
-                if let target = page.content["target"]?.stringValue {
-                    Button(L10n.text("Open view")) { open(target) }
-                }
+
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .alert(L10n.text("Aides · Review operation"), isPresented: Binding(get: { waiting != nil },
-            set: { if !$0 { waiting = nil } }), presenting: waiting) { approval in
-            Button(L10n.text("Allow once")) { resolve(approval, allow: true) }
-            Button(L10n.text("Deny"), role: .cancel) { resolve(approval, allow: false) }
-        } message: { approval in
-            Text(label + "\n" + approval.text("summary"))
+        .background {
+            if let destination {
+                Button { open(destination) } label: {
+                    Color.clear.contentShape(.rect)
+                }.buttonStyle(.plain).accessibilityHidden(true)
+            }
+        }
+        .sheet(isPresented: Binding(get: { waiting != nil }, set: { if !$0 { waiting = nil } })) {
+            if let approval = waiting {
+                ComponentApprovalSheet(source: label, summary: approval.text("summary")) { choice in
+                    waiting = nil
+                    resolve(approval, allow: choice == true)
+                }.interactiveDismissDisabled()
+            }
         }
         .task {
             await refresh()
@@ -183,9 +260,13 @@ private struct ComponentPanel: View {
     }
 
     private func launch(_ operation: @escaping @MainActor () async -> Void) {
-        guard !busy else { return }
-        work?.cancel()
-        work = Task { await operation() }
+        // Claim the launch synchronously, before SwiftUI can deliver a second click.
+        guard !busy, work == nil else { return }
+        work = Task {
+            defer { work = nil }
+            guard !Task.isCancelled else { return }
+            await operation()
+        }
     }
 
     private func open(_ target: String) {
@@ -206,11 +287,11 @@ private struct ComponentPanel: View {
                 }
             }
             page = loaded
-            message = nil
+            if !uncertain { message = nil }
             var fresh = [String: ComponentJSON]()
             for source in loaded.sources {
                 let response = try await invoke(source, row: .null, readOnly: true)
-                guard try process(response) else { return }
+                guard try process(response) else { data = [:]; form.result = nil; return }
                 fresh[source.fieldID] = response["data"] ?? .null
             }
             data = fresh
@@ -221,7 +302,7 @@ private struct ComponentPanel: View {
             guard !Task.isCancelled else { return }
             data = [:]
             form.result = nil
-            message = [page?.content["errorState"]?.stringValue, L10n.error(error.localizedDescription)]
+            message = [page?.errorMessage, L10n.error(error.localizedDescription)]
                 .compactMap { $0 }.joined(separator: "\n")
         }
     }
@@ -237,19 +318,19 @@ private struct ComponentPanel: View {
     }
 
     private func perform(_ id: String, row: ComponentJSON) {
-        guard let action = page?.action(id) else { return }
+        guard !uncertain, !busy, waiting == nil, let action = page?.action(id) else { return }
         launch { await apply { try await invoke(action, row: row, readOnly: false) } }
     }
 
     private func resolve(_ approval: ComponentJSON, allow: Bool) {
         guard let id = approval["approval"] else { return }
         launch {
-            await apply { try await client.pageRequest("approve", binding: binding,
+            await apply(approval: allow ? id : nil) { try await client.pageRequest("approve", binding: binding,
                 fields: ["approval": id, "allow": .bool(allow)]) }
         }
     }
 
-    private func apply(_ operation: () async throws -> ComponentJSON) async {
+    private func apply(approval: ComponentJSON? = nil, _ operation: () async throws -> ComponentJSON) async {
         busy = true
         let submitted = form.fields
         message = nil
@@ -262,9 +343,28 @@ private struct ComponentPanel: View {
                 await refresh()
             }
         } catch {
-            busy = false
+            defer { busy = false }
             form.result = nil
-            if !Task.isCancelled { message = L10n.error(error.localizedDescription) }
+            guard !Task.isCancelled else { return }
+            if case let ServerError.response(status, _) = error, [401, 403, 404].contains(status) {
+                data = [:]
+                page = nil
+                await client.refresh(force: true)
+            }
+            if let approval {
+                client.activityChanged()
+                let status = await client.confirmedStatus(of: approval, for: binding)
+                if status == "ok" {
+                    message = L10n.text("Completed")
+                    return
+                }
+                if status != "failed" && status != "denied" {
+                    uncertain = true
+                    message = L10n.text("Delivery is unconfirmed. Check the destination before retrying.")
+                    return
+                }
+            }
+            message = L10n.error(error.localizedDescription)
         }
     }
 
@@ -273,8 +373,8 @@ private struct ComponentPanel: View {
         case "ok", "success", "empty": return true
         case "waiting" where !response.text("approval").isEmpty && !response.text("summary").isEmpty:
             waiting = response
-        case "denied": break
-        case "unknown": form.result = nil; message = L10n.text("Delivery is unconfirmed. Check the destination before retrying.")
+        case "denied": form.result = nil; message = L10n.text("Permission denied.")
+        case "unknown": uncertain = true; form.result = nil; message = L10n.text("Delivery is unconfirmed. Check the destination before retrying.")
         default:
             throw ServerError.response(status: 400, message: response["message"]?.stringValue ?? L10n.text("Operation unavailable."))
         }

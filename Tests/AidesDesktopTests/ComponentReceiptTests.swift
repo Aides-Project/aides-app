@@ -118,3 +118,34 @@ struct ComponentReceiptTests {
         #expect(f.decisions.first?["approval"] == .string(row.id.uuidString))
     }
 }
+
+extension ComponentReceiptTests {
+    @Test func connectorOnlyActivityUsesScopeAndNeverReplaysUnconfirmedDelivery() async throws {
+        let area = UUID(), binding = UUID(), operation = UUID()
+        let source = ComponentJSON.object(["kind": .string("connector"), "id": .string(binding.uuidString),
+            "area": .string(area.uuidString), "version": .number(3), "enabled": .bool(true)])
+        let rule = ComponentJSON.object(["id": .string(operation.uuidString), "binding": .string(binding.uuidString),
+            "area": .string(area.uuidString), "version": .number(3), "status": .string("running")])
+        let client = ComponentClient(area: area) { request in
+            switch request["action"] {
+            case .string("catalog"):
+                return .object(["revision": .number(1), "activity": .bool(true),
+                                "installations": .array([]), "bindings": .array([source])])
+            case .string("activity"):
+                return .object(["items": .array([]), "rules": .array([
+                    rule, rule.updating("version", .number(4)), rule.updating("area", .string(UUID().uuidString))
+                ])])
+            default:
+                Issue.record("Reading activity must not execute an operation.")
+                throw ServerError.invalidResponse
+            }
+        }
+        await client.refresh()
+        let inbox = ComponentReceiptInbox(client: client)
+        await inbox.reload()
+        #expect(inbox.rules == [rule] && inbox.items.isEmpty)
+        #expect(await client.confirmedStatus(of: .string(operation.uuidString), for: source) == nil)
+        client.invalidate()
+        #expect(inbox.rules.isEmpty)
+    }
+}

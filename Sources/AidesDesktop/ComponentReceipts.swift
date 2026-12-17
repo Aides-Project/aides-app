@@ -20,6 +20,11 @@ final class ComponentReceiptInbox {
     private let client: ComponentClient
     private let epoch: UUID
     private var snapshot: [Item] = []
+    private var recent = [ComponentJSON]()
+    private var automations = [ComponentJSON]()
+    var isCurrent: Bool { client.epoch == epoch }
+    var history: [ComponentJSON] { isCurrent ? recent : [] }
+    var rules: [ComponentJSON] { isCurrent ? automations : [] }
     private(set) var message: String?
     private(set) var busy = false
 
@@ -51,9 +56,22 @@ final class ComponentReceiptInbox {
             return
         }
         do {
-            let response = try await client.request("receipts", ["area": .string(area.uuidString)])
+            let response = try await client.request(client.catalog?.flag("activity") == true ? "activity" : "receipts", ["area": .string(area.uuidString)])
             guard let rows = response["items"]?.arrayValue else { throw ServerError.invalidResponse }
             let bindings = Dictionary(client.bindings.map { ($0.fieldID, $0) }, uniquingKeysWith: { first, _ in first })
+            recent = response.items("recent").compactMap { row in
+                guard row.text("area") == area.uuidString, ["ok", "denied", "failed"].contains(row.text("status")),
+                      let page = bindings[row.text("binding")], page.flag("enabled"), page.items("projects").isEmpty,
+                      ["view", "widget"].contains(page.text("kind")), let version = page["version"]?.intValue,
+                      row["version"]?.intValue == version, !client.pagePresentation(page).needsReview else { return nil }
+                return row.updating("source", .string(page.fieldName))
+            }
+            automations = response.items("rules").filter { row in
+                guard row.text("area") == area.uuidString, let source = bindings[row.text("binding")],
+                      source.flag("enabled"), source.text("kind") == "connector", source.items("projects").isEmpty,
+                      let version = source["version"]?.intValue else { return false }
+                return row["version"]?.intValue == version
+            }
             var sources = [String: ComponentPagePresentation]()
             var seen = Set<UUID>()
             snapshot = rows.compactMap { row in
@@ -75,6 +93,8 @@ final class ComponentReceiptInbox {
                             expires: row["expires"]?.intValue.map { Date(timeIntervalSince1970: Double($0)) })
             }
         } catch {
+            recent = []
+            automations = []
             snapshot = []
             if !Task.isCancelled { message = L10n.error(error.localizedDescription) }
         }
@@ -102,90 +122,122 @@ final class ComponentReceiptInbox {
     }
 }
 
-struct ComponentReceipts: View {
-    @ViewState private var inbox: ComponentReceiptInbox
-    @ViewState private var reviewing: UUID?
-    @Environment(\.scenePhase) private var phase
-
-    init(client: ComponentClient) {
-        _inbox = ViewState(initialValue: ComponentReceiptInbox(client: client))
-    }
+struct ComponentApprovalSheet: View {
+    let source: String
+    let summary: String
+    let decide: (Bool?) -> Void
 
     var body: some View {
-        let rows = inbox.items
+        VStack(alignment: .leading, spacing: 16) {
+            PageHeading(L10n.text("Aides · Review operation"))
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text(source).desktopUIFont(.callout).foregroundStyle(.secondary)
+                    Divider()
+                    Text(L10n.text("Operation, effects, destination and content")).desktopUIFont(.headline)
+                    Text(summary).fixedSize(horizontal: false, vertical: true)
+                }.frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+            }
+            HStack {
+                Button(L10n.text("Cancel")) { decide(nil) }.keyboardShortcut(.cancelAction)
+                Spacer()
+                Button(L10n.text("Deny"), role: .destructive) { decide(false) }
+                Button(L10n.text("Allow once")) { decide(true) }.buttonStyle(.desktopFlatProminent)
+            }
+        }
+        .padding(24)
+        .frame(width: 520, height: 420)
+    }
+}
+
+struct ComponentReceipts: View {
+    let inbox: ComponentReceiptInbox?
+    let feed: AreaRunFeed
+    let openChat: (UUID) -> Void
+    @ViewState private var reviewing: UUID?
+
+    var body: some View {
+        let rows = inbox?.items ?? []
+        let history = inbox?.history ?? []
+        let rules = inbox?.rules ?? []
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text(L10n.text("Pending approvals and unknown results")).font(.title2.bold())
-                Spacer()
-                if inbox.busy { ProgressView().controlSize(.small) }
-                Button { Task { await inbox.reload() } } label: {
+                PageHeading(L10n.text("Activity"), description:
+                    L10n.text("Available chats and operation records for this Area on this device."))
+                if inbox?.busy == true { ProgressView().controlSize(.small) }
+                Button { Task { await inbox?.reload() } } label: {
                     Label(L10n.text("Reload"), systemImage: "arrow.clockwise")
-                }.disabled(inbox.busy)
+                }.labelStyle(.iconOnly).disabled(inbox?.busy != false)
             }
-            if let message = inbox.message {
+            if let message = inbox?.message {
                 Text(message).foregroundStyle(.orange).textSelection(.enabled)
-            }
-            if rows.isEmpty && !inbox.busy && inbox.message == nil {
-                Text(L10n.text("No unresolved operations on this device in this Area.")).foregroundStyle(.secondary)
+            } else if rows.isEmpty && feed.rows.isEmpty && history.isEmpty && rules.isEmpty && inbox?.busy != true {
+                Text(L10n.text("No activity to show.")).foregroundStyle(.secondary)
             }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
                     ForEach(rows) { row in
-                        GroupBox {
-                            VStack(alignment: .leading, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Text(row.operation).desktopUIFont(.headline)
+                                Spacer()
+                                if row.status == .waiting {
+                                    Label(L10n.text("Pending approval"), systemImage: "clock")
+                                    Button(L10n.text("Review…")) { reviewing = row.id }.disabled(inbox?.busy == true)
+                                } else {
+                                    Label(L10n.text("Result unknown"), systemImage: "questionmark.circle").foregroundStyle(.orange)
+                                }
+                            }
+                            Text(row.source).desktopUIFont(.caption).foregroundStyle(.secondary)
+                            Text(row.summary).textSelection(.enabled).lineLimit(row.status == .waiting ? 4 : nil)
+                            if row.status == .unknown {
+                                Text(L10n.text("Check the destination before taking further action. Aides will not send this again."))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }.padding(16).background(.primary.opacity(0.045), in: .rect(cornerRadius: 12))
+                    }
+                    if !feed.rows.isEmpty {
+                        Text(L10n.text("Chats")).desktopUIFont(.headline)
+                        ForEach(feed.rows) { row in
+                            Button { openChat(row.chat.id) } label: {
                                 HStack {
-                                    Text(row.operation).font(.headline)
-                                    if let date = row.timestamp {
-                                        Text(date, format: .dateTime.month().day().hour().minute()).foregroundStyle(.secondary)
-                                    }
+                                    Text(chatTitle(row.chat)).lineLimit(2)
                                     Spacer()
-                                    if row.status == .waiting {
-                                        Label(L10n.text("Pending approval"), systemImage: "clock")
-                                        Button(L10n.text("Review…")) { reviewing = row.id }.disabled(inbox.busy)
-                                    } else {
-                                        Label(L10n.text("Result unknown"), systemImage: "questionmark.circle").foregroundStyle(.orange)
-                                    }
-                                }
-                                Text(row.source).font(.caption).foregroundStyle(.secondary)
-                                Text(row.summary).textSelection(.enabled).lineLimit(row.status == .waiting ? 4 : nil)
-                                if row.status == .unknown {
-                                    Text(L10n.text("Check the destination before taking further action. Aides will not send this again."))
-                                        .foregroundStyle(.secondary)
-                                }
-                            }.padding(8)
+                                    Text(row.title).foregroundStyle(row.needsAttention ? Color.orange : Color.secondary)
+                                    Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+                                }.frame(minHeight: 26).contentShape(.rect)
+                            }.buttonStyle(.plain)
                         }
                     }
-                }
+                    if !rules.isEmpty {
+                        Text(L10n.text("Automations")).desktopUIFont(.headline)
+                        ForEach(rules, id: \.fieldID) { row in
+                            LabeledContent(row.fieldName, value: L10n.lookup(row.text("status").capitalized))
+                        }
+                    }
+                    if !history.isEmpty {
+                        Text(L10n.text("Recent operations")).desktopUIFont(.headline)
+                        ForEach(history, id: \.fieldID) { row in
+                            HStack {
+                                Text(row.text("source") + " · " + row.text("operation"))
+                                Spacer()
+                                if let time = row["timestamp"]?.intValue {
+                                    Text(Date(timeIntervalSince1970: Double(time)), format: .dateTime.month().day().hour().minute())
+                                        .desktopUIFont(.callout).foregroundStyle(.secondary)
+                                }
+                                Text(row.text("status") == "ok" ? L10n.text("Completed") : L10n.lookup(row.text("status").capitalized))
+                            }
+                        }
+                    }
+                }.padding(4)
             }
         }
-        .sheet(item: Binding(get: { inbox.items.first { $0.id == reviewing && $0.status == .waiting } },
+        .sheet(item: Binding(get: { inbox?.items.first { $0.id == reviewing && $0.status == .waiting } },
                              set: { reviewing = $0?.id })) { row in
-            VStack(alignment: .leading, spacing: 14) {
-                Text(L10n.text("Aides · Review operation")).font(.title2.bold())
-                Text(row.source).foregroundStyle(.secondary)
-                ScrollView {
-                    Text(row.summary).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                }
-                HStack {
-                    Button(L10n.text("Cancel")) { reviewing = nil }.keyboardShortcut(.cancelAction)
-                    Spacer()
-                    Button(L10n.text("Deny"), role: .destructive) { decide(row, allow: false) }
-                    Button(L10n.text("Allow once")) { decide(row, allow: true) }
-                }
-            }.padding(24).frame(width: 500, height: 380)
+            ComponentApprovalSheet(source: row.source, summary: row.summary) { choice in
+                reviewing = nil
+                if let choice { Task { await inbox?.decide(row, allow: choice) } }
+            }
         }
-        .task(id: phase) {
-            if phase == .active { await inbox.reload() }
-        }
-        .task(id: rows.compactMap(\.expires).min()) {
-            guard let next = rows.compactMap(\.expires).min() else { return }
-            do { try await Task.sleep(for: .seconds(max(0, next.timeIntervalSinceNow))) } catch { return }
-            inbox.discardExpired()
-        }
-    }
-
-    private func decide(_ row: ComponentReceiptInbox.Item, allow: Bool) {
-        reviewing = nil
-        Task { await inbox.decide(row, allow: allow) }
     }
 }

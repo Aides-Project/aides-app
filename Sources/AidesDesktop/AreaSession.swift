@@ -1,0 +1,106 @@
+import AidesCore
+import SwiftUI
+
+/// The sidebar and the content pane share one read lease. Switching hosts,
+/// devices or Areas invalidates the entire lease, including pending responses.
+struct AreaScope: Equatable {
+    let id: UUID
+    let session: ChatSession
+}
+
+@Observable @MainActor
+final class AreaSession {
+    let scope: AreaScope
+    let client: ComponentClient
+    var inbox: ComponentReceiptInbox?
+
+    init(_ scope: AreaScope, workspace: Workspace) {
+        self.scope = scope
+        client = ComponentClient(workspace: workspace, area: scope.id)
+    }
+
+    func invalidate() {
+        client.invalidate()
+        inbox = nil
+    }
+
+    func readActivity() async {
+        guard client.revision != nil else { inbox = nil; return }
+        if inbox?.isCurrent != true { inbox = ComponentReceiptInbox(client: client) }
+        await inbox?.reload()
+    }
+}
+
+struct AreaSubscription: ViewModifier {
+    let workspace: Workspace
+    let scope: AreaScope?
+    @Binding var lease: AreaSession?
+    @Binding var navigation: WorkspaceNavigation
+    @Environment(\.scenePhase) private var phase
+
+    private var active: AreaSession? { lease?.scope == scope ? lease : nil }
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: scope, initial: true) {
+                lease?.invalidate()
+                lease = scope.map { AreaSession($0, workspace: workspace) }
+            }
+            .task(id: RefreshKey(scope: active?.scope, revision: workspace.state.revision)) {
+                guard let active, !workspace.isPreview else { return }
+                await active.client.refresh()
+            }
+            .onChange(of: active?.client.revision) {
+                guard let active, active.client.revision != nil else { return }
+                let ids = Set(active.client.pages("view").map(\.fieldID))
+                navigation.reconcilePages(ids, in: active.scope.id)
+            }
+            .task(id: ActivityKey(epoch: active?.client.epoch, stamp: active?.client.activityStamp,
+                                  reading: navigation.page == .activity, visible: phase == .active)) {
+                guard let active, phase == .active, active.client.revision != nil else { return }
+                while !Task.isCancelled {
+                    await active.readActivity()
+                    do { try await Task.sleep(for: .seconds(20)) } catch { return }
+                }
+            }
+            .task(id: active?.inbox?.items.compactMap(\.expires).min()) {
+                guard let active, let date = active.inbox?.items.compactMap(\.expires).min() else { return }
+                do { try await Task.sleep(for: .seconds(max(0, date.timeIntervalSinceNow))) } catch { return }
+                active.inbox?.discardExpired()
+            }
+            .onDisappear { lease?.invalidate() }
+    }
+
+    private struct RefreshKey: Equatable { let scope: AreaScope?; let revision: Int }
+    private struct ActivityKey: Equatable { let epoch: UUID?; let stamp: UUID?; let reading: Bool; let visible: Bool }
+}
+
+struct AreaRunFeed {
+    struct Row: Identifiable {
+        let summary: RunSummary
+        let chat: Chat
+        let unknown: Bool
+        var id: UUID { summary.id }
+        var title: String { L10n.lookup(unknown ? "Result unknown" : summary.status.rawValue.capitalized) }
+        var needsAttention: Bool { summary.status == .waiting || unknown }
+    }
+    var rows: [Row] = []
+    var pending: Int { rows.filter(\.needsAttention).count }
+
+    @MainActor init(workspace: Workspace, area: UUID) {
+        let chats = Dictionary(workspace.state.chats.compactMap { chat in
+            chat.areaID == area && chat.archivedAt == nil ? (chat.id, chat) : nil
+        }, uniquingKeysWith: { first, _ in first })
+        guard !chats.isEmpty else { return }
+        for task in workspace.state.tasks.reversed() {
+            guard let id = task.chatID, let chat = chats[id], task.isReply(in: id),
+                  task.hasOperations == true || task.isPendingReply || task.status == .waiting || task.status == .failed else { continue }
+            let unknown = workspace.taskProgress?[task.id]?.reason == .deliveryUnknown
+            rows.append(Row(summary: task, chat: chat, unknown: unknown))
+        }
+        rows.sort { lhs, rhs in
+            if lhs.needsAttention != rhs.needsAttention { return lhs.needsAttention }
+            return lhs.summary.updatedAt > rhs.summary.updatedAt
+        }
+    }
+}

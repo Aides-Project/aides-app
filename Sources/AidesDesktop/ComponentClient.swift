@@ -147,6 +147,17 @@ final class ComponentClient {
         return result
     }
 
+    /// A failed HTTP response after a write says nothing about delivery.
+    /// Read the host's receipt, never replay the approval or invocation.
+    func confirmedStatus(of approval: ComponentJSON, for page: ComponentJSON) async -> String? {
+        guard let area, catalog?.flag("activity") == true, bindings.contains(page),
+              let report = try? await request("activity", ["area": .string(area.uuidString)]) else { return nil }
+        return report.items("recent").first {
+            $0["id"] == approval && $0.text("area") == area.uuidString &&
+                $0["binding"] == page["id"] && $0["version"] == page["version"]
+        }?.text("status")
+    }
+
     func pageRequest(_ action: String, binding: ComponentJSON, fields: Payload = [:]) async throws -> ComponentJSON {
         guard let area, binding.flag("enabled"), bindings.contains(binding),
               let version = binding["version"], let id = binding["id"] else { throw CancellationError() }

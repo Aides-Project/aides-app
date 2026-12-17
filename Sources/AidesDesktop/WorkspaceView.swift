@@ -12,6 +12,10 @@ struct WorkspaceView: View {
     @ViewState private var showsSettings: Bool
     @ViewState private var settingsPane = SettingsPane.models
     @ViewState private var navigation = WorkspaceNavigation()
+    @ViewState private var scrollPositions = [WorkspaceLocation: ScrollPosition]()
+    @ViewState private var areaSession: AreaSession?
+    @ViewState private var documentRequest: ChatDocumentRequest?
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @ViewState private var drafts: [UUID: String] = [:]
     @ViewState private var draftAttachments: [UUID: [ChatFileAttachment]] = [:]
     @ViewState private var unsentChats: [DraftChatLocation: Chat] = [.home: DraftChatLocation.home.makeChat()]
@@ -28,6 +32,18 @@ struct WorkspaceView: View {
     private var showsModelDialog: Bool { cloudDialog != nil || showsLocalCatalog }
     private var canCreate: Bool { workspace.isConnected && !workspace.isConnectionBusy && !workspace.isWorking }
     private var currentArea: Area? { workspace.state.areas.first { $0.id == navigation.location.areaID } }
+    private var scope: AreaScope? {
+        guard let area = currentArea, let session = ChatSession(workspace) else { return nil }
+        return AreaScope(id: area.id, session: session)
+    }
+
+    private var active: AreaSession? { areaSession?.scope == scope ? areaSession : nil }
+    private var pages: [AreaDestination] { active?.client.destinations() ?? [] }
+    private var pending: Int {
+        guard let active else { return 0 }
+        return (active.inbox?.items.count ?? 0) + AreaRunFeed(workspace: workspace, area: active.scope.id).pending
+    }
+
     private var scopedChats: [Chat] {
         let projectIDs = Set(workspace.state.projects.map(\.id))
         return workspace.state.chats.filter { navigation.location.contains($0, projectIDs: projectIDs) }
@@ -79,7 +95,7 @@ struct WorkspaceView: View {
                     showsSettings = false
                     showsChatSearch = false
                     navigate(to: .area(area))
-                    navigation.show(.areaSettings)
+                    navigation.show(.dashboard)
                 }
             }
             .alert("Aides", isPresented: Binding(
@@ -102,6 +118,14 @@ struct WorkspaceView: View {
                 Text(updates.manualMessage ?? "")
             }
             .sheet(item: $creationSheet, onDismiss: { workspace.error = nil }, content: creationForm)
+            .environment(\.componentSetupNavigation, ComponentSetupNavigation { area, page in
+                guard readyForInstall, workspace.state.areas.contains(where: { $0.id == area }) else { return }
+                showsSettings = false
+                showsChatSearch = false
+                navigate(to: .area(area))
+                navigation.show(page)
+            })
+            .modifier(AreaSubscription(workspace: workspace, scope: scope, lease: $areaSession, navigation: $navigation))
     }
 
     private var layeredWorkspace: some View {
@@ -109,12 +133,13 @@ struct WorkspaceView: View {
         .overlay {
             WindowSidebarToggle(isExpanded: $showsChatSidebar)
         }
+        .background { keyboardCommands }
         .disabled(showsSettings || showsChatSearch)
         .allowsHitTesting(!showsSettings && !showsChatSearch)
         .accessibilityHidden(showsSettings || showsChatSearch)
         .overlay {
             if showsChatSearch {
-                ChatSearchOverlay(chats: scopedChats, close: { showsChatSearch = false }) { id in
+                ChatSearchOverlay(chats: scopedChats, scope: currentArea?.name ?? L10n.text("Home"), close: { showsChatSearch = false }) { id in
                     showsChatSearch = false
                     selectChat(id)
                 }
@@ -127,6 +152,7 @@ struct WorkspaceView: View {
                                 showsLocalCatalog: $showsLocalCatalog, localModels: localModels) {
                     showsSettings = false
                 }
+                .opacity(showsModelDialog ? 0 : 1)
                 .disabled(showsModelDialog)
                 .allowsHitTesting(!showsModelDialog)
                 .accessibilityHidden(showsModelDialog)
@@ -150,6 +176,60 @@ struct WorkspaceView: View {
             showsChatSearch = false
             showsLocalCatalog = false
             localModels.reset()
+        }
+    }
+
+    private var keyboardCommands: some View {
+        Group {
+            Button(L10n.text("New Chat")) {
+                showComposer(at: .init(location: navigation.location, projectID: nil))
+            }.keyboardShortcut("n", modifiers: [.command, .shift])
+            Button(L10n.text("Search chats")) { showsChatSearch = true }
+                .keyboardShortcut("f", modifiers: [.command, .shift])
+            Button(L10n.text("New Area")) { creationSheet = .area }
+                .keyboardShortcut("a", modifiers: [.command, .option])
+            if let area = currentArea {
+                Button(L10n.text("New Project")) { creationSheet = .project(area.id) }
+                    .keyboardShortcut("p", modifiers: [.command, .shift])
+                Button(L10n.text("Activity")) { navigation.show(.activity) }
+                    .keyboardShortcut("l", modifiers: [.command, .shift])
+                Button(L10n.text("Dashboard")) { navigation.show(.dashboard) }
+                    .keyboardShortcut("d", modifiers: [.command, .shift])
+            }
+        }
+        .disabled(!canCreate || creationSheet != nil || installs.review != nil)
+        .frame(width: 0, height: 0).clipped().accessibilityHidden(true)
+    }
+
+    @ViewBuilder
+    private var compactNavigation: some View {
+        if !showsChatSidebar {
+            HStack {
+                Spacer()
+                Menu {
+                    if let area = currentArea {
+                        Button(L10n.text("Dashboard")) { navigation.show(.dashboard) }
+                        ForEach(pages) { page in
+                            Button(page.name) { navigation.show(.component(page.id)) }
+                        }
+                        Button(L10n.text("Activity")) { navigation.show(.activity) }
+                        Button(L10n.text("Area Settings")) { navigation.show(.areaSettings) }
+                        Divider()
+                        Button(L10n.text("New Project")) { creationSheet = .project(area.id) }.disabled(!canCreate)
+                    }
+                    Button(L10n.text("New Chat")) {
+                        showComposer(at: .init(location: navigation.location, projectID: nil))
+                    }.disabled(!canCreate)
+                    Button(L10n.text("Search chats")) { showsChatSearch = true }
+                } label: {
+                    Label(currentArea?.name ?? L10n.text("Home"), systemImage: "rectangle.stack")
+                        .lineLimit(1).desktopUIFont(.callout, weight: .medium)
+                }
+                .fixedSize(horizontal: true, vertical: true)
+                .frame(maxWidth: 220, alignment: .trailing).clipped()
+                .accessibilityIdentifier("compact-pages")
+            }
+            .frame(height: windowControlsInset).padding(.trailing, 20)
         }
     }
 
@@ -182,6 +262,7 @@ struct WorkspaceView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
                 .padding(.top, showsChatSidebar ? 0 : windowControlsInset)
+                .overlay(alignment: .topTrailing) { compactNavigation }
                 .scrollContentBackground(.hidden)
                 .frame(width: max(0, geometry.size.width - navigationWidth))
                 .frame(maxWidth: .infinity, alignment: .trailing)
@@ -208,6 +289,8 @@ struct WorkspaceView: View {
             createdChatIDs.removeAll()
             creationSheet = nil
             navigation = WorkspaceNavigation()
+            scrollPositions = [:]
+            documentRequest = nil
             reconcileNavigation()
         }
     }
@@ -241,7 +324,7 @@ struct WorkspaceView: View {
                     }
                 }
                 .frame(width: railWidth + sidebarWidth + 1)
-                .opacity(showsChatSidebar ? 1 : 0)
+                .opacity(showsChatSidebar && !reduceTransparency ? 1 : 0)
                 .frame(width: navigationWidth, alignment: .leading)
                 .clipped()
                 .background(DesktopSurface.content(in: colorScheme))
@@ -272,10 +355,12 @@ struct WorkspaceView: View {
         let location = navigation.location
         let area = currentArea.map { area in
             ChatSidebarArea(
-                name: area.name,
+                id: area.id, name: area.name,
                 projects: workspace.state.projects.filter { $0.areaID == area.id },
                 legacyProjects: workspace.state.projects.filter { $0.areaID == nil },
-                workspace: workspace, openSettings: { navigation.show(.areaSettings) },
+                workspace: workspace, pages: pages, current: navigation.page, show: { navigation.show($0) },
+                pending: pending, collapsedPages: $navigation.collapsedPages, collapsedProjects: $navigation.collapsedProjects,
+                openSettings: { navigation.show(.areaSettings) },
                 newProject: { creationSheet = .project(area.id) },
                 adoptProject: { projectID in Task { await workspace.adoptProject(projectID, into: area.id) } }
             )
@@ -288,11 +373,14 @@ struct WorkspaceView: View {
             area: area,
             newChat: { projectID in showComposer(at: .init(location: location, projectID: projectID)) },
             archiveChat: { id in Task { await workspace.archive(id) } },
-            openChat: selectChat
+            openChat: selectChat,
+            scroll: Binding(get: { scrollPositions[location] ?? ScrollPosition(edge: .top) },
+                            set: { scrollPositions[location] = $0 })
         )
     }
 
     private func navigate(to location: WorkspaceLocation) {
+        documentRequest = nil
         navigation.navigate(to: location)
         reconcileNavigation()
     }
@@ -314,6 +402,9 @@ struct WorkspaceView: View {
 
     private func selectChat(_ id: UUID) {
         guard scopedChats.contains(where: { $0.id == id }) else { return }
+        if let project = scopedChats.first(where: { $0.id == id })?.projectID {
+            navigation.collapsedProjects.remove(project)
+        }
         navigation.show(.chat(id))
     }
 
@@ -410,7 +501,7 @@ struct WorkspaceView: View {
                 .frame(width: 18, height: 1)
                 .accessibilityHidden(true)
 
-            if !workspace.state.areas.isEmpty {
+            Group {
                 ViewThatFits(in: .vertical) {
                     areaButtons.fixedSize(horizontal: false, vertical: true)
                     ScrollView {
@@ -423,6 +514,10 @@ struct WorkspaceView: View {
                     }
                 }
             }
+
+            NavigationRailButton(L10n.text("New Area"), icon: "plus") { creationSheet = .area }
+                .disabled(!canCreate)
+                .accessibilityIdentifier("workspace-new-area")
 
             SidebarContextMenu(items: [
                 .init(title: L10n.text("New Area"), symbol: "plus", action: canCreate ? { creationSheet = .area } : nil)
@@ -448,10 +543,24 @@ struct WorkspaceView: View {
 
     private var areaButtons: some View {
         VStack(spacing: 8) {
-            ForEach(workspace.state.areas.sorted { $0.sortOrder < $1.sortOrder }) { area in
+            let ordered = Area.ordered(workspace.state.areas)
+            ForEach(ordered) { area in
                 let selected = navigation.location == .area(area.id)
-                NavigationRailButton(area.name, icon: area.icon.rawValue, highlighted: selected) {
+                NavigationRailButton(area.name, icon: area.icon.rawValue, highlighted: selected,
+                                     tint: area.tint == .monochrome ? nil : area.tint.color) {
                     navigate(to: .area(area.id))
+                }
+                .contextMenu {
+                    Button {
+                        navigate(to: .area(area.id))
+                        navigation.show(.areaSettings)
+                    } label: { Label(L10n.text("Area Settings"), systemImage: "gearshape") }
+                    Button { Task { await workspace.moveArea(area.id, up: true) } } label: {
+                        Label(L10n.text("Move up"), systemImage: "arrow.up")
+                    }.disabled(!canCreate || area.id == ordered.first?.id)
+                    Button { Task { await workspace.moveArea(area.id, up: false) } } label: {
+                        Label(L10n.text("Move down"), systemImage: "arrow.down")
+                    }.disabled(!canCreate || area.id == ordered.last?.id)
                 }
                 .accessibilityAddTraits(selected ? .isSelected : [])
                 .accessibilityIdentifier("workspace-area-\(area.id.uuidString)")
@@ -471,9 +580,21 @@ struct WorkspaceView: View {
             if navigation.page == .areaSettings {
                 AreaSettingsView(workspace: workspace, area: area)
                     .id(area.id)
-            } else {
-                AreaDashboard(workspace: workspace, area: area)
-                    .id(area.id)
+            } else if let active {
+                AreaDashboard(workspace: workspace, area: area, session: active,
+                    selection: navigation.page, show: { navigation.show($0) }, openChat: selectChat,
+                    openSettings: { settingsPane = .components; showsSettings = true })
+                    .id(active.scope.id)
+                    .environment(\.componentReference, { id, version in
+                        guard self.active === active, navigation.location.areaID == area.id else { return }
+                        let location = DraftChatLocation(location: .area(area.id), projectID: nil)
+                        showComposer(at: location)
+                        if let chat = unsentChats[location] {
+                            documentRequest = ChatDocumentRequest(document: id, version: version, chatID: chat.id)
+                        }
+                    })
+            } else if workspace.isConnected {
+                ProgressView().controlSize(.small)
             }
         } else if let draft = unsentChats[.home] {
             chatView(draft, destination: .home)
@@ -495,7 +616,17 @@ struct WorkspaceView: View {
             draftAttachments: Binding(
                 get: { draftAttachments[chat.id, default: []] }, set: { draftAttachments[chat.id] = $0 }
             ),
-            composition: composition
+            composition: composition,
+            manageModels: { setup in
+                settingsPane = .models
+                showsSettings = true
+                switch setup {
+                case .manage: break
+                case .cloud: cloudDialog = .add
+                case .local: showsLocalCatalog = true
+                }
+            },
+            documentRequest: $documentRequest
         )
         .id(chat.id)
     }
