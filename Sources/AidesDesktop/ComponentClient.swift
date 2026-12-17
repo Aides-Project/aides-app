@@ -178,6 +178,7 @@ final class ComponentClient {
 struct ComponentPagePresentation {
     let label: String
     let needsReview: Bool
+    var sourceSummary: String = ""
 
     struct ReviewRequired: LocalizedError {
         var errorDescription: String? {
@@ -193,7 +194,8 @@ extension ComponentClient {
         let entry = package?["manifest"]?.items(page.text("kind") + "s").first { $0.fieldID == page.text("entry") }
         func display(_ details: [String] = [], review: Bool = false) -> ComponentPagePresentation {
             let names = [entryTitle(page)] + details + [package?.sourceLabel].compactMap { $0 }
-            return ComponentPagePresentation(label: names.joined(separator: " · "), needsReview: review)
+            return ComponentPagePresentation(label: names.joined(separator: " · "), needsReview: review,
+                sourceSummary: details.joined(separator: " · "))
         }
         guard let id = page["connector"]?.stringValue else {
             return display(review: entry?.strings("requires").contains { $0.hasPrefix("connector:") } == true)

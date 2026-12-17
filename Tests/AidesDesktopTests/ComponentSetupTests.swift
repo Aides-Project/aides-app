@@ -58,3 +58,15 @@ extension ComponentSetupTests {
                                      "https://example.test", "account", "/bin/ls"])
     }
 }
+
+extension ComponentSetupTests {
+    @Test func aConnectorAndPageSharingAnIDGetDistinctSettingsRows() {
+        let entry = ComponentJSON.object(["id": .string("ledger"), "name": .string("Ledger")])
+        let item = ComponentJSON.object(["id": .string(instance.uuidString), "manifest": .object([
+            "connectors": .array([entry]), "views": .array([entry])])])
+        let rows = ComponentSettingsEntry.list(in: item)
+        let copy = ComponentSettingsEntry.list(in: item.updating("id", .string(UUID().uuidString)))
+        #expect(rows.map(\.kind) == ["connector", "view"])
+        #expect(Set((rows + copy).map(\.id)).count == 4)
+    }
+}

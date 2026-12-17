@@ -28,7 +28,7 @@ struct ComponentEntrySettings: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text(L10n.lookup(kind == "view" ? "Page" : kind.capitalized) + " · " + entry.fieldName).font(.headline)
+                Text(ComponentSettingsEntry(installation: item.fieldID, kind: kind, definition: entry).title).desktopUIFont(.headline)
                 Spacer()
                 if client.project == nil && (bound.isEmpty || kind != "skill") {
                     Button(L10n.text("Add…")) {
@@ -55,15 +55,23 @@ struct ComponentEntrySettings: View {
             }
             ForEach(bound, id: \.fieldID) { binding in
                 HStack {
-                    Label(client.entryTitle(binding), systemImage:
-                        binding.flag("enabled") ? "checkmark.circle" : "pause.circle")
-                        .help(binding.fieldID)
+                    let detail = client.bindingSource(binding)
+                    let nickname = binding["widgetLayout"]?.text("name").trimmed ?? ""
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label(nickname.isEmpty ? client.entryTitle(binding) : nickname, systemImage:
+                            binding.flag("enabled") ? "checkmark.circle" : "pause.circle")
+                        if !detail.isEmpty || bound.count > 1 {
+                            Text(verbatim: detail.isEmpty ? String(binding.fieldID.prefix(8)) : detail)
+                                .desktopUIFont(.caption).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }.help(binding.fieldID)
                     Spacer()
                     if client.project == nil {
                         Button(L10n.text("Edit…")) { edit = BindingDraft(existing: binding) }
                         Button(L10n.text("Remove"), role: .destructive) {
                             confirmation = ComponentConfirmation(title: L10n.text("Remove binding?"),
-                                summary: binding.fieldName + "\n" + L10n.text("Your data stays in the workspace."),
+                                summary: [client.entryTitle(binding), detail, binding.fieldID, L10n.text("Your data stays in the workspace.")].filter { !$0.isEmpty }.joined(separator: "\n"),
                                 button: L10n.text("Remove"), destructive: true) {
                                 try await client.change("remove", ["binding": .string(binding.fieldID)], at: revision)
                             }
@@ -310,7 +318,11 @@ private struct ComponentBindingEditor: View {
             if !draft.value.text(key).isEmpty && !choices.contains(where: { $0.fieldID == draft.value.text(key) }) {
                 Text(L10n.text("Unavailable")).tag(draft.value.text(key))
             }
-            ForEach(choices, id: \.fieldID) { Text($0.fieldName + " · " + String($0.fieldID.prefix(8))).tag($0.fieldID) }
+            ForEach(choices, id: \.fieldID) { item in
+                let name = key == "connector" ? client.entryTitle(item) : item.fieldName
+                let source = key == "connector" ? client.bindingSource(item) : ""
+                Text(verbatim: [name, source, String(item.fieldID.prefix(8))].filter { !$0.isEmpty }.joined(separator: " · ")).tag(item.fieldID)
+            }
         }
     }
 
@@ -404,5 +416,22 @@ private struct ComponentAccountEditor: View {
                 dismiss()
             } catch { self.error = L10n.error(error.localizedDescription) }
         }
+    }
+}
+
+extension ComponentClient {
+    /// Use the same frozen dependency check as the page itself. A stale row
+    /// must not acquire the name of the newly selected account or data.
+    func bindingSource(_ row: ComponentJSON) -> String {
+        guard row.text("kind") == "connector" else {
+            let page = pagePresentation(row)
+            return page.needsReview ? L10n.text("Review required") : page.sourceSummary
+        }
+        let account = connections.first {
+            $0.fieldID == row.text("connection") && $0["installation"] == row["installation"] && $0["entry"] == row["entry"]
+        }
+        let dataset = datasets.first { $0.fieldID == row.text("dataset") }
+        return [account?.fieldName, dataset?.fieldName, row["directoryName"]?.stringValue]
+            .compactMap { $0 }.joined(separator: " · ")
     }
 }

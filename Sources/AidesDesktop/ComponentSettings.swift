@@ -72,11 +72,9 @@ struct ComponentSettings: View {
     }
 
     private func entries(_ item: ComponentJSON, revision: Int) -> some View {
-        ForEach(["connector","skill","view","widget"], id: \.self) { kind in
-            ForEach(item["manifest"]?.items(kind + "s") ?? [], id: \.fieldID) { entry in
-                ComponentEntrySettings(workspace: workspace, client: client, revision: revision, item: item,
-                    entry: entry, kind: kind, confirmation: $confirmation, error: $error)
-            }
+        ForEach(ComponentSettingsEntry.list(in: item)) { entry in
+            ComponentEntrySettings(workspace: workspace, client: client, revision: revision, item: item,
+                entry: entry.definition, kind: entry.kind, confirmation: $confirmation, error: $error)
         }
     }
 
@@ -267,13 +265,11 @@ struct ComponentSources: View {
                         Link(item.text("repository"), destination: url)
                     }
                     Text("SHA-256 · " + item.text("digest")).textSelection(.enabled)
-                    ForEach(["connectors","skills","views","widgets"], id: \.self) { key in
-                        ForEach(item["manifest"]?.items(key) ?? [], id: \.fieldID) { entry in
-                            Text(L10n.lookup(key.capitalized) + " · " + entry.fieldName)
-                            if key == "connectors" {
-                                ForEach(item["connectors"]?[entry.fieldID]?.items("operations") ?? [], id: \.fieldID) { op in
-                                    Text(op.permissionLabel).font(.caption).foregroundStyle(.secondary)
-                                }
+                    ForEach(ComponentSettingsEntry.list(in: item)) { entry in
+                        Text(entry.title)
+                        if entry.kind == "connector" {
+                            ForEach(item["connectors"]?[entry.definition.fieldID]?.items("operations") ?? [], id: \.fieldID) { op in
+                                Text(op.permissionLabel).desktopUIFont(.caption).foregroundStyle(.secondary)
                             }
                         }
                     }
@@ -433,5 +429,25 @@ extension ComponentJSON {
     var permissionLabel: String {
         [fieldName, ComponentImpact.labels(strings("effects")).joined(separator: ", "), self["execution"]?.text("url") ?? ""]
             .filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+}
+
+/// A Form flattens its child rows. Connector and page IDs are only unique
+/// inside their own kind and installation, and can legitimately be identical.
+struct ComponentSettingsEntry: Identifiable {
+    let installation: String
+    let kind: String
+    let definition: ComponentJSON
+    var id: String { installation + ":" + kind + ":" + definition.fieldID }
+    var title: String {
+        L10n.lookup(kind == "view" ? "Page" : kind.capitalized) + " · " + definition.fieldName
+    }
+
+    static func list(in item: ComponentJSON) -> [Self] {
+        ["connector","skill","view","widget"].flatMap { kind in
+            (item["manifest"]?.items(kind + "s") ?? []).map {
+                Self(installation: item.fieldID, kind: kind, definition: $0)
+            }
+        }
     }
 }
