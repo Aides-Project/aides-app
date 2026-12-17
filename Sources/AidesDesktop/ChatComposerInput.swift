@@ -9,21 +9,26 @@ final class ChatComposerFocus {
     func save() { range = field?.selectedRange() }
 
     func consume(_ mention: ComposerMention) {
-        guard let field, !field.hasMarkedText(), mention.isCurrent(in: field.string) else { return }
+        guard let field, field.isEditable, !field.hasMarkedText(), mention.isCurrent(in: field.string) else { return }
         field.insertText("", replacementRange: mention.range)
         range = field.selectedRange()
         restore()
     }
 
     func restore() {
-        guard let field, let window = field.window, !field.hasMarkedText() else { return }
-        window.makeFirstResponder(field)
+        guard let field, field.isEditable, let window = field.window, !field.hasMarkedText(),
+              window.makeFirstResponder(field) else { return }
         if let range, NSMaxRange(range) <= field.string.utf16.count { field.setSelectedRange(range) }
         range = nil
+    }
+
+    func resume() {
+        if range != nil { restore() }
     }
 }
 
 struct ChatComposerInput: NSViewRepresentable {
+    @Environment(\.isEnabled) private var enabled
     @Binding var text: String
     let placeholder: String
     let fontSize: CGFloat
@@ -51,6 +56,7 @@ struct ChatComposerInput: NSViewRepresentable {
         field.delegate = context.coordinator
         field.placeholder = placeholder
         field.setAccessibilityLabel(placeholder)
+        field.setInputEnabled(enabled, focus: focus)
 
         let scroll = NSScrollView()
         scroll.drawsBackground = false
@@ -73,6 +79,7 @@ struct ChatComposerInput: NSViewRepresentable {
         if !field.hasMarkedText(), field.string != text {
             field.string = text
         }
+        field.setInputEnabled(enabled, focus: focus)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
@@ -118,6 +125,7 @@ struct ChatComposerInput: NSViewRepresentable {
         }
 
         func textView(_ field: NSTextView, doCommandBy command: Selector) -> Bool {
+            guard field.isEditable else { return true }
             guard !field.hasMarkedText() else { return false }
             if let sources = input.sources, sources.mention != nil {
                 switch command {
@@ -156,11 +164,31 @@ struct ChatComposerInput: NSViewRepresentable {
 }
 
 final class ComposerTextView: NSTextView {
+    private var inputEnabled = true
+    override var acceptsFirstResponder: Bool { inputEnabled && super.acceptsFirstResponder }
+    override var canBecomeKeyView: Bool { inputEnabled && super.canBecomeKeyView }
+
+    // SwiftUI overlays don't remove native text views from AppKit's Tab loop.
+    // Release focus before disabling selection, then restore it only if this
+    // editor had a saved selection when the overlay opened.
+    func setInputEnabled(_ enabled: Bool, focus: ChatComposerFocus?) {
+        guard inputEnabled != enabled else { return }
+        if !enabled, let window, window.firstResponder === self {
+            focus?.save()
+            window.makeFirstResponder(nil)
+        }
+        inputEnabled = enabled
+        isEditable = enabled
+        isSelectable = enabled
+        if enabled { focus?.resume() }
+    }
+
     // Attribute edits to the key delivered to this editor. The application's
     // current event may instead belong to another window or an input method.
     private(set) var typedCharacter: String?
     private(set) var editingModifiers: NSEvent.ModifierFlags?
     override func keyDown(with event: NSEvent) {
+        guard inputEnabled else { return }
         editingModifiers = event.modifierFlags
         if !hasMarkedText(), !event.modifierFlags.contains(.command) { typedCharacter = event.characters }
         defer { typedCharacter = nil; editingModifiers = nil }
