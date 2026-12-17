@@ -278,7 +278,6 @@ extension OperationGateway {
             return .object([:])
         }
         let latest = await service.store.snapshot()
-        guard try policy.page(device, in: latest) == principal else { throw Abort(.forbidden) }
         if action == "disconnect" || action == "uninstall" {
             for key in state.components.connections.keys where latest.components.connections[key] == nil {
                 try service.host.deleteAPIKey(for:key)
@@ -291,6 +290,7 @@ extension OperationGateway {
             }
         }
         if action == "bind" { index(latest.documents ?? [],store:service.store) }
+        guard try policy.page(device, in: latest) == principal else { throw Abort(.forbidden) }
         return result
     }
 }

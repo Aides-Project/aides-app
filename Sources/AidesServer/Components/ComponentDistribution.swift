@@ -4,16 +4,25 @@ import Foundation
 private final class ReleaseSession: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
-        if task.originalRequest?.url?.host == "registry.aides.dev" {
+        guard let source = task.originalRequest?.url, let next = request.url,
+              ComponentDistribution.allowsRedirect(from: source, to: next) else {
             completionHandler(nil)
             return
         }
-        let allowed = ["github.com","release-assets.githubusercontent.com","objects.githubusercontent.com"]
-        completionHandler(request.url?.scheme == "https" && allowed.contains(request.url?.host ?? "") ? request : nil)
+        completionHandler(request)
     }
 }
 
 struct ComponentDistribution: Sendable {
+    /// Only a community asset download can redirect to GitHub's CDN.
+    /// The official registry and repository metadata must be direct responses.
+    static func allowsRedirect(from source: URL, to target: URL) -> Bool {
+        let allowed = ["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"]
+        return source.scheme == "https" && source.host == "github.com" &&
+            target.scheme == "https" && allowed.contains(target.host ?? "") &&
+            target.user == nil && target.password == nil && target.port == nil
+    }
+
     var keys = OfficialCatalog.trustedKeys
     var fetch: @Sendable (String) async throws -> Data = { path in
         guard let url = URL(string:path) else { throw StorageError("Invalid release location.") }

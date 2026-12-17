@@ -36,4 +36,21 @@ struct OfficialCatalogTests {
             #expect(throws: (any Error).self) { try OfficialCatalog(bytes, keys: OfficialCatalog.trustedKeys) }
         }
     }
+    @Test func redirectsAreLimitedToCommunityAssets() throws {
+        let index = try #require(URL(string: OfficialCatalog.url))
+        let package = try #require(URL(string:"https://registry.aides.dev/packages/test/1.0.0/test-1.0.0.zip"))
+        let community = try #require(URL(string:"https://github.com/user/project/releases/download/v1.0.0/test.zip"))
+        let cdn = try #require(URL(string:"https://release-assets.githubusercontent.com/a-file"))
+        for source in [index,package] {
+            for target in [index,package,community,cdn] {
+                #expect(!ComponentDistribution.allowsRedirect(from:source, to:target))
+            }
+        }
+        #expect(ComponentDistribution.allowsRedirect(from:community, to:cdn))
+        for invalid in ["https://github.com.example.test/", "http://github.com/", "https://user@github.com/",
+                        "https://github.com:9443/", "https://registry.aides.dev/"] {
+            let target = try #require(URL(string:invalid))
+            #expect(!ComponentDistribution.allowsRedirect(from:community, to:target))
+        }
+    }
 }
