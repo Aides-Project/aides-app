@@ -23,6 +23,7 @@ struct AidesDesktopApp: App {
                     .environment(\.locale, L10n.locale)
             } else {
                 WorkspaceView(workspace: workspace, updates: updates)
+                    .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
                     .buttonStyle(.desktopFlat)
                     .menuStyle(.borderlessButton)
                     .font(typography.uiFont(.body))
@@ -43,6 +44,10 @@ struct AidesDesktopApp: App {
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1230, height: 800)
         .commands {
+            CommandGroup(replacing: .help) {
+                Button(L10n.text("Aides Help")) { NSWorkspace.shared.open(AidesSite.page("docs/getting-started")) }
+                Button(L10n.text("Marketplace")) { NSWorkspace.shared.open(AidesSite.page("marketplace")) }
+            }
             CommandGroup(after: .appInfo) {
                 if !ComponentPreview.requested && !workspace.isPreview && updates.isAvailable {
                     Button(L10n.text("Check for Updates…")) { updates.check() }

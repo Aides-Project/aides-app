@@ -126,7 +126,8 @@ struct ComponentSources: View {
     let revision: Int
     @Binding var confirmation: ComponentConfirmation?
     @Binding var error: String?
-    @ViewState private var index: [ComponentJSON]?
+    @Environment(\.reviewOfficialComponent) private var reviewOfficialComponent
+    @ViewState private var index: ComponentJSON?
     @ViewState private var loading = false
     @ViewState private var repo = ""
     @ViewState private var version = ""
@@ -154,20 +155,29 @@ struct ComponentSources: View {
             HStack {
                 Button(L10n.text("Official catalog")) { loadIndex() }.disabled(loading)
                 Button(L10n.text("Import ZIP or folder…")) { pick(nil) }
+                Link(L10n.text("Marketplace"), destination: AidesSite.page("marketplace"))
                 if loading { ProgressView().controlSize(.small) }
             }
             if let index {
-                if index.isEmpty { Text(L10n.text("No published components yet.")).foregroundStyle(.secondary) }
-                ForEach(index, id: \.selfID) { entry in
+                if index.flag("cached") {
+                    Text(L10n.text("Offline catalog · Read only")).foregroundStyle(.orange)
+                    Text(L10n.error(index.text("reason"))).foregroundStyle(.secondary)
+                    Text(L10n.text("Catalog issued at \(index.text("issuedAt"))")).font(.caption)
+                }
+                if index.items("entries").isEmpty { Text(L10n.text("No published components yet.")).foregroundStyle(.secondary) }
+                ForEach(index.items("entries"), id: \.fieldID) { entry in
                     HStack {
                         VStack(alignment: .leading) {
                             Text(entry.fieldName + " · " + entry.text("version"))
                             Text(entry.text("description")).font(.caption).foregroundStyle(.secondary)
+                            if let url = AidesSite.marketplace(entry.fieldID) {
+                                Link(L10n.text("View in Marketplace"), destination: url).font(.caption)
+                            }
                         }
                         Spacer()
-                        Button(L10n.text("Install")) {
-                            install(repo: entry.text("repository"), version: entry.text("version"), digest: entry.text("digest"), catalogEntry: entry)
-                        }
+                        Button(L10n.text("Review component…")) {
+                            reviewOfficialComponent.wrappedValue = OfficialInstallRequest(id: entry.fieldID)
+                        }.disabled(index["cached"] != .bool(false))
                     }
                 }
             }
@@ -191,6 +201,8 @@ struct ComponentSources: View {
                     if let notice = notices.first(where: { $0.text("installation") == item.fieldID }) {
                         switch notice.text("status") {
                         case "available": Text(L10n.text("Update available · \(notice.text("version"))")).foregroundStyle(.tint)
+                        case "withdrawn": Text(L10n.text("No longer listed. Your existing data is unchanged.")).foregroundStyle(.orange)
+                        case "incompatible": Text(L10n.text("Update the App Server before installing this version.")).foregroundStyle(.orange)
                         case "blocked": Text(L10n.text("Update paused. Check the repository owner and release integrity.")).foregroundStyle(.orange)
                         case "unavailable": Text(L10n.text("Could not check for updates.")).foregroundStyle(.secondary)
                         default: EmptyView()
@@ -214,6 +226,12 @@ struct ComponentSources: View {
                 }
                 DisclosureGroup(L10n.text("Package details")) {
                     Text(item.fieldID).textSelection(.enabled)
+                    if let target = OfficialInstallRequest.installed(item), let url = AidesSite.marketplace(target.id) {
+                        Link(L10n.text("View in Marketplace"), destination: url)
+                    }
+                    if item.text("source") == "github", let url = AidesSite.source(item.text("repository")) {
+                        Link(item.text("repository"), destination: url)
+                    }
                     Text("SHA-256 · " + item.text("digest")).textSelection(.enabled)
                     ForEach(["connectors","skills","views","widgets"], id: \.self) { key in
                         ForEach(item["manifest"]?.items(key) ?? [], id: \.fieldID) { entry in
@@ -228,7 +246,13 @@ struct ComponentSources: View {
                 }
                 HStack {
                     Button(item.flag("invalid") ? L10n.text("Repair…") : L10n.text("Update…")) {
-                        if item.text("source") == "github" {
+                        if item.isOfficial {
+                            guard let target = OfficialInstallRequest.installed(item) else {
+                                error = L10n.text("Update the App Server before installing this version.")
+                                return
+                            }
+                            reviewOfficialComponent.wrappedValue = target
+                        } else if item.text("source") == "github" {
                             let notice = notices.first { $0.text("installation") == item.fieldID && $0.text("status") == "available" }
                             install(repo: item.text("repository"), version: notice?.text("version") ?? "",
                                     digest: notice?["digest"]?.stringValue, target: item)
@@ -275,18 +299,34 @@ struct ComponentSources: View {
         loading = true
         Task {
             defer { loading = false }
-            do { index = try await client.request("index").items("entries"); error = nil }
-            catch { self.error = L10n.error(error.localizedDescription) }
+            index = nil
+            do {
+                let verified = try await client.request("index")
+                guard verified["catalogRevision"]?.intValue != nil, verified["cached"]?.boolValue != nil else {
+                    error = L10n.text("Update the App Server before installing this version.")
+                    return
+                }
+                index = verified
+                error = nil
+            } catch { self.error = L10n.error(error.localizedDescription) }
         }
     }
 
-    private func install(repo: String, version: String, digest: String? = nil, target: ComponentJSON? = nil,
-                         catalogEntry: ComponentJSON? = nil) {
+    private func install(repo input: String, version: String, digest: String? = nil, target: ComponentJSON? = nil) {
+        var repo = input
+        if repo.lowercased().hasPrefix("https://github.com/") {
+            repo.removeFirst("https://github.com/".count)
+            if repo.hasSuffix("/") { repo.removeLast() }
+            if repo.hasSuffix(".git") { repo.removeLast(4) }
+        }
+        if target == nil, let candidate = OfficialInstallRequest.repository(repo, version: version) {
+            reviewOfficialComponent.wrappedValue = candidate
+            return
+        }
         var body: ComponentClient.Payload = ["repository": .string(repo)]
         if !version.isEmpty { body["version"] = .string(version) }
-        if let digest { body[target == nil ? "digest" : "expectedDigest"] = .string(digest) }
+        if let digest { body["expectedDigest"] = .string(digest) }
         body["installation"] = target?["id"]
-        body["catalogEntry"] = catalogEntry
         confirmation = ComponentConfirmation(title: L10n.text("Install component?"),
             summary: [repo, version, digest, target?.packageLabel,
                       target == nil ? nil : L10n.text("Updating pauses affected bindings until you review them.")].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n"),
@@ -341,7 +381,6 @@ extension LocalImport {
 }
 
 extension ComponentJSON {
-    var selfID: String { text("repository") }
     var permissionLabel: String {
         [fieldName, strings("effects").joined(separator: ", "), self["execution"]?.text("url") ?? ""]
             .filter { !$0.isEmpty }.joined(separator: " · ")

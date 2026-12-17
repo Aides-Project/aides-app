@@ -114,7 +114,7 @@ struct AreaDashboard: View {
 
 extension ComponentJSON {
     var sourceLabel: String {
-        let verified = flag("official") && text("source") == "github"
+        let verified = isOfficial
         let origin = text("source") == "github" ? text("repository") : L10n.text("Local")
         return [verified ? L10n.text("Official") : L10n.text("Community"), origin, String(fieldID.prefix(8))]
             .joined(separator: " · ")

@@ -321,6 +321,12 @@ private struct ApplicationSettingsView: View {
             Section {
                 LanguagePicker()
             }
+            Section(L10n.text("About Aides")) {
+                Link(L10n.text("Website"), destination: AidesSite.page())
+                Link("GitHub", destination: AidesSite.repository)
+                Link(L10n.text("Changelog"), destination: AidesSite.page("changelog"))
+                Link(L10n.text("Aides Help"), destination: AidesSite.page("docs/getting-started"))
+            }
             Section(L10n.text("Version")) {
                 LabeledContent("Aides", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? L10n.text("Development"))
                 if updates.isAvailable {

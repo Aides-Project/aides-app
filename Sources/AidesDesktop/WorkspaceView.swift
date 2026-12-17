@@ -17,6 +17,7 @@ struct WorkspaceView: View {
     @ViewState private var unsentChats: [DraftChatLocation: Chat] = [.home: DraftChatLocation.home.makeChat()]
     @ViewState private var createdChatIDs: [UUID: UUID] = [:]
     @ViewState private var creationSheet: CreationSheet?
+    @ViewState private var installs = OfficialInstallQueue()
     @ViewState private var showsChatSidebar = true
     @ViewState private var chatSidebarWidthScale: CGFloat = 1
     @ViewState private var showsChatSearch = false
@@ -40,8 +41,44 @@ struct WorkspaceView: View {
         if workspace.previewHost != nil { _settingsPane = ViewState(initialValue: .components) }
     }
 
+    private var readyForInstall: Bool {
+        workspace.isConnected && !workspace.isConnectionBusy && workspace.connectionError == nil &&
+            !workspace.hasPendingTransition && workspace.deviceID != nil
+    }
+
+    private func openInstall(_ target: OfficialInstallRequest) {
+        guard creationSheet == nil, !showsModelDialog, !workspace.isPreview else { return }
+        if workspace.finishedInitialRestore && !readyForInstall {
+            workspace.error = L10n.text("Server not ready. Connect and open the link again.")
+            return
+        }
+        installs.open(target, restored: workspace.finishedInitialRestore, connected: readyForInstall)
+    }
+
     var body: some View {
         layeredWorkspace
+            .environment(\.reviewOfficialComponent, $installs.review)
+            .onOpenURL { url in
+                guard let target = OfficialInstallRequest.link(url) else { return }
+                NSApp.activate()
+                openInstall(target)
+            }
+            .onChange(of: workspace.finishedInitialRestore) {
+                installs.restored(connected: readyForInstall)
+            }
+            .onChange(of: readyForInstall) {
+                if !readyForInstall && workspace.finishedInitialRestore { installs.invalidate() }
+            }
+            .onChange(of: workspace.workspaceResetRevision) { installs.invalidate() }
+            .sheet(item: $installs.review) { target in
+                OfficialInstallSheet(workspace: workspace, target: target) { area in
+                    guard readyForInstall, workspace.state.areas.contains(where: { $0.id == area }) else { return }
+                    showsSettings = false
+                    showsChatSearch = false
+                    navigate(to: .area(area))
+                    navigation.show(.areaSettings)
+                }
+            }
             .alert("Aides", isPresented: Binding(
                 get: { !showsModelDialog && creationSheet == nil && workspace.error != nil },
                 set: { if !$0 { workspace.error = nil } }

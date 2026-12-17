@@ -47,6 +47,7 @@ final class Workspace {
     private let subscriptions = WorkspaceSubscriptions()
     @ObservationIgnored private var client: ServerClient?
     @ObservationIgnored private var hasRestored = false
+    private(set) var finishedInitialRestore = false
     @ObservationIgnored private var reconnectTask: Task<Void, Never>?
 
     @ObservationIgnored private var chatGPTStatusTask: Task<Void, Never>?
@@ -78,6 +79,7 @@ final class Workspace {
         hasRestored = true
         isConnectionBusy = false
         await Task { await retryConnection() }.value
+        finishedInitialRestore = true
     }
 
     func retryConnection() async {

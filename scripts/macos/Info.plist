@@ -12,6 +12,19 @@
     <string>AppIcon.icns</string>
     <key>CFBundleIdentifier</key>
     <string>org.typogalaxy.aides</string>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>org.typogalaxy.aides.install</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>aides</string>
+            </array>
+        </dict>
+    </array>
     <key>CFBundleName</key>
     <string>Aides</string>
     <key>CFBundlePackageType</key>
