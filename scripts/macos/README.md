@@ -8,10 +8,10 @@ automatically.
 
 Build on Apple silicon with Swift 6.2 or later and the Xcode Metal Toolchain.
 The DMG ships the MLX runtime, Metal library, and tokenizer resources for the
-App Server. From the repository root, verify the built package with:
+App Server. From the repository root, run the package checks.
 
 ```sh
-bash scripts/macos/verify-mlx-dmg.sh dist/Aides-0.1.0-arm64-development.dmg
+bash scripts/macos/verify-mlx-dmg.sh dist/*-development.dmg
 ```
 
 This copies the signed app into a temporary directory, verifies its signature
@@ -25,18 +25,25 @@ and `qwen2.5-vl-3b-instruct-4bit` snapshots. The script copies those snapshots
 into its own workspace and tests text, vision, streaming, cancellation, and
 workspace upgrade with external networking denied.
 
-Aides release builds check a signed Sparkle feed hosted on GitHub Releases.
-Use **Settings → Application → Check for updates** to download and install an
-update and reopen Aides. Existing installations through 0.1.1 need to install
-the first Sparkle-enabled DMG once before in-app installation becomes available.
+## Updating an installation
 
-Builds without a Sparkle feed check the latest stable GitHub Release in
-`Aides-Project/aides-app` at startup and every six hours. Publish a higher three-part
-version tag and attach a matching `Aides-<version>-<architecture>.dmg` or
-`Aides-<version>-<architecture>-development.dmg`. When Aides detects an update,
-its sidebar button opens the Release page for downloading and installing the
-DMG. **Settings → Application** also offers a manual check. This works with
-ad-hoc-signed DMGs and requires no appcast or Developer ID.
+Use **Settings → Application → Check for updates**. The existing 0.5.0
+build 9 checks GitHub for a signed Sparkle appcast. Installation still
+requires confirmation. Older clients without Sparkle use the latest stable
+[GitHub Release](https://github.com/Aides-Project/aides-app/releases/latest)
+to download a matching DMG manually.
+
+The first notarized transition release must keep both GitHub entry points
+working. Its signed appcast points to the same DMG on the download domain.
+Once installed, the transition build and later Sparkle builds check
+`https://download.aides.dev/macos/appcast.xml` directly. A signature failure
+stops the update.
+
+New builds with a valid product version and no configured Sparkle feed
+read `https://download.aides.dev/macos/latest.json` at startup, every six
+hours and on request. A compatible newer build opens the
+[download page](https://aides.dev/download) when selected. This metadata
+cannot authorize installation. Unversioned source builds skip checks.
 
 The app includes `AidesServer` and a per-user launch agent helper. A local
 server keeps running after the desktop window closes. On the first launch
@@ -82,7 +89,7 @@ network, and the second Mac needs its own Aides pairing code.
 
 If you already use Tailscale, enable its HTTPS certificates and use
 [Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve) on
-the server Mac:
+the server Mac.
 
 ```sh
 tailscale serve --bg 8317
@@ -100,60 +107,81 @@ to turn off this HTTPS proxy when done. A reverse proxy you already manage
 also works if it exposes trusted HTTPS only on your private network and
 forwards requests to the same loopback listener.
 
+## Isolated delivery tests
+
+Run the transport, release record, credential guard and artifact recovery
+tests on macOS with Node.js 24. They use in-memory HTTP fixtures, a local
+GitHub CLI stub and disposable signing keys. They need no release secrets.
+
+```sh
+node --test scripts/macos/deliver/*.test.mjs
+```
+
+On Apple silicon, CI also builds two inert test applications in a temporary
+directory. Sparkle signs and verifies both test disk images and feeds. An
+independent Ed25519 check rejects the test releases under the production
+public key. The test never installs a package or writes to Keychain.
+
+```sh
+AIDES_ENABLE_SPARKLE=1 swift package --force-resolved-versions resolve
+node scripts/macos/deliver/sparkle-check.mjs
+```
+
 ## Signed releases
 
-For the shortest release time, tag the exact commit after **macOS CI** passes
-on the default branch. MLX tests and the Apple silicon DMG build run in
-parallel. For seven days, the release workflow can reuse the two Release
-executables and their resource bundles from the verified development DMG.
-It checks the push run, commit, artifact digest and app signature, then
-resolves the pinned packaging dependencies and creates a fresh signed DMG.
-Signing keys stay in the release environment.
+Only trusted tags from the default branch of `Aides-Project/aides-app` can
+run the production workflow. Protect release tags and both jobs with the
+`macos-release` environment. Keep default-branch builds and pull requests
+free of release credentials. Preserve the installed Sparkle key pair and
+the bundle identifier `org.typogalaxy.aides`.
 
-If CI is incomplete, the artifact is unavailable or verification fails,
-the tag workflow runs the tests and builds from source. Check the
-**Look up verified Apple Silicon products** step for the selected CI run
-or the fallback notice.
+| Protected configuration | Kind | Purpose |
+| --- | --- | --- |
+| `AIDES_UPDATE_PUBLIC_KEY` | Variable | The public key already embedded in 0.5.0 |
+| `AIDES_SPARKLE_PRIVATE_KEY` | Secret | Matching Sparkle EdDSA private key |
+| `AIDES_CODESIGN_IDENTITY` | Variable | Full Developer ID Application certificate name |
+| `AIDES_DEVELOPER_ID_P12` | Secret | Base64 PKCS#12 export of the certificate and private key |
+| `AIDES_DEVELOPER_ID_PASSWORD` | Secret | Password for that export |
+| `AIDES_NOTARIZE` | Variable | Required value `1` |
+| `AIDES_NOTARY_P8` | Secret | Base64 App Store Connect team API key file |
+| `AIDES_NOTARY_KEY_ID`, `AIDES_NOTARY_ISSUER` | Variables | App Store Connect key ID and issuer ID |
+| `CLOUDFLARE_ACCOUNT_ID` | Variable | Account hosting the download bucket |
+| `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | Secrets | Object read and write access restricted to `aides-downloads` |
+| `CLOUDFLARE_ZONE_ID`, `CACHE_PURGE_TOKEN` | Optional variable and secret | Refresh only the published URLs |
+| `WEBSITE_DISPATCH_TOKEN` | Optional secret | Notify the website with `macos-published` after successful delivery |
 
-Configure a protected GitHub Actions environment named `macos-release` for
-trusted release tags. Set `AIDES_UPDATE_PUBLIC_KEY` as an environment variable
-and `AIDES_SPARKLE_PRIVATE_KEY` as an environment secret. Use Sparkle's
-`generate_keys` with a dedicated account for Aides, and export its private key
-with `-x`. Keep a secure backup and reuse this signing key for subsequent
-releases so installed apps can verify them.
+1. Set the compiled product version in
+   [AidesVersion.swift](../../Sources/AidesCore/AidesVersion.swift).
+   Prepare matching English and Chinese [release notes](../../distribution/notes.json)
+   and publish the version's changelog page on the website before promotion.
+   Wait for **macOS CI** to pass on the exact commit.
+2. Push one stable tag, either `X.Y.Z` or `vX.Y.Z`. Both names identify
+   the same version. The serialized workflow verifies the tag, both old
+   GitHub clients' download paths and the signed stable channel when active.
+   The build number is the larger of the workflow number and the highest
+   verified build plus one.
+3. For seven days the workflow can reuse CI products from the same successful
+   default-branch push. It verifies the run, commit, artifact digest, app
+   signature, bundled resources and server version. Otherwise it runs the
+   tests and builds all three executables from the tagged source.
+4. The signing job imports the certificate into a temporary keychain, signs
+   dependencies and the app with hardened runtime, notarizes and staples
+   the app, then creates one final DMG and signs, notarizes and staples it.
+   The job verifies Gatekeeper, the signing team, nested helpers, licenses,
+   version, architecture, URL scheme, minimum macOS and Sparkle settings.
+   The first switch from ad hoc signing may prompt once for Keychain access.
+5. The final DMG bytes determine the Sparkle signature, checksum and release
+   record. The job retains exactly the DMG, `appcast.xml`, `SHA256SUMS.txt`
+   and `release.json` for seven days. The delivery job verifies the archive
+   from that same workflow run before receiving upload credentials.
+6. Delivery checks the published notes, immutable objects, public read-back
+   and range requests. It advances the signed appcast and stable metadata
+   before promoting the first GitHub transition release. Later releases
+   preserve that GitHub release for existing clients. Confirm both languages
+   on the website, both legacy paths and the new download after promotion.
 
-Push a stable tag such as `0.1.2` on a commit already merged into the default
-branch. The workflow packages and verifies the Apple silicon DMG, signs the
-DMG and appcast with Sparkle's EdDSA key, and publishes the DMG,
-`appcast.xml`, and `SHA256SUMS.txt` together. Sparkle checks the signed
-appcast at `https://github.com/Aides-Project/aides-app/releases/latest/download/appcast.xml`
-and verifies the downloaded DMG before extraction. The workflow uses its run
-number as the Sparkle build number. Publish stable releases in version order
-through this workflow so the latest release always includes the signed feed.
-
-The workflow defaults to ad hoc code signing. With an ad hoc signature,
-macOS identifies each build separately and may prompt again for access to
-existing device pairing credentials in Keychain.
-
-To keep the app's signing identity stable across releases, sign every release
-with a Developer ID Application certificate from the same Apple Developer
-team. Set `AIDES_CODESIGN_IDENTITY` to the certificate name in the
-`macos-release` environment, and set these environment secrets:
-
-| Secret | Contents |
-| --- | --- |
-| `AIDES_DEVELOPER_ID_P12` | Base64-encoded Developer ID Application certificate and private key exported as a password-protected PKCS#12 file |
-| `AIDES_DEVELOPER_ID_PASSWORD` | Password for that PKCS#12 export |
-
-Keep the existing Sparkle key and bundle identifier when changing the code
-signing identity. On the first Developer ID release, macOS may ask once more
-for permission to use an existing Keychain item.
-
-To opt into Apple notarization, also set the environment variable
-`AIDES_NOTARIZE` to `1` and configure:
-
-| Variable | Contents |
-| --- | --- |
-| `AIDES_NOTARY_P8` (secret) | Base64-encoded App Store Connect team API key file |
-| `AIDES_NOTARY_KEY_ID` (variable) | App Store Connect team API key ID |
-| `AIDES_NOTARY_ISSUER` (variable) | App Store Connect issuer ID |
+If delivery fails, pause promotion and follow the
+[recovery procedure](deliver/README.md). Use **Re-run failed jobs** while
+the exact verified artifact is still available. A fresh build can produce
+different bytes. Keep the previous feed, metadata and digest inventory
+from the recovery artifact. Preserve old downloads and workspaces.
