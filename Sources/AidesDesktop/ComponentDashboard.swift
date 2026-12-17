@@ -154,6 +154,18 @@ extension ComponentJSON {
     }
 }
 
+extension ComponentApprovalSheet {
+    init(source: String, approval: ComponentJSON, waiting: Binding<ComponentJSON?>,
+         resolve: @escaping (ComponentJSON, Bool) -> Void) {
+        self.init(source: source, summary: approval.text("summary"), detail: approval["review"]) { choice in
+            guard waiting.wrappedValue == approval else { return }
+            waiting.wrappedValue = nil
+            // Esc and Cancel dismiss this sheet. The pending review stays in Activity.
+            if let choice { resolve(approval, choice) }
+        }
+    }
+}
+
 private struct ComponentPanel: View {
     let client: ComponentClient
     let binding: ComponentJSON
@@ -242,10 +254,8 @@ private struct ComponentPanel: View {
         }
         .sheet(isPresented: Binding(get: { waiting != nil }, set: { if !$0 { waiting = nil } })) {
             if let approval = waiting {
-                ComponentApprovalSheet(source: label, summary: approval.text("summary"), detail: approval["review"]) { choice in
-                    waiting = nil
-                    resolve(approval, allow: choice == true)
-                }.interactiveDismissDisabled()
+                ComponentApprovalSheet(source: label, approval: approval, waiting: $waiting, resolve: resolve)
+                    .interactiveDismissDisabled()
             }
         }
         .task {
