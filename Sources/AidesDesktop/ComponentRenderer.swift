@@ -122,6 +122,9 @@ struct ComponentRenderer: View {
                     perform(action,row)
                 })
             }
+            if editing != nil {
+                return AnyView(PageMultilineField(title: title, text: value(key)))
+            }
             return AnyView(TextField(title,text:value(key),axis:.vertical)
                 .lineLimit(2...8).textFieldStyle(.roundedBorder).accessibilityLabel(title))
         case "toggle":
@@ -237,6 +240,35 @@ private struct PageSearch: View {
             guard enabled else { return }
             await Task.yield()
             if initial.request(enabled:enabled,cancelled:Task.isCancelled) { focused = true }
+        }
+    }
+}
+
+/// Native form sheets accept pasted records and multiline drafts without
+/// running them through the single-line field editor's newline conversion.
+private struct PageMultilineField: View {
+    let title: String
+    @Binding var text: String
+    @Environment(\.desktopTypography) private var typography
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: DesktopSurface.rowRadius, style: .continuous)
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).desktopUIFont(.callout, weight: .medium)
+            TextEditor(text: $text)
+                .focused($focused)
+                .font(.system(size: typography.codeSize, design: .monospaced))
+                .scrollContentBackground(.hidden)
+                .padding(8)
+                .frame(height: max(112, typography.codeSize * 6))
+                .background(.primary.opacity(0.032), in: shape)
+                .overlay {
+                    shape.strokeBorder(focused ? Color.accentColor : Color.primary.opacity(0.14),
+                                       lineWidth: focused ? 2 : 1)
+                        .allowsHitTesting(false)
+                }
+                .accessibilityLabel(title)
         }
     }
 }
