@@ -11,6 +11,7 @@ final class ComponentReceiptInbox {
         let status: Status
         let operation: String
         let summary: String
+        let detail: ComponentJSON?
         let binding: ComponentJSON
         let source: String
         let timestamp: Date?
@@ -88,7 +89,7 @@ final class ComponentReceiptInbox {
                 sources[page.fieldID] = info
                 guard !info.needsReview else { return nil }
                 return Item(id: id, status: status, operation: row.text("operation"), summary: row.text("summary"),
-                            binding: page, source: info.label,
+                            detail: row["review"], binding: page, source: info.label,
                             timestamp: row["timestamp"]?.intValue.map { Date(timeIntervalSince1970: Double($0)) },
                             expires: row["expires"]?.intValue.map { Date(timeIntervalSince1970: Double($0)) })
             }
@@ -125,6 +126,7 @@ final class ComponentReceiptInbox {
 struct ComponentApprovalSheet: View {
     let source: String
     let summary: String
+    let detail: ComponentJSON?
     let decide: (Bool?) -> Void
 
     var body: some View {
@@ -134,8 +136,20 @@ struct ComponentApprovalSheet: View {
                 VStack(alignment: .leading, spacing: 14) {
                     Text(source).desktopUIFont(.callout).foregroundStyle(.secondary)
                     Divider()
-                    Text(L10n.text("Operation, effects, destination and content")).desktopUIFont(.headline)
-                    Text(summary).fixedSize(horizontal: false, vertical: true)
+                    if let fields = OperationReview(summary: summary, detail: detail) {
+                        reviewField("Operation", fields.operation)
+                        reviewField("Effects", fields.effects.map(OperationReview.label).joined(separator: " · "))
+                        reviewField("Destination", fields.destination)
+                        reviewField("Account", fields.account)
+                        reviewField("Resources", fields.resources.joined(separator: "\n"))
+                        reviewField("Content", fields.arguments == "{}" ? L10n.text("No additional parameters") : fields.arguments)
+                        DisclosureGroup(L10n.text("Original request summary")) {
+                            Text(summary).desktopUIFont(.callout, design: .monospaced).fixedSize(horizontal: false, vertical: true)
+                        }
+                    } else {
+                        Text(L10n.text("Operation, effects, destination and content")).desktopUIFont(.headline)
+                        Text(summary).fixedSize(horizontal: false, vertical: true)
+                    }
                 }.frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
             }
             HStack {
@@ -146,7 +160,18 @@ struct ComponentApprovalSheet: View {
             }
         }
         .padding(24)
-        .frame(width: 520, height: 420)
+        .frame(width: 540, height: 440)
+    }
+
+    @ViewBuilder
+    private func reviewField(_ label: LocalizedText, _ value: String) -> some View {
+        if !value.isEmpty {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text(L10n.text(label)).foregroundStyle(.secondary).frame(width: 112, alignment: .leading)
+                Text(verbatim: value).fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
     }
 }
 
@@ -234,7 +259,7 @@ struct ComponentReceipts: View {
         }
         .sheet(item: Binding(get: { inbox?.items.first { $0.id == reviewing && $0.status == .waiting } },
                              set: { reviewing = $0?.id })) { row in
-            ComponentApprovalSheet(source: row.source, summary: row.summary) { choice in
+            ComponentApprovalSheet(source: row.source, summary: row.summary, detail: row.detail) { choice in
                 reviewing = nil
                 if let choice { Task { await inbox?.decide(row, allow: choice) } }
             }

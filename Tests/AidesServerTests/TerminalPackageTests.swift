@@ -43,13 +43,18 @@ struct TerminalPackageTests {
         func action(_ operation: String) async throws -> UUID {
             let id = UUID()
             let result = try await service.invokePage(.object([
-                "action":.string("invoke"),"area":.id(area.id),"binding":.id(page.id),
+                "presentationVersion":.int(NativePresentation.version),"action":.string("invoke"),"area":.id(area.id),"binding":.id(page.id),
                 "requestID":.id(id),"version":.int(page.version),"operation":.string(operation),
                 "readOnly":.bool(false),"input":.object([:])
             ]),device:paired.id)
             #expect(result["status"] == .string("waiting"))
             #expect(result["approval"] == .id(id))
             let summary = try #require(result["summary"]?.stringValue)
+            let review = try #require(result["review"])
+            #expect(review["operation"] == .string(operation))
+            #expect(review["arguments"] == .string("{}"))
+            let waiting = try await service.store.snapshot().projectedActivity(area: area.id, device: paired.id)
+            #expect(waiting["items"]?.list.first { $0["id"] == .id(id) }?["review"] == review)
             #expect(summary.contains(operation == "location" ? "/bin/pwd -P" : "/bin/ls -1"))
             let displayed = try #require(summary.split(separator:"\n").first { $0.hasSuffix("/input") })
             let directory = URL(fileURLWithPath:String(displayed))
@@ -58,7 +63,7 @@ struct TerminalPackageTests {
         }
         func approve(_ id:UUID, _ allow:Bool, _ device:UUID) async throws -> CJ {
             try await service.invokePage(.object([
-                "action":.string("approve"),"area":.id(area.id),"binding":.id(page.id),
+                "presentationVersion":.int(NativePresentation.version),"action":.string("approve"),"area":.id(area.id),"binding":.id(page.id),
                 "approval":.id(id),"version":.int(page.version),"allow":.bool(allow)
             ]),device:device)
         }

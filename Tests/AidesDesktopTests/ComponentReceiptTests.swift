@@ -149,3 +149,16 @@ extension ComponentReceiptTests {
         #expect(inbox.rules.isEmpty)
     }
 }
+
+@Test func operationReviewRequiresExactFieldsIncludingNewlines() throws {
+    let summary = "list\nexecute, read\n/bin/ls -1\n/sample\nShared\nproject\n{}"
+    let detail = ComponentJSON.object([
+        "operation": .string("list"), "effects": .array([.string("execute"), .string("read")]),
+        "target": .string("/bin/ls -1\n/sample"), "account": .string("Shared"),
+        "resources": .array([.string("project")]), "arguments": .string("{}")
+    ])
+    let checked = try #require(OperationReview(summary: summary, detail: detail))
+    #expect(checked.destination == "/bin/ls -1\n/sample")
+    #expect(OperationReview(summary: summary, detail: nil) == nil)
+    #expect(OperationReview(summary: summary, detail: detail.updating("account", .string("Other"))) == nil)
+}

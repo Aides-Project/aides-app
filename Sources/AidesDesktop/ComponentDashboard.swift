@@ -242,7 +242,7 @@ private struct ComponentPanel: View {
         }
         .sheet(isPresented: Binding(get: { waiting != nil }, set: { if !$0 { waiting = nil } })) {
             if let approval = waiting {
-                ComponentApprovalSheet(source: label, summary: approval.text("summary")) { choice in
+                ComponentApprovalSheet(source: label, summary: approval.text("summary"), detail: approval["review"]) { choice in
                     waiting = nil
                     resolve(approval, allow: choice == true)
                 }.interactiveDismissDisabled()

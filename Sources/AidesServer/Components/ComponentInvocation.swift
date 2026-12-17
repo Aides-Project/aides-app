@@ -248,12 +248,20 @@ private struct ComponentInvocation: Sendable {
                     target += "\n" + set.name + " · " + key.uuidString
                 }
                 let account = settings["connection"]?.uuid.flatMap { state.components.connections[$0]?["name"]?.text } ?? ""
-                let summary = [name,effects.sorted().joined(separator:", "),target,account,settings["resources"]?.strings.joined(separator:", ") ?? "",fields]
-                let display = CJ.string(summary.joined(separator:"\n"))
+                let resources = settings["resources"]?.strings ?? []
+                let summary = [name, effects.sorted().joined(separator: ", "), target, account,
+                               resources.joined(separator: ", "), fields]
+                let display = CJ.string(summary.joined(separator: "\n"))
+                // Preserve the exact original summary for existing clients. Never
+                // split the text back into fields: paths and names can span lines.
+                let review = CJ.object(["operation": .string(name), "target": .string(target),
+                    "effects": .array(effects.sorted().map(CJ.string)), "account": .string(account),
+                    "resources": .array(resources.map(CJ.string)), "arguments": .string(fields)])
                 var pending = stamp.objectValue ?? [:]
                 pending["summary"] = display
+                pending["review"] = review
                 state.components.receipts[id] = .object(pending)
-                return .object(["status":.string("waiting"),"approval":.id(id),"summary":display])
+                return .object(["status":.string("waiting"),"approval":.id(id),"summary":display,"review":review])
             }
             if let decision { return decision }
         }
@@ -359,6 +367,7 @@ extension ServerState {
             }
             return .object(["id":.id(id),"status":.string(status == "waiting" ? "waiting" : "unknown"),
                             "operation":name,"summary":summary,"binding":.id(pageID),
+                            "review":status == "waiting" ? (row["review"] ?? .null) : .null,
                             "area":.id(area),"version":.int(page.version),"timestamp":.int(time),"expires":status == "waiting" ? .int(time+300) : .null])
         }.sorted { ($0["timestamp"]?.intValue ?? 0) > ($1["timestamp"]?.intValue ?? 0) }
         return .object(["items":.array(items)])

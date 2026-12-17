@@ -73,3 +73,39 @@ extension OperationDetails {
         return OperationDecision(id: last.id, fingerprint: last.fingerprint, sequence: sequence, approve: approve)
     }
 }
+
+/// Only host-issued fields that reconstruct the trusted legacy summary may
+/// replace its presentation. Untrusted strings remain literal, not Markdown.
+struct OperationReview {
+    let operation: String
+    let effects: [String]
+    let destination: String
+    let account: String
+    let resources: [String]
+    let arguments: String
+
+    init?(summary: String, detail: ComponentJSON?) {
+        guard let detail else { return nil }
+        operation = detail.text("operation")
+        effects = detail.strings("effects")
+        destination = detail.text("target")
+        account = detail.text("account")
+        resources = detail.strings("resources")
+        arguments = detail.text("arguments")
+        let lines = [operation, effects.joined(separator: ", "), destination,
+                     account, resources.joined(separator: ", "), arguments]
+        guard !operation.isEmpty, !effects.isEmpty, !destination.isEmpty, !arguments.isEmpty,
+              lines.joined(separator: "\n").utf8.elementsEqual(summary.utf8) else { return nil }
+    }
+
+    static func label(_ effect: String) -> String {
+        switch effect {
+        case "execute": L10n.text("Run a program")
+        case "read": L10n.text("Read data")
+        case "write": L10n.text("Write data")
+        case "outbound": L10n.text("Send data externally")
+        case "delete": L10n.text("Delete data")
+        default: effect
+        }
+    }
+}
