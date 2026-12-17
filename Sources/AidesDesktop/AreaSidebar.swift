@@ -118,8 +118,11 @@ private struct ProjectSidebarRow: View {
     let openChat: (UUID) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.desktopTypography) private var typography
     @ViewState private var showsSettings = false
     private var isExpanded: Bool { !collapsed.contains(project.id) }
+    private var chevronWidth: CGFloat { max(10, typography.uiSize - 3) }
+    private var folderWidth: CGFloat { max(17, typography.uiSize * 1.3) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
@@ -129,8 +132,8 @@ private struct ProjectSidebarRow: View {
                     Image(systemName: "chevron.right")
                         .desktopUIFont(.caption2, weight: .medium).foregroundStyle(.secondary)
                         .rotationEffect(.degrees(isExpanded ? 90 : 0))
-                        .frame(width: 10).accessibilityHidden(true)
-                    Image(systemName: "folder").frame(width: 17).accessibilityHidden(true)
+                        .frame(width: chevronWidth).accessibilityHidden(true)
+                    Image(systemName: "folder").frame(width: folderWidth).accessibilityHidden(true)
                     Text(project.name)
                 }
             }
@@ -139,7 +142,7 @@ private struct ProjectSidebarRow: View {
             if isExpanded {
                 ChatSidebarRows(chats: chats, selection: selection, canArchive: canEdit,
                                 archiveChat: archiveChat, openChat: openChat)
-                    .padding(.leading, 30).transition(.opacity)
+                    .padding(.leading, chevronWidth + folderWidth + 12).transition(.opacity)
             }
         }
     }
