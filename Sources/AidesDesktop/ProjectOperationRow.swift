@@ -113,7 +113,7 @@ struct ProjectOperationRow: View {
                 }
                 Text(L10n.text(entry.reasonLabel))
                 if let expires = entry.expires {
-                    Text(L10n.text("Expires at \(expires.formatted(date: .omitted, time: .standard))"))
+                    Text(L10n.text("Expires at \(expires.formatted(.dateTime.hour().minute().second().locale(L10n.locale)))"))
                 }
             }
             .textSelection(.enabled)

@@ -49,6 +49,12 @@ struct ComponentRules: View {
 }
 
 private struct ComponentRuleEditor: View {
+    private var weekdayNames: [String] {
+        var calendar = Calendar.current
+        calendar.locale = L10n.locale
+        return calendar.weekdaySymbols
+    }
+
     let workspace: Workspace
     let client: ComponentClient
     let revision: Int
@@ -114,7 +120,7 @@ private struct ComponentRuleEditor: View {
                         Picker(L10n.text("Repeat"), selection: $weekday) {
                             Text(L10n.text("Daily")).tag(0)
                             ForEach(1...7, id: \.self) { i in
-                                Text(Calendar.current.weekdaySymbols[i - 1]).tag(i)
+                                Text(weekdayNames[i - 1]).tag(i)
                             }
                         }
                     }

@@ -94,6 +94,13 @@ enum CivilDate {
         return result
     }
 
+    static func range(from first: Date, through last: Date, locale: Locale) -> String {
+        let full = Date.FormatStyle.dateTime.year().month(.abbreviated).day().locale(locale)
+        let short = Date.FormatStyle.dateTime.month(.abbreviated).day().locale(locale)
+        let sameYear = calendar.isDate(first, equalTo: last, toGranularity: .year)
+        return first.formatted(sameYear ? short : full) + " – " + last.formatted(full)
+    }
+
     static func key(_ date: Date) -> String {
         let parts = calendar.dateComponents([.year,.month,.day], from: date)
         return String(format:"%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)

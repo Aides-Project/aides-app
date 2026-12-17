@@ -100,7 +100,7 @@ struct DatasetSharingSettings: View {
     }
 
     private func detail(_ item: ComponentJSON) -> some View {
-        Text(item.strings("fields").joined(separator:", ") + " · " + L10n.text("Expires") + " " + expiry(item).formatted())
+        Text(item.strings("fields").joined(separator:", ") + " · " + L10n.text("Expires") + " " + expiry(item).formatted(.dateTime.year().month().day().hour().minute().locale(L10n.locale)))
             .font(.caption).foregroundStyle(.secondary)
     }
 
@@ -131,7 +131,7 @@ struct DatasetSharingSettings: View {
             "collection":item["collection"] ?? .null,"target":.string(target),"duration":.number(Double(seconds)),
             "fields":.array(fields.sorted().map(ComponentJSON.string))]
         let lines = [label(item) + " → " + name(target) + " · " + String(target.prefix(8)),
-                     fields.sorted().joined(separator:", "), L10n.text("Expires") + " " + Date.now.addingTimeInterval(Double(seconds)).formatted(),
+                     fields.sorted().joined(separator:", "), L10n.text("Expires") + " " + Date.now.addingTimeInterval(Double(seconds)).formatted(.dateTime.year().month().day().hour().minute().locale(L10n.locale)),
                      L10n.text("Current and future rows will be visible until access expires. Components and chats gain no access.")]
         confirmation = ComponentConfirmation(title:L10n.text("Share read-only access?"),summary:lines.joined(separator:"\n"),
             button:L10n.text("Share")) { try await client.change("share",request,at:revision) }

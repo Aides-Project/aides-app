@@ -3,6 +3,7 @@ import SwiftUI
 
 /// Never display a move optimistically. Drop identifiers expire whenever the rows change.
 struct PresentationCalendar: View {
+    @Environment(\.locale) private var locale
     let rows: [ComponentJSON]
     let writable: Bool
     let canCreate: Bool
@@ -26,7 +27,7 @@ struct PresentationCalendar: View {
                 VStack(alignment:.leading,spacing:8) { controls; actions }
             }
             if let last = days.last {
-                Text(start.formatted(.dateTime.month().day()) + " – " + last.formatted(.dateTime.month().day().year()))
+                Text(verbatim: CivilDate.range(from: start, through: last, locale: locale))
                     .desktopUIFont(.headline).padding(.vertical,5)
             }
             if let current = draft {

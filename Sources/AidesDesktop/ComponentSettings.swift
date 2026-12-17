@@ -418,7 +418,7 @@ struct ComponentSources: View {
 
 extension LocalImport {
     var summary: String {
-        let size = ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+        let size = Int64(bytes).formatted(.byteCount(style: .file).locale(L10n.locale))
         let files = L10n.text("files")
         let excluded = L10n.text("Excluded links, unsupported or oversized items")
         return "\(self.files.count) \(files) · \(size)\n\(excluded) · \(skipped)"

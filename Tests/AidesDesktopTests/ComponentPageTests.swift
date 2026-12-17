@@ -124,6 +124,19 @@ extension ComponentPageTests {
         #expect(field("day","2026-02-30") == "2026-02-30")
     }
 
+    @Test func calendarHeaderUsesInterfaceLanguageAndIncludesBothYearsAcrossNewYear() throws {
+        let start = try #require(CivilDate.parse("2026-12-28"))
+        let end = try #require(CivilDate.parse("2027-01-03"))
+        let chinese = CivilDate.range(from: start, through: end, locale: Locale(identifier: "zh-Hans"))
+        let english = CivilDate.range(from: start, through: end, locale: Locale(identifier: "en"))
+        #expect(chinese.contains("12月") && chinese.contains("1月") && !chinese.contains("Dec"))
+        #expect(english.contains("Dec") && english.contains("Jan"))
+        for text in [chinese, english] {
+            #expect(text.contains("2026") && text.contains("2027"))
+        }
+        #expect(CivilDate.key(start) == "2026-12-28")
+    }
+
     @Test func civilDatesAndDraftIdentitiesSurviveRetriesAndDaylightSaving() throws {
         let first = try #require(CivilDate.parse("2026-10-04"))
         let second = try #require(CivilDate.calendar.date(byAdding:.day,value:1,to:first))
