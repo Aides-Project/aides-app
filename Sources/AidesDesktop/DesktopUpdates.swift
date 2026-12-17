@@ -17,7 +17,7 @@ final class DesktopUpdates {
         case .checking: L10n.text("An update check is already in progress.")
         case .available(let version): L10n.text("Aides \(version) is available to download.")
         case .upToDate: L10n.text("There is no newer macOS installer available for this Mac.")
-        case .failed: L10n.text("Could not check GitHub for updates. Try again later.")
+        case .failed: L10n.text("Could not check for updates. Try again later.")
         case nil: nil
         }
     }
@@ -28,12 +28,12 @@ final class DesktopUpdates {
         case upToDate
         case failed
     }
-    private var githubUpdate: GitHubReleaseUpdate.Available?
+    private var manualUpdate: MacRelease.Available?
     private var sparkleHasUpdate = false
     @ObservationIgnored private var scheduledCheck: Task<Void, Never>?
-    @ObservationIgnored private var checkingGitHub = false
+    @ObservationIgnored private var checkingMetadata = false
 
-    var hasUpdate: Bool { sparkleHasUpdate || githubUpdate != nil }
+    var hasUpdate: Bool { sparkleHasUpdate || manualUpdate != nil }
 
     private var installedVersion: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
@@ -62,7 +62,7 @@ final class DesktopUpdates {
 #endif
 
     var isAvailable: Bool {
-        usesSparkle || GitHubReleaseUpdate.supports(installedVersion: installedVersion)
+        usesSparkle || MacRelease.supports(installedVersion: installedVersion)
     }
 
     private var usesSparkle: Bool {
@@ -88,7 +88,7 @@ final class DesktopUpdates {
         guard scheduledCheck == nil else { return }
         scheduledCheck = Task { [weak self] in
             while !Task.isCancelled, self != nil {
-                await self?.refreshGitHubRelease(showStatus: false)
+                await self?.refreshMetadata(showStatus: false)
                 try? await Task.sleep(for: .seconds(6 * 60 * 60))
             }
         }
@@ -102,12 +102,12 @@ final class DesktopUpdates {
             return
         }
 #endif
-        Task { await refreshGitHubRelease(showStatus: true) }
+        Task { await refreshMetadata(showStatus: true) }
     }
 
     func openUpdate() {
-        if let githubUpdate {
-            NSWorkspace.shared.open(githubUpdate.releaseURL)
+        if let manualUpdate {
+            NSWorkspace.shared.open(manualUpdate.releaseURL)
         } else {
             check()
         }
@@ -115,31 +115,39 @@ final class DesktopUpdates {
 
     func dismissManualMessage() { manualStatus = nil }
 
-    private func refreshGitHubRelease(showStatus: Bool) async {
-        guard !checkingGitHub else {
+    private func refreshMetadata(showStatus: Bool) async {
+        guard !checkingMetadata else {
             if showStatus { manualStatus = .checking }
             return
         }
-        checkingGitHub = true
-        defer { checkingGitHub = false }
+        checkingMetadata = true
+        defer { checkingMetadata = false }
         do {
-            var request = URLRequest(url: GitHubReleaseUpdate.latestReleaseURL)
-            request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+            var request = URLRequest(url: MacRelease.latestURL)
+            request.setValue("application/json", forHTTPHeaderField: "Accept")
             request.setValue("Aides", forHTTPHeaderField: "User-Agent")
-            let (data, response) = try await Self.session.data(for: request)
-            guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+            let (bytes, response) = try await Self.session.bytes(for: request, delegate: NoUpdateRedirects())
+            guard (response as? HTTPURLResponse)?.statusCode == 200,
+                  response.url == MacRelease.latestURL, response.expectedContentLength <= MacRelease.limit else {
                 throw URLError(.badServerResponse)
             }
-            let latest = try JSONDecoder().decode(GitHubReleaseUpdate.self, from: data)
-            githubUpdate = latest.update(after: installedVersion, architecture: Self.architecture)
+            var data = Data()
+            for try await byte in bytes {
+                guard data.count < MacRelease.limit else { throw URLError(.dataLengthExceedsMaximum) }
+                data.append(byte)
+            }
+            let latest = try MacRelease.parse(data)
+            let build = Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "") ?? 0
+            manualUpdate = latest.update(after: installedVersion, build: build, architecture: Self.architecture)
             if showStatus {
-                if let githubUpdate {
-                    manualStatus = .available(githubUpdate.version)
+                if let manualUpdate {
+                    manualStatus = .available(manualUpdate.version)
                 } else {
                     manualStatus = .upToDate
                 }
             }
         } catch {
+            manualUpdate = nil
             if showStatus { manualStatus = .failed }
         }
     }
@@ -171,3 +179,11 @@ private final class UpdatePresentation: NSObject, SPUStandardUserDriverDelegate 
     }
 }
 #endif
+
+
+private final class NoUpdateRedirects: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}

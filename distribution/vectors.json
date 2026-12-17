@@ -1,0 +1,16 @@
+{
+  "example": {
+    "schemaVersion":1,"version":"1.10.0","build":42,"publishedAt":"2026-01-01T00:00:00Z",
+    "minimumSystemVersion":"15.0","architecture":"arm64","filename":"Aides-1.10.0-arm64.dmg",
+    "sizeBytes":100,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "downloadURL":"https://download.aides.dev/macos/1.10.0/Aides-1.10.0-arm64.dmg",
+    "checksumsURL":"https://download.aides.dev/macos/1.10.0/SHA256SUMS.txt",
+    "releaseNotesURL":"https://aides.dev/changelog/1.10.0"
+  },
+  "reject":[{"version":"v1.10.0"},{"version":"01.10.0"},{"version":"1.10.0-beta"},
+    {"architecture":"x86_64"},{"sizeBytes":0},{"build":-1},{"schemaVersion":2},
+    {"sha256":"invalid"},{"publishedAt":"2026-02-29T00:00:00Z"},{"minimumSystemVersion":"14.0"},
+    {"downloadURL":"https://example.invalid/Aides-1.10.0-arm64.dmg"},
+    {"releaseNotesURL":"https://aides.dev/changelog/1.10.0?inject"},{"filename":"Aides-1.10.0-arm64-development.dmg"},
+    {"checksumsURL":"https://download.aides.dev/macos/SHA256SUMS.txt"},{"extra":"not permitted"}]
+}

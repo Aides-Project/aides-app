@@ -1,0 +1,36 @@
+[
+  {
+    "version": "0.5.0",
+    "tag": "0.5.0",
+    "commit": "4cd24979e8f64e1be05404fe921c64c06876c71e",
+    "publishedAt": "2026-12-16T11:56:44Z",
+    "en": {
+      "added": [
+        "Install components from a GitHub repository, a local folder or a ZIP. New workspaces start with no components installed.",
+        "Choose views, widgets and skills for an Area. Connect the accounts, datasets or folders that each binding can use.",
+        "Review pending approvals and operations with an uncertain outcome in Operation receipts."
+      ],
+      "improved": ["Preview changes to dataset fields before upgrading. Export retained data after removing a component."],
+      "fixed": [],
+      "upgrade": [
+        "Stop the App Server on the host Mac and back up the complete workspace before upgrading. Keep the backup separate for rollback.",
+        "Legacy prototype components are isolated on upgrade. Install compatible packages and reconnect retained documents.",
+        "This GitHub build uses ad hoc signing. It does not include the new signed catalog or website installation links."
+      ]
+    },
+    "zh": {
+      "added": [
+        "可从 GitHub 仓库、本地文件夹或 ZIP 安装组件。新工作区默认不预装组件。",
+        "按区域选择页面、小组件和技能，为每个绑定指定可用的账户、数据集或文件夹。",
+        "在操作回执中查看待审批请求和结果尚未确认的操作。"
+      ],
+      "improved": ["升级前可预览数据集字段变化，卸载组件后仍可导出保留的数据。"],
+      "fixed": [],
+      "upgrade": [
+        "升级前请停止托管 Mac 上的 App Server，完整备份工作区，并保留独立副本供回退使用。",
+        "升级会隔离原型组件。请安装兼容的组件包并重新关联保留的文档。",
+        "这个 GitHub 版本使用临时签名，尚不支持新的签名目录和网页安装链接。"
+      ]
+    }
+  }
+]
