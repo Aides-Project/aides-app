@@ -49,6 +49,9 @@ for executable in "$contents/MacOS/AidesDesktop" "$contents/Helpers/AidesServer"
     lipo "$executable" -verify_arch arm64
     install -m 755 "$executable" "$stage/products/"
 done
+version="${GITHUB_REF_NAME#v}"
+[[ "$(plutil -extract CFBundleShortVersionString raw "$contents/Info.plist")" == "$version" ]]
+[[ "$("$stage/products/AidesServer" --version)" == "$version" ]]
 for bundle in Aides_AidesDesktop.bundle swift-transformers_Hub.bundle; do
     [[ -d "$contents/Resources/$bundle" ]]
     ditto "$contents/Resources/$bundle" "$stage/products/$bundle"

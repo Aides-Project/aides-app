@@ -36,8 +36,8 @@ if [[ "$(uname -m)" != arm64 || "${AIDES_ENABLE_MLX:-1}" == 0 ]]; then
     exit 1
 fi
 if [[ -n "$feed_url" || -n "$update_key" ]]; then
-    if [[ "$feed_url" != https://* || ! "$update_key" =~ ^[A-Za-z0-9+/]{43}=$ ]]; then
-        printf 'Updates require an HTTPS appcast URL and a base64-encoded Sparkle public key.\n' >&2
+    if [[ "$feed_url" != https://download.aides.dev/macos/appcast.xml || "$update_key" != coNeb5xea8czBpJQH8QKpH24RrR60wJlcLfPEjySKss= || "$notarize" != 1 || "$identity" != "Developer ID Application: "* ]]; then
+        printf 'Update-enabled packages require the stable feed, original Sparkle key, Developer ID and notarization.\n' >&2
         exit 64
     fi
     export AIDES_ENABLE_SPARKLE=1
@@ -156,12 +156,32 @@ if [[ -x "$contents/Helpers/AidesLinuxVM" ]]; then
     bash "$script_dir/verify-linux-vm.sh" "$contents"
 fi
 
+notarize_file() {
+    local target="$1" result="$stage/notary.json"
+    xcrun notarytool submit "$target" --wait --key "$AIDES_NOTARY_KEY_FILE" \
+        --key-id "$AIDES_NOTARY_KEY_ID" --issuer "$AIDES_NOTARY_ISSUER" --output-format json > "$result"
+    if [[ "$(plutil -extract status raw "$result")" != Accepted ]]; then
+        printf 'Notarization failed. Review submission %s in the notary log.\n' "$(plutil -extract id raw "$result")" >&2
+        exit 1
+    fi
+}
+
+if [[ "$notarize" == 1 ]]; then
+    # Staple the app before producing the one and only release disk image.
+    codesign -dv --verbose=4 "$app" 2>&1 | grep '^Authority=Developer ID Application:' >&2
+    ditto -c -k --keepParent "$app" "$stage/notary-app.zip"
+    notarize_file "$stage/notary-app.zip"
+    xcrun stapler staple "$app" >&2
+    xcrun stapler validate "$app" >&2
+    codesign --verify --deep --strict "$app"
+fi
+
 architecture="$(uname -m)"
 file_name="Aides-$version-$architecture.dmg"
+if [[ -z "$feed_url" ]]; then
+    file_name="Aides-$version-$architecture-development.dmg"
+fi
 if [[ "$identity" == - ]]; then
-    if [[ -z "$feed_url" ]]; then
-        file_name="Aides-$version-$architecture-development.dmg"
-    fi
     printf 'This DMG uses ad hoc signing and has no Apple notarization.\n' >&2
 fi
 dmg="$stage/$file_name"
@@ -172,12 +192,15 @@ if [[ "$identity" != - ]]; then
     "${sign[@]}" "$dmg"
 fi
 if [[ "$notarize" == 1 ]]; then
-    xcrun notarytool submit "$dmg" --wait --key "$AIDES_NOTARY_KEY_FILE" \
-        --key-id "$AIDES_NOTARY_KEY_ID" --issuer "$AIDES_NOTARY_ISSUER" >&2
+    notarize_file "$dmg"
     xcrun stapler staple "$dmg" >&2
     xcrun stapler validate "$dmg" >&2
 elif [[ "$identity" != - ]]; then
     printf 'This DMG is signed with Developer ID and has no Apple notarization.\n' >&2
+fi
+if [[ -n "$feed_url" && -e "$output_dir/$file_name" ]]; then
+    echo 'A release DMG already exists. Reuse the verified output.' >&2
+    exit 1
 fi
 mv -f "$dmg" "$output_dir/$file_name"
 printf '%s\n' "$output_dir/$file_name"

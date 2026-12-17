@@ -249,3 +249,33 @@ test('a concurrent legacy release or conflicting bridge metadata leaves pointers
   await assert.rejects(env.run(fixture(t,'0.7.0',11).input),/different bytes/)
   assert.equal(env.objects.has('0.7.0/release.json'),false)
 })
+
+test('derive the checksum and immutable release record from the exact signed archive',async t=>{
+  const {record}=await import('./record.mjs')
+  const {input,m,directory,tag}=fixture(t)
+  const archive=join(directory,m.filename)
+  for (const file of ['release.json','SHA256SUMS.txt']) rmSync(join(directory,file))
+  assert.throws(()=>record(archive,tag,m.build+1,'15.0','arm64',key))
+  assert.throws(()=>record(archive,tag,m.build,'15.0','x86_64',key))
+  record(archive,tag,m.build,'15.0','arm64',key)
+  const result=bundle(directory,tag,key)
+  assert.deepEqual(result.dmg,input.dmg)
+  assert.deepEqual(result.sums,input.sums)
+  assert.equal(result.m.sha256,m.sha256)
+  assert.throws(()=>record(archive,tag,m.build,'15.0','arm64',key))
+})
+
+test('a workflow number reset cannot lower the signed build or repeat an existing tag',async t=>{
+  const {nextBuild}=await import('./plan.mjs')
+  const prior={bridge:false,version:'0.5.0',build:9}
+  assert.equal(await nextBuild('v0.6.0',1,prior),10)
+  await assert.rejects(nextBuild('0.5.0',12,prior))
+  const {input}=fixture(t,'0.7.1',22)
+  const reader=async url=>new Response(url.endsWith('appcast.xml')?input.xml:input.record)
+  const bridge={bridge:true,version:'0.6.0',build:10}
+  assert.equal(await nextBuild('0.8.0',2,bridge,reader,key),23)
+  assert.equal(await nextBuild('0.8.0',24,bridge,reader,key),24)
+  await assert.rejects(nextBuild('0.7.1',24,bridge,reader,key))
+  await assert.rejects(nextBuild('0.8.0',24,bridge,reader))
+  await assert.rejects(nextBuild('0.8.0',24,bridge,async()=>new Response(null,{status:503}),key))
+})
