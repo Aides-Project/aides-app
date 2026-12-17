@@ -24,6 +24,8 @@ struct DraftChatLocation: Hashable {
 
 enum WorkspacePage: Equatable {
     case dashboard
+    case component(String)
+    case activity
     case chat(UUID)
     case areaSettings
     case compose(DraftChatLocation)
@@ -37,41 +39,51 @@ enum WorkspacePage: Equatable {
 struct WorkspaceNavigation {
     private(set) var location = WorkspaceLocation.home
     private(set) var page: WorkspacePage?
-    private var homePage: WorkspacePage?
+    private var lastPage = [WorkspaceLocation: WorkspacePage]()
+    var collapsedProjects = Set<UUID>()
+    var collapsedPages = Set<UUID>()
 
     mutating func navigate(to next: WorkspaceLocation) {
-        if next == .home, location == .home { return }
+        if next == location {
+            if next != .home { show(.dashboard) }
+            return
+        }
         location = next
-        page = next == .home ? homePage : .dashboard
+        page = lastPage[next] ?? (next == .home ? nil : .dashboard)
     }
 
     mutating func show(_ page: WorkspacePage) {
-        if case let .compose(destination) = page, destination.location != location { return }
-        if location == .home {
-            guard page != .dashboard, page != .areaSettings else { return }
-            homePage = page
+        switch page {
+        case let .compose(destination): guard destination.location == location else { return }
+        case .chat: break
+        default: guard location != .home else { return }
         }
+        lastPage[location] = page
         self.page = page
     }
 
-    mutating func reconcile(areas: [Area], projects: [Project], chats: [Chat]) {
-        if let id = location.areaID, !areas.contains(where: { $0.id == id }) {
-            navigate(to: .home)
-        }
+    mutating func reconcilePages(_ ids: Set<String>, in area: UUID) {
+        guard location == .area(area), case let .component(id) = page, !ids.contains(id) else { return }
+        show(.dashboard)
+    }
 
+    mutating func reconcile(areas: [Area], projects: [Project], chats: [Chat]) {
+        let available = Set(areas.map(\.id))
         let projectIDs = Set(projects.map(\.id))
-        if let id = homePage?.chatID,
-           !chats.contains(where: { $0.id == id && WorkspaceLocation.home.contains($0, projectIDs: projectIDs) }) {
-            homePage = nil
+        collapsedProjects.formIntersection(projectIDs)
+        collapsedPages.formIntersection(available)
+        lastPage = lastPage.filter { place, target in
+            if let id = place.areaID, !available.contains(id) { return false }
+            if case let .compose(destination) = target, let projectID = destination.projectID {
+                return projects.contains { $0.id == projectID && $0.areaID == place.areaID }
+            }
+            if let id = target.chatID {
+                return chats.contains { $0.id == id && place.contains($0, projectIDs: projectIDs) }
+            }
+            return true
         }
-        if case let .compose(destination) = page, let projectID = destination.projectID,
-           !projects.contains(where: { $0.id == projectID && $0.areaID == location.areaID }) {
-            page = .dashboard
-        }
-        if let id = page?.chatID,
-           !chats.contains(where: { $0.id == id && location.contains($0, projectIDs: projectIDs) }) {
-            page = location == .home ? nil : .dashboard
-        }
+        if let id = location.areaID, !available.contains(id) { location = .home }
+        page = lastPage[location] ?? (location == .home ? nil : .dashboard)
     }
 }
 

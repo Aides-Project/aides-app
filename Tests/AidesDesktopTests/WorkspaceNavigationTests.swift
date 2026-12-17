@@ -63,3 +63,28 @@ import Testing
     #expect(navigation.page == .dashboard)
     #expect(!WorkspaceLocation.area(area.id).contains(chat, projectIDs: [project.id]))
 }
+
+@Test func restoreOnlyLivePagesAndChatsInTheirOwnArea() {
+    let first = Area(name: "First", icon: .book, sortOrder: 0)
+    let second = Area(name: "Second", icon: .chart, sortOrder: 1)
+    var navigation = WorkspaceNavigation()
+    var chat = Chat(title: "First only", role: .task, areaID: first.id)
+    navigation.navigate(to: .area(first.id))
+    navigation.show(.chat(chat.id))
+    navigation.navigate(to: .area(second.id))
+    navigation.show(.component("ledger"))
+    navigation.navigate(to: .area(first.id))
+    #expect(navigation.page == .chat(chat.id))
+    navigation.navigate(to: .area(second.id))
+    navigation.reconcilePages([], in: first.id)
+    #expect(navigation.page == .component("ledger"))
+    navigation.reconcilePages([], in: second.id)
+    #expect(navigation.page == .dashboard)
+    chat.archivedAt = .now
+    navigation.reconcile(areas: [first, second], projects: [], chats: [chat])
+    navigation.navigate(to: .area(first.id))
+    #expect(navigation.page == .dashboard)
+    navigation.navigate(to: .home)
+    navigation.show(.activity)
+    #expect(navigation.page == nil)
+}
