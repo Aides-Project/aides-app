@@ -1,16 +1,33 @@
 import AppKit
 import SwiftUI
 
+@MainActor
+final class ChatComposerFocus {
+    weak var field: ComposerTextView?
+    private var range: NSRange?
+
+    func save() { range = field?.selectedRange() }
+
+    func restore() {
+        guard let field, let window = field.window, !field.hasMarkedText() else { return }
+        window.makeFirstResponder(field)
+        if let range, NSMaxRange(range) <= field.string.utf16.count { field.setSelectedRange(range) }
+        range = nil
+    }
+}
+
 struct ChatComposerInput: NSViewRepresentable {
     @Binding var text: String
     let placeholder: String
     let fontSize: CGFloat
     let send: () -> Void
+    var focus: ChatComposerFocus?
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeNSView(context: Context) -> NSScrollView {
         let field = ComposerTextView(usingTextLayoutManager: false)
+        focus?.field = field
         field.isRichText = false
         field.isAutomaticQuoteSubstitutionEnabled = false
         field.isAutomaticDashSubstitutionEnabled = false

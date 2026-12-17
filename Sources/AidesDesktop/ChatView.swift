@@ -10,6 +10,12 @@ struct ChatView: View {
     @Binding var draft: String
     @Binding var draftAttachments: [ChatFileAttachment]
     let composition: Composition?
+    var manageModels: (ChatModelSetup) -> Void = { _ in }
+    var documentRequest: Binding<ChatDocumentRequest?> = .constant(nil)
+
+    @ViewState private var modelDialog: ChatSession?
+    @ViewState private var nextSetup: ChatModelSetup?
+    @ViewState private var editor = ChatComposerFocus()
 
     struct Composition {
         let selectModel: (UUID) -> Void
@@ -41,6 +47,15 @@ struct ChatView: View {
 
     private var selectedModel: ModelProfile? {
         availableModels.first { $0.id == chat.modelID }
+    }
+
+    private var route: ChatModelRoute? {
+        selectedModel.flatMap { ChatModelRoute($0, in: workspace.state) }
+    }
+
+    private var changedRoute: Bool {
+        guard let route, let seen = workspace.chatRoutesSeen[chat.id] else { return false }
+        return seen != route
     }
 
     private var pendingReply: RunSummary? {
@@ -80,6 +95,22 @@ struct ChatView: View {
             } else if !chat.messages.isEmpty {
                 composerArea
             }
+        }
+        .onChange(of: route, initial: true) { _, value in
+            if let value, workspace.chatRoutesSeen[chat.id] == nil {
+                workspace.chatRoutesSeen[chat.id] = value
+            }
+        }
+        .sheet(item: $modelDialog, onDismiss: {
+            if let nextSetup {
+                self.nextSetup = nil
+                manageModels(nextSetup)
+            } else { editor.restore() }
+        }) { session in
+            ChatModelPicker(workspace: workspace, session: session, chat: chat, composition: composition) { action in
+                nextSetup = action
+                modelDialog = nil
+            }.environment(\.desktopTypography, typography)
         }
         .sheet(item: $remember) { message in
             MemorySettingsView(workspace: workspace, initial: .chat(chat.id), message: message)
@@ -269,7 +300,19 @@ struct ChatView: View {
 
     private var composerArea: some View {
         VStack(spacing: 0) {
-            if chat.modelID != nil && selectedModel == nil {
+            if availableModels.isEmpty && ChatSession(workspace) != nil {
+                VStack(spacing: 12) {
+                    Text(L10n.text("Choose how to get started")).desktopUIFont(.title2, weight: .semibold)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 10) { setupButtons }
+                        VStack(spacing: 8) { setupButtons }
+                    }
+                }.padding(.bottom, 12)
+            }
+            if changedRoute {
+                Label(L10n.error(ChatModelProblem.changed.localizedDescription), systemImage: "exclamationmark.circle")
+                    .desktopUIFont(.callout).foregroundStyle(.secondary).padding(.horizontal)
+            } else if chat.modelID != nil && selectedModel == nil {
                 let legacy = workspace.state.models.contains { $0.id == chat.modelID && $0.needsMLXReplacement }
                 Label(legacy ? L10n.text("Choose an MLX model to replace the previous local model.") :
                     L10n.text("The selected model is unavailable. Choose another model before sending."),
@@ -283,6 +326,11 @@ struct ChatView: View {
             }
             composer
         }
+    }
+
+    @ViewBuilder private var setupButtons: some View {
+        Button(L10n.text("Connect a cloud provider")) { manageModels(.cloud) }.buttonStyle(.desktopFlatProminent)
+        Button(L10n.text("Download a local model")) { manageModels(.local) }.buttonStyle(.desktopFlat)
     }
 
     private var staleProjectCheck: Bool {
@@ -321,7 +369,7 @@ struct ChatView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             ChatComposerInput(
-                text: $draft, placeholder: L10n.text("Message Aides ..."), fontSize: typography.contentSize, send: sendDraft
+                text: $draft, placeholder: L10n.text("Message Aides ..."), fontSize: typography.contentSize, send: sendDraft, focus: editor
             )
                 .padding(.vertical, 4)
                 .padding(.horizontal, 3)
@@ -346,54 +394,27 @@ struct ChatView: View {
 
     private func modelPicker(compact: Bool) -> some View {
         let title = selectedModel?.name ?? L10n.text("Choose model")
-        return Menu {
-            if availableModels.isEmpty {
-                Text(L10n.text("Add a model in Settings"))
-            }
-            modelChoices(L10n.text("Local"), models: availableModels.filter { $0.kind.isLocal })
-            cloudModelChoices
+        return Button {
+            editor.save()
+            modelDialog = ChatSession(workspace)
         } label: {
             if compact {
-                Label(title, systemImage: "cpu").labelStyle(.iconOnly)
+                Label(title, systemImage: "cpu").labelStyle(.iconOnly).frame(width: 30, height: 28)
             } else {
-                Text(title).lineLimit(1).truncationMode(.middle).frame(maxWidth: 218)
+                HStack(spacing: 5) {
+                    Text(title).lineLimit(1).truncationMode(.middle)
+                    Image(systemName: "chevron.down").desktopUIFont(.caption, weight: .semibold)
+                }
+                .fixedSize(horizontal: true, vertical: true)
+                .frame(minHeight: 28)
             }
         }
-        .fixedSize(horizontal: compact, vertical: true)
+        .buttonStyle(.plain)
         .help(selectedModel.map { "\($0.name) · \(workspace.state.billingLabel(for: $0))" } ?? L10n.text("Choose a model before sending"))
         .accessibilityLabel(L10n.text("Chat model"))
         .accessibilityValue(selectedModel.map { L10n.text("\($0.name), \(workspace.state.billingLabel(for: $0))") } ?? L10n.text("Not selected"))
-        .disabled(workspace.isWorking)
-    }
-
-    private var cloudModelChoices: some View {
-        let groups = Dictionary(grouping: availableModels.filter { !$0.kind.isLocal }, by: { workspace.state.billingLabel(for: $0) })
-        return ForEach(groups.keys.sorted(), id: \.self) { label in
-            modelChoices(label, models: groups[label] ?? [])
-        }
-    }
-
-    @ViewBuilder
-    private func modelChoices(_ title: String, models: [ModelProfile]) -> some View {
-        if !models.isEmpty {
-            Section(title) {
-                ForEach(models) { model in
-                    Button {
-                        if let composition {
-                            composition.selectModel(model.id)
-                        } else {
-                            Task { await workspace.selectModel(model.id, in: chat.id) }
-                        }
-                    } label: {
-                        if model.id == selectedModel?.id {
-                            Label(model.name, systemImage: "checkmark")
-                        } else {
-                            Text(model.name)
-                        }
-                    }
-                }
-            }
-        }
+        .accessibilityIdentifier("chat-model-button")
+        .disabled(workspace.isWorking || ChatSession(workspace) == nil)
     }
 
     private var sendButton: some View {
@@ -459,12 +480,7 @@ struct ChatView: View {
     }
 
     private var attachmentWarning: String? {
-        guard !draftAttachments.isEmpty else { return nil }
-        guard canPickFiles else { return L10n.text("Choose an available local model to send attachments.") }
-        if draftAttachments.contains(where: { $0.image != nil }), selectedModel?.acceptsLocalImages != true {
-            return L10n.text("Choose a local model with image input to send pictures.")
-        }
-        return nil
+        ChatSendCheck.attachments(draftAttachments, model: selectedModel)
     }
 
     private var draftAttachmentList: some View {
@@ -512,7 +528,7 @@ struct ChatView: View {
     private var canSendDraft: Bool {
         workspace.isConnected && !workspace.isConnectionBusy && workspace.connectionError == nil &&
             !workspace.isWorking && pendingReply == nil && !isPickingFiles && !draft.trimmed.isEmpty &&
-            selectedModel != nil && attachmentWarning == nil && !staleProjectCheck
+            selectedModel != nil && !changedRoute && attachmentWarning == nil && !staleProjectCheck
     }
 
     private func sendDraft() {

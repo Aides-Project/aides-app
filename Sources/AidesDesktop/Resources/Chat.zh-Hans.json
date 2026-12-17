@@ -1,0 +1,15 @@
+{
+  "The model or its connection changed. Choose a model again.": "模型或连接已更改，请重新选择模型。",
+  "Image input": "图像输入",
+  "[[1]] tokens": "[[1]] 个 token",
+  "Manage models…": "管理模型…",
+  "Model series": "模型系列",
+  "Search results": "搜索结果",
+  "Search models": "搜索模型",
+  "All model series": "所有模型系列",
+  "No matching models": "没有匹配的模型",
+  "No local models available": "暂无可用的本地模型",
+  "Connect a cloud provider": "连接云端模型",
+  "Download a local model": "下载本地模型",
+  "Choose how to get started": "选择如何开始对话"
+}
