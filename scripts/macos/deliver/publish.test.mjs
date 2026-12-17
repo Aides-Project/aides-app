@@ -1,0 +1,251 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { generateKeyPairSync, sign } from 'node:crypto'
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { bundle, base, oldBase, metadata, feed, repository, sha, version } from './artifacts.mjs'
+import { github } from './bridge.mjs'
+import { downloads } from './downloads.mjs'
+import { deliver } from './publish.mjs'
+import vectors from '../../../distribution/vectors.json' with {type:'json'}
+
+// Every request is handled locally and every signature uses a disposable key.
+const {privateKey,publicKey:key}=generateKeyPairSync('ed25519')
+const ed=bytes=>sign(null,bytes,privateKey).toString('base64')
+const commit='a'.repeat(40)
+function fixture(t,tag='v0.6.0',build=10,legacy=false) {
+  const directory=mkdtempSync(join(tmpdir(),'macos-distribution-'))
+  t.after(()=>rmSync(directory,{recursive:true,force:true}))
+  const v=version(tag), filename='Aides-'+v+'-arm64.dmg'
+  const dmg=Buffer.from('synthetic update '+tag+' #'+build)
+  const m={...vectors.example,version:v,build,filename,sha256:sha(dmg),sizeBytes:dmg.length,
+    checksumsURL:base+v+'/SHA256SUMS.txt',downloadURL:base+v+'/'+filename,
+    releaseNotesURL:'https://aides.dev/changelog/'+v}
+  const url=legacy?oldBase+'download/'+tag+'/'+filename:m.downloadURL
+  const body=Buffer.from(`<?xml version="1.0"?><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+    <channel><item><sparkle:version>${build}</sparkle:version><sparkle:shortVersionString>${v}</sparkle:shortVersionString>
+    <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion><sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+    <sparkle:fullReleaseNotesLink>${m.releaseNotesURL}</sparkle:fullReleaseNotesLink>
+    <enclosure url="${url}" length="${dmg.length}" sparkle:edSignature="${ed(dmg)}"></enclosure>
+    </item></channel></rss>`)
+  const xml=Buffer.concat([body,Buffer.from('<!-- sparkle-signatures:\nedSignature: '+ed(body)+'\nlength: '+body.length+'\n-->\n')])
+  const files={[filename]:dmg,'SHA256SUMS.txt':Buffer.from(sha(dmg)+'  '+filename+'\n'),'appcast.xml':xml}
+  for (const [name,bytes] of Object.entries(files)) writeFileSync(join(directory,name),bytes)
+  writeFileSync(join(directory,'release.json'),JSON.stringify(m))
+  return {tag,m,directory,files,input:legacy?null:bundle(directory,tag,key)}
+}
+const api='https://api.github.com/repos/'+repository
+const account='0'.repeat(32)
+const origin='https://'+account+'.r2.cloudflarestorage.com/aides-downloads/macos/'
+const json=(x,status=200)=>Response.json(x,{status})
+
+function environment(t) {
+  const old=fixture(t,'0.5.0',9,true),assets=new Map()
+  function asset(name,bytes) {
+    const id=assets.size+1
+    assets.set(id,bytes)
+    return {id,name,state:'uploaded',size:bytes.length,digest:'sha256:'+sha(bytes)}
+  }
+  const state={requests:[],writes:[],saved:[],objects:new Map(),draft:null,
+    live:{id:1,tag_name:old.tag,draft:false,prerelease:false,assets:Object.entries(old.files).map(([name,b])=>asset(name,b))}}
+  const request=async(url,options)=>{
+    const {method='GET',headers={},body}=options
+    state.requests.push(url)
+    if (state.interrupt?.(url,options)) throw new Error('Simulated interruption')
+    if (url.startsWith(origin)) {
+      const path=url.slice(origin.length), stored=state.objects.get(path)
+      assert.ok(headers.authorization.startsWith('AWS4-HMAC-SHA256 '))
+      assert.equal(headers['x-amz-content-sha256'],sha(body??''))
+      if (method==='PUT') {
+        state.writes.push(path)
+        if (stored) {
+          assert.ok(['latest.json','appcast.xml'].includes(path))
+          if (headers['if-match']!==stored.etag) return new Response(null,{status:412})
+        } else assert.equal(headers['if-none-match'],'*')
+        state.objects.set(path,{bytes:body,etag:'"'+sha(body)+'"',type:headers['content-type']})
+        return new Response()
+      }
+      assert.equal(method,'GET')
+      return stored?new Response(stored.bytes,{headers:{etag:stored.etag}}):new Response('<Code>NoSuchKey</Code>',{status:404})
+    }
+    if (url.startsWith(base)) {
+      assert.equal(headers.Authorization,undefined)
+      const obj=state.objects.get(url.slice(base.length))
+      assert.ok(obj)
+      if (headers.Range && !state.ignoreRange) {
+        const start=Number(headers.Range.match(/^bytes=(\d+)-$/)[1])
+        return new Response(obj.bytes.subarray(start),{status:206,headers:{'Content-Range':'bytes '+start+'-'+(obj.bytes.length-1)+'/'+obj.bytes.length}})
+      }
+      return new Response(obj.bytes,{headers:{'Content-Type':obj.type,'Content-Length':String(obj.bytes.length)}})
+    }
+    if (url.startsWith('https://aides.dev/changelog/')) return new Response(url,{headers:{'Content-Type':'text/html'}})
+    if (url.startsWith(api+'/commits/')) return json({sha:state.tagMoved?'b'.repeat(40):commit})
+    if (url===api+'/releases/latest') return json(state.live)
+    if (url.startsWith(oldBase+'latest/download/')) {
+      assert.equal(headers.Authorization,undefined)
+      const asset=state.live.assets.find(a=>a.name===url.split('/').at(-1))
+      return new Response(assets.get(asset.id))
+    }
+    if (url.includes('release-assets.githubusercontent.com')) {
+      assert.equal(headers.Authorization,undefined)
+      return new Response(assets.get(+url.split('/').at(-1)))
+    }
+    assert.equal(headers.Authorization,'Bearer example')
+    if (url.startsWith(api+'/releases?')) return json([state.live,...(state.draft?[state.draft]:[])])
+    if (url===api+'/releases' && method==='POST') {
+      assert.equal(state.draft,null)
+      state.draft={...JSON.parse(body),id:2,assets:[]}
+      assert.equal(state.draft.draft,true)
+      return json(state.draft,201)
+    }
+    if (url.startsWith('https://uploads.github.com/repos/'+repository+'/releases/2/assets?')) {
+      const record=asset(new URL(url).searchParams.get('name'),body)
+      state.draft.assets.push(record)
+      return json(record,201)
+    }
+    if (url.startsWith(api+'/releases/assets/'))
+      return Response.redirect('https://release-assets.githubusercontent.com/asset/'+url.split('/').at(-1),302)
+    if (url===api+'/releases/2') {
+      if (method==='PATCH') {
+        assert.deepEqual(JSON.parse(body),{draft:false,make_latest:'true'})
+        assert.ok(state.objects.has('appcast.xml') && state.objects.has('latest.json'))
+        state.live={...state.draft,draft:false}
+        state.draft=null
+        state.writes.push('GitHub latest')
+        return json(state.live)
+      }
+      return json(state.draft)
+    }
+    assert.fail('Unexpected endpoint '+url)
+  }
+  const store=downloads({CLOUDFLARE_ACCOUNT_ID:account,R2_ACCESS_KEY_ID:'test',R2_SECRET_ACCESS_KEY:'test'},request,async()=>{})
+  const client=github('example',request,async()=>{},key)
+  state.run=input=>deliver(input,{store,github:client,key,commit,save:async(...x)=>state.saved.push(x)})
+  return state
+}
+
+test('shared metadata cases, duplicate fields and invalid inputs',()=>{
+  const bytes=Buffer.from(JSON.stringify(vectors.example))
+  assert.deepEqual(metadata(bytes),vectors.example)
+  for (const patch of vectors.reject) assert.throws(()=>metadata(Buffer.from(JSON.stringify({...vectors.example,...patch}))))
+  assert.throws(()=>metadata(Buffer.from('{"build":1,'+bytes.toString().slice(1))))
+  assert.throws(()=>metadata(Buffer.alloc(16385)))
+})
+test('the uploader rejects invalid signatures, mismatched tag or architecture and extra files before any request',t=>{
+  const {directory,input}=fixture(t)
+  assert.throws(()=>bundle(directory,input.tag))
+  assert.throws(()=>bundle(directory,'0.7.0',key))
+  const corrupted=Buffer.from(input.xml)
+  corrupted[100]^=1
+  assert.throws(()=>feed(corrupted,key))
+  writeFileSync(join(directory,'extra.txt'),'test')
+  assert.throws(()=>bundle(directory,input.tag,key))
+})
+test('both legacy clients discover a bridge, then subsequent releases preserve its assets and point to the new channel',async t=>{
+  const env=environment(t),first=fixture(t).input,next=fixture(t,'0.7.0',11).input
+  const published=await env.run(first)
+  assert.equal(published.bridge,first.tag)
+  assert.deepEqual(env.writes.slice(-3),['appcast.xml','latest.json','GitHub latest'])
+  const saved=structuredClone(env.live)
+  assert.equal((await env.run(first)).changed,false)
+  assert.equal((await env.run(next)).bridge,first.tag)
+  assert.deepEqual(env.live,saved)
+  assert.deepEqual(env.saved.at(-1).map(x=>x.bytes),[first.xml,first.record])
+  assert.equal(env.writes.filter(x=>x==='GitHub latest').length,1)
+  await assert.rejects(env.run(first),/increase/)
+  await assert.rejects(env.run(fixture(t,'0.8.0',11).input),/increase/)
+})
+test('interrupted drafts and half-promoted feeds resume using identical bytes',async t=>{
+  const env=environment(t),input=fixture(t).input
+  env.interrupt=url=>url.includes('uploads.github.com')&&url.includes('appcast.xml')
+  await assert.rejects(env.run(input),/interruption/)
+  assert.equal(env.draft.assets.length,1)
+  assert.equal(env.objects.has('appcast.xml'),false)
+  env.interrupt=(url,o)=>url===origin+'latest.json' && o.method==='PUT'
+  await assert.rejects(env.run(input),/interruption/)
+  assert.equal(env.live.tag_name,'0.5.0')
+  assert.equal(env.objects.get('appcast.xml').bytes.equals(input.xml),true)
+  env.interrupt=(url,o)=>o.method==='PATCH'
+  await assert.rejects(env.run(input),/interruption/)
+  assert.equal(env.live.tag_name,'0.5.0')
+  env.interrupt=undefined
+  await env.run(input)
+  assert.equal(env.live.tag_name,input.tag)
+  assert.equal(env.writes.filter(x=>x==='appcast.xml').length,1)
+})
+test('same-version conflicts, missing Range, moved tag and unrelated drafts fail closed',async t=>{
+  const input=fixture(t).input
+  const conflict=environment(t)
+  conflict.objects.set(input.m.version+'/'+input.m.filename,{bytes:Buffer.from('different'),etag:'"abcd"'})
+  await assert.rejects(conflict.run(input),/immutable/)
+  assert.equal(conflict.writes.length,0)
+  const range=environment(t)
+  range.ignoreRange=true
+  await assert.rejects(range.run(input),/resume/)
+  assert.equal(range.objects.has('appcast.xml'),false)
+  const moved=environment(t)
+  moved.tagMoved=true
+  await assert.rejects(moved.run(input),/tag/)
+  assert.equal(moved.writes.length,0)
+  const unrelated=environment(t)
+  unrelated.draft={id:2,tag_name:input.tag,draft:true,prerelease:false,body:'unrelated',assets:[]}
+  await assert.rejects(unrelated.run(input),/different release/)
+  assert.equal(unrelated.draft.assets.length,0)
+})
+test('a competing writer cannot replace a pointer with stale ETags',async t=>{
+  const env=environment(t)
+  await env.run(fixture(t).input)
+  env.interrupt=(url,o)=>{
+    if (url===origin+'appcast.xml' && o.method==='PUT') env.objects.get('appcast.xml').etag='"abcdef"'
+    return false
+  }
+  await assert.rejects(env.run(fixture(t,'0.7.0',11).input),/412/)
+  assert.equal(metadata(env.objects.get('latest.json').bytes).version,'0.6.0')
+})
+
+test('failed public checks and redirect attempts stop before promoting a draft',async t=>{
+  const input=fixture(t).input
+  const env=environment(t)
+  env.interrupt=url=>url===base+'appcast.xml'
+  await assert.rejects(env.run(input),/interruption/)
+  assert.equal(env.live.tag_name,'0.5.0')
+  assert.ok(env.draft)
+  assert.equal(env.objects.has('latest.json'),false)
+  const requests=[]
+  const client=github('example',async (url,o)=>{
+    requests.push(url)
+    assert.equal(o.headers?.Authorization,undefined)
+    if (url===api+'/releases/latest') return json(env.live)
+    return Response.redirect('https://example.invalid/file')
+  },async()=>{},key)
+  await assert.rejects(client.latest(),/destination/)
+  assert.equal(requests.length,2)
+})
+
+test('the production entry point refuses local execution before any writes',async()=>{
+  const {spawnSync}=await import('node:child_process')
+  const result=spawnSync(process.execPath,['scripts/macos/deliver/publish.mjs','dist','v0.6.0'],{
+    cwd:new URL('../../../',import.meta.url),env:{},encoding:'utf8'
+  })
+  assert.notEqual(result.status,0)
+  assert.match(result.stderr,/trusted macOS release tag/)
+})
+
+test('a concurrent legacy release or conflicting bridge metadata leaves pointers unchanged',async t=>{
+  const input=fixture(t).input
+  const concurrent=environment(t)
+  let reads=0
+  concurrent.interrupt=url=>{
+    if (url===api+'/releases/latest' && ++reads===2) concurrent.live.id=28
+    return false
+  }
+  await assert.rejects(concurrent.run(input),/Legacy channel changed before promotion/)
+  assert.equal(concurrent.objects.has('appcast.xml'),false)
+  const env=environment(t)
+  await env.run(input)
+  const old=env.objects.get('latest.json')
+  old.bytes=Buffer.from(JSON.stringify({...input.m,sha256:'0'.repeat(64)}))
+  await assert.rejects(env.run(fixture(t,'0.7.0',11).input),/different bytes/)
+  assert.equal(env.objects.has('0.7.0/release.json'),false)
+})
