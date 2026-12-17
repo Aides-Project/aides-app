@@ -4,25 +4,29 @@ struct NavigationRailButton: View {
     let title: String
     let icon: String
     let highlighted: Bool
+    private let tint: Color?
     let action: () -> Void
+    @ViewState private var hover = false
 
-    init(_ title: String, icon: String, highlighted: Bool = false, action: @escaping () -> Void) {
+    init(_ title: String, icon: String, highlighted: Bool = false, tint: Color? = nil, action: @escaping () -> Void) {
         self.title = title
         self.icon = icon
         self.highlighted = highlighted
         self.action = action
+        self.tint = tint
     }
 
     var body: some View {
         Button(action: action) {
             Image(systemName: icon)
                 .desktopUIFont(.title3, weight: .medium)
-                .foregroundStyle(.primary)
-                .frame(width: 36, height: 35)
-                .background(highlighted ? DesktopSurface.selection : .clear, in: .rect(cornerRadius: 9))
+                .foregroundStyle(tint ?? .primary)
+                .frame(width: 36, height: 36)
+                .background(highlighted ? (tint ?? .accentColor).opacity(0.22) : hover ? .primary.opacity(0.07) : .clear, in: .rect(cornerRadius: 8))
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        .onHover { hover = $0 }
         .modifier(SidebarIconHint(title: title))
         .accessibilityLabel(title)
     }

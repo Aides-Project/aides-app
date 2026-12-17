@@ -17,12 +17,12 @@ struct AreaSettingsView: View {
     var body: some View {
         Form {
             Section(L10n.text("General")) {
-                AreaDetailsFields(name: $form.name, icon: $form.icon)
+                AreaDetailsFields(name: $form.name, icon: $form.icon, tint: $form.tint)
                 HStack {
                     Spacer()
                     Button(L10n.text("Save")) {
                         Task {
-                            if let updated = await workspace.updateArea(id: area.id, name: form.name.trimmed, icon: form.icon) {
+                            if let updated = await workspace.updateArea(id: area.id, name: form.name.trimmed, icon: form.icon, tint: form.tint) {
                                 form = Fields(updated)
                             }
                         }
@@ -50,10 +50,12 @@ struct AreaSettingsView: View {
     private struct Fields: Equatable {
         var name: String
         var icon: AreaIcon
+        var tint: AreaTint
 
         init(_ area: Area) {
             name = area.name
             icon = area.icon
+            tint = area.tint
         }
     }
 }

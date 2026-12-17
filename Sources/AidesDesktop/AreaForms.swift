@@ -5,31 +5,85 @@ struct AreaDetailsFields: View {
     @Binding var name: String
     @Binding var icon: AreaIcon
 
+    @Binding var tint: AreaTint
+    @ViewState private var search = ""
+    @AppStorage("aides.recentAreaIcons") private var recent = ""
+
+    private var matches: [AreaIcon] {
+        let term = search.trimmed
+        let books = recent.split(separator: ",").compactMap { AreaIcon(rawValue: String($0)) }
+        return (books + AreaIcon.allCases.filter { !books.contains($0) }).filter {
+            term.isEmpty || $0.rawValue.localizedStandardContains(term) || $0.label.localizedStandardContains(term) ||
+                L10n.lookup($0.label).localizedStandardContains(term)
+        }
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             TextField(L10n.text("Name"), text: $name)
-                .textFieldStyle(.roundedBorder)
-            Text(L10n.text("Icon"))
-                .desktopUIFont(.callout, weight: .medium)
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 33), spacing: 6)], alignment: .leading, spacing: 6) {
-                ForEach(AreaIcon.allCases) { option in
-                    Button {
-                        icon = option
-                    } label: {
-                        Image(systemName: option.rawValue)
-                            .desktopUIFont(.body)
-                            .frame(width: 33, height: 32)
-                            .background(icon == option ? DesktopSurface.selection : .clear,
-                                        in: .rect(cornerRadius: 6))
-                            .contentShape(.rect)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(L10n.lookup(option.label))
-                    .accessibilityAddTraits(icon == option ? .isSelected : [])
-                    .help(L10n.lookup(option.label))
-                    .accessibilityIdentifier("area-icon-\(option.rawValue)")
-                }
+                .textFieldStyle(.roundedBorder).accessibilityIdentifier("area-name")
+            HStack {
+                Label(L10n.text("Icon"), systemImage: icon.rawValue)
+                    .desktopUIFont(.callout, weight: .medium)
+                TextField(L10n.text("Search icons"), text: $search)
+                    .textFieldStyle(.roundedBorder)
             }
+            let options = matches
+            if options.isEmpty {
+                Text(L10n.text("No matching icons")).foregroundStyle(.secondary)
+            } else {
+                ScrollView {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 33), spacing: 6)], alignment: .leading, spacing: 6) {
+                        ForEach(options) { option in
+                            Button { icon = option } label: {
+                                Image(systemName: option.rawValue)
+                                    .desktopUIFont(.body)
+                                    .frame(width: 33, height: 32)
+                                    .background(icon == option ? DesktopSurface.selection : .clear, in: .rect(cornerRadius: 6))
+                                    .contentShape(.rect)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(L10n.lookup(option.label))
+                            .accessibilityAddTraits(icon == option ? .isSelected : [])
+                            .help(L10n.lookup(option.label))
+                            .accessibilityIdentifier("area-icon-\(option.rawValue)")
+                        }
+                    }.padding(4)
+                }.frame(height: 150)
+            }
+            HStack(spacing: 6) {
+                ForEach(AreaTint.allCases) { option in
+                    Button { tint = option } label: {
+                        Image(systemName: tint == option ? "checkmark.circle.fill" : "circle.fill")
+                            .font(.system(size: 18))
+                            .foregroundStyle(option.color)
+                            .frame(width: 27, height: 27)
+                            .contentShape(.rect)
+                    }.buttonStyle(.plain)
+                        .accessibilityLabel(L10n.lookup(option.rawValue.capitalized))
+                        .help(L10n.lookup(option.rawValue.capitalized))
+                        .accessibilityAddTraits(tint == option ? .isSelected : [])
+                }
+            }.accessibilityElement(children: .contain).accessibilityLabel(L10n.text("Area color"))
+        }
+        .onDisappear {
+            let previous = recent.split(separator: ",").map(String.init).filter { $0 != icon.rawValue }
+            recent = ([icon.rawValue] + previous.prefix(5)).joined(separator: ",")
+        }
+    }
+}
+
+extension AreaTint {
+    var color: Color {
+        switch self {
+        case .monochrome: .primary
+        case .red: .red
+        case .orange: .orange
+        case .green: .green
+        case .teal: .teal
+        case .blue: .blue
+        case .purple: .purple
+        case .pink: .pink
         }
     }
 }
@@ -84,11 +138,12 @@ struct NewAreaSheet: View {
     @Environment(\.dismiss) private var dismiss
     @ViewState private var name = ""
     @ViewState private var icon = AreaIcon.folder
+    @ViewState private var tint = AreaTint.monochrome
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             PageHeading(L10n.text("New Area"))
-            AreaDetailsFields(name: $name, icon: $icon)
+            AreaDetailsFields(name: $name, icon: $icon, tint: $tint)
 
             if let error = workspace.error {
                 Text(L10n.error(error))
@@ -103,7 +158,7 @@ struct NewAreaSheet: View {
                     .keyboardShortcut(.cancelAction)
                 Button(L10n.text("Create")) {
                     Task {
-                        if let id = await workspace.createArea(name: name.trimmed, icon: icon) {
+                        if let id = await workspace.createArea(name: name.trimmed, icon: icon, tint: tint) {
                             dismiss()
                             onCreated(id)
                         }
