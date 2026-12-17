@@ -143,7 +143,7 @@ struct ChatModelPicker: View {
     @ViewState private var error: String?
     @ViewState private var current: UUID?
     @FocusState private var focus: Focus?
-    private enum Focus { case series, search, models }
+    private enum Focus { case series, search, models, cloud, local, manage, cancel }
 
     init(workspace: Workspace, session: ChatSession, chat: Chat, composition: ChatView.Composition?,
          setup: @escaping (ChatModelSetup) -> Void) {
@@ -191,9 +191,13 @@ struct ChatModelPicker: View {
                 HStack {
                     Button(L10n.text("Manage models…")) { setup(.manage) }
                         .buttonStyle(.link)
+                        .focusable().focused($focus, equals: .manage)
+                        .onKeyPress(.return) { setup(.manage); return .handled }
                     Spacer()
                     if busy { ProgressView().controlSize(.small) }
                     Button(L10n.text("Cancel")) { dismiss() }
+                        .focusable().focused($focus, equals: .cancel)
+                        .onKeyPress(.return) { dismiss(); return .handled }
                 }.padding(.horizontal, 18).padding(.vertical, 12)
             }
         }
@@ -225,6 +229,21 @@ struct ChatModelPicker: View {
         results.first { $0.id == current }?.id ?? results.first?.id
     }
 
+    private func moveFocus(backwards: Bool) {
+        guard !busy else { return }
+        var stops: [Focus] = [.search, .series]
+        if !results.isEmpty { stops.append(.models) }
+        else if !searchActive {
+            if catalog.rows.isEmpty { stops.append(.cloud) }
+            stops.append(.local)
+        }
+        stops += [.manage, .cancel]
+        let index = focus.flatMap { stops.firstIndex(of: $0) } ?? 0
+        let next = stops[(index + (backwards ? -1 : 1) + stops.count) % stops.count]
+        if next == .models, highlighted == nil, error == nil { highlighted = preferredRow }
+        focus = next
+    }
+
     private static var composing: Bool {
         (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() == true
     }
@@ -248,6 +267,7 @@ struct ChatModelPicker: View {
                                 }
                                 .padding(.horizontal, 8).padding(.vertical, 5)
                                 .background(series == item ? DesktopSurface.selection : .clear, in: .rect(cornerRadius: 8))
+                                .overlay { rowFocus(series == item && focus == .series) }
                                 .contentShape(.rect)
                             }
                             .buttonStyle(.plain).focusable(false)
@@ -259,7 +279,7 @@ struct ChatModelPicker: View {
                 .onAppear { proxy.scrollTo(series) }
                 .onChange(of: series) { _, id in proxy.scrollTo(id) }
             }
-            .focusable().focused($focus, equals: .series)
+            .focusable().focusEffectDisabled().focused($focus, equals: .series)
             .accessibilityLabel(L10n.text("Model series"))
             .accessibilityValue(series.title)
             .onKeyPress(keys: [.upArrow, .downArrow]) { key in
@@ -284,7 +304,7 @@ struct ChatModelPicker: View {
                     TextField(L10n.text("Search models"), text: $search)
                         .textFieldStyle(.plain).focused($focus, equals: .search)
                         .accessibilityIdentifier("chat-model-search")
-                        .background(ModelSearchComposition())
+                        .background(ModelPickerKeyboard(moveFocus: moveFocus))
                         .onSubmit { if !Self.composing { confirmHighlighted() } }
                         .onKeyPress(keys: [.upArrow, .downArrow]) { key in
                             guard !Self.composing else { return .ignored }
@@ -324,7 +344,7 @@ struct ChatModelPicker: View {
                 if !active, let savedPosition { proxy.scrollTo(savedPosition, anchor: .top) }
             }
         }
-        .focusable().focused($focus, equals: .models)
+        .focusable().focusEffectDisabled().focused($focus, equals: .models)
         .accessibilityLabel(L10n.text("Chat model"))
         .accessibilityValue(results.first { $0.id == highlighted }?.name ?? L10n.text("Not selected"))
         .onKeyPress(.leftArrow) { focus = .series; return .handled }
@@ -332,6 +352,14 @@ struct ChatModelPicker: View {
         .onKeyPress(keys: [.upArrow, .downArrow]) { key in
             move(key.key == .upArrow ? -1 : 1)
             return .handled
+        }
+    }
+
+    @ViewBuilder private func rowFocus(_ visible: Bool) -> some View {
+        if visible {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(Color.accentColor, lineWidth: 1.5)
+                .allowsHitTesting(false)
         }
     }
 
@@ -355,6 +383,7 @@ struct ChatModelPicker: View {
             .padding(.horizontal, 9).padding(.vertical, 10)
             .background(active ? DesktopSurface.selection : Color.primary.opacity(hovered == row.id ? 0.06 : 0),
                         in: .rect(cornerRadius: 8))
+            .overlay { rowFocus(active && focus == .models) }
             .contentShape(.rect)
         }
         .buttonStyle(.plain).focusable(false)
@@ -372,8 +401,12 @@ struct ChatModelPicker: View {
             if !searchActive {
                 if catalog.rows.isEmpty {
                     Button(L10n.text("Connect a cloud provider")) { setup(.cloud) }.buttonStyle(.desktopFlatProminent)
+                        .focusable().focused($focus, equals: .cloud)
+                        .onKeyPress(.return) { setup(.cloud); return .handled }
                 }
                 Button(L10n.text("Download a local model")) { setup(.local) }.buttonStyle(.desktopFlat)
+                    .focusable().focused($focus, equals: .local)
+                    .onKeyPress(.return) { setup(.local); return .handled }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -432,16 +465,27 @@ struct ChatModelPicker: View {
     }
 }
 
-/// AppKit may cancel a sheet before SwiftUI's exit command runs. Handle
-/// only Escape on the active marked range in this sheet's field editor.
-private struct ModelSearchComposition: NSViewRepresentable {
-    final class Coordinator { var monitor: Any? }
+/// AppKit handles Tab and sheet cancellation before SwiftUI's key commands
+/// in some editor configurations. Keep both changes local to this sheet.
+private struct ModelPickerKeyboard: NSViewRepresentable {
+    let moveFocus: (Bool) -> Void
+    final class Coordinator {
+        var monitor: Any?
+        var moveFocus: ((Bool) -> Void)?
+    }
     func makeCoordinator() -> Coordinator { Coordinator() }
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
-        context.coordinator.monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak view] event in
-            guard event.keyCode == 53, let window = view?.window, event.window === window,
-                  let editor = window.firstResponder as? NSTextView, editor.isFieldEditor,
+        context.coordinator.monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak view, weak coordinator = context.coordinator] event in
+            guard let window = view?.window, event.window === window,
+                  event.modifierFlags.intersection([.command, .option, .control]).isEmpty else { return event }
+            if event.keyCode == 48 {
+                guard (window.firstResponder as? NSTextView)?.hasMarkedText() != true,
+                      let moveFocus = coordinator?.moveFocus else { return event }
+                moveFocus(event.modifierFlags.contains(.shift))
+                return nil
+            }
+            guard event.keyCode == 53, let editor = window.firstResponder as? NSTextView, editor.isFieldEditor,
                   editor.hasMarkedText() else { return event }
             let range = editor.markedRange()
             if range.location != NSNotFound {
@@ -452,9 +496,12 @@ private struct ModelSearchComposition: NSViewRepresentable {
         }
         return view
     }
-    func updateNSView(_ view: NSView, context: Context) {}
+    func updateNSView(_ view: NSView, context: Context) {
+        context.coordinator.moveFocus = moveFocus
+    }
     static func dismantleNSView(_ view: NSView, coordinator: Coordinator) {
         if let monitor = coordinator.monitor { NSEvent.removeMonitor(monitor) }
         coordinator.monitor = nil
+        coordinator.moveFocus = nil
     }
 }
