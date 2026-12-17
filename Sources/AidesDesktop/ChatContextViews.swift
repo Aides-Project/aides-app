@@ -5,7 +5,10 @@ struct ChatContextPicker: View {
     let workspace: Workspace
     let chat: Chat
     let model: ModelProfile
+    let target: ChatTurnTarget
     var reference: Message?
+    var requested: TurnReview?
+    let consume: (ComposerMention) -> Void
     @Environment(\.dismiss) private var dismiss
     @ViewState private var options: ContextOptions?
     @ViewState private var selection = TurnSelection(revision: 0)
@@ -14,13 +17,27 @@ struct ChatContextPicker: View {
     @ViewState private var preference = ""
     @ViewState private var expanded = Set<UUID>()
     @ViewState private var previews = [UUID: String]()
+    @ViewState private var opened: ChatTurnTarget?
+
+    private var live: Bool {
+        guard let opened else { return false }
+        return opened == ChatTurnTarget(workspace, chat: chat, model: model)
+    }
+
+    private func ordered(_ items: [TurnOption]) -> [TurnOption] {
+        guard let requested, let item = items.first(where: { $0.id == requested.id }) else { return items }
+        return [item] + items.filter { $0.id != requested.id }
+    }
 
     var body: some View {
         VStack(alignment: .leading) {
             Text(L10n.text("Context for next message")).font(.headline)
-            Text(model.name + " · " + model.kind.rawValue).foregroundStyle(.secondary)
+            Text(model.name + " · " + workspace.state.billingLabel(for: model)).foregroundStyle(.secondary)
             if let error { Text(error).foregroundStyle(.orange) }
-            if let options {
+            if !selection.withinLimits {
+                Text(L10n.text("Use up to 8 documents and 64 approved sources.")).foregroundStyle(.orange)
+            }
+            if let options, live {
                 Form {
                     if !model.kind.isLocal {
                         Section(L10n.text("Cloud approval")) {
@@ -33,7 +50,7 @@ struct ChatContextPicker: View {
                         }
                     }
                     Section(L10n.text("Skills and references")) {
-                        ForEach(options.items) { item in
+                        ForEach(ordered(options.items)) { item in
                             VStack(alignment: .leading) {
                                 if model.kind.isLocal && (item.kind == .memory || item.kind == .instruction) {
                                     Text(item.displayTitle)
@@ -81,7 +98,7 @@ struct ChatContextPicker: View {
                         Section(L10n.text("Reference one message")) {
                             Picker(L10n.text("Chat"), selection: $fromChat) {
                                 Text(L10n.text("None")).tag(UUID?.none)
-                                ForEach(workspace.state.chats) { Text(chatTitle($0)).tag(Optional($0.id)) }
+                                ForEach(workspace.state.chats.filter { $0.archivedAt == nil }) { Text(chatTitle($0)).tag(Optional($0.id)) }
                             }.onChange(of: fromChat) { old, _ in if old != nil { selection.reference = nil } }
                             if let source = workspace.state.chats.first(where: { $0.id == fromChat }) {
                                 Picker(L10n.text("Message"), selection: $selection.reference) {
@@ -99,34 +116,47 @@ struct ChatContextPicker: View {
                         }
                     }
                 }.formStyle(.grouped)
+            } else if opened != nil && !live {
+                Text(L10n.text("Review sources after a model or permission change.")).foregroundStyle(.secondary)
+                Spacer()
             } else { Spacer() }
             HStack {
                 Button(L10n.text("Clear")) { workspace.turnSelections[chat.id] = nil; dismiss() }
                 Spacer()
                 Button(L10n.text("Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
                 Button(L10n.text("Use once")) {
-                    workspace.turnSelections[chat.id] = selection
+                    guard live, let options, target.accepts(selection, in: options) else { return }
+                    workspace.turnSelections[chat.id] = selection.hasChoices ? selection : nil
+                    if let requested, let mention = requested.mention, selection.approved.contains(requested.id) {
+                        consume(mention)
+                    }
                     dismiss()
-                }.disabled(options == nil).buttonStyle(.desktopFlatProminent)
+                }
+                .disabled(!live || options == nil || !selection.withinLimits)
+                .buttonStyle(.desktopFlatProminent)
             }
         }
         .padding().frame(width: 500, height: 490)
         .task {
             do {
-                let payload: ContextOptions = try await workspace.authenticated().post(["context","options"], body: OptionsRequest(chat))
-                let connection = workspace.state.cloudConnection(for: model)
-                if let old = workspace.turnSelections[chat.id], old.revision == payload.revision, old.modelID == model.id,
-                   old.connectionID == connection?.id, old.credentialRevision == connection?.credentialRevision,
-                   old.preferenceRevision == workspace.state.settings.preferenceRevision { selection = old }
-                selection.modelID = model.id
-                selection.revision = payload.revision
-                selection.connectionID = connection?.id
-                selection.credentialRevision = connection?.credentialRevision
-                selection.preferenceRevision = workspace.state.settings.preferenceRevision
+                opened = target
+                let payload: ContextOptions
+                if workspace.isPreview { payload = ContextOptions(revision: 0, items: []) }
+                else { payload = try await workspace.authenticated().post(["context","options"], body: OptionsRequest(chat)) }
+                guard !Task.isCancelled, live else { return }
+                selection = target.initialSelection(payload.revision)
+                if let old = workspace.turnSelections[chat.id], target.accepts(old, in: payload) { selection = old }
+                if let requested, requested.revision != payload.revision {
+                    error = L10n.text("Review sources after a model or permission change.")
+                    return
+                }
                 preference = workspace.state.settings.preference
                 if let reference { selection.reference = reference.id }
                 fromChat = workspace.state.chats.first { source in source.messages.contains { $0.id == selection.reference } }?.id
                 options = payload
+                if let requested, let item = payload.items.first(where: { $0.id == requested.id }) {
+                    togglePreview(item)
+                }
             } catch { self.error = L10n.error(error.localizedDescription) }
         }
     }
@@ -139,6 +169,7 @@ struct ChatContextPicker: View {
             do {
                 let result: ContextEvidence = try await workspace.authenticated().post(
                     ["context", "preview", item.id.uuidString, String(selection.revision)], body: OptionsRequest(chat))
+                guard live, !Task.isCancelled, expanded.contains(item.id) else { return }
                 previews[item.id] = result.text
                 error = nil
             } catch {

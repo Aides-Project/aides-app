@@ -16,6 +16,18 @@ struct ChatView: View {
     @ViewState private var modelDialog: ChatSession?
     @ViewState private var nextSetup: ChatModelSetup?
     @ViewState private var editor = ChatComposerFocus()
+    @ViewState private var sources = ChatTurnSources()
+    @ViewState private var reviewTarget: TurnReview?
+
+    private var turnTarget: ChatTurnTarget? {
+        guard !changedRoute else { return nil }
+        return ChatTurnTarget(workspace, chat: chat, model: selectedModel)
+    }
+
+    private var contextReady: Bool {
+        documentRequest.wrappedValue?.chatID != chat.id &&
+            sources.checked(workspace.turnSelections[chat.id], for: turnTarget, in: workspace.state)
+    }
 
     struct Composition {
         let selectModel: (UUID) -> Void
@@ -116,8 +128,20 @@ struct ChatView: View {
             MemorySettingsView(workspace: workspace, initial: .chat(chat.id), message: message)
                 .frame(width: 490, height: 460)
         }
-        .sheet(isPresented: $showContext, onDismiss: { reference = nil }) {
-            if let selectedModel { ChatContextPicker(workspace: workspace, chat: chat, model: selectedModel, reference: reference) }
+        .sheet(isPresented: $showContext, onDismiss: {
+            reference = nil
+            reviewTarget = nil
+            editor.restore()
+        }) {
+            if let selectedModel, let turnTarget {
+                ChatContextPicker(workspace: workspace, chat: chat, model: selectedModel, target: turnTarget,
+                                  reference: reference, requested: reviewTarget, consume: editor.consume)
+            } else {
+                VStack(spacing: 12) {
+                    Text(L10n.error(ChatModelProblem.changed.localizedDescription))
+                    Button(L10n.text("Cancel")) { showContext = false }.keyboardShortcut(.cancelAction)
+                }.padding(20)
+            }
         }
         .sheet(isPresented: $showsArchive) {
             ArchiveChatSheet(workspace: workspace, chat: chat)
@@ -353,11 +377,13 @@ struct ChatView: View {
                     Button(L10n.text("Clear")) { workspace.projectSelections[chat.id] = nil }.disabled(workspace.isWorking)
                 }.desktopUIFont(.caption)
             }
-            if workspace.turnSelections[chat.id] != nil {
-                HStack {
-                    Button(L10n.text("Context for next message")) { showContext = true }
-                    Button(L10n.text("Clear")) { workspace.turnSelections[chat.id] = nil }
-                }.font(.caption)
+            if workspace.turnSelections[chat.id] != nil || sources.mention != nil ||
+                documentRequest.wrappedValue?.chatID == chat.id {
+                ChatTurnBar(workspace: workspace, chat: chat, target: turnTarget, sources: sources,
+                            editor: editor, document: documentRequest) { target in
+                    reviewTarget = target
+                    showContext = true
+                }
             }
             if !draftAttachments.isEmpty {
                 draftAttachmentList
@@ -369,13 +395,15 @@ struct ChatView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             ChatComposerInput(
-                text: $draft, placeholder: L10n.text("Message Aides ..."), fontSize: typography.contentSize, send: sendDraft, focus: editor
+                text: $draft, placeholder: L10n.text("Message Aides ..."), fontSize: typography.contentSize,
+                send: sendDraft, focus: editor, sources: turnTarget == nil ? nil : sources
             )
                 .padding(.vertical, 4)
                 .padding(.horizontal, 3)
             ViewThatFits(in: .horizontal) {
                 HStack {
                     attachmentMenu
+                    contextButton
                     ApprovalMenu(workspace: workspace, chat: chat, model: selectedModel, compact: false)
                     Spacer(minLength: 8)
                     modelPicker(compact: false)
@@ -383,6 +411,7 @@ struct ChatView: View {
                 }
                 HStack {
                     attachmentMenu
+                    contextButton
                     ApprovalMenu(workspace: workspace, chat: chat, model: selectedModel, compact: true)
                     Spacer(minLength: 8)
                     modelPicker(compact: true)
@@ -441,6 +470,17 @@ struct ChatView: View {
         .disabled(!canAct)
     }
 
+    private var contextButton: some View {
+        Button { showContext = true } label: {
+            Image(systemName: "books.vertical")
+                .desktopUIFont(.title3).frame(width: 28, height: 28).contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .disabled(workspace.isWorking || turnTarget == nil)
+        .help(L10n.text("Skills and references · / for skills, @ for sources"))
+        .accessibilityLabel(L10n.text("Skills and references"))
+    }
+
     private var attachmentMenu: some View {
         Button { showsFilesMenu.toggle() } label: {
             Image(systemName: "plus")
@@ -453,13 +493,6 @@ struct ChatView: View {
         .accessibilityLabel(L10n.text("Add images or files"))
         .disabled(workspace.isWorking || isPickingFiles)
         .popover(isPresented: $showsFilesMenu, arrowEdge: .bottom) {
-            Button {
-                showsFilesMenu = false
-                showContext = true
-            } label: {
-                Label(L10n.text("Skills and references"), systemImage: "books.vertical")
-            }
-            .disabled(selectedModel == nil).padding(10)
             Button {
                 showsFilesMenu = false
                 Task { await pickFiles() }
@@ -528,16 +561,18 @@ struct ChatView: View {
     private var canSendDraft: Bool {
         workspace.isConnected && !workspace.isConnectionBusy && workspace.connectionError == nil &&
             !workspace.isWorking && pendingReply == nil && !isPickingFiles && !draft.trimmed.isEmpty &&
-            selectedModel != nil && !changedRoute && attachmentWarning == nil && !staleProjectCheck
+            selectedModel != nil && !changedRoute && contextReady && attachmentWarning == nil && !staleProjectCheck
     }
 
     private func sendDraft() {
-        guard canSendDraft, let selectedModel else { return }
+        guard canSendDraft, let selectedModel, let session = ChatSession(workspace) else { return }
+        sources.mention = nil
         let original = draft
         let message = original.trimmed
         let attachments = draftAttachments
         let chatID = chat.id
         Task {
+            guard ChatSession(workspace) == session, canSendDraft else { return }
             if let composition {
                 await composition.send(message, selectedModel, attachments)
                 return

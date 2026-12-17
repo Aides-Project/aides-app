@@ -8,6 +8,13 @@ final class ChatComposerFocus {
 
     func save() { range = field?.selectedRange() }
 
+    func consume(_ mention: ComposerMention) {
+        guard let field, !field.hasMarkedText(), mention.isCurrent(in: field.string) else { return }
+        field.insertText("", replacementRange: mention.range)
+        range = field.selectedRange()
+        restore()
+    }
+
     func restore() {
         guard let field, let window = field.window, !field.hasMarkedText() else { return }
         window.makeFirstResponder(field)
@@ -22,6 +29,7 @@ struct ChatComposerInput: NSViewRepresentable {
     let fontSize: CGFloat
     let send: () -> Void
     var focus: ChatComposerFocus?
+    var sources: ChatTurnSources?
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -85,16 +93,45 @@ struct ChatComposerInput: NSViewRepresentable {
         init(_ input: ChatComposerInput) { self.input = input }
 
         func textDidChange(_ notification: Notification) {
-            guard let field = notification.object as? NSTextView, input.text != field.string else { return }
-            input.text = field.string
+            guard let field = notification.object as? ComposerTextView else { return }
+            if input.text != field.string { input.text = field.string }
+            guard let sources = input.sources else { return }
+            guard !field.hasMarkedText(), !field.pasting else { sources.mention = nil; return }
+            let event = NSApp.currentEvent
+            let typed = event?.type == .keyDown && event?.modifierFlags.contains(.command) == false ? event?.characters : nil
+            if sources.mention != nil || typed == "/" || typed == "@" {
+                sources.mention = ComposerMention.parse(field.string, caret: field.selectedRange(),
+                                                       typed: typed, prior: sources.mention)
+            }
+        }
+
+        func textViewDidChangeSelection(_ notification: Notification) {
+            guard let field = notification.object as? ComposerTextView,
+                  let mention = input.sources?.mention, !field.hasMarkedText(),
+                  mention.isCurrent(in: field.string), field.selectedRange().location != NSMaxRange(mention.range)
+            else { return }
+            // NSTextView can change its selection before notifying the string edit.
+            Task { @MainActor [weak self, weak field] in
+                guard let self, let field, self.input.sources?.mention == mention,
+                      field.selectedRange().location != NSMaxRange(mention.range) else { return }
+                self.input.sources?.mention = nil
+            }
         }
 
         func textView(_ field: NSTextView, doCommandBy command: Selector) -> Bool {
+            guard !field.hasMarkedText() else { return false }
+            if let sources = input.sources, sources.mention != nil {
+                switch command {
+                case #selector(NSResponder.moveDown(_:)): return sources.move(1)
+                case #selector(NSResponder.moveUp(_:)): return sources.move(-1)
+                case #selector(NSResponder.cancelOperation(_:)): sources.mention = nil; return true
+                default: break
+                }
+            }
             switch command {
             case #selector(NSResponder.insertNewline(_:)),
                  #selector(NSResponder.insertLineBreak(_:)),
                  #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)):
-                guard !field.hasMarkedText() else { return false }
                 let modifiers = NSApp.currentEvent?.modifierFlags ?? []
                 if modifiers.contains(.shift) || command == #selector(NSResponder.insertLineBreak(_:)) {
                     field.insertText("\n", replacementRange: field.selectedRange())
@@ -102,6 +139,8 @@ struct ChatComposerInput: NSViewRepresentable {
                 }
                 guard command == #selector(NSResponder.insertNewline(_:)),
                       modifiers.intersection([.control, .option]).isEmpty else { return false }
+                if input.sources?.chooseFocused() == true { return true }
+                input.sources?.mention = nil
                 input.send()
                 return true
             case #selector(NSResponder.insertTab(_:)):
@@ -118,6 +157,13 @@ struct ChatComposerInput: NSViewRepresentable {
 }
 
 final class ComposerTextView: NSTextView {
+    private(set) var pasting = false
+    override func paste(_ sender: Any?) {
+        pasting = true
+        defer { pasting = false }
+        super.paste(sender)
+    }
+
     var placeholder = "" {
         didSet {
             if oldValue != placeholder { needsDisplay = true }

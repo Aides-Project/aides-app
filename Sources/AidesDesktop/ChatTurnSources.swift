@@ -1,0 +1,347 @@
+import AidesCore
+import SwiftUI
+
+/// An explicitly typed trigger at a word boundary. A paste, programmatic
+/// draft restoration or an edit inside a path never starts completion.
+struct ComposerMention: Equatable {
+    let kind: ContextKind
+    let range: NSRange
+    let query: String
+
+    static func parse(_ text: String, caret: NSRange, typed: String?, prior: Self?) -> Self? {
+        guard caret.length == 0, let cursor = Range(caret, in: text)?.lowerBound,
+              cursor == text.endIndex || text[cursor].isWhitespace else { return nil }
+        let prefix = text[..<cursor]
+        let start = prefix.lastIndex(where: \.isWhitespace).map { text.index(after: $0) } ?? text.startIndex
+        let token = text[start..<cursor]
+        guard let first = token.first, first == "/" || first == "@", token.count <= 100 else { return nil }
+        let range = NSRange(start..<cursor, in: text)
+        if prior?.range.location != range.location {
+            guard typed == String(first), token.count == 1 else { return nil }
+        }
+        let query = String(token.dropFirst())
+        guard !query.contains(where: { "/@:\\".contains($0) }) else { return nil }
+        return Self(kind: first == "/" ? .skill : .reference, range: range, query: query)
+    }
+
+    func isCurrent(in text: String) -> Bool {
+        guard let range = Range(range, in: text) else { return false }
+        return text[range] == (kind == .skill ? "/" : "@") + query
+    }
+}
+
+struct ChatTurnTarget: Equatable {
+    let session: ChatSession
+    let route: ChatModelRoute
+    let chatID: UUID
+    let area: UUID?
+    let project: UUID?
+    let revision: Int
+    let preference: Int?
+
+    @MainActor init?(_ workspace: Workspace, chat: Chat, model: ModelProfile?) {
+        guard let session = ChatSession(workspace), let model,
+              let route = ChatModelRoute(model, in: workspace.state), route.available(in: workspace.state) else { return nil }
+        self.session = session
+        self.route = route
+        chatID = chat.id
+        area = chat.areaID
+        project = chat.projectID
+        revision = workspace.state.revision
+        preference = workspace.state.settings.preferenceRevision
+    }
+
+    func initialSelection(_ revision: Int) -> TurnSelection {
+        var selection = TurnSelection(revision: revision)
+        selection.modelID = route.modelID
+        selection.connectionID = route.connectionID
+        selection.credentialRevision = route.credentialRevision
+        selection.preferenceRevision = preference
+        return selection
+    }
+
+    func accepts(_ selection: TurnSelection, in options: ContextOptions) -> Bool {
+        let approved = Set(selection.approved)
+        let allowed = options.items.filter { route.kind.isLocal || $0.eligible }
+        let documents = Set(allowed.filter { $0.kind == .reference }.map(\.id))
+        guard selection.revision == options.revision, selection.modelID == route.modelID,
+              selection.connectionID == route.connectionID, selection.credentialRevision == route.credentialRevision,
+              selection.preferenceRevision == preference, selection.withinLimits,
+              approved.isSubset(of: Set(allowed.map(\.id))), Set(selection.documents).isSubset(of: documents),
+              route.kind.isLocal || (selection.reference == nil && Set(selection.documents).isSubset(of: approved))
+        else { return false }
+        if let skill = selection.skill {
+            guard allowed.contains(where: { $0.kind == .skill && $0.id == skill }),
+                  route.kind.isLocal || approved.contains(skill) else { return false }
+        }
+        return true
+    }
+}
+
+extension ChatDocumentRequest {
+    func find(in options: ContextOptions, for target: ChatTurnTarget) -> TurnOption? {
+        guard target.chatID == chatID, target.area != nil else { return nil }
+        return options.items.first { $0.kind == .reference && $0.id == document && $0.version == version }
+    }
+}
+
+extension TurnSelection {
+    var withinLimits: Bool { approved.count <= 64 && documents.count <= 8 }
+
+    mutating func remove(_ id: UUID) {
+        if skill == id { skill = nil }
+        if reference == id { reference = nil }
+        approved.removeAll { $0 == id }
+        documents.removeAll { $0 == id }
+    }
+
+    mutating func includeLocal(_ item: TurnOption) {
+        if item.kind == .skill {
+            if let skill { remove(skill) }
+            skill = item.id
+        } else if item.kind == .reference, !documents.contains(item.id) { documents.append(item.id) }
+        if !approved.contains(item.id) { approved.append(item.id) }
+    }
+
+    var hasChoices: Bool {
+        !approved.isEmpty || !documents.isEmpty || skill != nil || reference != nil || lookup || approvePreference == true
+    }
+}
+
+@MainActor
+@Observable
+final class ChatTurnSources {
+    var mention: ComposerMention? {
+        didSet { if mention != oldValue { focusedID = nil } }
+    }
+    var focusedID: UUID?
+    var confirmID: UUID?
+    var options: ContextOptions?
+    var loaded: ChatTurnTarget?
+    var failure: String?
+    var retry = 0
+
+    var candidates: [TurnOption] {
+        guard let mention, let loaded else { return [] }
+        return (options?.items ?? []).filter { item in
+            item.kind == mention.kind && (loaded.route.kind.isLocal || item.eligible) &&
+                (mention.query.isEmpty || item.displayTitle.localizedStandardContains(mention.query))
+        }
+    }
+
+    func move(_ direction: Int) -> Bool {
+        let items = candidates
+        guard !items.isEmpty else { return false }
+        let index = items.firstIndex { $0.id == focusedID } ?? (direction > 0 ? -1 : items.count)
+        focusedID = items[max(0, min(items.count - 1, index + direction))].id
+        return true
+    }
+
+    func chooseFocused() -> Bool {
+        guard let focusedID, candidates.contains(where: { $0.id == focusedID }) else { return false }
+        confirmID = focusedID
+        return true
+    }
+
+    func checked(_ selection: TurnSelection?, for target: ChatTurnTarget?, in state: AppState) -> Bool {
+        guard let selection else { return true }
+        guard let target, target == loaded, let options, target.accepts(selection, in: options) else { return false }
+        guard let message = selection.reference else { return true }
+        return state.chats.contains { source in
+            source.archivedAt == nil && source.messages.contains { $0.id == message && $0.role != .system }
+        }
+    }
+}
+
+struct TurnReview: Equatable {
+    let id: UUID
+    let revision: Int
+    let mention: ComposerMention?
+}
+
+struct ChatTurnBar: View {
+    let workspace: Workspace
+    let chat: Chat
+    let target: ChatTurnTarget?
+    let sources: ChatTurnSources
+    let editor: ChatComposerFocus
+    @Binding var document: ChatDocumentRequest?
+    let review: (TurnReview?) -> Void
+
+    private var selection: TurnSelection? { workspace.turnSelections[chat.id] }
+    private var incoming: ChatDocumentRequest? { document?.chatID == chat.id ? document : nil }
+    private var scoped: Bool { target != nil && target == sources.loaded }
+    private var valid: Bool { sources.checked(selection, for: target, in: workspace.state) }
+
+    private struct Scope: Equatable {
+        let target: ChatTurnTarget?
+        let request: ChatDocumentRequest?
+        let retry: Int
+    }
+
+    private var scope: Scope? {
+        guard selection != nil || incoming != nil || sources.mention != nil else { return nil }
+        return Scope(target: target, request: incoming, retry: sources.retry)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            if let selection {
+                if valid, let items = sources.options?.items {
+                    chips(selection, items: items)
+                } else if scoped || target == nil {
+                    HStack {
+                        Label(L10n.text("Review sources after a model or permission change."), systemImage: "exclamationmark.triangle")
+                        Button(L10n.text("Review sources")) { review(nil) }.disabled(target == nil)
+                        Button(L10n.text("Clear")) { workspace.turnSelections[chat.id] = nil }
+                    }.desktopUIFont(.callout)
+                } else { ProgressView().controlSize(.small) }
+            }
+            if let failure = sources.failure {
+                HStack {
+                    Text(failure).lineLimit(2).help(failure)
+                    if scope != nil {
+                        Button(L10n.text("Retry")) { sources.retry += 1 }
+                    }
+                    Button(L10n.text("Clear")) { sources.failure = nil; sources.mention = nil; document = nil }
+                }.foregroundStyle(.secondary).desktopUIFont(.callout)
+            } else if incoming != nil && target == nil {
+                HStack {
+                    Text(L10n.text("Choose a model to review the selected document."))
+                    Button(L10n.text("Cancel")) { document = nil }
+                }.desktopUIFont(.callout)
+            } else if sources.mention != nil, target != nil {
+                if scoped { suggestions } else { ProgressView().controlSize(.small) }
+            }
+        }
+        .buttonStyle(.link)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .disabled(workspace.isWorking)
+        .task(id: scope) { await load(scope) }
+        .onChange(of: sources.confirmID) { _, id in
+            sources.confirmID = nil
+            if let item = sources.candidates.first(where: { $0.id == id }) { choose(item) }
+        }
+    }
+
+    private var suggestions: some View {
+        let items = sources.candidates
+        return Group {
+            if items.isEmpty {
+                Text(L10n.text("No matching sources in this chat.")).desktopUIFont(.callout).foregroundStyle(.secondary)
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(spacing: 2) {
+                            ForEach(items) { item in
+                                Button { choose(item) } label: {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: item.kind == .skill ? "sparkles" : "doc.text")
+                                        Text(item.displayTitle).lineLimit(1)
+                                        Spacer()
+                                        if target?.route.kind.isLocal == false {
+                                            Text(L10n.text("Review content")).desktopUIFont(.caption)
+                                        }
+                                    }
+                                    .padding(.horizontal, 8).frame(height: 32)
+                                    .background(sources.focusedID == item.id ? DesktopSurface.selection : .clear,
+                                                in: .rect(cornerRadius: 7))
+                                    .contentShape(.rect)
+                                }.buttonStyle(.plain).help(item.displayTitle).id(item.id)
+                            }
+                        }
+                    }
+                    .frame(height: CGFloat(min(3, items.count)) * 34)
+                    .onChange(of: sources.focusedID) { _, id in if let id { proxy.scrollTo(id) } }
+                }
+            }
+        }
+    }
+
+    private func chips(_ selection: TurnSelection, items: [TurnOption]) -> some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 6) {
+                ForEach(items.filter { selection.approved.contains($0.id) }) { item in
+                    chip(item.displayTitle, icon: item.kind == .skill ? "sparkles" : "doc.text", id: item.id)
+                }
+                if let id = selection.reference {
+                    chip(L10n.text("Reference one message"), icon: "quote.bubble", id: id)
+                }
+                if selection.lookup || selection.approvePreference == true {
+                    Button(L10n.text("Cloud approval")) { review(nil) }
+                }
+                Button(L10n.text("Clear")) { workspace.turnSelections[chat.id] = nil }
+            }.padding(.horizontal, 3)
+        }
+        .scrollIndicators(.hidden)
+        .desktopUIFont(.callout)
+    }
+
+    private func chip(_ title: String, icon: String, id: UUID) -> some View {
+        HStack(spacing: 5) {
+            Button { review(TurnReview(id: id, revision: selection?.revision ?? 0, mention: nil)) } label: {
+                Label(title, systemImage: icon).lineLimit(1).frame(maxWidth: 185)
+            }.help(title)
+            Button {
+                guard var next = selection else { return }
+                next.remove(id)
+                workspace.turnSelections[chat.id] = next.hasChoices ? next : nil
+            } label: {
+                Image(systemName: "xmark").frame(width: 18, height: 18).contentShape(.rect)
+            }.accessibilityLabel(L10n.text("Remove \(title)"))
+        }
+        .buttonStyle(.plain)
+        .padding(.vertical, 4).padding(.leading, 9).padding(.trailing, 5)
+        .background(.primary.opacity(0.065), in: .rect(cornerRadius: 8))
+    }
+
+    private func load(_ requested: Scope?) async {
+        sources.failure = nil
+        sources.loaded = nil
+        sources.options = nil
+        guard let requested, let target = requested.target else { return }
+        do {
+            let options: ContextOptions
+            if workspace.isPreview {
+                options = ContextOptions(revision: 0, items: [])
+            } else {
+                options = try await workspace.authenticated().post(["context", "options"], body: OptionsRequest(chat))
+            }
+            guard !Task.isCancelled, requested == scope, ChatSession(workspace) == target.session else { return }
+            sources.options = options
+            sources.loaded = target
+            if let incoming {
+                guard let item = incoming.find(in: options, for: target),
+                      target.route.kind.isLocal || item.eligible else {
+                    sources.failure = L10n.text("Document unavailable for this model. Check access and the document version.")
+                    return
+                }
+                choose(item)
+            }
+        } catch {
+            guard !Task.isCancelled, requested == scope else { return }
+            sources.failure = L10n.error(error.localizedDescription)
+        }
+    }
+
+    private func choose(_ item: TurnOption) {
+        guard scoped, let target, let options = sources.options, valid,
+              ChatSession(workspace) == target.session, target.revision == workspace.state.revision,
+              target.route.available(in: workspace.state), !workspace.isWorking else { return }
+        if !target.route.kind.isLocal {
+            guard item.eligible else { return }
+            review(TurnReview(id: item.id, revision: options.revision, mention: sources.mention))
+        } else {
+            var next = selection ?? target.initialSelection(options.revision)
+            next.includeLocal(item)
+            guard next.withinLimits else {
+                sources.failure = L10n.text("Use up to 8 documents and 64 approved sources.")
+                return
+            }
+            workspace.turnSelections[chat.id] = next
+            if let mention = sources.mention { editor.consume(mention) }
+        }
+        if incoming != nil { document = nil }
+        sources.mention = nil
+    }
+}

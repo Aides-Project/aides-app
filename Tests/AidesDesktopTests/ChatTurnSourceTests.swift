@@ -1,0 +1,88 @@
+import AidesCore
+import Foundation
+import Testing
+@testable import AidesDesktop
+
+@MainActor
+struct ChatTurnSourceTests {
+    @Test func helpOnlyBeginsFromTypedWordBoundaries() throws {
+        func mention(_ line: String, typed: String?, prior: ComposerMention? = nil) -> ComposerMention? {
+            .parse(line, caret: NSRange(location: line.utf16.count, length: 0), typed: typed, prior: prior)
+        }
+        #expect(mention("a@", typed: "@") == nil)
+        #expect(mention("~/", typed: "/") == nil)
+        #expect(mention("https://", typed: "/") == nil)
+        #expect(mention("a /", typed: nil) == nil)
+        #expect(mention("a /skill", typed: "/") == nil)
+        let marker = try #require(mention("你好 🌍 /", typed: "/"))
+        let name = try #require(mention("你好 🌍 /整理", typed: "理", prior: marker))
+        #expect(name.query == "整理" && name.kind == .skill)
+        #expect(name.isCurrent(in: "你好 🌍 /整理"))
+        #expect(!name.isCurrent(in: "你好 🌍 /其他"))
+        #expect(mention("你好 🌍 /资料/", typed: "/", prior: name) == nil)
+        #expect(mention("找 @", typed: "@")?.kind == .reference)
+    }
+
+    @Test func draftRequiresExactDocumentVersionAndCurrentScope() throws {
+        let workspace = Workspace(preview: true)
+        let chat = Chat(title: "Draft", role: .task, areaID: UUID())
+        let local = try #require(workspace.state.chatModels.first { $0.kind.isLocal })
+        let target = try #require(ChatTurnTarget(workspace, chat: chat, model: local))
+        let id = UUID()
+        let item = TurnOption(id, .reference, "Test.md", "", eligible: false, version: 3)
+        let options = ContextOptions(revision: 7, items: [item])
+        let matching = ChatDocumentRequest(document: id, version: 3, chatID: chat.id)
+        #expect(matching.find(in: options, for: target)?.id == id)
+        #expect(ChatDocumentRequest(document: id, version: 2, chatID: chat.id).find(in: options, for: target) == nil)
+        #expect(ChatDocumentRequest(document: id, version: 3, chatID: UUID()).find(in: options, for: target) == nil)
+        let legacy = ContextOptions(revision: 7, items: [.init(id, .reference, "Test.md", "", eligible: false)])
+        #expect(matching.find(in: legacy, for: target) == nil)
+        var selection = target.initialSelection(options.revision)
+        selection.includeLocal(item)
+        selection.includeLocal(item)
+        #expect(selection.documents == [id])
+        #expect(target.accepts(selection, in: options))
+        #expect(!target.accepts(selection, in: ContextOptions(revision: 8, items: [item])))
+        #expect(!target.accepts(selection, in: ContextOptions(revision: 7, items: [])))
+        let cloudModel = try #require(workspace.state.chatModels.first { !$0.kind.isLocal })
+        let cloud = try #require(ChatTurnTarget(workspace, chat: chat, model: cloudModel))
+        #expect(!cloud.accepts(selection, in: options))
+        var unauthorized = cloud.initialSelection(options.revision)
+        unauthorized.includeLocal(item)
+        #expect(!cloud.accepts(unauthorized, in: options))
+        selection.remove(id)
+        #expect(!selection.hasChoices)
+    }
+
+    @Test func arrowsBrowseWithoutMutatingApprovalAndManualSelectionReplacesSkill() throws {
+        let workspace = Workspace(preview: true)
+        let chat = Chat(title: "Draft", role: .task, areaID: UUID())
+        let local = try #require(workspace.state.chatModels.first { $0.kind.isLocal })
+        let target = try #require(ChatTurnTarget(workspace, chat: chat, model: local))
+        let sources = ChatTurnSources()
+        let one = TurnOption(UUID(), .skill, "One", "", eligible: true)
+        let two = TurnOption(UUID(), .skill, "Two", "", eligible: false)
+        let docs = (0...8).map { TurnOption(UUID(), .reference, String($0), "", eligible: true) }
+        let options = ContextOptions(revision: 9, items: [one, two] + docs)
+        sources.loaded = target
+        sources.options = options
+        sources.mention = .parse("/", caret: NSRange(location: 1, length: 0), typed: "/", prior: nil)
+        #expect(!sources.chooseFocused())
+        #expect(sources.move(1) && sources.focusedID == one.id)
+        #expect(sources.move(1) && sources.focusedID == two.id)
+        #expect(sources.chooseFocused() && sources.confirmID == two.id)
+        #expect(workspace.turnSelections[chat.id] == nil)
+        var selection = target.initialSelection(options.revision)
+        selection.includeLocal(one)
+        selection.includeLocal(two)
+        #expect(selection.approved == [two.id] && selection.skill == two.id)
+        for item in docs.prefix(8) { selection.includeLocal(item) }
+        #expect(target.accepts(selection, in: options))
+        selection.includeLocal(docs[8])
+        #expect(!target.accepts(selection, in: options))
+        let cloud = try #require(workspace.state.chatModels.first { !$0.kind.isLocal })
+        sources.loaded = ChatTurnTarget(workspace, chat: chat, model: cloud)
+        #expect(sources.candidates.map(\.id) == [one.id])
+        #expect(!sources.checked(selection, for: target, in: workspace.state))
+    }
+}

@@ -11,5 +11,11 @@
   "No local models available": "暂无可用的本地模型",
   "Connect a cloud provider": "连接云端模型",
   "Download a local model": "下载本地模型",
-  "Choose how to get started": "选择如何开始对话"
+  "Choose how to get started": "选择如何开始对话",
+  "Skills and references · / for skills, @ for sources": "技能与参考资料 · 输入 / 查找技能，输入 @ 查找资料",
+  "No matching sources in this chat.": "当前对话没有匹配的资料。",
+  "Document unavailable for this model. Check access and the document version.": "此模型无法使用该文档，请检查权限和文档版本。",
+  "Review sources after a model or permission change.": "模型或权限已更改，请重新核对资料。",
+  "Use up to 8 documents and 64 approved sources.": "最多可使用 8 份文档和 64 项已批准的资料。",
+  "Choose a model to review the selected document.": "请选择模型，以核对选中的文档。"
 }

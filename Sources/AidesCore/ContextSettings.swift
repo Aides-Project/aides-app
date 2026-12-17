@@ -80,12 +80,16 @@ public struct TurnOption: Codable, Sendable, Identifiable {
     public let label: String
     public let preview: String
     public let eligible: Bool
-    public init(_ id: UUID, _ kind: ContextKind, _ label: String, _ preview: String, eligible: Bool) {
+    /// A page can offer a specific document revision for a single turn. A
+    /// missing value on older hosts never confirms a versioned page request.
+    public let version: Int?
+    public init(_ id: UUID, _ kind: ContextKind, _ label: String, _ preview: String, eligible: Bool, version: Int? = nil) {
         self.id = id
         self.kind = kind
         self.label = label
         self.preview = preview
         self.eligible = eligible
+        self.version = version
     }
 }
 

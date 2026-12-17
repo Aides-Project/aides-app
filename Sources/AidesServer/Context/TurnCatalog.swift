@@ -130,7 +130,8 @@ struct TurnCatalog: Sendable {
                 item.entry.description ?? "", eligible: item.binding.eligible))
         }
         for resource in resources {
-            options.append(TurnOption(resource.document.id, .reference, resource.document.name, "", eligible: resource.binding.eligible))
+            options.append(TurnOption(resource.document.id, .reference, resource.document.name, "",
+                                      eligible: resource.binding.eligible, version: resource.document.version))
         }
         return options
     }
