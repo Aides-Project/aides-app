@@ -5,7 +5,7 @@ script_dir="$(cd "$(dirname "$0")" && pwd -P)"
 repo="$(cd "$script_dir/../.." && pwd -P)"
 cd "$repo"
 
-version="${1:-0.1.0}"
+version="${1:-}"
 build_number="${2:-1}"
 output_dir="${AIDES_DIST_DIR:-$repo/dist}"
 swiftpm_dir="${AIDES_PACKAGE_SWIFTPM_DIR:-$repo/.build}"
@@ -14,7 +14,7 @@ notarize="${AIDES_NOTARIZE:-0}"
 feed_url="${AIDES_UPDATE_FEED_URL:-}"
 update_key="${AIDES_UPDATE_PUBLIC_KEY:-}"
 
-if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || ! "$build_number" =~ ^[1-9][0-9]*$ ]]; then
+if [[ -n "$version" && ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || ! "$build_number" =~ ^[1-9][0-9]*$ ]]; then
     printf 'Usage: package.sh [major.minor.patch] [positive build number]\n' >&2
     exit 64
 fi
@@ -55,6 +55,13 @@ if [[ -z "$bin_dir" ]]; then
     swift build "${build_args[@]}" --product AidesComponentRunner
     bin_dir="$(swift build "${build_args[@]}" --show-bin-path)"
 fi
+# Do not trust the label on a restored CI artifact or the invoking client.
+compiled_version="$("$bin_dir/AidesServer" --version)"
+if [[ ! "$compiled_version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ || ( -n "$version" && "$compiled_version" != "$version" ) ]]; then
+    echo 'The built App Server version does not match the requested version.' >&2
+    exit 1
+fi
+version="$compiled_version"
 app="$stage/image/Aides.app"
 contents="$app/Contents"
 mkdir -p "$contents/MacOS" "$contents/Helpers" "$contents/Resources" "$contents/Frameworks"

@@ -1,3 +1,4 @@
+import AidesCore
 import AidesExecution
 import Darwin
 import Foundation
@@ -8,6 +9,7 @@ struct Entry {
     static func main() async throws {
         umask(0o077)
         let command = CommandLine.arguments.dropFirst().first ?? "serve"
+        if command == "--version" { print(AidesVersion.current); return }
         #if DEBUG
         if command == "benchmark-operation-review" {
             do { try await OperationReviewBenchmark.run(Array(CommandLine.arguments.dropFirst(2))) }
