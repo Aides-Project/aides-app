@@ -97,8 +97,7 @@ struct ChatComposerInput: NSViewRepresentable {
             if input.text != field.string { input.text = field.string }
             guard let sources = input.sources else { return }
             guard !field.hasMarkedText(), !field.pasting else { sources.mention = nil; return }
-            let event = NSApp.currentEvent
-            let typed = event?.type == .keyDown && event?.modifierFlags.contains(.command) == false ? event?.characters : nil
+            let typed = field.typedCharacter
             if sources.mention != nil || typed == "/" || typed == "@" {
                 sources.mention = ComposerMention.parse(field.string, caret: field.selectedRange(),
                                                        typed: typed, prior: sources.mention)
@@ -132,7 +131,7 @@ struct ChatComposerInput: NSViewRepresentable {
             case #selector(NSResponder.insertNewline(_:)),
                  #selector(NSResponder.insertLineBreak(_:)),
                  #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)):
-                let modifiers = NSApp.currentEvent?.modifierFlags ?? []
+                let modifiers = (field as? ComposerTextView)?.editingModifiers ?? NSApp.currentEvent?.modifierFlags ?? []
                 if modifiers.contains(.shift) || command == #selector(NSResponder.insertLineBreak(_:)) {
                     field.insertText("\n", replacementRange: field.selectedRange())
                     return true
@@ -157,6 +156,17 @@ struct ChatComposerInput: NSViewRepresentable {
 }
 
 final class ComposerTextView: NSTextView {
+    // Attribute edits to the key delivered to this editor. The application's
+    // current event may instead belong to another window or an input method.
+    private(set) var typedCharacter: String?
+    private(set) var editingModifiers: NSEvent.ModifierFlags?
+    override func keyDown(with event: NSEvent) {
+        editingModifiers = event.modifierFlags
+        if !hasMarkedText(), !event.modifierFlags.contains(.command) { typedCharacter = event.characters }
+        defer { typedCharacter = nil; editingModifiers = nil }
+        super.keyDown(with: event)
+    }
+
     private(set) var pasting = false
     override func paste(_ sender: Any?) {
         pasting = true
