@@ -132,6 +132,7 @@ struct ChatModelPicker: View {
     let setup: (ChatModelSetup) -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.desktopTypography) private var typography
+    @ViewState private var catalog: ChatModelCatalog
     @ViewState private var series: ChatModelCatalog.Series
     @ViewState private var highlighted: UUID?
     @ViewState private var savedPosition: UUID?
@@ -152,6 +153,7 @@ struct ChatModelPicker: View {
         self.composition = composition
         self.setup = setup
         let catalog = ChatModelCatalog(workspace.state)
+        _catalog = ViewState(initialValue: catalog)
         let group = catalog.initial(for: chat.modelID)
         _series = ViewState(initialValue: group)
         _current = ViewState(initialValue: chat.modelID)
@@ -159,7 +161,6 @@ struct ChatModelPicker: View {
             catalog.rows.first { $0.series == group }?.id)
     }
 
-    private var catalog: ChatModelCatalog { ChatModelCatalog(workspace.state) }
     private var searchActive: Bool { !search.trimmed.isEmpty }
     private var results: [ChatModelCatalog.Row] { catalog.matching(search, in: series) }
     private var host: String { workspace.isLocalMode ? L10n.text("This Mac") : session.host }
@@ -209,7 +210,10 @@ struct ChatModelPicker: View {
         .onChange(of: activeID) { _, live in
             if !busy && current != live { refresh() }
         }
-        .onChange(of: catalog) { _, _ in if !busy { refresh() } }
+        .onChange(of: ChatModelCatalog(workspace.state)) { _, updated in
+            catalog = updated
+            if !busy { refresh() }
+        }
         .onChange(of: search) { old, new in
             if old.trimmed.isEmpty && !new.trimmed.isEmpty { savedPosition = firstVisible ?? highlighted }
             highlighted = searchActive ? results.first?.id : preferredRow
@@ -256,6 +260,8 @@ struct ChatModelPicker: View {
                 .onChange(of: series) { _, id in proxy.scrollTo(id) }
             }
             .focusable().focused($focus, equals: .series)
+            .accessibilityLabel(L10n.text("Model series"))
+            .accessibilityValue(series.title)
             .onKeyPress(keys: [.upArrow, .downArrow]) { key in
                 let values = catalog.series
                 let index = values.firstIndex(of: series) ?? 0
@@ -278,6 +284,7 @@ struct ChatModelPicker: View {
                     TextField(L10n.text("Search models"), text: $search)
                         .textFieldStyle(.plain).focused($focus, equals: .search)
                         .accessibilityIdentifier("chat-model-search")
+                        .background(ModelSearchComposition())
                         .onSubmit { if !Self.composing { confirmHighlighted() } }
                         .onKeyPress(keys: [.upArrow, .downArrow]) { key in
                             guard !Self.composing else { return .ignored }
@@ -318,6 +325,8 @@ struct ChatModelPicker: View {
             }
         }
         .focusable().focused($focus, equals: .models)
+        .accessibilityLabel(L10n.text("Chat model"))
+        .accessibilityValue(results.first { $0.id == highlighted }?.name ?? L10n.text("Not selected"))
         .onKeyPress(.leftArrow) { focus = .series; return .handled }
         .onKeyPress(.return) { confirmHighlighted(); return .handled }
         .onKeyPress(keys: [.upArrow, .downArrow]) { key in
@@ -420,5 +429,32 @@ struct ChatModelPicker: View {
                 self.error = L10n.error(error.localizedDescription)
             }
         }
+    }
+}
+
+/// AppKit may cancel a sheet before SwiftUI's exit command runs. Handle
+/// only Escape on the active marked range in this sheet's field editor.
+private struct ModelSearchComposition: NSViewRepresentable {
+    final class Coordinator { var monitor: Any? }
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        context.coordinator.monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak view] event in
+            guard event.keyCode == 53, let window = view?.window, event.window === window,
+                  let editor = window.firstResponder as? NSTextView, editor.isFieldEditor,
+                  editor.hasMarkedText() else { return event }
+            let range = editor.markedRange()
+            if range.location != NSNotFound {
+                editor.insertText("", replacementRange: range)
+                editor.inputContext?.discardMarkedText()
+            }
+            return nil
+        }
+        return view
+    }
+    func updateNSView(_ view: NSView, context: Context) {}
+    static func dismantleNSView(_ view: NSView, coordinator: Coordinator) {
+        if let monitor = coordinator.monitor { NSEvent.removeMonitor(monitor) }
+        coordinator.monitor = nil
     }
 }
