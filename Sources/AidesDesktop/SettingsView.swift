@@ -83,6 +83,7 @@ struct SettingsOverlay: View {
                     .desktopUIFont(.title3, weight: .medium)
             }
             .buttonStyle(DesktopIconButtonStyle())
+            .focusable(true, interactions: .activate)
             .keyboardShortcut(.cancelAction)
             .help(L10n.text("Back to app"))
             .accessibilityLabel(L10n.text("Back to app"))

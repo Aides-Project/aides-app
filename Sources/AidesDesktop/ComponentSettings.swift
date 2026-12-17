@@ -356,6 +356,11 @@ struct ComponentSources: View {
         }
     }
 
+    private var hostSummary: String {
+        let host = workspace.isLocalMode ? L10n.text("This Mac") : workspace.address
+        return host + "\n" + L10n.text("Installation grants no access. Choose resources and permissions in Area Settings.")
+    }
+
     private func install(repo input: String, version: String, digest: String? = nil, target: ComponentJSON? = nil) {
         var repo = input
         if repo.lowercased().hasPrefix("https://github.com/") {
@@ -372,7 +377,7 @@ struct ComponentSources: View {
         if let digest { body["expectedDigest"] = .string(digest) }
         body["installation"] = target?["id"]
         confirmation = ComponentConfirmation(title: L10n.text("Install component?"),
-            summary: [repo, version, digest, target?.packageLabel,
+            summary: [repo, version, digest, target?.packageLabel, hostSummary,
                       target == nil ? nil : L10n.text("Updating pauses affected bindings until you review them.")].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n"),
             button: L10n.text("Install")) {
             try await installAndLocate(body)
@@ -388,7 +393,7 @@ struct ComponentSources: View {
             guard result == .OK, let url = panel.url else { return }
             Task {
                 do {
-                    let summary = url.lastPathComponent + "\n" + (target?.packageLabel ?? L10n.text("New installation"))
+                    let summary = url.lastPathComponent + "\n" + (target?.packageLabel ?? L10n.text("New installation")) + "\n" + hostSummary
                     if url.hasDirectoryPath {
                         let batch = try await Task.detached { try LocalImport(at: url) }.value
                         confirmation = ComponentConfirmation(title: L10n.text("Import selected folder?"),
@@ -426,7 +431,7 @@ extension LocalImport {
 
 extension ComponentJSON {
     var permissionLabel: String {
-        [fieldName, strings("effects").joined(separator: ", "), self["execution"]?.text("url") ?? ""]
+        [fieldName, ComponentImpact.labels(strings("effects")).joined(separator: ", "), self["execution"]?.text("url") ?? ""]
             .filter { !$0.isEmpty }.joined(separator: " · ")
     }
 }

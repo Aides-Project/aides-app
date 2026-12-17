@@ -242,6 +242,8 @@ struct CloudProviderModal: View {
     @Environment(\.desktopTypography) private var typography
     @ViewState private var key = ""
     @ViewState private var signInStarted = false
+    @ViewState private var departure: Departure?
+    private enum Departure { case close, provider(CloudProvider), method(CloudConnectionMethod) }
 
     init(workspace: Workspace, dialog: CloudProviderDialog, dismiss: @escaping () -> Void) {
         self.workspace = workspace
@@ -300,6 +302,20 @@ struct CloudProviderModal: View {
             .accessibilityIdentifier("cloud-provider-modal")
         }
         .onExitCommand(perform: close)
+        .alert(L10n.text("Discard unsaved changes?"), isPresented: Binding(
+            get: { departure != nil }, set: { if !$0 { departure = nil } }
+        ), presenting: departure) { target in
+            Button(L10n.text("Keep editing"), role: .cancel) { departure = nil }
+            Button(L10n.text("Discard changes"), role: .destructive) {
+                key = ""
+                switch target {
+                case .close: dismiss()
+                case .provider(let next): selectProvider(next)
+                case .method(let next): selectMethod(next)
+                }
+            }
+        }
+        .onDisappear { key = "" }
         .onChange(of: subscription?.id) { _, id in
             if signInStarted, id != nil, !dialog.replacing { close() }
         }
@@ -455,12 +471,17 @@ struct CloudProviderModal: View {
 
     private func selectProvider(_ item: CloudProvider) {
         guard item != provider else { return }
+        guard key.isEmpty else { departure = .provider(item); return }
         provider = item
         let choices = CloudConnectionMethod.allCases.filter { $0.provider == item }
         selectMethod(choices.count == 1 && !isAdded(choices[0]) ? choices[0] : nil)
     }
 
     private func selectMethod(_ item: CloudConnectionMethod?) {
+        if let item, !key.isEmpty {
+            if method != item { departure = .method(item) }
+            return
+        }
         method = item
         key = ""
         signInStarted = false
@@ -469,7 +490,7 @@ struct CloudProviderModal: View {
 
     private func close() {
         guard !workspace.isWorking else { return }
-        dismiss()
+        if key.isEmpty { dismiss() } else { departure = .close }
     }
 
     private func submit(_ method: CloudConnectionMethod) async {
@@ -481,7 +502,8 @@ struct CloudProviderModal: View {
                 openURL(url)
             }
         } else if await workspace.saveCloudKey(method: method, key: key.trimmed, replacing: dialog.replacing) {
-            close()
+            key = ""
+            dismiss()
         }
     }
 }

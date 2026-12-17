@@ -142,3 +142,25 @@ struct OfficialReview {
         request = fields
     }
 }
+
+
+/// The review uses the validated catalog verbatim for targets, including any
+/// program or network origin, regardless of which component declares it.
+struct ComponentImpact {
+    let sensitive: [String]
+
+    init(_ capabilities: [ComponentJSON]) {
+        let effects = capabilities.flatMap { $0.strings("effects") }.filter { $0 != "read" }
+        let targets = capabilities.flatMap { operation in
+            ["program", "destination", "connection"].compactMap { operation[$0]?.stringValue }
+        }
+        var seen = Set<String>()
+        sensitive = (Self.labels(effects) + targets).filter { seen.insert($0).inserted }
+    }
+
+    static func labels(_ effects: [String]) -> [String] {
+        let names = ["read":"Read", "create":"Create", "update":"Update", "delete":"Delete",
+                     "execute":"Execute", "outbound":"Send data"]
+        return effects.map { L10n.lookup(names[$0] ?? $0) }
+    }
+}

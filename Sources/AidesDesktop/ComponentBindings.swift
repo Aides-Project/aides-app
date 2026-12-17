@@ -28,7 +28,7 @@ struct ComponentEntrySettings: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text(L10n.lookup(kind.capitalized + "s") + " · " + entry.fieldName).font(.headline)
+                Text(L10n.lookup(kind == "view" ? "Page" : kind.capitalized) + " · " + entry.fieldName).font(.headline)
                 Spacer()
                 if client.project == nil && (bound.isEmpty || kind != "skill") {
                     Button(L10n.text("Add…")) {
@@ -55,7 +55,7 @@ struct ComponentEntrySettings: View {
             }
             ForEach(bound, id: \.fieldID) { binding in
                 HStack {
-                    Label(binding.fieldName, systemImage:
+                    Label(client.entryTitle(binding), systemImage:
                         binding.flag("enabled") ? "checkmark.circle" : "pause.circle")
                         .help(binding.fieldID)
                     Spacer()
@@ -171,6 +171,12 @@ private struct ComponentBindingEditor: View {
     let item: ComponentJSON
     let entry: ComponentJSON
     @ViewState var draft: BindingDraft
+    @ViewState private var original: ComponentJSON?
+    @ViewState private var confirmDiscard = false
+
+    private var hasEdits: Bool {
+        directory != nil || (original != nil && original != draft.value)
+    }
     @ViewState private var directory: URL?
     @ViewState private var error: String?
     @Environment(\.dismiss) private var dismiss
@@ -238,12 +244,20 @@ private struct ComponentBindingEditor: View {
                 }
             }.formStyle(.grouped)
             HStack {
-                Button(L10n.text("Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(L10n.text("Cancel")) {
+                    if hasEdits { confirmDiscard = true } else { dismiss() }
+                }.keyboardShortcut(.cancelAction).disabled(client.busy)
                 Spacer()
                 Button(L10n.text("Save")) { save() }.buttonStyle(.desktopFlatProminent)
                     .disabled(client.busy || draft.value.text("name").trimmed.isEmpty || (missing && draft.value.flag("enabled")))
             }
-        }.padding().frame(width: 480, height: 500)
+        }.padding(18).frame(width: 540, height: 500)
+        .onAppear { if original == nil { original = draft.value } }
+        .interactiveDismissDisabled(client.busy || hasEdits)
+        .alert(L10n.text("Discard unsaved changes?"), isPresented: $confirmDiscard) {
+            Button(L10n.text("Keep editing"), role: .cancel) {}
+            Button(L10n.text("Discard changes"), role: .destructive) { dismiss() }
+        }
     }
 
     @ViewBuilder private func access(_ connector: ComponentJSON) -> some View {
@@ -350,6 +364,8 @@ private struct ComponentAccountEditor: View {
     @ViewState private var account = ""
     @ViewState private var origin = ""
     @ViewState private var secret = ""
+    @ViewState private var confirmDiscard = false
+    private var dirty: Bool { !secret.isEmpty || !account.isEmpty || !origin.isEmpty }
     @ViewState private var error: String?
     @Environment(\.dismiss) private var dismiss
 
@@ -362,12 +378,19 @@ private struct ComponentAccountEditor: View {
             SecureField(L10n.text("Access token"), text: $secret)
             if let error { Text(error).foregroundStyle(.orange) }
             HStack {
-                Button(L10n.text("Cancel")) { dismiss() }
+                Button(L10n.text("Cancel")) {
+                    if dirty { confirmDiscard = true } else { dismiss() }
+                }.keyboardShortcut(.cancelAction).disabled(client.busy)
                 Spacer()
                 Button(L10n.text("Connect")) { connect() }
                     .disabled(client.busy || !workspace.isLocalMode || secret.isEmpty || account.trimmed.isEmpty || !origin.hasPrefix("https://"))
             }
         }.padding(24).frame(width: 440).textFieldStyle(.roundedBorder)
+        .interactiveDismissDisabled(client.busy || dirty)
+        .alert(L10n.text("Discard unsaved changes?"), isPresented: $confirmDiscard) {
+            Button(L10n.text("Keep editing"), role: .cancel) {}
+            Button(L10n.text("Discard changes"), role: .destructive) { dismiss() }
+        }
         .onDisappear { secret = "" }
     }
 

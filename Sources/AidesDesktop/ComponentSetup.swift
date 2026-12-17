@@ -137,7 +137,7 @@ struct ComponentNextStep: View {
             Section {
                 SettingsActions {
                     ForEach(pages, id: \.fieldID) { page in
-                        Button(L10n.text("Open \(page.fieldName)")) { open(.component(page.fieldID)) }
+                        Button(L10n.text("Open \(client.entryTitle(page))")) { open(.component(page.fieldID)) }
                     }
                     if widgets { Button(L10n.text("Open Dashboard")) { open(.dashboard) } }
                     if pages.isEmpty && !widgets {

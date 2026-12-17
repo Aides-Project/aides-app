@@ -43,3 +43,18 @@ struct ComponentSetupTests {
         #expect(!target.valid(in: workspace))
     }
 }
+
+extension ComponentSetupTests {
+    @Test func installationReviewSurfacesDestinationsAndProgramsWithoutDuplicatingThem() {
+        let capabilities: [ComponentJSON] = [
+            .object(["effects": .array([.string("read")])]),
+            .object(["effects": .array([.string("outbound"), .string("create")]),
+                     "destination": .string("https://example.test"), "connection": .string("account")]),
+            .object(["effects": .array([.string("execute")]), "program": .string("/bin/ls")]),
+            .object(["effects": .array([.string("outbound")]), "destination": .string("https://example.test")])
+        ]
+        let impact = ComponentImpact(capabilities)
+        #expect(impact.sensitive == [L10n.text("Send data"), L10n.text("Create"), L10n.text("Execute"),
+                                     "https://example.test", "account", "/bin/ls"])
+    }
+}

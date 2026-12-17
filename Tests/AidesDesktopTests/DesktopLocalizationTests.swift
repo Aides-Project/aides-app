@@ -5,7 +5,7 @@ import Testing
 struct DesktopLocalizationTests {
     @Test func chineseResourcesHaveUniqueKeysAndKeepAllPlaceholders() throws {
         var seen = Set<String>()
-        for name in ["zh-Hans", "Models.zh-Hans", "Errors.zh-Hans"] {
+        for name in L10n.interfaceFiles + ["Errors.zh-Hans"] {
             let url = try #require(Bundle.module.url(forResource: name, withExtension: "json"))
             let data = try Data(contentsOf: url)
             let entries = try JSONDecoder().decode([String: String].self, from: data)

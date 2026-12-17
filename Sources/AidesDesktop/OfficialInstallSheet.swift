@@ -106,10 +106,15 @@ struct OfficialInstallSheet: View {
     @ViewBuilder
     private func details(_ item: ComponentJSON, in review: OfficialReview) -> some View {
         Text(verbatim: item.text("description")).fixedSize(horizontal: false, vertical: true)
+        let impact = ComponentImpact(item.items("capabilities"))
+        if !impact.sensitive.isEmpty {
+            Label(impact.sensitive.joined(separator: " · "), systemImage: "exclamationmark.shield")
+                .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+        }
         VStack(alignment: .leading, spacing: 8) {
             LabeledContent(L10n.text("Source")) {
                 if let url = AidesSite.source(item.text("repository")) {
-                    Link(item.text("repository"), destination: url)
+                    Link(item.text("repository"), destination: url).buttonStyle(.link)
                 }
             }
             LabeledContent(L10n.text("App Server"), value: workspace.isLocalMode
@@ -239,14 +244,12 @@ extension OfficialReview {
 
 private enum EntryKindLabels {
     static func summary(_ entries: [ComponentJSON]) -> String {
-        [("connector","Connector"),("skill","Skill"),("view","View"),("widget","Widget")].compactMap { key, label in
+        [("connector","Connector"),("skill","Skill"),("view","Page"),("widget","Widget")].compactMap { key, label in
             entries.contains(where: { $0.text("kind") == key }) ? L10n.lookup(label) : nil
         }.joined(separator: " · ")
     }
 
     static func effects(_ op: ComponentJSON) -> String {
-        let names = ["read":"Read", "create":"Create", "update":"Update", "delete":"Delete",
-                     "execute":"Execute", "outbound":"Send data"]
-        return op.strings("effects").map { L10n.lookup(names[$0] ?? $0) }.joined(separator: " · ")
+        ComponentImpact.labels(op.strings("effects")).joined(separator: " · ")
     }
 }
