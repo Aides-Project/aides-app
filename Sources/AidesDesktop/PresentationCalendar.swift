@@ -1,7 +1,7 @@
 import AidesCore
 import SwiftUI
 
-/// Never display a move optimistically. Drop identifiers expire whenever the rows change.
+/// Drag inside this calendar only. The original day remains visible until the host commits.
 struct PresentationCalendar: View {
     @Environment(\.locale) private var locale
     let rows: [ComponentJSON]
@@ -12,7 +12,10 @@ struct PresentationCalendar: View {
     let move: (ComponentJSON) -> Void
     var preview = false
     @ViewState private var start = Date()
-    @ViewState private var token = UUID().uuidString
+    @ViewState private var weekSpace = UUID()
+    @ViewState private var revision = UUID()
+    @ViewState private var dayFrames: [Date: CGRect] = [:]
+    @GestureState private var targetDay: Date?
     @ViewState private var draft: CalendarDraft?
     @ViewState private var pending = false
 
@@ -38,6 +41,9 @@ struct PresentationCalendar: View {
                 dayRow(day)
             }
         }
+        .coordinateSpace(name: weekSpace)
+        .onChange(of: start) { revision = UUID() }
+        .onChange(of: writable) { revision = UUID() }
         .onAppear {
             // Keep dated fixtures reproducible without changing real calendar navigation.
             if preview, let date = rows.first.flatMap({ CivilDate.parse($0.text("date")) }) {
@@ -45,7 +51,7 @@ struct PresentationCalendar: View {
             }
         }
         .onChange(of:rows) {
-            token = UUID().uuidString
+            revision = UUID()
             if let item = draft?.original, !rows.contains(item) { draft = nil }
         }
         .onChange(of:saved) {
@@ -102,7 +108,9 @@ struct PresentationCalendar: View {
                             .background(.tint.opacity(0.13),in:RoundedRectangle(cornerRadius:6))
                         if writable {
                             Button { edit(day,item:item) } label: { label }.buttonStyle(.plain)
-                                .help(L10n.text("Move event")).draggable(token+String(index))
+                                .help(L10n.text("Move event"))
+                                .highPriorityGesture(reschedule(item, at: revision))
+                                .id("\(revision)-\(index)")
                         } else { label }
                     }
                 }
@@ -116,14 +124,34 @@ struct PresentationCalendar: View {
         .padding(.horizontal,8).padding(.vertical,5)
         .frame(minHeight:40).background(.tint.opacity(today ? 0.06 : 0),in:RoundedRectangle(cornerRadius:8))
         .contentShape(Rectangle())
-        .dropDestination(for:String.self) { values, _ in
-            guard writable, let item = values.first, item.hasPrefix(token),
-                  let index = Int(item.dropFirst(token.count)), rows.indices.contains(index),
-                  rows[index].text("date") != key else { return false }
-            token = UUID().uuidString
-            move(rows[index].updating("date",.string(key)))
-            return true
+        .overlay {
+            if day == targetDay {
+                RoundedRectangle(cornerRadius: 8).strokeBorder(.tint, lineWidth: 2)
+                    .allowsHitTesting(false)
+            }
         }
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(weekSpace)) } action: {
+            dayFrames[day] = $0
+        }
+        .onDisappear { dayFrames[day] = nil }
+    }
+
+    private func target(at location: CGPoint) -> Date? {
+        days.first { dayFrames[$0]?.contains(location) == true }
+    }
+
+    private func reschedule(_ item: ComponentJSON, at original: UUID) -> some Gesture {
+        DragGesture(minimumDistance: 6, coordinateSpace: .named(weekSpace))
+            .updating($targetDay) { value, targetDay, _ in
+                targetDay = target(at: value.location)
+            }
+            .onEnded { value in
+                guard writable, original == revision, rows.contains(item),
+                      let destination = target(at: value.location),
+                      item.text("date") != CivilDate.key(destination) else { return }
+                revision = UUID()
+                move(CalendarDraft(day: destination, original: item).record)
+            }
     }
 
     private func editor(_ binding: Binding<CalendarDraft>) -> some View {
