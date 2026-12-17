@@ -39,7 +39,7 @@ struct ComponentReceiptTests {
                 #expect(fields["area"] == original["area"])
                 #expect(fields["version"] == original["version"])
                 #expect(fields["binding"] == original["binding"])
-                #expect(fields.count == 6)
+                #expect(fields.count == 7 && fields["presentationVersion"] == .number(2))
                 self.rows.removeAll { $0["id"] == original["id"] }
                 if self.loseResponse {
                     self.rows.append(original.updating("status", .string("unknown")).updating("expires", nil))

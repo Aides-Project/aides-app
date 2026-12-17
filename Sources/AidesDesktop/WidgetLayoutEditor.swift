@@ -1,0 +1,183 @@
+import AidesCore
+import SwiftUI
+
+/// A restricted DTO avoids sending a binding's grant fields back to the server.
+struct WidgetLayoutDraft: Identifiable {
+    struct Row: Identifiable, Equatable {
+        let id: String
+        let version: Int
+        let installation: String
+        let title: String
+        let source: String
+        var size: String
+        var name: String
+        var hidden: Bool
+
+        var payload: ComponentJSON {
+            .object(["id": .string(id), "version": .number(Double(version)), "size": .string(size),
+                     "name": .string(name.trimmed), "hidden": .bool(hidden)])
+        }
+    }
+
+    let id = UUID()
+    let area: UUID
+    let revision: Int
+    let widgetRevision: Int
+    var rows: [Row]
+    private let original: [Row]
+
+    @MainActor init?(_ client: ComponentClient) {
+        guard let area = client.area, client.project == nil,
+              let revision = client.revision, let layout = client.widgetRevision else { return nil }
+        self.area = area
+        self.revision = revision
+        self.widgetRevision = layout
+        rows = client.pages("widget").compactMap { widget in
+            guard let version = widget["version"]?.intValue else { return nil }
+            let settings = widget["widgetLayout"]
+            return Row(id: widget.fieldID, version: version, installation: widget.text("installation"),
+                       title: widget.fieldName, source: client.pagePresentation(widget).label,
+                       size: widget.widgetSize, name: settings?.text("name") ?? "",
+                       hidden: settings?.flag("hidden") == true)
+        }
+        original = rows
+    }
+
+    var changed: Bool { rows != original }
+    var valid: Bool { !rows.contains { $0.name.count > 80 || $0.name.utf8.count > 512 } }
+
+    mutating func move(_ id: String, to destination: Int) {
+        guard let index = rows.firstIndex(where: { $0.id == id }), rows.indices.contains(destination) else { return }
+        rows.insert(rows.remove(at: index), at: destination)
+    }
+
+    @MainActor func save(to client: ComponentClient) async throws {
+        guard valid, changed, client.area == area, client.project == nil, client.widgetRevision == widgetRevision
+        else { throw ServerError.response(status: 409, message: "Reload before saving.") }
+        try await client.change("widgetLayout", [
+            "area": .string(area.uuidString), "widgetRevision": .number(Double(widgetRevision)),
+            "items": .array(rows.map(\.payload))], at: revision)
+    }
+}
+
+extension ComponentJSON {
+    var widgetSize: String {
+        let size = self["widgetLayout"]?["size"]?.stringValue ?? text("size")
+        return ["small", "medium", "large"].contains(size) ? size : "medium"
+    }
+}
+
+struct WidgetLayoutEditor: View {
+    let client: ComponentClient
+    @ViewState var draft: WidgetLayoutDraft
+    let configure: (String?) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @ViewState private var failure: String?
+    @ViewState private var submitting = false
+
+    private var outdated: Bool {
+        client.revision != draft.revision || client.widgetRevision != draft.widgetRevision
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            PageHeading(L10n.text("Edit Dashboard"), description:
+                L10n.text("Removing a widget hides it here. Bindings, permissions and data stay unchanged."))
+            if outdated || failure != nil {
+                Label(failure ?? L10n.text("Dashboard changed. Reload to continue."), systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange)
+                Button(L10n.text("Reload")) {
+                    Task {
+                        await client.refresh(force: true)
+                        if let fresh = WidgetLayoutDraft(client) { draft = fresh; failure = nil }
+                    }
+                }
+            } else {
+                ScrollView {
+                    VStack(spacing: 12) {
+                        ForEach($draft.rows) { $row in
+                            if let index = draft.rows.firstIndex(where: { $0.id == row.id }) {
+                                controls($row, index: index)
+                            }
+                        }
+                    }.padding(4)
+                }
+                if !draft.valid { Text(L10n.text("Use up to 80 characters.")).foregroundStyle(.orange) }
+            }
+            HStack {
+                Button(L10n.text("Configure widgets…")) { dismiss(); configure(nil) }
+                    .disabled(draft.changed || outdated)
+                Spacer()
+                Button(L10n.text("Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(L10n.text("Save")) { save() }.keyboardShortcut(.defaultAction)
+                    .buttonStyle(.desktopFlatProminent)
+                    .disabled(!draft.changed || outdated || !draft.valid || failure != nil)
+            }
+        }
+        .padding(24)
+        .frame(width: 600, height: 450)
+        .disabled(submitting)
+        .interactiveDismissDisabled(submitting || draft.changed)
+    }
+
+    private func controls(_ row: Binding<WidgetLayoutDraft.Row>, index: Int) -> some View {
+        let item = row.wrappedValue
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Image(systemName: "line.3.horizontal")
+                    .foregroundStyle(.secondary)
+                    .frame(width: 26, height: 26)
+                    .draggable(draft.id.uuidString + item.id)
+                    .accessibilityLabel(L10n.text("Drag to reorder"))
+                Text(item.title).desktopUIFont(.headline).lineLimit(1).help(item.title)
+                Spacer()
+                Button { draft.move(item.id, to: index - 1) } label: {
+                    Label(L10n.text("Move up"), systemImage: "arrow.up")
+                }.labelStyle(.iconOnly).disabled(index == 0)
+                Button { draft.move(item.id, to: index + 1) } label: {
+                    Label(L10n.text("Move down"), systemImage: "arrow.down")
+                }.labelStyle(.iconOnly).disabled(index == draft.rows.count - 1)
+                Button(L10n.text(item.hidden ? "Add" : "Remove")) { row.hidden.wrappedValue.toggle() }
+            }
+            Text(item.source).desktopUIFont(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if !item.hidden {
+                TextField(L10n.text("Display name"), text: row.name, prompt: Text(item.title))
+                    .textFieldStyle(.roundedBorder)
+                HStack {
+                    Picker(L10n.text("Size"), selection: row.size) {
+                        ForEach(["small", "medium", "large"], id: \.self) { key in
+                            Text(L10n.lookup(key.capitalized)).tag(key)
+                        }
+                    }
+                    Spacer()
+                    Button(L10n.text("Change data source…")) { dismiss(); configure(item.installation) }
+                        .disabled(draft.changed)
+                        .help(L10n.text("Review the binding and permissions in Area Settings."))
+                }
+            }
+        }
+        .padding(14)
+        .background(.primary.opacity(0.045), in: .rect(cornerRadius: 12))
+        .dropDestination(for: String.self) { values, _ in
+            guard values.count == 1, let dragged = draft.rows.first(where: { draft.id.uuidString + $0.id == values[0] }) else { return false }
+            draft.move(dragged.id, to: index)
+            return true
+        }
+    }
+
+    private func save() {
+        guard !submitting else { return }
+        submitting = true
+        Task {
+            defer { submitting = false }
+            do {
+                try await draft.save(to: client)
+                dismiss()
+            } catch {
+                failure = L10n.error(error.localizedDescription)
+                await client.refresh(force: true)
+            }
+        }
+    }
+}

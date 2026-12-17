@@ -98,9 +98,9 @@ extension ComponentClientTests {
             throw ServerError.invalidResponse
         }
         await client.refresh()
-        try? await client.change("bind", [:], at: 1)
+        _ = try? await client.change("bind", [:], at: 1)
         #expect(posts == 0)
-        try? await client.change("bind", [:], at: 2)
+        _ = try? await client.change("bind", [:], at: 2)
         #expect(posts == 1)
     }
 }

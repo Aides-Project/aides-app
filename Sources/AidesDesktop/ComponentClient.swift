@@ -37,6 +37,10 @@ final class ComponentClient {
         }
     }
 
+    var widgetRevision: Int? { catalog?["widgetRevision"]?.intValue }
+    private(set) var activityStamp = UUID()
+    func activityChanged() { activityStamp = UUID() }
+
     var revision: Int? { catalog?["revision"]?.intValue }
     var installations: [ComponentJSON] { catalog?.items("installations") ?? [] }
     var bindings: [ComponentJSON] {
@@ -94,10 +98,12 @@ final class ComponentClient {
         do {
             if !force, let revision {
                 let stamp = try await request("revision")
-                guard id == refreshID, stamp["revision"]?.intValue != revision else { return }
-                // Do not display any pre-revocation data while the new catalog travels.
-                catalog = nil
-                epoch = UUID()
+                guard id == refreshID else { return }
+                if stamp["revision"]?.intValue != revision {
+                    // Do not display any pre-revocation data while the new catalog travels.
+                    catalog = nil
+                    epoch = UUID()
+                } else if stamp["widgetRevision"]?.intValue == widgetRevision { return }
             }
             var payload = Payload()
             if let area { payload["area"] = .string(area.uuidString) }
@@ -129,14 +135,16 @@ final class ComponentClient {
         return value
     }
 
-    func change(_ action: String, _ fields: Payload, at expected: Int) async throws {
+    @discardableResult
+    func change(_ action: String, _ fields: Payload, at expected: Int) async throws -> ComponentJSON {
         guard !busy, revision == expected else { throw ServerError.response(status: 409, message: "Reload before saving.") }
         busy = true
         defer { busy = false }
         var payload = fields
         payload["revision"] = .number(Double(expected))
-        _ = try await request(action, payload)
+        let result = try await request(action, payload)
         await refresh(force: true)
+        return result
     }
 
     func pageRequest(_ action: String, binding: ComponentJSON, fields: Payload = [:]) async throws -> ComponentJSON {
@@ -147,7 +155,12 @@ final class ComponentClient {
         body["binding"] = id
         body["version"] = version
         body["area"] = .string(area.uuidString)
-        return try await request(action, body)
+        body["presentationVersion"] = .number(Double(NativePresentation.version))
+        let result = try await request(action, body)
+        if action == "approve" || result.text("status") == "waiting" || result.text("status") == "unknown" {
+            activityChanged()
+        }
+        return result
     }
 }
 
@@ -198,5 +211,53 @@ extension ComponentClient {
         }
         details.append(connector.fieldName + " · " + String(id.prefix(8)))
         return display(details)
+    }
+}
+
+struct AreaDestination: Identifiable {
+    let id: String
+    let name: String
+    let source: String
+}
+
+extension ComponentClient {
+    /// Only Area-wide grants are candidates. A page bound to a Project never
+    /// appears in an Area menu, even if its connector has wider authority.
+    func pages(_ kind: String) -> [ComponentJSON] {
+        bindings.filter { item in
+            item.flag("enabled") && item.text("kind") == kind && item.items("projects").isEmpty
+                && !pagePresentation(item).needsReview
+        }.sorted { a, b in
+            let left = a["widgetLayout"]?["order"]?.intValue ?? a["order"]?.intValue ?? Int.max
+            let right = b["widgetLayout"]?["order"]?.intValue ?? b["order"]?.intValue ?? Int.max
+            return left == right ? a.fieldID < b.fieldID : left < right
+        }
+    }
+
+    func destinations(_ kind: String = "view") -> [AreaDestination] {
+        let items = pages(kind)
+        let titles = items.map { item in
+            let nickname = item["widgetLayout"]?.text("name").trimmed ?? ""
+            return nickname.isEmpty ? item.fieldName : nickname
+        }
+        let names = items.enumerated().map { index, item -> String in
+            let title = titles[index]
+            guard titles.filter({ $0 == title }).count > 1 else { return title }
+            let connector = bindings.first { $0.fieldID == item.text("connector") }
+            let account = connections.first { $0.fieldID == connector?.text("connection") }
+            let data = datasets.first { $0.fieldID == connector?.text("dataset") }
+            let source = installations.first { $0.fieldID == item.text("installation") }
+            let suffix = [account?.fieldName, data?.fieldName, item["configuration"]?["resource"]?.stringValue,
+                          connector?.fieldName, source?.text("repository")].compactMap { $0 }
+                .first { !$0.isEmpty && $0 != title }
+            return suffix.map { title + " · " + $0 } ?? title
+        }
+        return items.enumerated().map { index, item in
+            var title = names[index]
+            if names.filter({ $0 == title }).count > 1 {
+                title += " · " + String(item.fieldID.prefix(8))
+            }
+            return AreaDestination(id: item.fieldID, name: title, source: pagePresentation(item).label)
+        }
     }
 }
