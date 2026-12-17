@@ -108,15 +108,34 @@ struct ComponentDeliveryTests {
         }
         func invoke(_ index: Int, _ operation: String, _ input: CJ, readOnly: Bool = false) async throws -> CJ {
             let page = pages[index]
-            return try await service.invokePage(.object(["action": .string("invoke"), "operation": .string(operation),
+            return try await service.invokePage(.object(["presentationVersion": .int(2), "action": .string("invoke"), "operation": .string(operation),
                 "area": .id(area.id), "binding": .id(page.id), "version": .int(page.version), "requestID": .id(UUID()),
                 "readOnly": .bool(readOnly), "input": input]), device: user.id, delivery: io)
         }
         let work = pages[0]
         func approve(_ key: UUID, _ device: UUID) async throws -> CJ {
-            try await service.invokePage(.object(["action": .string("approve"), "approval": .id(key),
+            try await service.invokePage(.object(["presentationVersion": .int(2), "action": .string("approve"), "approval": .id(key),
                 "area": .id(area.id), "binding": .id(work.id), "version": .int(work.version), "allow": .bool(true)]),
                 device: device, delivery: io)
+        }
+        let installed = await service.store.snapshot()
+        let modern = installed.installed?[work.component]?.definition(work)?["presentationVersion"] == .int(2)
+        if modern {
+            let gateway = OperationGateway(registry: registry)
+            let read: [String: CJ] = ["area": .id(area.id), "binding": .id(work.id), "version": .int(work.version)]
+            for action in ["page","invoke"] {
+                var payload = read
+                payload["action"] = .string(action)
+                payload["operation"] = .string("open-pulls")
+                payload["requestID"] = .id(UUID())
+                payload["readOnly"] = .bool(true)
+                payload["input"] = .object(["resource":.string("work/demo"),"state":.string("open"),"limit":.int(15)])
+                let old = CJ.object(payload)
+                await #expect(throws: StorageError.self) {
+                    try await gateway.manage(old, device: user.id, service: service)
+                }
+            }
+            #expect(await server.gets.isEmpty)
         }
         for (i, account) in ["work","personal"].enumerated() {
             let response = try await invoke(i, "open-pulls", .object(["resource": .string(account + "/demo"),
@@ -136,6 +155,13 @@ struct ComponentDeliveryTests {
             let response = try await invoke(0, "post", .object(["resource": .string("work/demo"),
                 "number": .int(1), "body": .string(body)]))
             let key = try #require(response["approval"]?.uuid)
+            if modern {
+                await #expect(throws: StorageError.self) {
+                    try await service.invokePage(.object(["action":.string("approve"),"approval":.id(key),
+                        "area":.id(area.id),"binding":.id(work.id),"version":.int(work.version),"allow":.bool(true)]),
+                        device:user.id, delivery:io)
+                }
+            }
             await #expect(throws: (any Error).self) { try await approve(key, other.id) }
             if body == "confirmed" {
                 let receipt = try await approve(key, user.id)
@@ -159,7 +185,7 @@ struct ComponentDeliveryTests {
             #expect(item["payload"] == nil)
             let key = try item.identifier("id")
             await #expect(throws:(any Error).self) {
-                try await recovered.invokePage(.object(["action":.string("approve"),"approval":.id(key),
+                try await recovered.invokePage(.object(["presentationVersion": .int(2), "action":.string("approve"),"approval":.id(key),
                     "area":.id(area.id),"binding":.id(work.id),"version":.int(work.version),"allow":.bool(true)]),
                     device:user.id,delivery:io)
             }

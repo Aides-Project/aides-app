@@ -1,0 +1,82 @@
+import Foundation
+
+/// Both the installer and the paired app validate the same presentation dialect.
+/// The capability flag only selects a renderer. It never grants permission.
+package enum NativePresentation {
+    package static let version = 2
+    package static let minimumHost = "0.6.0"
+    package static let pageFields = "title layout dataSources state actions navigation configuration emptyState errorState accessibility size refresh target presentationVersion translations"
+    package static let nodeFields = "type id title text source fields children action options asset target visibleWhen accessibility"
+    package static let extraFields = " columns createAction itemsKey documents highlight"
+    private static let controls: Set<String> = ["stack","row","group","text","icon","image","markdown","list","table","stat","form","input","toggle","picker","chart","calendar","code","diff","button","navigation"]
+
+    package static func accepts(_ page: ComponentJSON, capability: ComponentJSON?) -> Bool {
+        page["presentationVersion"] == nil ||
+            (page["presentationVersion"]?.intValue == version && capability?.intValue == version)
+    }
+
+    package static func validate(_ page: ComponentJSON) throws {
+        let invalid = StorageError("layout: unsupported presentation")
+        let modern = page["presentationVersion"] != nil
+        guard !modern || page["presentationVersion"]?.intValue == version else { throw invalid }
+        func text(_ string: String?) -> Bool {
+            string?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+        }
+        if let entries = page["translations"] {
+            guard modern, let pairs = entries.objectValue, pairs.count <= 256,
+                  pairs.allSatisfy({ text($0.key) && text($0.value.stringValue) }) else { throw invalid }
+        }
+        let actions = Set((page["actions"]?.arrayValue ?? []).compactMap { $0["id"]?.stringValue })
+        let allowed = Set((nodeFields + (modern ? extraFields : "")).split(separator: " ").map(String.init))
+        var count = 0
+        func visit(_ node: ComponentJSON, _ depth: Int) throws {
+            count += 1
+            guard depth <= 8, count <= 200, let body = node.objectValue, Set(body.keys).isSubset(of: allowed),
+                  let type = node["type"]?.stringValue, controls.contains(type) || (modern && ["result","sheet","binding"].contains(type)) else { throw invalid }
+            if let children = node["children"] {
+                guard let items = children.arrayValue else { throw invalid }
+                for item in items { try visit(item, depth + 1) }
+            }
+            guard modern else { return }
+            for key in ["id","title","text","source","action","asset","target","visibleWhen","accessibility","itemsKey","highlight","createAction"]
+            where node[key] != nil && !text(node[key]?.stringValue) { throw invalid }
+            for key in ["fields","options"] where node[key] != nil {
+                guard let values = node[key]?.arrayValue, values.allSatisfy({ text($0.stringValue) }) else { throw invalid }
+            }
+            let fields = (node["fields"]?.arrayValue ?? []).compactMap(\.stringValue)
+            guard fields.count <= 24, Set(fields).count == fields.count else { throw invalid }
+            if type == "sheet", node["title"] == nil || node["children"]?.arrayValue?.isEmpty != false { throw invalid }
+            if type == "result", node["action"] == nil || fields.isEmpty { throw invalid }
+            if let create = node["createAction"] {
+                guard type == "calendar", actions.contains(create.stringValue ?? "") else { throw invalid }
+            }
+            if type != "result", node["itemsKey"] != nil || node["highlight"] != nil { throw invalid }
+            if let documents = node["documents"] {
+                guard ["list","table","result"].contains(type), documents.boolValue != nil else { throw invalid }
+            }
+            if let columns = node["columns"] {
+                guard let specs = columns.objectValue else { throw invalid }
+                for (name, column) in specs {
+                    guard fields.contains(name), let spec = column.objectValue,
+                          Set(spec.keys).isSubset(of: ["label","format","scale","signed","currency","timeZone","unit","detail"]),
+                          text(column["label"]?.stringValue) else { throw invalid }
+                    let format = (column["format"] ?? .string("text")).stringValue ?? ""
+                    guard ["text","decimal","currency","percent","date","dateTime","path","lines"].contains(format) else { throw invalid }
+                    if let scale = spec["scale"], !(0...8).contains(scale.intValue ?? -1) { throw invalid }
+                    for key in ["signed","detail"] where spec[key] != nil && spec[key]?.boolValue == nil { throw invalid }
+                    if let unit = spec["unit"], !text(unit.stringValue) { throw invalid }
+                    if spec["scale"] != nil || spec["signed"] != nil {
+                        guard ["decimal","currency","percent"].contains(format) else { throw invalid }
+                    }
+                    if format == "currency" {
+                        guard spec["currency"]?.stringValue?.wholeMatch(of: /[A-Z]{3}/) != nil else { throw invalid }
+                    } else if spec["currency"] != nil { throw invalid }
+                    if format == "dateTime" {
+                        guard ["local","UTC"].contains(spec["timeZone"]?.stringValue ?? "") else { throw invalid }
+                    } else if spec["timeZone"] != nil { throw invalid }
+                }
+            }
+        }
+        for node in page["layout"]?.arrayValue ?? [] { try visit(node, 0) }
+    }
+}

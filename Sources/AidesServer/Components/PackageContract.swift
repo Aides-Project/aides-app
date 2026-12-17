@@ -187,6 +187,10 @@ struct PackageContract {
                             }
                         }
                     } else {
+                        if body["presentationVersion"] != nil,
+                           try Self.precedes(manifest.field("minAidesVersion"), NativePresentation.minimumHost) {
+                            throw StorageError("version: presentation requires a newer minimum host")
+                        }
                         try validatePage(body,path:path+"#")
                     }
                     definitions[path] = body

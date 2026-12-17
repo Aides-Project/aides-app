@@ -55,7 +55,8 @@ private struct ComponentInvocation: Sendable {
             let page = try state.activeBinding(original.id)
             guard page.generation == original.generation, page.version == payload["version"]?.intValue,
                   try state.pageConnector(page).id == binding.id,
-                  let definition = package.definition(page) else { throw invalid }
+                  let definition = package.definition(page),
+                  NativePresentation.accepts(definition, capability: payload["presentationVersion"]) else { throw invalid }
             let key = payload["readOnly"] == .bool(true) ? "dataSources" : "actions"
             if !child && definition[key]?.list.contains(where: { $0["operation"]?.text == name }) != true { throw invalid }
         case .agent(let request):
@@ -309,6 +310,10 @@ extension AidesService {
         let state = await store.snapshot()
         let page = try state.activeBinding(p.identifier("binding"))
         let binding = try state.pageConnector(page)
+        guard let definition = state.installed?[page.component]?.definition(page),
+              NativePresentation.accepts(definition, capability: p["presentationVersion"]) else {
+            throw StorageError("This page requires a newer Aides client.")
+        }
         if p["action"]?.text == "approve" {
             guard let key = p["approval"]?.uuid, let original = state.components.receipts[key]?["payload"],
                   original["binding"]?.uuid == page.id, original["requestID"]?.uuid == key,

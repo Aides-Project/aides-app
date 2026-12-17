@@ -2,13 +2,28 @@ import AidesCore
 import AppKit
 import SwiftUI
 
+private struct ComponentReferenceKey: EnvironmentKey {
+    static let defaultValue: (@MainActor (UUID, Int) -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    var componentReference: (@MainActor (UUID, Int) -> Void)? {
+        get { self[ComponentReferenceKey.self] }
+        set { self[ComponentReferenceKey.self] = newValue }
+    }
+}
+
 struct ComponentRenderer: View {
     let page: ComponentPage
     let data: [String: ComponentJSON]
     @Binding var state: ComponentJSON
     var result: ComponentJSON?
+    var resultAction: String? = nil
     let perform: (String, ComponentJSON) -> Void
     let navigate: (String) -> Void
+    var binding: ComponentJSON? = nil
+    var connector: ComponentJSON? = nil
+    var documents: [ComponentJSON] = []
 
     var body: some View {
         controls(page.controls)

@@ -35,9 +35,11 @@ struct ComponentActionForm {
         didSet { if oldValue != fields { result = nil } }
     }
     var result: ComponentJSON?
+    private(set) var actionID: String?
 
     mutating func begin(_ action: ComponentJSON, row: ComponentJSON,
                         data: [String: ComponentJSON]) throws -> ComponentJSON {
+        actionID = action.fieldID
         let previous = result
         result = nil
         guard Self.ready(action, result: previous) else { throw ComponentPage.Invalid.missingValue }
@@ -74,14 +76,21 @@ struct ComponentPage {
     let assets: [String: ComponentJSON]
     var sources: [ComponentJSON] { content.items("dataSources") }
     var controls: [ComponentJSON] { content.items("layout") }
-    var title: String { content.text("title") }
+    var title: String { localize(content.text("title")) }
+    var emptyMessage: String? { content["emptyState"]?.stringValue.map(localize) }
+    var errorMessage: String? { content["errorState"]?.stringValue.map(localize) }
+    var rendersResult: Bool { content["presentationVersion"]?.intValue == 2 }
+    func localize(_ key: String) -> String {
+        guard DesktopLocalization.shared.language.resolved == .simplifiedChinese else { return key }
+        return content["translations"]?[key]?.stringValue ?? key
+    }
 
     init(_ content: ComponentJSON, assets: [String: ComponentJSON] = [:]) throws {
         func check(_ object: ComponentJSON, _ keys: Set<String>) throws {
             guard let fields = object.objectValue, Set(fields.keys).isSubset(of: keys) else { throw Invalid.unsupported }
         }
-        try check(content, ["title","layout","dataSources","state","actions","navigation","configuration",
-                            "emptyState","errorState","accessibility","size","refresh","target"])
+        try check(content, Set(NativePresentation.pageFields.split(separator: " ").map(String.init)))
+        do { try NativePresentation.validate(content) } catch { throw Invalid.unsupported }
         guard !content.text("title").isEmpty, !content.items("layout").isEmpty else { throw Invalid.unsupported }
         var ids = [String: Set<String>]()
         for key in ["dataSources", "actions"] {
@@ -95,22 +104,14 @@ struct ComponentPage {
                       ids[key, default: []].insert(operation.fieldID).inserted else { throw Invalid.unsupported }
             }
         }
-        let allowed: Set<String> = ["stack","row","group","text","icon","image","markdown","list","table",
-                                    "stat","form","input","toggle","picker","chart","calendar","code","diff",
-                                    "button","navigation"]
-        var count = 0
-        func validate(_ node: ComponentJSON, _ depth: Int) throws {
-            count += 1
-            try check(node, ["type","id","title","text","source","fields","children","action","options",
-                             "asset","target","visibleWhen","accessibility"])
-            guard depth <= 8, count <= 200, allowed.contains(node.text("type")),
-                  node["source"] == nil || ids["dataSources"]?.contains(node.text("source")) == true,
+        func validate(_ node: ComponentJSON) throws {
+            guard node["source"] == nil || ids["dataSources"]?.contains(node.text("source")) == true,
                   node["action"] == nil || ids["actions"]?.contains(node.text("action")) == true,
                   node["children"] == nil || node["children"]?.arrayValue != nil,
                   node.items("fields").count <= 24 else { throw Invalid.unsupported }
-            for child in node.items("children") { try validate(child, depth + 1) }
+            for child in node.items("children") { try validate(child) }
         }
-        for node in content.items("layout") { try validate(node, 0) }
+        for node in content.items("layout") { try validate(node) }
         self.content = content
         self.assets = assets
     }

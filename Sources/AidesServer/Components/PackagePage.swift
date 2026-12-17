@@ -3,7 +3,8 @@ import AidesCore
 
 extension PackageContract {
     func validatePage(_ body: CJ, path:String) throws {
-        try body.fields("title layout dataSources state actions navigation configuration emptyState errorState accessibility size refresh target",path)
+        try body.fields(NativePresentation.pageFields,path)
+        try NativePresentation.validate(body)
         try body.packageString("title",path)
         guard let layout = body["layout"]?.arrayValue, !layout.isEmpty else { throw StorageError("layout: \(path)/layout") }
         let sources = try body.entries("dataSources",path)
@@ -21,8 +22,6 @@ extension PackageContract {
             for node in nodes {
                 count += 1
                 guard count <= 200, (node["fields"]?.list.count ?? 0) <= 24 else { throw StorageError("layout: " + path) }
-                try node.fields("type id title text source fields children action options asset target visibleWhen accessibility","layout")
-                guard ["stack","row","group","text","icon","image","markdown","list","table","stat","form","input","toggle","picker","chart","calendar","code","diff","button","navigation"].contains(node["type"]?.text ?? "") else { throw StorageError("layout: type") }
                 if let asset = node["asset"], !asset.text.hasPrefix("assets/") || files[asset.text] == nil {
                     throw StorageError("missing: layout/asset")
                 }

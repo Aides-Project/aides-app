@@ -193,13 +193,26 @@ extension OperationGateway {
             }
             return try state.componentCatalog(p)
         case "share","unshare","shares": return try await manageShares(p,device:device,service:service)
+        case "activity": return try state.projectedActivity(area:p.identifier("area"),device:device)
         case "receipts": return try state.projectedReceipts(area:p.identifier("area"),device:device)
         case "page":
             let page = try state.activeBinding(p.identifier("binding"))
             guard [.view,.widget].contains(page.kind), page.area == p["area"]?.uuid, page.version == p["version"]?.intValue,
                   let package = state.installed?[page.component], let definition = package.definition(page) else { throw Abort(.forbidden) }
+            guard NativePresentation.accepts(definition, capability:p["presentationVersion"]) else {
+                throw StorageError("This page requires a newer Aides client.")
+            }
             try state.checkPageDependencies(page,definition:definition)
             var assets = [String:CJ]()
+            if definition["presentationVersion"] != nil, let connector = try? state.pageConnector(page),
+               let directory = state.components.directories[connector.id],
+               let allowed = state.components.settings[connector.id]?["operations"]?.strings,
+               package.definition(connector)?["operations"]?.list.contains(where: {
+                   $0["execution"]?["adapter"]?.text == "cli" && allowed.contains($0["id"]?.text ?? "")
+               }) == true {
+                // Packaged image paths must start with assets/. Never disclose the absolute path here.
+                assets["$directoryName"] = .string(URL(fileURLWithPath: directory).lastPathComponent)
+            }
             for path in package.hashes.keys where path.hasPrefix("assets/") {
                 assets[path] = .string(try ComponentRead.entry(package,path:path,registry:registry).base64EncodedString())
             }
