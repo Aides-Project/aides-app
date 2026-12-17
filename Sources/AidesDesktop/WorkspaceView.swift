@@ -92,7 +92,7 @@ struct WorkspaceView: View {
                 set: { if !$0 { updates.dismissManualMessage() } }
             )) {
                 if updates.hasUpdate {
-                    Button(L10n.text("Open Release")) { updates.openUpdate() }
+                    Button(L10n.text("Open Download Page")) { updates.openUpdate() }
                 }
                 Button(L10n.text("OK"), role: .cancel) { updates.dismissManualMessage() }
             } message: {
