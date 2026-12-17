@@ -7,7 +7,9 @@ import Foundation
 struct OfficialCatalog: Sendable {
     static let url = "https://registry.aides.dev/v1/index.json"
     static let ownerID = 368857922
-    static let trustedKeys: [String: String] = [:]
+    static let trustedKeys = [
+        "aides-registry-2026": "kCjR8wjSNyD4E8KI+aypMH0Xlb+mKs235qofB3L7pu0="
+    ]
     static let changed = StorageError("The official catalog selection changed. Refresh the catalog.")
     static let invalid = StorageError("Could not verify the official component catalog.")
     static let clockError = StorageError("The official catalog is expired or the system clock is incorrect.")

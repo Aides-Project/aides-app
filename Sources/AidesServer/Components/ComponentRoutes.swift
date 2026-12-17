@@ -175,7 +175,8 @@ func registerComponentRoutes(_ api: RoutesBuilder, service: AidesService) {
 }
 
 extension OperationGateway {
-    func manage(_ p:CJ, device:UUID, service:AidesService, distribution:ComponentDistribution = .init()) async throws -> CJ {
+    func manage(_ p:CJ, device:UUID, service:AidesService, distribution:ComponentDistribution = .init(),
+                automatic: Bool = false) async throws -> CJ {
         let action = try p.field("action")
         let state = await service.store.snapshot()
         let principal = try policy.page(device,in:state)
@@ -205,46 +206,32 @@ extension OperationGateway {
         case "invoke","approve": return try await service.invokePage(p,device:device)
         case "runRule","event": return try await service.triggerAutomation(p,device:device)
         case "index":
-            let cache = registry.data.appending(path:"official-index-v1.json")
-            func decodeIndex(_ bytes:Data) throws -> CJ {
-                let index = try JSONDecoder().decode(CJ.self,from:bytes)
-                guard index["schemaVersion"]?.intValue == 1, index["entries"]?.arrayValue?.allSatisfy({
-                    $0["ownerID"]?.intValue == 368857922 && $0["repository"]?.text.hasPrefix("Aides-Project/") == true
-                }) == true else { throw Abort(.badRequest) }
-                return index
-            }
-            do {
-                let bytes = try await distribution.fetch("https://raw.githubusercontent.com/Aides-Project/components/main/registry/index-v1.json")
-                let index = try decodeIndex(bytes)
-                try await service.store.snapshot().requirePairedDevice(device)
-                try LocalImport.makeDirectory(registry.data)
-                try bytes.write(to:cache,options:.atomic)
-                return index
-            } catch { return try decodeIndex(LocalImport.read(cache,limit:5_242_880)) }
+            return try await officialIndex(service, scope: principal, distribution: distribution)
         case "export","migrationPreview":
             var copy = state
             return try copy.editDataset(p,in:registry)
         default: break
         }
         guard let revision = p["revision"]?.intValue, revision == state.contextRevision else { throw Abort(.conflict) }
-        let source: (LocalImport,ComponentOrigin?)?
-        if action == "install" {
-            if p["repository"] != nil {
-                source = try await distribution.release(p)
-            } else if let token = p["token"]?.uuid { source = (try registry.staged(token),nil) }
-            else if let zip = p["zip"]?.stringValue, let bytes = Data(base64Encoded:zip) {
-                source = (try ComponentArchive.unpack(bytes),nil)
-            } else { throw Abort(.badRequest) }
-        } else { source = nil }
+        let source = action == "install" ? try await prepareInstallation(p, service: service, scope: principal,
+            state: state, distribution: distribution) : nil
         let newKey = UUID()
-        let result = try await service.store.update { current -> CJ in
+        let result = try await service.store.checkedUpdate(check: { current, tx in
+            try source?.checkCommit(p, state: current, tx: tx)
+        }) { current -> CJ in
             try current.editContext(revision,device:device)
             let grant = ComponentAdministration(workspace:registry.workspace,identity:principal.workspace,device:device,expiry:.now + .seconds(30))
             try grant.check(registry,in:current)
             switch action {
             case "install":
                 guard let source else { throw Abort(.badRequest) }
-                try registry.install(source.0,state:&current,using:grant,replacing:p["installation"]?.uuid,origin:source.1)
+                if automatic {
+                    guard let key = p["installation"]?.uuid, let item = current.installed?[key.uuidString],
+                          item.updatePolicy == "auto", source.origin != nil,
+                          automaticReplacementAllowed(item, batch: source.batch, in: current)
+                    else { throw AutomaticReviewRequired() }
+                }
+                try registry.install(source.batch,state:&current,using:grant,replacing:p["installation"]?.uuid,origin:source.origin)
             case "policy":
                 let key = try p.identifier("installation").uuidString
                 let mode = try p.field("updatePolicy")
@@ -291,6 +278,7 @@ extension OperationGateway {
             return .object([:])
         }
         let latest = await service.store.snapshot()
+        guard try policy.page(device, in: latest) == principal else { throw Abort(.forbidden) }
         if action == "disconnect" || action == "uninstall" {
             for key in state.components.connections.keys where latest.components.connections[key] == nil {
                 try service.host.deleteAPIKey(for:key)

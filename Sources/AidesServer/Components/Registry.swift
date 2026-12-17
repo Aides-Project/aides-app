@@ -27,7 +27,7 @@ struct ComponentOrigin: Codable, Sendable {
     let repositoryID: Int
     let version: String
     let digest: String
-    var official: Bool { ownerID == 368857922 }
+    var official: Bool { ownerID == OfficialCatalog.ownerID }
 }
 
 struct ComponentRegistry: Sendable {

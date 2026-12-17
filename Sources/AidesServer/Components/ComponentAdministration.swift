@@ -28,6 +28,9 @@ extension ServerState {
             return .object(["id":.string(package.storageKey),"manifest":try .encoding(package.manifest),
                             "source":.string(package.github == nil ? "local" : "github"),"official":.bool(package.github?.official == true),
                             "repository":.string(package.github?.repository ?? ""),"digest":.string(package.digest ?? ""),
+                            "ownerID":package.github.map { .int($0.ownerID) } ?? .null,
+                            "repositoryID":package.github.map { .int($0.repositoryID) } ?? .null,
+                            "generation":package.generation.map(CJ.id) ?? .null,
                             "updatePolicy":.string(package.updatePolicy ?? "notify"),"connectors":.object(metadata),"pages":.object(pages),
                             "areas":.array((usage[package.storageKey] ?? []).map(\.uuidString).sorted().map(CJ.string)),
                             "invalid":.bool(package.definitions == nil || invalid.contains(package.storageKey))])

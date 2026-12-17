@@ -1,19 +1,52 @@
 import AidesCore
 import Foundation
+import CryptoKit
 import Testing
 @testable import AidesServer
 
 private actor MockReleaseSource {
     private var version = "1.0.0"
     private var transferred = false
-    private var index: CJ?
-    private var officialID = 123
-    private var immutable = true
+    nonisolated let key = Curve25519.Signing.PrivateKey()
+    private var document: Data?
+    private var nextRevision = 1
+    private var onDownload: (@Sendable () async throws -> Void)?
+    private var truncate = false
 
-    func publish(_ entries:[CJ], repositoryID:Int = 123, immutable:Bool = true) {
-        index = .object(["schemaVersion":.int(1),"entries":.array(entries)])
-        officialID = repositoryID
-        self.immutable = immutable
+    func publish(_ version: String = "1.0.0", changes: [String:CJ] = [:], revision: Int? = nil,
+                 withdrawn: Bool = false, duplicate: Bool = false) throws {
+        let data = try archive(version)
+        let fields: [String:CJ] = [
+            "id": .string("writing"), "name": .string("Writing"), "version": .string(version),
+            "repository": .string("Aides-Project/comp-writing"), "repositoryID": .int(123),
+            "ownerID": .int(368857922), "license": .string("MIT"), "minAidesVersion": .string("0.5.0"),
+            "category": .string("sample"), "description": .string("Polish a paragraph while preserving its meaning."),
+            "size": .int(data.count), "filename": .string("writing-" + version + ".zip"),
+            "digest": .string(LocalImport.digest(data)), "commit": .string(String(repeating:"a", count: 64)),
+            "entries": .array([.object(["kind":.string("skill"), "id":.string("example")])]), "capabilities":.array([])
+        ]
+        let row = CJ.object(fields.merging(changes) { _,new in new })
+        let formatter = ISO8601DateFormatter()
+        let payload = CJ.object([
+            "schemaVersion":.int(1), "revision": .int(revision ?? nextRevision),
+            "issuedAt":.string(formatter.string(from:.now)),
+            "expiresAt":.string(formatter.string(from:Date.now.addingTimeInterval(86400))),
+            "entries":.array(withdrawn ? [] : duplicate ? [row,row] : [row])
+        ])
+        nextRevision += 1
+        let bytes = try JSONEncoder().encode(payload)
+        document = try JSONEncoder().encode(["keyId":"test", "payload":bytes.base64EncodedString(),
+            "signature":key.signature(for:bytes).base64EncodedString()])
+    }
+
+    func disconnect() { document = nil }
+    func interrupt(_ hook: @escaping @Sendable () async throws -> Void) { onDownload = hook }
+    func truncateDownload() { truncate = true }
+
+    func archive(_ version: String) throws -> Data {
+        let file = version == "1.0.0" ? "ComponentContract/writing.zip" : "ComponentUpdates/writing-" + version + ".zip"
+        return try Data(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().appending(path: "Fixtures/" + file))
     }
     private(set) var requests: [String] = []
     func configure(_ version: String, transferred: Bool = false) {
@@ -21,25 +54,31 @@ private actor MockReleaseSource {
         self.transferred = transferred
     }
 
-    func fetch(_ url: String) throws -> Data {
+    func fetch(_ url: String) async throws -> Data {
         requests.append(url)
-        if url.hasPrefix("https://raw.githubusercontent.com/") {
-            guard let index else { throw URLError(.notConnectedToInternet) }
-            return try JSONEncoder().encode(index)
+        if url == OfficialCatalog.url {
+            guard let document else { throw URLError(.notConnectedToInternet) }
+            return document
         }
-        let official = url.contains("Aides-Project/")
-        let repository = official ? "Aides-Project/comp-writing" : "Community/fork"
+        if url.hasPrefix("https://registry.aides.dev/packages/writing/") {
+            let version = String(url.split(separator: "/").dropLast().last ?? "")
+            guard url == "https://registry.aides.dev/packages/writing/\(version)/writing-\(version).zip"
+            else { throw URLError(.badURL) }
+            let data = try archive(version)
+            if let hook = onDownload { onDownload = nil; try await hook() }
+            if truncate { return data.dropLast() }
+            return data
+        }
+        let repository = "Community/fork"
         let base = "https://api.github.com/repos/" + repository
         if url == base {
-            let owner = official ? 368857922 : transferred ? 1002 : 1001
-            let record = CJ.object(["id": .int(official ? officialID : 456), "full_name": .string(repository),
+            let owner = transferred ? 1002 : 1001
+            let record = CJ.object(["id": .int(456), "full_name": .string(repository),
                                     "private":.bool(false), "owner": .object(["id": .int(owner),"type":.string("Organization")])])
             return try JSONEncoder().encode(record)
         }
         let name = "writing-" + version + ".zip"
-        let file = version == "1.0.0" ? "ComponentContract/writing.zip" : "ComponentUpdates/" + name
-        let data = try Data(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .deletingLastPathComponent().appending(path: "Fixtures/" + file))
+        let data = try archive(version)
         let digest = LocalImport.digest(data)
         let asset = "https://github.com/" + repository + "/releases/download/v" + version + "/" + name
         if url == asset { return data }
@@ -48,7 +87,7 @@ private actor MockReleaseSource {
             throw URLError(.badURL)
         }
         let sidecarDigest = LocalImport.digest(Data((digest+"  "+name).utf8))
-        let release = CJ.object(["immutable": .bool(official && immutable),"tag_name": .string("v" + version), "draft": .bool(false), "prerelease": .bool(false),
+        let release = CJ.object(["immutable": .bool(false),"tag_name": .string("v" + version), "draft": .bool(false), "prerelease": .bool(false),
             "assets": .array([
                 .object(["name": .string(name), "browser_download_url": .string(asset), "digest": .string("sha256:" + digest)]),
                 .object(["name": .string(name + ".sha256"), "digest": .string("sha256:" + sidecarDigest), "browser_download_url": .string(asset + ".sha256")])
@@ -64,7 +103,9 @@ struct ComponentUpdateTests {
         let gateway: OperationGateway
         let device = PairedDevice(name: "Desktop")
         let area = Area(name: "Workspace", icon: .book, sortOrder: 0)
-        var distribution: ComponentDistribution { .init(fetch: { try await remote.fetch($0) }) }
+        var distribution: ComponentDistribution {
+            .init(keys: ["test": remote.key.publicKey.rawRepresentation.base64EncodedString()], fetch: { try await remote.fetch($0) })
+        }
 
         init() async throws {
             let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
@@ -88,8 +129,24 @@ struct ComponentUpdateTests {
             return try await gateway.manage(.object(input), device: device.id, service: service, distribution: distribution)
         }
 
+        func selection() async throws -> [String:CJ] {
+            let index = try await perform("index")
+            let entry = try #require(index["entries"]?.list.first)
+            let target = try #require(index["selections"]?["writing"])
+            var payload = ["delivery": CJ.string("registry"), "catalogEntry": entry]
+            for key in ["catalogRevision","deviceID","workspaceID"] { payload[key] = index[key] }
+            payload["installation"] = target["installation"]
+            payload["generation"] = target["generation"]
+            return payload
+        }
+
         func install(_ name: String) async throws -> InstalledComponent {
-            try await perform("install", ["repository": .string(name)])
+            if name.hasPrefix("Aides-Project/") {
+                try await remote.publish()
+                try await perform("install", selection())
+            } else {
+                try await perform("install", ["repository": .string(name)])
+            }
             let state = await service.store.snapshot()
             return try #require(state.installed?.values.first { $0.github?.repository == name })
         }
@@ -104,6 +161,7 @@ struct ComponentUpdateTests {
         defer { f.dispose() }
         await #expect(throws: (any Error).self) { try await f.perform("index") }
         let official = try await f.install("Aides-Project/comp-writing")
+        await f.remote.disconnect()
         let fork = try await f.install("Community/fork")
         #expect(official.manifest.id == fork.manifest.id)
         #expect(official.installation != fork.installation && official.github?.official == true && fork.github?.official == false)
@@ -134,7 +192,7 @@ struct ComponentUpdateTests {
         let final = await f.service.store.snapshot()
         #expect(final.installed?.count == 1 && final.bindings?.first?.id == grant.id)
         #expect(final.bindings?.first?.enabled == true && final.bindings?.first?.version == grant.version)
-        #expect(await f.remote.requests.filter { $0.contains("index-v1") }.count == 1)
+        #expect(await f.remote.requests.filter { $0 == OfficialCatalog.url }.count == 4)
         #expect(await f.remote.requests.dropFirst(before).allSatisfy { $0.contains("Community/fork") })
     }
 
@@ -158,7 +216,7 @@ struct ComponentUpdateTests {
         try await f.perform("policy", ["installation": .string(official.storageKey), "updatePolicy": .string("auto")])
         try await f.perform("bind", ["binding": .object(["area": .id(f.area.id), "kind": .string("skill"),
             "entry": .string("example"), "installation": .string(official.storageKey)])])
-        await f.remote.configure("1.0.1")
+        try await f.remote.publish("1.0.1")
         let notices = try await f.check()
         #expect(notices.allSatisfy { $0["status"] == .string("available") })
         #expect(await f.service.store.snapshot().installed?[official.storageKey]?.generation == official.generation)
@@ -181,38 +239,179 @@ struct ComponentUpdateTests {
         #expect(await f.service.store.snapshot().installed?[fork.storageKey]?.generation == fork.generation)
     }
 
-    @Test func catalogPinsRepositoryIdentityReleaseAndReviewedBytes() async throws {
+    @Test func catalogPinsIdentityPermissionsRevisionAndReviewedBytes() async throws {
         let f = try await Fixture()
         defer { f.dispose() }
-        let repo = "Aides-Project/comp-writing"
-        let digest = "11594ba753939733ad18886b40aa659e8b2a3d0ecfd8468c1dc9aba357aa1f73"
-        let fields: [String:CJ] = ["id":.string("writing"),"name":.string("Writing"),
-            "ownerID":.int(368857922),"repositoryID":.int(123),"repository":.string(repo),
-            "version":.string("1.0.0"),"minAidesVersion":.string("0.5.0"),
-            "filename":.string("writing-1.0.0.zip"),"digest":.string(digest)]
-        let entry = CJ.object(fields)
-        let request: [String:CJ] = ["repository":.string(repo),"version":.string("1.0.0"),
-                                     "digest":.string(digest),"catalogEntry":entry]
-        await f.remote.publish([entry],repositoryID:333)
-        await #expect(throws:(any Error).self) { try await f.perform("install",request) }
-        await f.remote.publish([entry],immutable:false)
-        await #expect(throws:(any Error).self) { try await f.perform("install",request) }
-        await #expect(throws:(any Error).self) { try await f.install(repo) }
-        await f.remote.publish([entry,entry])
-        await #expect(throws:(any Error).self) { try await f.perform("install",request) }
-        await f.remote.publish([])
-        await #expect(throws:(any Error).self) { try await f.perform("install",request) }
-        await f.remote.publish([entry])
-        for field in ["id","filename","digest","repositoryID","minAidesVersion"] {
-            var changed = fields
-            changed[field] = .string("modified")
-            let altered = request.merging(["catalogEntry":.object(changed)]) { _,new in new }
+        try await f.remote.publish()
+        let request = try await f.selection()
+        await #expect(throws:(any Error).self) {
+            try await f.perform("install", ["repository": .string("Aides-Project/comp-writing")])
+        }
+        for field in ["token","zip","repository","generation","installation","deviceID","workspaceID","catalogRevision"] {
+            let altered = request.merging([field: CJ.id(UUID())]) { _,new in new }
             await #expect(throws:(any Error).self) { try await f.perform("install",altered) }
         }
+        for field in ["id","filename","digest","repositoryID","minAidesVersion","capabilities","entries"] {
+            var fields = try #require(request["catalogEntry"]?.objectValue)
+            fields[field] = .string("modified")
+            let altered = request.merging(["catalogEntry":.object(fields)]) { _,new in new }
+            await #expect(throws:(any Error).self) { try await f.perform("install",altered) }
+        }
+        try await f.remote.publish(changes:["repositoryID":.int(333)])
+        await #expect(throws:(any Error).self) { try await f.perform("install", request) }
+        try await f.remote.publish(duplicate: true)
+        await #expect(throws:(any Error).self) { try await f.perform("install", request) }
+        try await f.remote.publish(changes:["entries":.array([.object(["kind":.string("view"),"id":.string("example")])])])
+        let falseReview = try await f.selection()
+        await #expect(throws:(any Error).self) { try await f.perform("install", falseReview) }
+        try await f.remote.publish()
+        await f.remote.interrupt { try await f.remote.publish(withdrawn: true) }
+        await #expect(throws:(any Error).self) { try await f.perform("install",request) }
         #expect(await f.service.store.snapshot().installed?.isEmpty != false)
+
+        try await f.remote.publish()
+        await f.remote.interrupt { try await f.remote.publish() }
         try await f.perform("install",request)
         let state = await f.service.store.snapshot()
         #expect(state.installed?.values.first?.github?.repositoryID == 123)
-        #expect(state.installed?.values.first?.digest == digest)
+        #expect(state.installed?.values.first?.digest == request["catalogEntry"]?["digest"]?.text)
+        #expect(await f.remote.requests.allSatisfy { $0.hasPrefix("https://registry.aides.dev/") })
+    }
+
+    @Test func cachedCatalogIsReadOnlyAndRollbackIsRejectedAcrossRestart() async throws {
+        let f = try await Fixture()
+        defer { f.dispose() }
+        try LocalImport.makeDirectory(f.gateway.registry.data)
+        try Data(#"{"schemaVersion":1,"entries":[]}"#.utf8)
+            .write(to: f.gateway.registry.data.appending(path:"official-index-v1.json"))
+        await #expect(throws:(any Error).self) { try await f.perform("index") }
+        try await f.remote.publish(revision: 4)
+        let request = try await f.selection()
+        let reopened = try await AidesService(host: f.service.host)
+        try await f.remote.publish(revision: 3)
+        let cached = try await f.gateway.manage(.object(["action": .string("index")]), device: f.device.id,
+            service: reopened, distribution: f.distribution)
+        #expect(cached["cached"] == .bool(true))
+        #expect(cached["catalogRevision"] == .int(4))
+        await #expect(throws:(any Error).self) { try await f.perform("install",request) }
+        try await f.remote.publish(revision: 4, withdrawn: true)
+        #expect(try await f.perform("index")["cached"] == .bool(true))
+        await f.remote.disconnect()
+        #expect(try await f.perform("index")["cached"] == .bool(true))
+        await #expect(throws:(any Error).self) { try await f.perform("install",request) }
+        #expect(await f.service.store.snapshot().installed?.isEmpty != false)
+    }
+
+    @Test func officialRepairAndVersionOnlyUpdateKeepIdentityAndNeverAdoptLocalImports() async throws {
+        let f = try await Fixture()
+        defer { f.dispose() }
+        let original = try await f.install("Aides-Project/comp-writing")
+        let zip = try await f.remote.archive("1.0.0")
+        try await f.perform("install", ["zip": .string(zip.base64EncodedString())])
+        let local = try #require(await f.service.store.snapshot().installed?.values.first { $0.github == nil })
+        try await f.perform("install", f.selection())
+        let intact = await f.service.store.snapshot()
+        #expect(intact.installed?[original.storageKey]?.generation == original.generation)
+        let old = f.gateway.registry.root.appending(path: original.directoryName).appending(path: "component.json")
+        try Data("damaged".utf8).write(to: old)
+        #expect(try await f.perform("index")["selections"]?["writing"]?["status"] == .string("repair"))
+        let request = try await f.selection()
+        try await f.perform("install", request)
+        let repaired = try #require(await f.service.store.snapshot().installed?[original.storageKey])
+        #expect(repaired.generation != original.generation)
+        #expect(repaired.digest == original.digest)
+        await #expect(throws:(any Error).self) { try await f.perform("install", request) }
+        try await f.perform("policy", ["installation": .string(original.storageKey), "updatePolicy": .string("auto")])
+        try await f.remote.publish("1.0.1")
+        #expect(try await f.check().first?["status"] == .string("installed"))
+        let upgraded = await f.service.store.snapshot()
+        #expect(upgraded.installed?[original.storageKey]?.manifest.version == "1.0.1")
+        #expect(upgraded.installed?[local.storageKey]?.generation == local.generation)
+        try await f.remote.publish("1.0.2")
+        #expect(try await f.check().first?["status"] == .string("available"))
+        #expect(await f.service.store.snapshot().installed?[original.storageKey]?.manifest.version == "1.0.1")
+        #expect(await f.remote.requests.allSatisfy { $0.hasPrefix("https://registry.aides.dev/") })
+    }
+
+    @Test func rejectionWhenRevokedOrInterruptedDuringDownload() async throws {
+        let f = try await Fixture()
+        defer { f.dispose() }
+        try await f.remote.publish()
+        let request = try await f.selection()
+        await f.remote.interrupt { try await f.service.store.update { $0.app.devices.removeAll() } }
+        await #expect(throws:(any Error).self) { try await f.perform("install", request) }
+        await #expect(throws:(any Error).self) { try await f.perform("index") }
+        try await f.service.store.update { $0.app.devices.append(f.device) }
+        await f.remote.truncateDownload()
+        await #expect(throws:(any Error).self) { try await f.perform("install", request) }
+        #expect(await f.service.store.snapshot().installed?.isEmpty != false)
+    }
+
+    @Test func concurrentConfirmationCommitsOnlyOnce() async throws {
+        let f = try await Fixture()
+        defer { f.dispose() }
+        try await f.remote.publish()
+        let request = try await f.selection()
+        async let first = try? f.perform("install",request)
+        async let second = try? f.perform("install",request)
+        let results = await [first, second]
+        #expect(results.compactMap { $0 }.count == 1)
+        #expect(await f.service.store.snapshot().installed?.count == 1)
+    }
+
+    @Test func hostCompatibilityUsesServerBuild() throws {
+        #expect(try PackageContract.supports(AidesVersion.current))
+        #expect(try PackageContract.supports("0.5.0", host: "0.6.0"))
+        #expect(try !PackageContract.supports("0.6.1", host: "0.6.0"))
+    }
+
+    /// Set AIDES_VERIFY_REGISTRY to "production" for a public readback or to
+    /// an isolated publisher fixture directory (payload.json + comp-*/dist).
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_VERIFY_REGISTRY"] != nil))
+    func verifyFiveOfficialPackages() async throws {
+        let location = try #require(ProcessInfo.processInfo.environment["AIDES_VERIFY_REGISTRY"])
+        let f = try await Fixture()
+        defer { f.dispose() }
+        let source: ComponentDistribution
+        if location == "production" {
+            source = ComponentDistribution()
+        } else {
+            let folder = URL(fileURLWithPath: location)
+            let key = Curve25519.Signing.PrivateKey()
+            let input = try PackageJSON.decode(Data(contentsOf: folder.appending(path: "payload.json")), path: "registry")
+            var fields = try #require(input.objectValue)
+            let formatter = ISO8601DateFormatter()
+            fields["issuedAt"] = .string(formatter.string(from: .now))
+            fields["expiresAt"] = .string(formatter.string(from: Date.now.addingTimeInterval(86400)))
+            let bytes = try JSONEncoder().encode(fields)
+            let document = try JSONEncoder().encode(["keyId":"test", "payload":bytes.base64EncodedString(),
+                "signature":key.signature(for: bytes).base64EncodedString()])
+            source = ComponentDistribution(keys: ["test":key.publicKey.rawRepresentation.base64EncodedString()]) { path in
+                if path == OfficialCatalog.url { return document }
+                guard let row = input["entries"]?.list.first(where: {
+                    path == "https://registry.aides.dev/packages/" + ($0["id"]?.text ?? "") + "/" +
+                        ($0["version"]?.text ?? "") + "/" + ($0["filename"]?.text ?? "")
+                }) else { throw URLError(.badURL) }
+                return try Data(contentsOf: folder.appending(path: "comp-" + row.field("id") + "/dist/" + row.field("filename")))
+            }
+        }
+        for id in ["library","finance","calendar","github","terminal"] {
+            let index = try await f.gateway.manage(.object(["action":.string("index")]), device: f.device.id,
+                service: f.service, distribution: source)
+            #expect(index["cached"] == .bool(false))
+            let entry = try #require(index["entries"]?.list.first { $0["id"] == .string(id) })
+            #expect(index["selections"]?[id]?["status"] == .string("installable"))
+            var request: [String:CJ] = ["action":.string("install"), "delivery":.string("registry"), "catalogEntry":entry]
+            for field in ["workspaceID","deviceID","revision","catalogRevision"] { request[field] = index[field] }
+            _ = try await f.gateway.manage(.object(request), device: f.device.id, service: f.service, distribution: source)
+            let state = await f.service.store.snapshot()
+            let record = try #require(state.installed?.values.first { $0.manifest.id == id })
+            #expect(record.github?.official == true && record.digest == entry["digest"]?.text)
+            #expect(state.bindings?.isEmpty != false && state.components.connections.isEmpty)
+            try f.gateway.registry.verifyContents(record)
+            print("Validated", id, record.manifest.version, entry["digest"]?.text ?? "")
+        }
+        let state = await f.service.store.snapshot()
+        #expect(state.installed?.count == 5)
     }
 }

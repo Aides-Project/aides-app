@@ -64,6 +64,12 @@ extension OperationGateway {
         }
         let current = await service.store.snapshot()
         guard try policy.page(device, in: current) == scope else { throw OperationGateway.Denied() }
+        let damaged = Set(try inventory(current, device: device).invalid)
+        var selections = [String:CJ]()
+        for entry in catalog.entries {
+            let selection = CatalogSelection(entry: entry, in: current, damaged: damaged)
+            selections[try entry.field("id")] = selection.projection
+        }
         let formatter = ISO8601DateFormatter()
         return .object([
             "workspaceID": .id(scope.workspace), "deviceID": .id(device),
@@ -72,7 +78,7 @@ extension OperationGateway {
             "issuedAt": .string(formatter.string(from: catalog.issuedAt)),
             "expiresAt": .string(formatter.string(from: catalog.expiresAt)),
             "cached": .bool(reason != nil), "reason": reason.map(CJ.string) ?? .null,
-            "entries": .array(catalog.entries)
+            "entries": .array(catalog.entries), "selections": .object(selections)
         ])
     }
 }

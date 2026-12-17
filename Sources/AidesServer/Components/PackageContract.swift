@@ -66,6 +66,10 @@ struct PackageContract {
         return numbers
     }
 
+    static func supports(_ minimum: String, host: String = AidesVersion.current) throws -> Bool {
+        try !precedes(host, minimum)
+    }
+
     /// Build metadata is not part of precedence. Compare numeric prerelease
     /// identifiers by length before ASCII order so large identifiers cannot overflow.
     static func precedes(_ current:String, _ proposed:String) throws -> Bool {
@@ -103,7 +107,8 @@ struct PackageContract {
         guard manifest["schemaVersion"]?.intValue == 1 else { throw StorageError("schemaVersion: component.json#/schemaVersion") }
         guard Self.validID(manifest["id"]?.text ?? "") else { throw StorageError("id: component.json#/id") }
         for k in ["minAidesVersion","version"] {
-            guard let parts = try? Self.version(manifest.field(k)), k != "minAidesVersion" || ![0,5,0].lexicographicallyPrecedes(parts)
+            guard let required = manifest[k]?.stringValue, (try? Self.version(required)) != nil,
+                  k != "minAidesVersion" || (try? Self.supports(required)) == true
             else { throw StorageError("version: \(root)/\(k)") }
         }
         try manifest.packageString("name",root)
