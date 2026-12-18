@@ -14,7 +14,7 @@ struct ServerDeviceSettingsView: View {
 
     var body: some View {
         Form {
-            Section(L10n.text("Server")) {
+            Section {
                 SettingsDetail(L10n.text("Device mode"), value: workspace.isLocalMode
                     ? L10n.text("Run on This Mac") : L10n.text("Connect to Another Device"))
                 SettingsDetail(L10n.text("Server address"), value: workspace.address)
@@ -61,11 +61,17 @@ struct ServerDeviceSettingsView: View {
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+            } header: {
+                DesktopSectionHeader(L10n.text("Server"))
             }
             if showsPairing { pairingSection }
             if workspace.isConnected { pairedDevices }
         }
         .formStyle(.grouped)
+        .preference(key: SettingsDraftKey.self, value: showsPairing && (
+            !pairingCode.isEmpty || deviceName != workspace.deviceName ||
+            remoteAddress != (workspace.isLocalMode ? "" : workspace.address)
+        ))
         .alert(L10n.text("Permanently delete the local workspace?"), isPresented: Binding(
             get: { pendingConfirmation != nil },
             set: { if !$0 { pendingConfirmation = nil } }
@@ -100,15 +106,15 @@ struct ServerDeviceSettingsView: View {
     }
 
     private var pairingSection: some View {
-        Section(L10n.text("Pair with a Server")) {
+        Section {
             SettingsField(L10n.text("Server address")) {
-                TextField("https://server.example.net", text: $remoteAddress)
+                TextField("https://server.example.net", text: $remoteAddress).labelsHidden().multilineTextAlignment(.leading).desktopInput()
             }
             SettingsField(L10n.text("Device name")) {
-                TextField("Mac", text: $deviceName)
+                TextField("Mac", text: $deviceName).labelsHidden().multilineTextAlignment(.leading).desktopInput()
             }
             SettingsField(L10n.text("Pairing code")) {
-                SecureField(L10n.text("Pairing code"), text: $pairingCode)
+                SecureField(L10n.text("Pairing code"), text: $pairingCode).labelsHidden().multilineTextAlignment(.leading).desktopInput()
             }
             Text(L10n.text("Create a pairing code in Server & Devices on a Mac already connected to that server."))
                 .desktopUIFont(.callout)
@@ -123,13 +129,14 @@ struct ServerDeviceSettingsView: View {
                 .buttonStyle(.desktopFlatProminent)
                 .disabled(remoteAddress.trimmed.isEmpty || pairingCode.trimmed.isEmpty)
             }
+        } header: {
+            DesktopSectionHeader(L10n.text("Pair with a Server"))
         }
-        .textFieldStyle(.roundedBorder)
         .disabled(!canSwitch)
     }
 
     private var pairedDevices: some View {
-        Section(L10n.text("Paired devices")) {
+        Section {
             ForEach(workspace.state.devices) { device in
                 HStack {
                     VStack(alignment: .leading, spacing: 3) {
@@ -153,6 +160,8 @@ struct ServerDeviceSettingsView: View {
                         .accessibilityValue(code)
                 }
             }
+        } header: {
+            DesktopSectionHeader(L10n.text("Paired devices"))
         }
         .disabled(!canSwitch || workspace.connectionError != nil)
     }

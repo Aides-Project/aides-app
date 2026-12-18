@@ -160,6 +160,7 @@ struct TurnReview: Equatable {
 }
 
 struct ChatTurnBar: View {
+    @Environment(\.desktopPalette) private var palette
     let workspace: Workspace
     let chat: Chat
     let target: ChatTurnTarget?
@@ -214,7 +215,7 @@ struct ChatTurnBar: View {
                 if scoped { suggestions } else { ProgressView().controlSize(.small) }
             }
         }
-        .buttonStyle(.link)
+        .desktopLink()
         .frame(maxWidth: .infinity, alignment: .leading)
         .disabled(workspace.isWorking)
         .task(id: scope) { await load(scope) }
@@ -244,7 +245,7 @@ struct ChatTurnBar: View {
                                         }
                                     }
                                     .padding(.horizontal, 8).frame(height: 32)
-                                    .background(sources.focusedID == item.id ? DesktopSurface.selection : .clear,
+                                    .background(sources.focusedID == item.id ? palette.selection.background : .clear,
                                                 in: .rect(cornerRadius: 7))
                                     .contentShape(.rect)
                                 }.buttonStyle(.plain).help(item.displayTitle).id(item.id)

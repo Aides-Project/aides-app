@@ -20,6 +20,7 @@ struct ChatSidebarSize {
 }
 
 struct ChatSidebarDivider: View {
+    @Environment(\.desktopPalette) private var palette
     let width: CGFloat
     let size: ChatSidebarSize
     let resize: (CGFloat) -> Void
@@ -33,7 +34,7 @@ struct ChatSidebarDivider: View {
             .fill(.clear)
             .overlay {
                 Rectangle()
-                    .fill(isHovering || initialWidth != nil ? Color.accentColor : Color(nsColor: .separatorColor))
+                    .fill(isHovering || initialWidth != nil ? palette.focus : Color(nsColor: .separatorColor))
                     .frame(width: isHovering || initialWidth != nil ? 2 : 1)
             }
             .background(CursorRegion().allowsHitTesting(false))

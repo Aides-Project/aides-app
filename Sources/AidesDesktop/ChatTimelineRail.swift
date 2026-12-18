@@ -114,6 +114,7 @@ struct ChatTimelineTurns {
 }
 
 struct ChatTimelineRail: View {
+    @Environment(\.desktopPalette) private var palette
     static let gutter: CGFloat = 39
 
     let messages: [Message]
@@ -176,7 +177,7 @@ struct ChatTimelineRail: View {
                     let tickY = scale.position(ofTick: scale.tick(for: hovered)) - offset
                     if (0...viewport.height).contains(tickY) || overPreview {
                         let width = min(295, max(1, geometry.size.width - Self.gutter - 12))
-                        let height = max(104, 52 + 4 * typography.uiSize)
+                        let height = max(104, 52 + 4 * typography.contentSize)
                         let proposedTop = top + tickY - height / 2
                         let cardTop = max(0, min(proposedTop, geometry.size.height - height))
                         preview(messages[hovered])
@@ -238,7 +239,7 @@ struct ChatTimelineRail: View {
         .overlay {
             ZStack {
                 ChatTimelineTicks(scale: scale, range: first...last, offset: offset,
-                                  visible: visibleTicks, bookmarks: bookmarkedTicks)
+                                  visible: visibleTicks, bookmarks: bookmarkedTicks, marker: palette.focus)
                     .equatable()
                 if let focus {
                     ChatTimelineFocus(scale: scale, offset: offset, focus: focus, visible: visibleTicks)
@@ -362,7 +363,7 @@ struct ChatTimelineRail: View {
                     toggleBookmark(message.id)
                 } label: {
                     Image(systemName: saved ? "bookmark.fill" : "bookmark")
-                        .foregroundStyle(saved ? Color.accentColor : Color.secondary)
+                        .foregroundStyle(saved ? palette.focus : Color.secondary)
                         .frame(width: 26, height: 24)
                 }
                 .buttonStyle(.plain)
@@ -375,7 +376,7 @@ struct ChatTimelineRail: View {
                 Text(excerpt)
                     .contentTransition(reduceMotion ? .identity : .opacity)
                     .animation(reduceMotion ? nil : .linear(duration: 0.06), value: message.id)
-                    .desktopUIFont(.body)
+                    .desktopContentFont()
                     .lineLimit(3, reservesSpace: true)
                     .multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -402,6 +403,7 @@ private struct ChatTimelineTicks: View, Equatable {
     let offset: CGFloat
     let visible: Set<Int>
     let bookmarks: Set<Int>
+    let marker: Color
 
     var body: some View {
         Canvas { context, _ in
@@ -422,7 +424,7 @@ private struct ChatTimelineTicks: View, Equatable {
             }
             context.fill(regular, with: .color(.primary.opacity(0.25)))
             context.fill(inView, with: .color(.primary.opacity(0.58)))
-            context.fill(saved, with: .color(.accentColor))
+            context.fill(saved, with: .color(marker))
         }
     }
 }

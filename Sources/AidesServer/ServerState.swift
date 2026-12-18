@@ -50,6 +50,7 @@ struct ServerState: Codable, Sendable {
 
     var chatState: AppState {
         var chat = app
+        chat.supportsExtendedAreaAppearance = true
         chat.areas = app.areas
         chat.projects = app.projects.map { project in
             var result = project.forWorkspaceClient

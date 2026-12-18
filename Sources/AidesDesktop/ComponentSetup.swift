@@ -50,6 +50,7 @@ struct ComponentSetupTarget: Identifiable, Equatable {
 }
 
 struct ComponentSetupFlow: View {
+    @Environment(\.desktopPalette) private var palette
     let workspace: Workspace
     let target: ComponentSetupTarget
     let close: () -> Void
@@ -86,7 +87,9 @@ struct ComponentSetupFlow: View {
                         ForEach(workspace.state.areas.sorted { $0.sortOrder < $1.sortOrder }) { item in
                             Button { areaID = item.id } label: {
                                 HStack(spacing: 10) {
-                                    Image(systemName: item.icon.rawValue).frame(width: 20)
+                                    Image(systemName: item.icon.displaySymbol)
+                                        .foregroundStyle(palette.areaIcon(item.tint).color)
+                                        .frame(width: 20)
                                     Text(item.name).multilineTextAlignment(.leading)
                                     Spacer()
                                     Image(systemName: "chevron.right").foregroundStyle(.secondary)

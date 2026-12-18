@@ -2,9 +2,11 @@ import AppKit
 import SwiftUI
 
 @MainActor
+@Observable
 final class ChatComposerFocus {
-    weak var field: ComposerTextView?
-    private var range: NSRange?
+    @ObservationIgnored weak var field: ComposerTextView?
+    @ObservationIgnored private var range: NSRange?
+    var isFocused = false
 
     func save() { range = field?.selectedRange() }
 
@@ -71,14 +73,10 @@ struct ChatComposerInput: NSViewRepresentable {
         guard let field = scroll.documentView as? ComposerTextView else { return }
         field.placeholder = placeholder
         field.setAccessibilityLabel(placeholder)
-        let font = NSFont.systemFont(ofSize: fontSize)
-        if field.font != font {
-            field.font = font
-            field.needsDisplay = true
-        }
         if !field.hasMarkedText(), field.string != text {
             field.string = text
         }
+        field.applyFontSize(fontSize)
         field.setInputEnabled(enabled, focus: focus)
     }
 
@@ -165,6 +163,29 @@ struct ChatComposerInput: NSViewRepresentable {
 
 final class ComposerTextView: NSTextView {
     private var inputEnabled = true
+    private weak var focus: ChatComposerFocus?
+
+    // Focus changes also occur inside updateNSView when overlays open or
+    // close. Read the settled responder on the next main actor turn.
+    private func updateFocus() {
+        Task { @MainActor [weak self] in
+            guard let self, let focus, focus.field === self else { return }
+            focus.isFocused = window?.firstResponder === self
+        }
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        guard super.becomeFirstResponder() else { return false }
+        updateFocus()
+        return true
+    }
+
+    override func resignFirstResponder() -> Bool {
+        guard super.resignFirstResponder() else { return false }
+        updateFocus()
+        return true
+    }
+
     override var acceptsFirstResponder: Bool { inputEnabled && super.acceptsFirstResponder }
     override var canBecomeKeyView: Bool { inputEnabled && super.canBecomeKeyView }
 
@@ -172,6 +193,7 @@ final class ComposerTextView: NSTextView {
     // Release focus before disabling selection, then restore it only if this
     // editor had a saved selection when the overlay opened.
     func setInputEnabled(_ enabled: Bool, focus: ChatComposerFocus?) {
+        self.focus = focus
         guard inputEnabled != enabled else { return }
         if !enabled, let window, window.firstResponder === self {
             focus?.save()
@@ -200,6 +222,23 @@ final class ComposerTextView: NSTextView {
         pasting = true
         defer { pasting = false }
         super.paste(sender)
+    }
+
+    // AppKit owns the marked range during IME composition. Defer a size
+    // change until it commits, then update both existing and future text.
+    private var pendingFontSize: CGFloat?
+
+    func applyFontSize(_ size: CGFloat) {
+        if hasMarkedText() {
+            pendingFontSize = size
+            return
+        }
+        pendingFontSize = nil
+        let requested = NSFont.systemFont(ofSize: size)
+        guard font != requested || typingAttributes[.font] as? NSFont != requested else { return }
+        font = requested
+        typingAttributes[.font] = requested
+        needsDisplay = true
     }
 
     var placeholder = "" {
@@ -235,11 +274,13 @@ final class ComposerTextView: NSTextView {
 
     override func unmarkText() {
         super.unmarkText()
+        if let pendingFontSize { applyFontSize(pendingFontSize) }
         needsDisplay = true
     }
 
     override func didChangeText() {
         super.didChangeText()
+        if let pendingFontSize { applyFontSize(pendingFontSize) }
         needsDisplay = true
     }
 }

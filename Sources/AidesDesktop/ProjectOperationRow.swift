@@ -62,7 +62,7 @@ struct ProjectOperationRow: View {
                     Button(L10n.text("Cancel project check")) {
                         Task { await workspace.cancel(task.id) }
                     }
-                    .buttonStyle(.link)
+                    .desktopLink()
                     .disabled(workspace.isWorking)
                 }
             }
@@ -105,11 +105,11 @@ struct ProjectOperationRow: View {
                     Text(L10n.text("No network destination"))
                 }
                 Text(L10n.text("Payload · \(entry.payloadBytes) bytes"))
-                Text(L10n.text("Script SHA-256 · \(entry.scriptDigest)")).font(.caption.monospaced())
+                Text(L10n.text("Script SHA-256 · \(entry.scriptDigest)")).desktopUIFont(.caption, design: .monospaced)
                 if let code = entry.exitCode { Text(L10n.text("Exit code · \(code)")) }
                 if let changes = entry.changes {
                     Text(L10n.text("Proposed contents")).fontWeight(.medium)
-                    Text(verbatim: changes).font(.callout.monospaced()).foregroundStyle(.primary)
+                    Text(verbatim: changes).desktopCodeFont().foregroundStyle(.primary)
                 }
                 Text(L10n.text(entry.reasonLabel))
                 if let expires = entry.expires {
@@ -137,7 +137,7 @@ struct ProjectOperationRow: View {
         case .review:
             HStack {
                 Button(L10n.text("Approve once")) { respond(details, approve: true) }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.desktopFlatProminent)
                 Button(L10n.text("Deny")) { respond(details, approve: false) }
             }
         case .resume, .verify:

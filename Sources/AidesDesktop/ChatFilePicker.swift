@@ -5,7 +5,7 @@ import Vision
 
 @MainActor
 enum ChatFilePicker {
-    static func select(keeping existing: [ChatFileAttachment], supportsImages: Bool) async throws -> [ChatFileAttachment]? {
+    static func select(keeping existing: [ChatFileAttachment], supportsImages: Bool, contentSize: CGFloat) async throws -> [ChatFileAttachment]? {
         guard existing.count < ChatFileAttachment.maximumCount else { throw ChatAttachmentError.count }
 
         let panel = NSOpenPanel()
@@ -47,6 +47,7 @@ enum ChatFilePicker {
             let view = NSTextView(frame: viewer.contentView.bounds)
             view.isEditable = false
             view.string = text
+            view.font = .systemFont(ofSize: contentSize)
             viewer.documentView = view
             alert.accessoryView = viewer
             alert.addButton(withTitle: L10n.text("Attach text"))

@@ -14,6 +14,8 @@ extension EnvironmentValues {
 }
 
 struct ComponentRenderer: View {
+    @Environment(\.desktopTypography) private var typography
+    @Environment(\.desktopPalette) private var palette
     let page: ComponentPage
     let data: [String: ComponentJSON]
     @Binding var state: ComponentJSON
@@ -126,14 +128,14 @@ struct ComponentRenderer: View {
                 return AnyView(PageMultilineField(title: title, text: value(key)))
             }
             return AnyView(TextField(title,text:value(key),axis:.vertical)
-                .lineLimit(2...8).textFieldStyle(.roundedBorder).accessibilityLabel(title))
+                .lineLimit(2...8).desktopInput(.multiline).accessibilityLabel(title))
         case "toggle":
             return AnyView(Toggle(title,isOn:Binding(get:{state.flag(key)},set:{state = state.updating(key,.bool($0))})))
         case "picker":
             return AnyView(Picker(title,selection:value(key)) {
                 Text(L10n.text("None")).tag("")
                 ForEach(node.strings("options"),id:\.self) { Text(page.localize($0)).tag($0) }
-            }.fixedSize())
+            }.desktopSelectionControl().fixedSize())
         case "button":
             let ready = page.action(action).map { ComponentActionForm.ready($0,result:result) } ?? false
             return AnyView(Button(title) { submittedRow = row; perform(action,row) }
@@ -179,16 +181,19 @@ struct ComponentRenderer: View {
         case "markdown":
             var rich = (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
             rich.link = nil
-            return AnyView(Text(rich).textSelection(.enabled))
+            for run in rich.runs where run.inlinePresentationIntent?.contains(.code) == true {
+                rich[run.range].font = Font.system(size: typography.codeSize, design: .monospaced)
+            }
+            return AnyView(Text(rich).desktopContentFont().textSelection(.enabled))
         case "code", "diff":
             let lines = String(text.prefix(100_000)).components(separatedBy: "\n")
             return AnyView(ScrollView(.horizontal) {
                 LazyVStack(alignment: .leading, spacing: 2) {
                     ForEach(lines.indices, id: \.self) { i in
                         Text(lines[i]).foregroundStyle(node.text("type") != "diff" ? Color.primary :
-                            lines[i].hasPrefix("-") ? .red : lines[i].hasPrefix("+") ? .green : .primary)
+                            lines[i].hasPrefix("-") ? palette.deletion : lines[i].hasPrefix("+") ? palette.addition : .primary)
                     }
-                }.font(.system(.callout, design: .monospaced)).textSelection(.enabled)
+                }.desktopCodeFont().textSelection(.enabled)
             })
         default: return AnyView(Text(L10n.text("Unsupported component page.")))
         }
@@ -228,14 +233,15 @@ private struct PageSearch: View {
     private var blank: Bool { text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty }
     var body: some View {
         HStack {
-            Image(systemName:"magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
-            TextField(title,text:$text).textFieldStyle(.plain).focused($focused)
-                .accessibilityIdentifier("component-search-field")
-                .onSubmit { if !blank { search() } }.accessibilityLabel(title)
+            HStack(spacing: 6) {
+                Image(systemName:"magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                TextField(title,text:$text).textFieldStyle(.plain).focused($focused)
+                    .accessibilityIdentifier("component-search-field")
+                    .onSubmit { if !blank { search() } }.accessibilityLabel(title)
+                DesktopClearSearch(text: $text) { focused = true }
+            }.desktopInput(.search)
             Button(label,action:search).buttonStyle(.desktopFlat).disabled(blank)
         }
-        .padding(8)
-        .background(.primary.opacity(0.045),in:RoundedRectangle(cornerRadius:9))
         .task(id: enabled) {
             guard enabled else { return }
             await Task.yield()
@@ -250,24 +256,15 @@ private struct PageMultilineField: View {
     let title: String
     @Binding var text: String
     @Environment(\.desktopTypography) private var typography
-    @FocusState private var focused: Bool
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: DesktopSurface.rowRadius, style: .continuous)
         VStack(alignment: .leading, spacing: 6) {
             Text(title).desktopUIFont(.callout, weight: .medium)
             TextEditor(text: $text)
-                .focused($focused)
-                .font(.system(size: typography.codeSize, design: .monospaced))
+                .desktopCodeFont()
                 .scrollContentBackground(.hidden)
-                .padding(8)
                 .frame(height: max(112, typography.codeSize * 6))
-                .background(.primary.opacity(0.032), in: shape)
-                .overlay {
-                    shape.strokeBorder(focused ? Color.accentColor : Color.primary.opacity(0.14),
-                                       lineWidth: focused ? 2 : 1)
-                        .allowsHitTesting(false)
-                }
+                .desktopInput(.multiline)
                 .accessibilityLabel(title)
         }
     }

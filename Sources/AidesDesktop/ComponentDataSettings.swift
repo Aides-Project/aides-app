@@ -18,26 +18,26 @@ struct ComponentDataSettings: View {
     }
 
     var body: some View {
-        Section(L10n.text("Workspace data")) {
+        Section {
             ForEach(client.datasets, id: \.fieldID) { dataset in
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(dataset.fieldName + " · " + String(dataset.fieldID.prefix(8))).font(.headline)
+                    Text(dataset.fieldName + " · " + String(dataset.fieldID.prefix(8))).desktopUIFont(.headline)
                     if let manager = client.installations.first(where: { $0.fieldID == dataset.text("manager") }) {
-                        Text(manager.packageLabel).font(.caption).foregroundStyle(.secondary)
+                        Text(manager.packageLabel).desktopUIFont(.caption).foregroundStyle(.secondary)
                     } else {
-                        Text(L10n.text("No managing component")).font(.caption).foregroundStyle(.secondary)
+                        Text(L10n.text("No managing component")).desktopUIFont(.caption).foregroundStyle(.secondary)
                     }
                     HStack {
                         Button(L10n.text("View")) { export(dataset, preview: true) }
                         Menu(L10n.text("Export")) {
                             Button("JSON") { export(dataset) }
                             Button("CSV") { export(dataset, format: "csv") }
-                        }
+                        }.desktopSelectionControl()
                         Menu(L10n.text("Change manager")) {
                             ForEach(client.installations.filter { !$0.flag("invalid") }, id: \.fieldID) { item in
                                 Button(item.packageLabel) { reviewTransfer(dataset, to:item) }
                             }
-                        }
+                        }.desktopSelectionControl()
                         Spacer()
                         Button(L10n.text("Delete…"), role: .destructive) {
                             confirmation = ComponentConfirmation(title: L10n.text("Permanently delete this dataset?"),
@@ -51,12 +51,14 @@ struct ComponentDataSettings: View {
                 }
             }
             Button(L10n.text("Restore from JSON…")) { restore() }
+        } header: {
+            DesktopSectionHeader(L10n.text("Workspace data"))
         }
         .disabled(loading)
         .sheet(item: $detail) { dataset in
             VStack(alignment: .leading) {
-                Text(dataset.title).font(.title2)
-                ScrollView { Text(dataset.text).textSelection(.enabled).font(.system(.callout, design: .monospaced)) }
+                Text(dataset.title).desktopUIFont(.title2)
+                ScrollView { Text(dataset.text).textSelection(.enabled).desktopCodeFont() }
                 Button(L10n.text("Done")) { detail = nil }.keyboardShortcut(.cancelAction)
             }.padding().frame(width: 480, height: 470)
         }

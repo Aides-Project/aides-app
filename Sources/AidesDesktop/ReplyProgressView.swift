@@ -206,12 +206,12 @@ struct ReplyRecovery: View {
             }
             if task.status == .failed || task.status == .waiting,
                workspace.state.models.contains(where: { $0.id == task.modelID && $0.kind == .chatGPT }) {
-                Link(L10n.text("Manage ChatGPT plan usage"), destination: ChatGPTLinks.usage)
+                Link(L10n.text("Manage ChatGPT plan usage"), destination: ChatGPTLinks.usage).desktopLink()
             }
         }
         .fixedSize(horizontal: false, vertical: true)
         .desktopUIFont(.callout)
-        .buttonStyle(.link)
+        .desktopLink()
         .disabled(workspace.isWorking)
     }
 
@@ -235,7 +235,7 @@ struct ReplyRecovery: View {
                         Task { await workspace.rebindReplyModel(task.id, to: model.id) }
                     }
                 }
-            }
+            }.desktopSelectionControl()
         } else if workspace.replyOrigins == nil || event?.status == .waiting {
             Button(L10n.text("Continue reply")) {
                 Task { await workspace.resume(task.id, after: event?.sequence) }

@@ -7,9 +7,11 @@ enum AppLanguage: String, CaseIterable, Identifiable {
 
     var id: Self { self }
 
-    var label: String {
+    var label: String { label(in: DesktopLocalization.shared.language) }
+
+    func label(in language: AppLanguage) -> String {
         switch self {
-        case .system: L10n.text("System language")
+        case .system: L10n.systemOption(in: language)
         case .english: "English"
         case .simplifiedChinese: "简体中文"
         }
@@ -18,6 +20,18 @@ enum AppLanguage: String, CaseIterable, Identifiable {
     var resolved: Self {
         guard self == .system else { return self }
         return Locale.preferredLanguages.first?.hasPrefix("zh") == true ? .simplifiedChinese : .english
+    }
+}
+
+extension DesktopAppearance {
+    var label: String { label(in: DesktopLocalization.shared.language) }
+
+    func label(in language: AppLanguage) -> String {
+        switch self {
+        case .system: L10n.systemOption(in: language)
+        case .light: L10n.lookup("Light", language: language)
+        case .dark: L10n.lookup("Dark", language: language)
+        }
     }
 }
 
@@ -42,6 +56,10 @@ final class DesktopLocalization: @unchecked Sendable {
 }
 
 enum L10n {
+    fileprivate static func systemOption(in language: AppLanguage) -> String {
+        lookup("System", language: language)
+    }
+
     static var locale: Locale {
         let language = DesktopLocalization.shared.language
         return language == .system ? .autoupdatingCurrent : Locale(identifier: language.rawValue)
@@ -179,6 +197,7 @@ struct LanguagePicker: View {
             ForEach(AppLanguage.allCases) { language in
                 Text(language.label).tag(language)
             }
-        }
+        }.desktopSelectionControl()
+        .accessibilityValue(localization.language.label)
     }
 }

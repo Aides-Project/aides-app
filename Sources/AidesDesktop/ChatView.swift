@@ -2,7 +2,6 @@ import AidesCore
 import SwiftUI
 
 struct ChatView: View {
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("aides.chatTimeline.bookmarks") private var storedBookmarks = ""
     let workspace: Workspace
@@ -96,6 +95,7 @@ struct ChatView: View {
                     if let report = chat.report, !report.isEmpty {
                         ScrollView {
                             Text(report)
+                                .desktopContentFont()
                                 .textSelection(.enabled)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
@@ -154,7 +154,7 @@ struct ChatView: View {
     private var chatHeader: some View {
         HStack(spacing: 12) {
             Text(chatTitle(chat))
-                .font(.system(size: typography.contentSize, weight: .regular))
+                .desktopUIFont(.title3)
                 .lineLimit(1)
                 .allowsHitTesting(false)
             Spacer(minLength: 4)
@@ -369,13 +369,13 @@ struct ChatView: View {
     }
 
     private var composer: some View {
-        ChatComposerCard {
+        ChatComposerCard(focused: editor.isFocused) {
             if workspace.approvalMode(for: chat) == .delegate { ReviewerNotice(workspace: workspace) }
             if let selection = workspace.projectSelections[chat.id] {
                 HStack {
                     Image(systemName: "folder.badge.gearshape")
                     if staleProjectCheck {
-                        Text(L10n.text("Review the project check and select it again.")).foregroundStyle(.orange)
+                        Text(L10n.text("Review the project check and select it again.")).foregroundStyle(DesktopWarning())
                     } else {
                         Text(selection.runCheck ? L10n.text("Run check.sh") : L10n.text("Inspect check.sh"))
                         if let report = selection.report { Text(verbatim: report).lineLimit(1) }
@@ -404,45 +404,24 @@ struct ChatView: View {
             )
                 .padding(.vertical, 4)
                 .padding(.horizontal, 3)
-            ViewThatFits(in: .horizontal) {
-                HStack {
+            ChatComposerToolbar(minimumModelWidth: typography.uiSize * 7.5) {
+                HStack(spacing: 2) {
                     attachmentMenu
                     contextButton
-                    ApprovalMenu(workspace: workspace, chat: chat, model: selectedModel, compact: false)
-                    Spacer(minLength: 8)
-                    modelPicker(compact: false)
-                    sendButton
+                    ApprovalMenu(workspace: workspace, chat: chat, model: selectedModel)
                 }
-                HStack {
-                    attachmentMenu
-                    contextButton
-                    ApprovalMenu(workspace: workspace, chat: chat, model: selectedModel, compact: true)
-                    Spacer(minLength: 8)
-                    modelPicker(compact: true)
-                    sendButton
-                }
+                modelPicker
+                sendButton
             }
         }
     }
 
-    private func modelPicker(compact: Bool) -> some View {
+    private var modelPicker: some View {
         let title = selectedModel?.name ?? L10n.text("Choose model")
-        return Button {
+        return ChatToolbarSelector(title: title) {
             editor.save()
             modelDialog = ChatSession(workspace)
-        } label: {
-            if compact {
-                Label(title, systemImage: "cpu").labelStyle(.iconOnly).frame(width: 30, height: 28)
-            } else {
-                HStack(spacing: 5) {
-                    Text(title).lineLimit(1).truncationMode(.middle)
-                    Image(systemName: "chevron.down").desktopUIFont(.caption, weight: .semibold)
-                }
-                .fixedSize(horizontal: true, vertical: true)
-                .frame(minHeight: 28)
-            }
         }
-        .buttonStyle(.plain)
         .help(selectedModel.map { "\($0.name) · \(workspace.state.billingLabel(for: $0))" } ?? L10n.text("Choose a model before sending"))
         .accessibilityLabel(L10n.text("Chat model"))
         .accessibilityValue(selectedModel.map { L10n.text("\($0.name), \(workspace.state.billingLabel(for: $0))") } ?? L10n.text("Not selected"))
@@ -462,12 +441,8 @@ struct ChatView: View {
         } label: {
             Image(systemName: pendingReply == nil ? "paperplane.fill" : "stop.fill")
                 .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(canAct ? DesktopSurface.accentLabel(in: colorScheme) : Color.secondary)
-                .frame(width: 32, height: 32)
-                .background(canAct ? Color.accentColor : Color.secondary.opacity(0.14), in: .circle)
-                .contentShape(.circle)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ChatSendButtonStyle())
         .accessibilityLabel(title)
         .help(title)
         .keyboardShortcut(.return, modifiers: .command)
@@ -476,10 +451,10 @@ struct ChatView: View {
 
     private var contextButton: some View {
         Button { showContext = true } label: {
-            Image(systemName: "books.vertical")
+            Image(systemName: "book.and.wrench")
                 .desktopUIFont(.title3).frame(width: 28, height: 28).contentShape(.rect)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ChatToolbarButtonStyle())
         .disabled(workspace.isWorking || turnTarget == nil)
         .help(L10n.text("Skills and references · / for skills, @ for sources"))
         .accessibilityLabel(L10n.text("Skills and references"))
@@ -492,7 +467,7 @@ struct ChatView: View {
                 .frame(width: 30, height: 28)
                 .contentShape(.rect)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ChatToolbarButtonStyle())
         .help(L10n.text("Add images or files"))
         .accessibilityLabel(L10n.text("Add images or files"))
         .disabled(workspace.isWorking || isPickingFiles)
@@ -553,7 +528,8 @@ struct ChatView: View {
         defer { isPickingFiles = false }
         do {
             if let selected = try await ChatFilePicker.select(
-                keeping: draftAttachments, supportsImages: selectedModel?.acceptsLocalImages == true
+                keeping: draftAttachments, supportsImages: selectedModel?.acceptsLocalImages == true,
+                contentSize: typography.contentSize
             ) {
                 draftAttachments = selected
             }
@@ -593,15 +569,18 @@ struct ChatView: View {
 }
 
 struct ChatComposerCard<Content: View>: View {
+    @Environment(\.desktopPalette) private var palette
+    let focused: Bool
     @ViewBuilder let content: () -> Content
 
     var body: some View {
         let card = RoundedRectangle(cornerRadius: 17, style: .continuous)
         VStack(alignment: .trailing, spacing: 10, content: content)
             .padding(12)
-            .background(.background, in: card)
+            .background(palette.surface.color, in: card)
             .overlay {
-                card.strokeBorder(.separator, lineWidth: 1)
+                let edge = palette.text.color.opacity(palette.increased ? 0.58 : 0.14)
+                card.strokeBorder(focused ? palette.focus : edge, lineWidth: focused || palette.increased ? 1.5 : 1)
                     .allowsHitTesting(false)
             }
             .frame(maxWidth: 736)
@@ -645,7 +624,7 @@ private struct ChatMessageView: View {
     let message: Message
     let isPreview: Bool
 
-    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.desktopPalette) private var palette
     @Environment(\.desktopTypography) private var typography
 
     var body: some View {
@@ -655,7 +634,7 @@ private struct ChatMessageView: View {
                     Spacer(minLength: 38)
                     VStack(alignment: .leading, spacing: 6) {
                         Text(message.text)
-                            .font(.system(size: typography.contentSize))
+                            .desktopContentFont()
                             .lineSpacing(typography.contentSize * 0.30)
                             .textSelection(.enabled)
                         if let attachments = message.attachments {
@@ -669,19 +648,16 @@ private struct ChatMessageView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 12)
-                    .foregroundStyle(colorScheme == .dark ? Color(red: 0.86, green: 0.96, blue: 0.89) : Color(red: 0.09, green: 0.22, blue: 0.15))
-                    .background(
-                        colorScheme == .dark ? Color(red: 0.13, green: 0.25, blue: 0.20) : Color(red: 0.85, green: 0.95, blue: 0.89),
-                        in: .rect(cornerRadius: 17)
-                    )
+                    .foregroundStyle(palette.bubble.foreground)
+                    .background(palette.bubble.background, in: .rect(cornerRadius: 17))
                     .frame(maxWidth: 514, alignment: .trailing)
                 }
             } else if message.role == .assistant {
-                ChatMarkdownView(source: message.text, bodySize: typography.contentSize, codeSize: typography.codeSize, streaming: isPreview)
+                ChatMarkdownView(source: message.text, streaming: isPreview)
             } else {
                 Text(systemMessageText)
-                    .desktopUIFont(.body)
-                    .lineSpacing(typography.uiSize * 0.30)
+                    .desktopContentFont()
+                    .lineSpacing(typography.contentSize * 0.30)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -729,7 +705,7 @@ private struct ArchiveChatSheet: View {
             PageHeading(L10n.text("Archive chat"), description: L10n.text("Record the outcome and any work still outstanding."))
             TextField(L10n.text("Short report"), text: $report, axis: .vertical)
                 .lineLimit(3...7)
-                .textFieldStyle(.roundedBorder)
+                .desktopInput(.multiline)
             HStack {
                 Spacer()
                 Button(L10n.text("Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
@@ -758,9 +734,9 @@ private struct ReplyPreferenceSheet: View {
             PageHeading(L10n.text("Reply preferences"), description: L10n.text("Apply to future replies in every chat."))
             TextField(L10n.text("Global reply preference"), text: $preference, axis: .vertical)
                 .lineLimit(3...8)
-                .textFieldStyle(.roundedBorder)
+                .desktopInput(.multiline)
             if let error = workspace.error {
-                Text(L10n.error(error)).desktopUIFont(.callout).foregroundStyle(.orange)
+                Text(L10n.error(error)).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
             }
             HStack {
                 Spacer()

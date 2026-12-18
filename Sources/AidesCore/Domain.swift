@@ -256,6 +256,7 @@ public struct AppState: Codable, Sendable {
     public var revision: Int = 0
     public var chats: [Chat] = []
     public var projects: [Project] = []
+    package var supportsExtendedAreaAppearance = false
     private var storedAreas: [Area]? = []
 
     public var areas: [Area] {
@@ -274,7 +275,7 @@ public struct AppState: Codable, Sendable {
     // Preserve the stored and API field names used by previously released clients.
     private enum CodingKeys: String, CodingKey {
         case revision, chats = "threads", projects, storedAreas = "areas", tasks, models, chatGPTAccount
-        case cloudConnections, devices, settings, metrics, schedules
+        case cloudConnections, devices, settings, metrics, schedules, supportsExtendedAreaAppearance
     }
 
     public init() {}
@@ -284,6 +285,7 @@ public struct AppState: Codable, Sendable {
         revision = try box.decode(Int.self, forKey: .revision)
         chats = try box.decode([Chat].self, forKey: .chats)
         projects = try box.decode([Project].self, forKey: .projects)
+        supportsExtendedAreaAppearance = try box.decodeIfPresent(Bool.self, forKey: .supportsExtendedAreaAppearance) ?? false
         storedAreas = try box.decodeIfPresent([Area].self, forKey: .storedAreas)
         tasks = try box.decodeIfPresent([RunSummary].self, forKey: .tasks) ?? []
         models = try box.decode([ModelProfile].self, forKey: .models)
@@ -311,6 +313,7 @@ public struct AppState: Codable, Sendable {
         try box.encode(settings, forKey: .settings)
         try box.encode(metrics, forKey: .metrics)
         guard includingClient else { return }
+        if supportsExtendedAreaAppearance { try box.encode(true, forKey: .supportsExtendedAreaAppearance) }
 
         // Only the messages in this authorized snapshot may supply v1 bodies.
         var index = [UUID: [UUID: Message]]()

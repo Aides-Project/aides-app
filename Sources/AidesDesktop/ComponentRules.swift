@@ -10,10 +10,10 @@ struct ComponentRules: View {
     @ViewState private var adding = false
 
     var body: some View {
-        Section(L10n.text("Automations")) {
+        Section {
             ForEach(client.rules, id: \.fieldID) { rule in
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(rule.fieldName).font(.headline)
+                    Text(rule.fieldName).desktopUIFont(.headline)
                     Text([L10n.lookup(rule.text("trigger").capitalized), rule.text("schedule"), rule.text("timeZone"),
                           L10n.lookup(rule.text("status").capitalized), (rule["spent"]?.printable ?? "0") + "/" + (rule["budget"]?.printable ?? "")].filter { !$0.isEmpty }.joined(separator: " · ")).foregroundStyle(.secondary)
                     if let result = rule["result"] {
@@ -31,6 +31,8 @@ struct ComponentRules: View {
                 }
             }
             Button(L10n.text("New automation…")) { adding = true }
+        } header: {
+            DesktopSectionHeader(L10n.text("Automations"))
         }
         .sheet(isPresented: $adding) {
             ComponentRuleEditor(workspace: workspace, client: client, revision: revision)
@@ -88,22 +90,22 @@ private struct ComponentRuleEditor: View {
 
     var body: some View {
         VStack(alignment: .leading) {
-            Text(L10n.text("Automations")).font(.title2)
-            if let error { Text(error).foregroundStyle(.orange) }
+            Text(L10n.text("Automations")).desktopUIFont(.title2)
+            if let error { Text(error).foregroundStyle(DesktopWarning()) }
             Form {
                 Section {
-                    TextField(L10n.text("Name"), text: $name)
+                    TextField("", text: $name).desktopInput(label: L10n.text("Name"))
                     Picker(L10n.text("Connector"), selection: $bindingID) {
                         Text(L10n.text("None")).tag("")
                         ForEach(choices, id: \.fieldID) { Text($0.fieldName + " · " + String($0.fieldID.prefix(8))).tag($0.fieldID) }
-                    }.onChange(of: bindingID) { operation = ""; input = .object([:]) }
+                    }.onChange(of: bindingID) { operation = ""; input = .object([:]) }.desktopSelectionControl()
                     if let templates = connector?.items("automations"), !templates.isEmpty {
                         Menu(L10n.text("Start from a template")) {
                             ForEach(templates, id: \.fieldID) { item in
                                 Button(item.fieldName) { use(item) }
                                     .disabled(!operations.contains { $0.fieldID == item.text("operation") })
                             }
-                        }
+                        }.desktopSelectionControl()
                     }
                     Picker(L10n.text("Operation"), selection: $operation) {
                         Text(L10n.text("None")).tag("")
@@ -111,18 +113,18 @@ private struct ComponentRuleEditor: View {
                     }.onChange(of: operation) {
                         if template?.text("operation") != operation { input = .object([:]) }
                         template = nil
-                    }
+                    }.desktopSelectionControl()
                     Picker(L10n.text("Trigger"), selection: $trigger) {
                         ForEach(["manual","schedule","data","external"], id: \.self) { Text(L10n.lookup($0.capitalized)).tag($0) }
-                    }
+                    }.desktopSelectionControl()
                     if trigger == "schedule" {
-                        DatePicker(TimeZone.current.identifier, selection: $time, displayedComponents: .hourAndMinute)
+                        DatePicker(TimeZone.current.identifier, selection: $time, displayedComponents: .hourAndMinute).desktopSelectionControl()
                         Picker(L10n.text("Repeat"), selection: $weekday) {
                             Text(L10n.text("Daily")).tag(0)
                             ForEach(1...7, id: \.self) { i in
                                 Text(weekdayNames[i - 1]).tag(i)
                             }
-                        }
+                        }.desktopSelectionControl()
                     }
                     Stepper(L10n.text("Run limit \(budget)"), value: $budget, in: 1...100)
                     Picker(L10n.text("Model"), selection: $model) {
@@ -130,11 +132,11 @@ private struct ComponentRuleEditor: View {
                         ForEach(workspace.state.models.filter { $0.kind.isLocal && workspace.state.canUse($0, interactively: false) }) {
                             Text($0.name).tag($0.id.uuidString)
                         }
-                    }
+                    }.desktopSelectionControl()
                 }
                 if let schema = selected?["input"] { ComponentConfiguration(schema: schema, value: $input).id(operation) }
                 Text(L10n.text("This permission applies to background runs, independently of your chats."))
-                    .font(.caption).foregroundStyle(.secondary)
+                    .desktopUIFont(.caption).foregroundStyle(.secondary)
             }.formStyle(.grouped)
             HStack {
                 Button(L10n.text("Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)

@@ -44,7 +44,7 @@ struct ComponentPreview: View {
             VStack(alignment: .leading, spacing: 16) {
                 Label(L10n.text("Component preview · Offline"), systemImage: "rectangle.on.rectangle").foregroundStyle(.secondary)
                 if let fixture {
-                    Text(fixture.page.title).font(.title)
+                    Text(fixture.page.title).desktopUIFont(.title2, weight: .semibold)
                     switch fixture.mode {
                     case "denied": Text(L10n.text("Access denied."))
                     case "error": Text(fixture.page.errorMessage ?? L10n.text("Could not load data."))

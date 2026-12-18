@@ -3,6 +3,7 @@ import SwiftUI
 
 /// Drag inside this calendar only. The original day remains visible until the host commits.
 struct PresentationCalendar: View {
+    @Environment(\.desktopPalette) private var palette
     @Environment(\.locale) private var locale
     let rows: [ComponentJSON]
     let writable: Bool
@@ -71,7 +72,7 @@ struct PresentationCalendar: View {
 
     private var actions: some View {
         HStack(spacing:10) {
-            DatePicker(L10n.text("Start date"),selection:$start,displayedComponents:.date).labelsHidden()
+            DatePicker(L10n.text("Start date"),selection:$start,displayedComponents:.date).labelsHidden().desktopSelectionControl()
             if canCreate {
                 Button { edit(start) } label: { Label(L10n.text("New event"),systemImage:"plus") }
                     .buttonStyle(.desktopFlat)
@@ -94,7 +95,7 @@ struct PresentationCalendar: View {
         return HStack(alignment:.top,spacing:10) {
             let date = Text(day,format:.dateTime.weekday().month().day())
                 .fontWeight(today ? .semibold : .regular)
-                .foregroundStyle(today ? Color.accentColor : .secondary)
+                .foregroundStyle(today ? palette.link : .secondary)
                 .frame(width:115,alignment:.leading)
             if canCreate {
                 Button { edit(day) } label: { date }.buttonStyle(.plain)
@@ -105,7 +106,7 @@ struct PresentationCalendar: View {
                     let item = rows[index]
                     if item.text("date") == key {
                         let label = Text(item.text("title")).padding(.vertical,4).padding(.horizontal,8)
-                            .background(.tint.opacity(0.13),in:RoundedRectangle(cornerRadius:6))
+                            .background(palette.selection.background,in:RoundedRectangle(cornerRadius:6))
                         if writable {
                             Button { edit(day,item:item) } label: { label }.buttonStyle(.plain)
                                 .help(L10n.text("Move event"))
@@ -122,11 +123,11 @@ struct PresentationCalendar: View {
             }
         }
         .padding(.horizontal,8).padding(.vertical,5)
-        .frame(minHeight:40).background(.tint.opacity(today ? 0.06 : 0),in:RoundedRectangle(cornerRadius:8))
+        .frame(minHeight:40).background(today ? palette.bubble.background : .clear,in:RoundedRectangle(cornerRadius:8))
         .contentShape(Rectangle())
         .overlay {
             if day == targetDay {
-                RoundedRectangle(cornerRadius: 8).strokeBorder(.tint, lineWidth: 2)
+                RoundedRectangle(cornerRadius: 8).strokeBorder(palette.focus, lineWidth: 2)
                     .allowsHitTesting(false)
             }
         }
@@ -161,9 +162,9 @@ struct PresentationCalendar: View {
         let adding = current.original == nil
         return VStack(alignment:.leading,spacing:10) {
             if adding {
-                TextField(L10n.text("Event title"),text:binding.title).textFieldStyle(.roundedBorder)
+                TextField(L10n.text("Event title"),text:binding.title).desktopInput()
             } else { Text(current.title).desktopUIFont(.headline) }
-            DatePicker(L10n.text("All-day date"),selection:binding.day,displayedComponents:.date)
+            DatePicker(L10n.text("All-day date"),selection:binding.day,displayedComponents:.date).desktopSelectionControl()
             HStack {
                 Button(L10n.text("Cancel")) { draft = nil; pending = false }.buttonStyle(.desktopFlat)
                     .keyboardShortcut(.cancelAction)

@@ -10,15 +10,17 @@ struct ComponentConfiguration: View {
 
     var body: some View {
         let fields = schema["properties"]?.objectValue ?? [:]
-        Section(L10n.text("Configuration")) {
+        Section {
             ForEach(fields.keys.sorted(), id: \.self) { key in
                 if let field = fields[key] {
                     control(key, field)
                     if let help = field["description"]?.stringValue {
-                        Text(help).font(.caption).foregroundStyle(.secondary)
+                        Text(help).desktopUIFont(.caption).foregroundStyle(.secondary)
                     }
                 }
             }
+        } header: {
+            DesktopSectionHeader(L10n.text("Configuration"))
         }
         .onAppear {
             for (key, field) in fields where value[key] == nil {
@@ -37,13 +39,13 @@ struct ComponentConfiguration: View {
             Picker(title, selection: text) {
                 Text(L10n.text("None")).tag("")
                 ForEach(references[format] ?? [], id: \.fieldID) { Text($0.fieldName).tag($0.fieldID) }
-            }
+            }.desktopSelectionControl()
         } else if !field.items("enum").isEmpty {
             Picker(title, selection: Binding(get: { value[key]?.printable ?? "" },
                 set: { option in value = value.updating(key, field.items("enum").first { $0.printable == option }) })) {
                 Text(L10n.text("None")).tag("")
                 ForEach(field.items("enum"), id: \.printable) { Text($0.printable).tag($0.printable) }
-            }
+            }.desktopSelectionControl()
         } else if format == "date" || format == "date-time" {
             let style = Date.ISO8601FormatStyle().year().month().day()
             DatePicker(title, selection: Binding(get: {
@@ -54,7 +56,7 @@ struct ComponentConfiguration: View {
                 return Date()
             }, set: {
                 value = value.updating(key, .string(format == "date" ? $0.formatted(style) : $0.ISO8601Format()))
-            }), displayedComponents: format == "date" ? .date : [.date, .hourAndMinute])
+            }), displayedComponents: format == "date" ? .date : [.date, .hourAndMinute]).desktopSelectionControl()
         } else {
             switch field.text("type") {
             case "boolean":
@@ -62,9 +64,9 @@ struct ComponentConfiguration: View {
             case "array":
                 let options = field["items"]?.items("enum") ?? []
                 if options.isEmpty {
-                    TextField(title, text: Binding(get: { value.strings(key).joined(separator: "\n") },
+                    TextField("", text: Binding(get: { value.strings(key).joined(separator: "\n") },
                         set: { value = value.updating(key, .array($0.components(separatedBy: "\n").map(ComponentJSON.string))) }),
-                        axis: .vertical)
+                        axis: .vertical).desktopInput(.multiline, label: title)
                 } else {
                     DisclosureGroup(title) {
                         ForEach(options, id: \.printable) { option in
@@ -77,11 +79,11 @@ struct ComponentConfiguration: View {
                     }
                 }
             case "integer", "number":
-                TextField(title, value: Binding<Double?>(get: {
+                TextField("", value: Binding<Double?>(get: {
                     if case let .number(n) = value[key] { return n }
                     return nil
-                }, set: { value = value.updating(key, $0.map(ComponentJSON.number)) }), format: .number)
-            case "string": TextField(title, text: text)
+                }, set: { value = value.updating(key, $0.map(ComponentJSON.number)) }), format: .number).desktopInput(label: title)
+            case "string": TextField("", text: text).desktopInput(label: title)
             default: Text(title + " · " + L10n.text("Unavailable")).foregroundStyle(.secondary)
             }
         }

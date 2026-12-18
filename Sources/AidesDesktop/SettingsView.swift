@@ -8,26 +8,46 @@ struct SettingsOverlay: View {
     @Binding var cloudDialog: CloudProviderDialog?
     @Binding var showsLocalCatalog: Bool
     let localModels: LocalModelLibrary
-    let onBack: () -> Void
+    @Binding var setupDeparture: SettingsHistory.Departure?
+    let onBack: (SettingsHistory.Departure) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.desktopPalette) private var palette
     @Environment(\.desktopTypography) private var typography
     @Environment(\.displayScale) private var scale
-    @ViewState private var dirty = false
-    @ViewState private var departure: Departure?
-    private enum Departure { case close, pane(SettingsPane) }
+    @ViewState private var history: SettingsHistory
 
-    private func leave(_ target: Departure) {
-        guard !dirty else { departure = target; return }
+    init(workspace: Workspace, updates: DesktopUpdates, pane: Binding<SettingsPane>,
+         cloudDialog: Binding<CloudProviderDialog?>, showsLocalCatalog: Binding<Bool>,
+         localModels: LocalModelLibrary, setupDeparture: Binding<SettingsHistory.Departure?>,
+         onBack: @escaping (SettingsHistory.Departure) -> Void) {
+        self.workspace = workspace
+        self.updates = updates
+        _pane = pane
+        _cloudDialog = cloudDialog
+        _showsLocalCatalog = showsLocalCatalog
+        self.localModels = localModels
+        _setupDeparture = setupDeparture
+        self.onBack = onBack
+        _history = ViewState(initialValue: SettingsHistory(entry: pane.wrappedValue))
+    }
+
+    private func leave(_ target: SettingsHistory.Departure, discarding: Bool = false) {
+        if case .openArea(let area, _) = target {
+            guard connectionIsReady, !workspace.hasPendingTransition, workspace.deviceID != nil,
+                  workspace.state.areas.contains(where: { $0.id == area }) else {
+                history.pending = nil
+                return
+            }
+        }
+        guard history.leave(target, discarding: discarding, available: isAvailable) else { return }
         perform(target)
     }
 
-    private func perform(_ target: Departure) {
-        dirty = false
-        departure = nil
+    private func perform(_ target: SettingsHistory.Departure) {
         switch target {
-        case .close: onBack()
-        case .pane(let next): pane = next
+        case .close, .openArea: onBack(target)
+        case .pane, .revisit: pane = history.pane
         }
     }
 
@@ -50,9 +70,7 @@ struct SettingsOverlay: View {
                         .frame(width: 1 / scale)
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 0) {
-                        PageHeading(pane.title)
-                            .padding(.horizontal, DesktopSurface.pageInset)
-                            .frame(minHeight: 56)
+                        toolbar
                         Divider()
                         content
                             .id(pane)
@@ -68,15 +86,58 @@ struct SettingsOverlay: View {
                 // the return button and other descendants' identifiers.
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("settings-overlay")
-                .onPreferenceChange(SettingsDraftKey.self) { dirty = $0 }
+                .onChange(of: workspace.workspaceResetRevision) {
+                    history = SettingsHistory(entry: pane)
+                }
+                .onChange(of: setupDeparture) {
+                    guard let target = setupDeparture else { return }
+                    setupDeparture = nil
+                    leave(target)
+                }
+                .onPreferenceChange(SettingsDraftKey.self) { history.dirty = $0 }
                 .alert(L10n.text("Discard unsaved changes?"), isPresented: Binding(
-                    get: { departure != nil }, set: { if !$0 { departure = nil } }
-                ), presenting: departure) { target in
-                    Button(L10n.text("Keep editing"), role: .cancel) { departure = nil }
-                    Button(L10n.text("Discard changes"), role: .destructive) { perform(target) }
+                    get: { history.pending != nil }, set: { if !$0 { history.pending = nil } }
+                ), presenting: history.pending) { target in
+                    Button(L10n.text("Keep editing"), role: .cancel) { history.pending = nil }
+                    Button(L10n.text("Discard changes"), role: .destructive) { leave(target, discarding: true) }
                 }
             }
         }
+    }
+
+    private var toolbar: some View {
+        HStack(spacing: 12) {
+            HStack(spacing: 0) {
+                historyButton(.back)
+                Divider().frame(height: 14)
+                historyButton(.forward)
+            }
+            Text(pane.title)
+                .desktopUIFont(.body, weight: .semibold)
+                .accessibilityAddTraits(.isHeader)
+        }
+        .padding(.horizontal, 16)
+        .frame(height: 56)
+    }
+
+    private func historyButton(_ direction: SettingsHistory.Direction) -> some View {
+        let back = direction == .back
+        let label = back ? L10n.text("Back in Settings") : L10n.text("Forward in Settings")
+        return Button {
+            // AppKit can retain an earlier key equivalent action. Resolve the
+            // destination at activation, after any intervening visits.
+            if let target = history.target(direction, available: isAvailable) { leave(target) }
+        } label: {
+            Image(systemName: back ? "arrow.left" : "arrow.right")
+                .font(.system(size: min(14, max(12, typography.uiSize - 2)), weight: .regular))
+        }
+        .buttonStyle(DesktopIconButtonStyle())
+        .focusable(true, interactions: .activate)
+        .keyboardShortcut(back ? "[" : "]", modifiers: .command)
+        .help(label)
+        .accessibilityLabel(label)
+        .accessibilityIdentifier(back ? "settings-history-back" : "settings-history-forward")
+        .disabled(history.target(direction, available: isAvailable) == nil)
     }
 
     private var navigation: some View {
@@ -94,50 +155,81 @@ struct SettingsOverlay: View {
             .padding(.leading, 11)
             .frame(height: 56)
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 4) {
-                    ForEach(SettingsPane.allCases, id: \.self) { category in
-                        if category == .devices || category == .application {
-                            Divider().padding(.horizontal, 10).padding(.vertical, 5)
-                        }
-                        Button {
-                            if pane != category { leave(.pane(category)) }
-                        } label: {
-                            HStack(spacing: 8) {
-                                Image(systemName: category.icon)
-                                    .frame(width: 18)
-                                    .accessibilityHidden(true)
-                                Text(category.title)
-                                    .fixedSize(horizontal: false, vertical: true)
+            ScrollViewReader { reader in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        ForEach(SettingsGroup.allCases, id: \.self) { group in
+                            VStack(alignment: .leading, spacing: 2) {
+                                if let title = group.title {
+                                    Text(title)
+                                        .desktopUIFont(.sidebarGroup)
+                                        .foregroundStyle(.secondary)
+                                        .accessibilityAddTraits(.isHeader)
+                                        .padding(.horizontal, 10)
+                                        .padding(.bottom, 2)
+                                } else {
+                                    Divider().padding(.horizontal, 10).padding(.bottom, 6)
+                                }
+                                ForEach(group.panes, id: \.self) { category in
+                                    sidebarButton(category)
+                                }
                             }
-                            .desktopUIFont(.body, weight: .medium)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 8)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(pane == category ? DesktopSurface.selection : .clear, in: .rect(cornerRadius: DesktopSurface.rowRadius))
-                            .contentShape(.rect)
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityAddTraits(pane == category ? .isSelected : [])
-                        .disabled(workspace.previewHost != nil && (category == .devices || category == .models || category == .permissions)
-                            || (workspace.isPreview ? !category.supportsPreview : category.requiresConnection && !connectionIsReady))
                     }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 8)
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 6)
+                .scrollBounceBehavior(.basedOnSize)
+                .onChange(of: pane, initial: true) { reader.scrollTo(pane) }
             }
-            .scrollBounceBehavior(.basedOnSize)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func sidebarButton(_ category: SettingsPane) -> some View {
+        let selected = pane == category
+        return Button {
+            if !selected { leave(.pane(category)) }
+        } label: {
+            HStack(spacing: 7) {
+                Image(systemName: category.icon)
+                    .frame(width: 18)
+                    .accessibilityHidden(true)
+                Text(category.title)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .desktopUIFont(.sidebar, weight: selected ? .medium : .regular)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .frame(maxWidth: .infinity, minHeight: 31, alignment: .leading)
+            .foregroundStyle(selected ? palette.selection.foreground : Color.primary)
+            .background(selected ? palette.selection.background : .clear, in: .rect(cornerRadius: DesktopSurface.rowRadius))
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(category.title)
+        .accessibilityIdentifier("settings-pane-" + category.rawValue)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .disabled(!isAvailable(category))
     }
 
     private var connectionIsReady: Bool {
         workspace.isConnected && !workspace.isConnectionBusy && workspace.connectionError == nil
     }
 
+    private func isAvailable(_ category: SettingsPane) -> Bool {
+        category.isAvailable(connected: connectionIsReady, preview: workspace.isPreview,
+                             previewHost: workspace.previewHost != nil)
+    }
+
     @ViewBuilder
     private var content: some View {
         switch pane {
+        case .general: GeneralSettingsView()
+        case .usage:
+            UsageSettingsView(workspace: workspace, canManageModels: isAvailable(.models)) {
+                leave(.pane(.models))
+            }
         case .models, .permissions:
             ModelSettingsView(workspace: workspace, permissions: pane == .permissions, cloudDialog: $cloudDialog,
                               showsLocalCatalog: $showsLocalCatalog, localModels: localModels)
@@ -151,20 +243,50 @@ struct SettingsOverlay: View {
     }
 }
 
-enum SettingsPane: String, CaseIterable {
-    case appearance = "General & Appearance"
-    case models = "Models"
-    case memory = "Memory & Instructions"
-    case permissions = "Permissions"
-    case devices = "Server & Devices"
-    case components = "Components & Data"
-    case archivedChats = "Archived Chats"
-    case application = "About Aides"
+enum SettingsGroup: CaseIterable {
+    case app, ai, workspace, about
 
-    var title: String { L10n.lookup(rawValue) }
+    var title: String? {
+        switch self {
+        case .app: L10n.text("App")
+        case .ai: L10n.text("AI")
+        case .workspace: L10n.text("Workspace")
+        case .about: nil
+        }
+    }
+
+    var panes: [SettingsPane] {
+        switch self {
+        case .app: [.general, .appearance]
+        case .ai: [.models, .usage, .memory, .permissions]
+        case .workspace: [.devices, .components, .archivedChats]
+        case .about: [.application]
+        }
+    }
+}
+
+enum SettingsPane: String, CaseIterable {
+    case general, appearance, models, usage, memory, permissions, devices, components, archivedChats, application
+
+    var title: String {
+        switch self {
+        case .general: L10n.text("General")
+        case .appearance: L10n.text("Appearance")
+        case .models: L10n.text("Models")
+        case .usage: L10n.text("Usage & Billing")
+        case .memory: L10n.text("Memory & Instructions")
+        case .permissions: L10n.text("Permissions")
+        case .devices: L10n.text("Server & Devices")
+        case .components: L10n.text("Components & Data")
+        case .archivedChats: L10n.text("Archived Chats")
+        case .application: L10n.text("About Aides")
+        }
+    }
 
     var icon: String {
         switch self {
+        case .general: "gearshape"
+        case .usage: "chart.bar"
         case .models: "cpu"
         case .permissions: "hand.raised"
         case .components: "square.stack.3d.up"
@@ -178,6 +300,12 @@ enum SettingsPane: String, CaseIterable {
 
     var supportsPreview: Bool { self != .devices && self != .permissions && self != .components && self != .memory }
     var requiresConnection: Bool { self == .models || self == .permissions || self == .archivedChats || self == .components || self == .memory }
+
+    func isAvailable(connected: Bool, preview: Bool, previewHost: Bool) -> Bool {
+        if previewHost && (self == .devices || self == .models || self == .permissions) { return false }
+        if preview && !supportsPreview { return false }
+        return !requiresConnection || connected
+    }
 }
 
 private struct ArchivedChatSettings: View {
@@ -252,37 +380,44 @@ private struct ModelSettingsView: View {
                     OperationReviewerSettings(workspace: workspace, library: localModels)
                         .task { await localModels.watch(workspace) }
                 }
-                Section(L10n.text("Cloud request review")) {
+                Section {
                     Picker(L10n.text("Local review model"), selection: $reviewModelID) {
                         Text(L10n.text("None")).tag(UUID?.none)
                         unavailableModelOption(for: reviewModelID, among: reviewModels)
                         ForEach(reviewModels) { model in
                             Text(model.name).tag(Optional(model.id))
                         }
-                    }
+                    }.desktopSelectionControl()
                     Text(L10n.text("Review chat requests before sending them to a cloud model."))
                         .desktopUIFont(.callout).foregroundStyle(.secondary)
                     saveButton
+                } header: {
+                    DesktopSectionHeader(L10n.text("Cloud request review"))
                 }
             } else {
                 CloudProviderSettings(workspace: workspace, dialog: $cloudDialog)
                 LocalModelsSettings(workspace: workspace, library: localModels) { showsLocalCatalog = true }
-                Section(L10n.text("Chat settings")) {
+                Section {
                     Picker(L10n.text("Default local chat model"), selection: $selection) {
                         if loadedModelID == nil { Text(L10n.text("Choose a local model")).tag(UUID?.none) }
                         unavailableModelOption(for: selection, among: runnableLocalModels)
                         ForEach(runnableLocalModels) { model in
                             Text(model.name).tag(Optional(model.id))
                         }
-                    }
-                    TextField(L10n.text("Global reply preference"), text: $preference, axis: .vertical)
-                        .lineLimit(3...6)
+                    }.desktopSelectionControl()
+                    TextField("", text: $preference, axis: .vertical)
+                        .lineLimit(3...6).desktopInput(.multiline, label: L10n.text("Global reply preference"))
                     saveButton
+                } header: {
+                    DesktopSectionHeader(L10n.text("Chat settings"))
                 }.disabled(workspace.isPreview)
             }
         }
         .formStyle(.grouped)
-        .preference(key: SettingsDraftKey.self, value: hasEdits)
+        .transformPreference(SettingsDraftKey.self) { [hasEdits] dirty in
+            // Preserve a draft from an individual model's runtime controls.
+            dirty = dirty || hasEdits
+        }
         .onChange(of: workspace.state.settings.preference, initial: true) { _, value in
             if preference == loadedPreference { preference = value }
             loadedPreference = value
@@ -337,6 +472,13 @@ private struct ModelSettingsView: View {
     }
 }
 
+private struct GeneralSettingsView: View {
+    var body: some View {
+        Form { LanguagePicker() }
+            .formStyle(.grouped)
+    }
+}
+
 private struct AppearanceSettingsView: View {
     @AppStorage("aides.appearance") private var appearance = DesktopAppearance.system
     @AppStorage(DesktopTypography.uiKey) private var uiSize = DesktopTypography.defaultUISize
@@ -345,14 +487,14 @@ private struct AppearanceSettingsView: View {
 
     var body: some View {
         Form {
-            LanguagePicker()
             Picker(L10n.text("Theme"), selection: $appearance) {
                 ForEach(DesktopAppearance.allCases) { appearance in
-                    Text(L10n.lookup(appearance.rawValue.capitalized)).tag(appearance)
+                    Text(appearance.label).tag(appearance)
                 }
-            }
+            }.desktopSelectionControl()
+            .accessibilityValue(appearance.label)
 
-            Section(L10n.text("Font sizes")) {
+            Section {
                 fontSize(L10n.text("Interface"), value: $uiSize, in: DesktopTypography.uiRange)
                 fontSize(L10n.text("Code"), value: $codeSize, in: DesktopTypography.codeRange)
                 fontSize(L10n.text("Content"), value: $contentSize, in: DesktopTypography.contentRange)
@@ -367,6 +509,8 @@ private struct AppearanceSettingsView: View {
                     codeSize == DesktopTypography.defaultCodeSize &&
                     contentSize == DesktopTypography.defaultContentSize
                 )
+            } header: {
+                DesktopSectionHeader(L10n.text("Font sizes"))
             }
         }
         .formStyle(.grouped)
@@ -388,17 +532,21 @@ private struct ApplicationSettingsView: View {
 
     var body: some View {
         Form {
-            Section(L10n.text("Links")) {
-                Link(L10n.text("Website"), destination: AidesSite.page())
-                Link("GitHub", destination: AidesSite.repository)
-                Link(L10n.text("Changelog"), destination: AidesSite.page("changelog"))
-                Link(L10n.text("Aides Help"), destination: AidesSite.page("docs/getting-started"))
+            Section {
+                Link(L10n.text("Website"), destination: AidesSite.page()).desktopLink()
+                Link("GitHub", destination: AidesSite.repository).desktopLink()
+                Link(L10n.text("Changelog"), destination: AidesSite.page("changelog")).desktopLink()
+                Link(L10n.text("Aides Help"), destination: AidesSite.page("docs/getting-started")).desktopLink()
+            } header: {
+                DesktopSectionHeader(L10n.text("Links"))
             }
-            Section(L10n.text("Version")) {
+            Section {
                 LabeledContent("Aides", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? L10n.text("Development"))
                 if updates.isAvailable {
-                    Button(L10n.text("Check for updates…")) { updates.check() }
+                    Button(L10n.text("Check for Updates…")) { updates.check() }
                 }
+            } header: {
+                DesktopSectionHeader(L10n.text("Version"))
             }
         }
         .formStyle(.grouped)
@@ -406,6 +554,14 @@ private struct ApplicationSettingsView: View {
 }
 
 #if DEBUG
+#Preview("General") {
+    WorkspaceCanvas(settings: .general)
+}
+
+#Preview("Usage & Billing") {
+    WorkspaceCanvas(settings: .usage)
+}
+
 #Preview("Models") {
     WorkspaceCanvas(settings: .models)
 }

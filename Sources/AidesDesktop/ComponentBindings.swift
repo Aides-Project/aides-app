@@ -38,17 +38,17 @@ struct ComponentEntrySettings: View {
                 }
             }
             if !entry.text("description").isEmpty {
-                Text(entry.text("description")).font(.callout).foregroundStyle(.secondary)
+                Text(entry.text("description")).desktopUIFont(.callout).foregroundStyle(.secondary)
             }
             if client.project == nil {
                 if connector?.items("connections").isEmpty == false {
                     Button(L10n.text("Connect account…")) { creatingAccount = true }
                         .disabled(!workspace.isLocalMode)
-                    if !workspace.isLocalMode { Text(L10n.text("Connect accounts on the host Mac.")).font(.caption) }
+                    if !workspace.isLocalMode { Text(L10n.text("Connect accounts on the host Mac.")).desktopUIFont(.caption) }
                 }
                 if connector?.items("datasets").isEmpty == false {
-                    HStack {
-                        TextField(L10n.text("Dataset name"), text: $datasetName)
+                    HStack(alignment: .bottom) {
+                        TextField("", text: $datasetName).desktopInput(label: L10n.text("Dataset name"))
                         Button(L10n.text("Create dataset")) { createDataset() }.disabled(datasetName.trimmed.isEmpty)
                     }
                 }
@@ -204,12 +204,12 @@ private struct ComponentBindingEditor: View {
 
     var body: some View {
         VStack(alignment: .leading) {
-            Text(entry.fieldName).font(.title2)
-            Text(item.packageLabel).font(.callout).foregroundStyle(.secondary)
-            if let error { Text(error).foregroundStyle(.orange) }
+            Text(entry.fieldName).desktopUIFont(.title2)
+            Text(item.packageLabel).desktopUIFont(.callout).foregroundStyle(.secondary)
+            if let error { Text(error).foregroundStyle(DesktopWarning()) }
             Form {
                 Section {
-                    TextField(L10n.text("Name"), text: string("name"))
+                    TextField("", text: string("name")).desktopInput(label: L10n.text("Name"))
                     Toggle(L10n.text("Enabled"), isOn: flag("enabled"))
                     Toggle(L10n.text("Limit access time"), isOn: Binding(get: { draft.value["expires"] != nil }, set: {
                         put("expires", $0 ? .number(Date.now.addingTimeInterval(3600).timeIntervalSince1970.rounded()) : nil)
@@ -217,7 +217,7 @@ private struct ComponentBindingEditor: View {
                     if let timestamp = draft.value["expires"]?.intValue {
                         DatePicker(L10n.text("Expires"), selection: Binding(
                             get: { Date(timeIntervalSince1970: Double(timestamp)) },
-                            set: { put("expires", .number($0.timeIntervalSince1970.rounded())) }))
+                            set: { put("expires", .number($0.timeIntervalSince1970.rounded())) })).desktopSelectionControl()
                     }
                     if kind == "skill" { Toggle(L10n.text("Manual only"), isOn: flag("manual")) }
                     if kind == "skill" || kind == "connector" {
@@ -226,7 +226,7 @@ private struct ComponentBindingEditor: View {
                     if kind == "widget" && client.widgetRevision == nil {
                         Picker(L10n.text("Size"), selection: string("size", fallback: "medium")) {
                             ForEach(["small","medium","large"], id: \.self) { Text(L10n.lookup($0.capitalized)).tag($0) }
-                        }
+                        }.desktopSelectionControl()
                         let order = draft.value["order"]?.intValue ?? 0
                         Stepper(L10n.text("Position \(order)"), value: Binding(get: { order }, set: {
                             put("order", .number(Double($0)))
@@ -234,7 +234,7 @@ private struct ComponentBindingEditor: View {
                     }
                     if kind != "connector" && (requiresConnector || !dependencies.isEmpty) {
                         link("connector", L10n.text("Connector"), dependencies)
-                        if missing { Text(L10n.text("Missing dependency")).foregroundStyle(.orange) }
+                        if missing { Text(L10n.text("Missing dependency")).foregroundStyle(DesktopWarning()) }
                     }
                 }
                 if kind == "connector", let connector { access(connector) }
@@ -243,11 +243,13 @@ private struct ComponentBindingEditor: View {
                         set: { put("configuration", $0) }), references: references)
                 }
                 if kind == "connector" || kind == "skill" {
-                    Section(L10n.text("Limit to projects")) {
-                        Text(L10n.text("No selection allows the whole Area.")).font(.caption)
+                    Section {
+                        Text(L10n.text("No selection allows the whole Area.")).desktopUIFont(.caption)
                         ForEach(workspace.state.projects.filter { $0.areaID == client.area }) { project in
                             Toggle(project.name, isOn: includes("projects", project.id.uuidString))
                         }
+                    } header: {
+                        DesktopSectionHeader(L10n.text("Limit to projects"))
                     }
                 }
             }.formStyle(.grouped)
@@ -269,7 +271,7 @@ private struct ComponentBindingEditor: View {
     }
 
     @ViewBuilder private func access(_ connector: ComponentJSON) -> some View {
-        Section(L10n.text("Resources")) {
+        Section {
             if !connector.items("connections").isEmpty {
                 link("connection", L10n.text("Account"), client.connections.filter {
                     $0.text("installation") == item.fieldID && $0.text("entry") == entry.fieldID
@@ -279,10 +281,10 @@ private struct ComponentBindingEditor: View {
                 link("dataset", L10n.text("Dataset"), client.datasets)
             }
             if !connector.items("resources").isEmpty {
-                TextField(L10n.text("Resource identifiers, one per line"), text: Binding(
+                TextField("", text: Binding(
                     get: { draft.value.strings("resources").joined(separator: "\n") },
                     set: { put("resources", .array($0.components(separatedBy: "\n").map(ComponentJSON.string))) }
-                ), axis: .vertical).lineLimit(2...6)
+                ), axis: .vertical).lineLimit(2...6).desktopInput(.multiline, label: L10n.text("Resource identifiers, one per line"))
             }
             if connector.items("operations").contains(where: { ["files","cli","mcp"].contains($0["execution"]?.text("adapter") ?? "") }) {
                 Button(directory?.lastPathComponent ?? L10n.text("Choose folder…")) {
@@ -292,13 +294,17 @@ private struct ComponentBindingEditor: View {
                     panel.resolvesAliases = false
                     panel.begin { result in if result == .OK { directory = panel.url } }
                 }.disabled(!workspace.isLocalMode)
-                if let directory { Text(directory.path).textSelection(.enabled).font(.caption) }
+                if let directory { Text(directory.path).textSelection(.enabled).desktopUIFont(.caption) }
             }
+        } header: {
+            DesktopSectionHeader(L10n.text("Resources"))
         }
-        Section(L10n.text("Allowed operations")) {
+        Section {
             ForEach(connector.items("operations"), id: \.fieldID) { operation in
                 Toggle(operation.permissionLabel, isOn: includes("operations", operation.fieldID))
             }
+        } header: {
+            DesktopSectionHeader(L10n.text("Allowed operations"))
         }
     }
 
@@ -323,7 +329,7 @@ private struct ComponentBindingEditor: View {
                 let source = key == "connector" ? client.bindingSource(item) : ""
                 Text(verbatim: [name, source, String(item.fieldID.prefix(8))].filter { !$0.isEmpty }.joined(separator: " · ")).tag(item.fieldID)
             }
-        }
+        }.desktopSelectionControl()
     }
 
     private func put(_ key: String, _ value: ComponentJSON?) { draft.value = draft.value.updating(key, value) }
@@ -383,12 +389,12 @@ private struct ComponentAccountEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(L10n.text("Connect account")).font(.title2)
-            Text(item.packageLabel).font(.caption).foregroundStyle(.secondary)
-            TextField(L10n.text("Account name"), text: $account)
-            TextField(L10n.text("Service origin"), text: $origin, prompt: Text("https://api.example.com"))
-            SecureField(L10n.text("Access token"), text: $secret)
-            if let error { Text(error).foregroundStyle(.orange) }
+            Text(L10n.text("Connect account")).desktopUIFont(.title2)
+            Text(item.packageLabel).desktopUIFont(.caption).foregroundStyle(.secondary)
+            TextField(L10n.text("Account name"), text: $account).desktopInput()
+            TextField(L10n.text("Service origin"), text: $origin, prompt: Text("https://api.example.com")).desktopInput()
+            SecureField(L10n.text("Access token"), text: $secret).desktopInput()
+            if let error { Text(error).foregroundStyle(DesktopWarning()) }
             HStack {
                 Button(L10n.text("Cancel")) {
                     if dirty { confirmDiscard = true } else { dismiss() }
@@ -397,7 +403,7 @@ private struct ComponentAccountEditor: View {
                 Button(L10n.text("Connect")) { connect() }
                     .disabled(client.busy || !workspace.isLocalMode || secret.isEmpty || account.trimmed.isEmpty || !origin.hasPrefix("https://"))
             }
-        }.padding(24).frame(width: 440).textFieldStyle(.roundedBorder)
+        }.padding(24).frame(width: 440)
         .interactiveDismissDisabled(client.busy || dirty)
         .alert(L10n.text("Discard unsaved changes?"), isPresented: $confirmDiscard) {
             Button(L10n.text("Keep editing"), role: .cancel) {}

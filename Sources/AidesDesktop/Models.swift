@@ -29,7 +29,7 @@ extension ProviderKind {
         case .mlx: "MLX"
         case .ollama: L10n.text("Ollama (legacy)")
         case .openAI: "OpenAI API"
-        case .chatGPT: L10n.text("ChatGPT subscription")
+        case .chatGPT: CloudConnectionMethod.chatGPTSubscription.displayLabel
         case .claude: "Claude API"
         case .xAI: "xAI API"
         case .gemini: "Gemini API"

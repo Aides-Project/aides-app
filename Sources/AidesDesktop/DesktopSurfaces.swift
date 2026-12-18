@@ -11,8 +11,6 @@ enum DesktopSurface {
         scheme == .dark ? Color(white: 0.145) : Color(white: 0.95)
     }
 
-    static var selection: Color { Color.accentColor.opacity(0.25) }
-
     static func content(in scheme: ColorScheme) -> Color {
         switch scheme {
         case .light: .white
@@ -24,26 +22,11 @@ enum DesktopSurface {
     static func modalBackdrop(in scheme: ColorScheme) -> Color {
         .gray.opacity(scheme == .dark ? 0.27 : 0.24)
     }
-
-    static func accentLabel(in scheme: ColorScheme) -> Color {
-        var accent: NSColor?
-        let appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
-        appearance?.performAsCurrentDrawingAppearance {
-            accent = NSColor.controlAccentColor.usingColorSpace(.sRGB)
-        }
-        guard let accent else { return .white }
-        func linear(_ component: CGFloat) -> CGFloat {
-            component <= 0.04045 ? component / 12.92 : pow((component + 0.055) / 1.055, 2.4)
-        }
-        let luminance = linear(accent.redComponent) * 0.2126
-            + linear(accent.greenComponent) * 0.7152
-            + linear(accent.blueComponent) * 0.0722
-        return luminance > 0.179 ? .black : .white
-    }
 }
 
 struct DesktopButtonStyle: ButtonStyle {
-    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.desktopPalette) private var palette
+    @Environment(\.keyboardShortcut) private var shortcut
     @Environment(\.controlSize) private var controlSize
     @Environment(\.isEnabled) private var isEnabled
 
@@ -53,26 +36,17 @@ struct DesktopButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         let compact = controlSize == .mini || controlSize == .small
-        let accent: Color = configuration.role == .destructive ? .red : .accentColor
-        let fill: Color = prominent && isEnabled ? accent : .primary
-        let foreground: Color = if !isEnabled {
-            .secondary
-        } else if prominent {
-            configuration.role == .destructive ? .white : DesktopSurface.accentLabel(in: colorScheme)
-        } else {
-            configuration.role == .destructive ? .red : .primary
-        }
-
+        let pair = palette.action(hovered: hovered, pressed: configuration.isPressed, enabled: isEnabled,
+                                  prominent: prominent, destructive: configuration.role == .destructive,
+                                  isDefault: shortcut == .defaultAction)
         let outline = RoundedRectangle(cornerRadius: compact ? 6 : 7, style: .continuous)
-        let intensity: Double = !isEnabled ? 0.04 : (hovered ? 0.125 : 0.075)
         configuration.label
-            .foregroundStyle(foreground)
+            .foregroundStyle(pair.foreground)
             .padding(.horizontal, compact ? 8 : 11)
             .frame(minHeight: compact ? 24 : 28)
-            .background(fill.opacity(prominent && isEnabled ? 1 : intensity), in: outline)
+            .background(pair.background, in: outline)
             .overlay {
-                outline.fill(.black.opacity(configuration.isPressed ? 0.12 : 0))
-                    .overlay(outline.strokeBorder(.primary.opacity(contrast == .increased ? 0.5 : 0)))
+                outline.strokeBorder(pair.foreground.opacity(contrast == .increased ? 0.7 : 0))
                     .allowsHitTesting(false)
             }
             .contentShape(outline)
@@ -122,6 +96,7 @@ extension View {
 }
 
 struct DesktopIconButtonStyle: ButtonStyle {
+    @Environment(\.desktopPalette) private var palette
     @ViewState private var hovered = false
     @Environment(\.isEnabled) private var enabled
     @Environment(\.colorSchemeContrast) private var contrast
@@ -131,8 +106,9 @@ struct DesktopIconButtonStyle: ButtonStyle {
         configuration.label
             .foregroundStyle(enabled ? Color.primary : Color.secondary)
             .frame(width: 32, height: 32)
-            .background(.primary.opacity(configuration.isPressed ? 0.16 : (hovered && enabled ? 0.085 : 0)), in: shape)
-            .overlay { shape.strokeBorder(.primary.opacity(contrast == .increased && hovered ? 0.6 : 0)).allowsHitTesting(false) }
+            .background(enabled && configuration.isPressed ? palette.selection.background :
+                        enabled && hovered ? palette.hover.background : .clear, in: shape)
+            .overlay { shape.strokeBorder(.primary.opacity(contrast == .increased && enabled && hovered ? 0.6 : 0)).allowsHitTesting(false) }
             .contentShape(Rectangle())
             .onHover { hovered = $0 }
     }
@@ -148,4 +124,23 @@ struct DesktopNavigationMaterial: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: NSVisualEffectView, context: Context) {}
+}
+
+private struct DesktopLinkStyle: ButtonStyle {
+    @Environment(\.desktopPalette) private var palette
+
+    @Environment(\.isEnabled) private var enabled
+    @ViewState private var hovered = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(enabled ? palette.link : Color.secondary)
+            .underline(enabled && (hovered || configuration.isPressed))
+            .contentShape(.rect)
+            .onHover { hovered = $0 }
+    }
+}
+
+extension View {
+    func desktopLink() -> some View { buttonStyle(DesktopLinkStyle()) }
 }

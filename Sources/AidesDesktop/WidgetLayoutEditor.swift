@@ -68,6 +68,7 @@ extension ComponentJSON {
 }
 
 struct WidgetLayoutEditor: View {
+    @Environment(\.desktopPalette) private var palette
     let client: ComponentClient
     @ViewState var draft: WidgetLayoutDraft
     let configure: (String?) -> Void
@@ -89,7 +90,7 @@ struct WidgetLayoutEditor: View {
                 L10n.text("Removing a widget hides it here. Bindings, permissions and data stay unchanged."))
             if outdated || failure != nil {
                 Label(failure ?? L10n.text("Dashboard changed. Reload to continue."), systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(DesktopWarning())
                 Button(L10n.text("Reload")) {
                     Task {
                         await client.refresh(force: true)
@@ -107,7 +108,7 @@ struct WidgetLayoutEditor: View {
                         }
                     }.padding(4).coordinateSpace(name: draft.id)
                 }
-                if !draft.valid { Text(L10n.text("Use up to 80 characters.")).foregroundStyle(.orange) }
+                if !draft.valid { Text(L10n.text("Use up to 80 characters.")).foregroundStyle(DesktopWarning()) }
             }
             HStack {
                 Button(L10n.text("Configure widgets…")) { dismiss(); configure(nil) }
@@ -167,7 +168,7 @@ struct WidgetLayoutEditor: View {
                 .lineLimit(2).help(item.source)
             if !item.hidden {
                 TextField(L10n.text("Display name"), text: row.name, prompt: Text(item.title))
-                    .textFieldStyle(.roundedBorder)
+                    .desktopInput()
                     .focused($selectedRow, equals: item.id)
                     .onKeyPress(keys: [.upArrow, .downArrow]) { key in
                         guard key.modifiers.isSuperset(of: [.command, .option]),
@@ -181,7 +182,7 @@ struct WidgetLayoutEditor: View {
                         ForEach(["small", "medium", "large"], id: \.self) { key in
                             Text(L10n.lookup(key.capitalized)).tag(key)
                         }
-                    }.pickerStyle(.segmented)
+                    }.pickerStyle(.segmented).desktopSelectionControl()
                     Spacer()
                     Button(L10n.text("Change data source…")) { dismiss(); configure(item.installation) }
                         .disabled(draft.changed)
@@ -193,7 +194,7 @@ struct WidgetLayoutEditor: View {
         .background(.primary.opacity(0.045), in: .rect(cornerRadius: 12))
         .overlay {
             if dropTarget == item.id {
-                RoundedRectangle(cornerRadius: 12).strokeBorder(.tint, lineWidth: 2).allowsHitTesting(false)
+                RoundedRectangle(cornerRadius: 12).strokeBorder(palette.focus, lineWidth: 2).allowsHitTesting(false)
             }
         }
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(coordinateSpace)) } action: {

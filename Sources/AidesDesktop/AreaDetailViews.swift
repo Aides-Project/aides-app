@@ -7,6 +7,7 @@ struct AreaSettingsView: View {
 
     @ViewState private var contextSheet = false
     @ViewState private var form: Fields
+    @ViewState private var submitting = false
 
     init(workspace: Workspace, area: Area) {
         self.workspace = workspace
@@ -14,29 +15,45 @@ struct AreaSettingsView: View {
         _form = ViewState(initialValue: Fields(area))
     }
 
+    private var canSave: Bool {
+        var trimmed = form
+        trimmed.name = form.name.trimmed
+        return (1...80).contains(trimmed.name.count) && trimmed != Fields(area)
+            && !submitting && !workspace.isWorking && workspace.isConnected
+    }
+
+    private func save() {
+        guard canSave else { return }
+        submitting = true
+        Task {
+            defer { submitting = false }
+            if let updated = await workspace.updateArea(id: area.id, name: form.name.trimmed, icon: form.icon, tint: form.tint) {
+                form = Fields(updated)
+            }
+        }
+    }
+
     var body: some View {
         Form {
-            Section(L10n.text("General")) {
-                AreaDetailsFields(name: $form.name, icon: $form.icon, tint: $form.tint)
+            Section {
+                AreaDetailsFields(name: $form.name, icon: $form.icon, tint: $form.tint,
+                                  submitting: submitting, submitName: save)
                 HStack {
                     Spacer()
-                    Button(L10n.text("Save")) {
-                        Task {
-                            if let updated = await workspace.updateArea(id: area.id, name: form.name.trimmed, icon: form.icon, tint: form.tint) {
-                                form = Fields(updated)
-                            }
-                        }
-                    }
-                    .buttonStyle(.desktopFlatProminent)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(form.name.trimmed.isEmpty || form.name.trimmed.count > 80
-                              || form == Fields(area) || workspace.isWorking || !workspace.isConnected)
+                    Button(L10n.text("Save"), action: save)
+                        .buttonStyle(.desktopFlatProminent)
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(!canSave)
                 }
+            } header: {
+                DesktopSectionHeader(L10n.text("General"))
             }
 
-            Section(L10n.text("Components")) {
+            Section {
                 Button(L10n.text("Add Components")) { contextSheet = true }
                 Text(L10n.text("Manage bindings, memory and standing instructions.")).foregroundStyle(.secondary)
+            } header: {
+                DesktopSectionHeader(L10n.text("Components"))
             }
         }
         .formStyle(.grouped)

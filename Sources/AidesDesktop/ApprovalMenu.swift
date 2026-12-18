@@ -23,7 +23,6 @@ struct ApprovalMenu: View {
     let workspace: Workspace
     let chat: Chat
     let model: ModelProfile?
-    let compact: Bool
     @ViewState private var choosing = false
     @ViewState private var prompt: Chat?
     @ViewState private var proposal: ProjectSelection?
@@ -31,23 +30,15 @@ struct ApprovalMenu: View {
     var body: some View {
         let mode = workspace.approvalMode(for: chat)
         let current = workspace.state.chats.first { $0.id == chat.id } ?? chat
-        Button {
-            choosing = true
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: mode == .full ? "lock.open" : "checkmark.shield")
-                if !compact { Text(L10n.text(mode.label)) }
-                Image(systemName: "chevron.down").font(.caption2)
-            }.fixedSize()
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(mode == .full ? Color.orange : Color.secondary)
-        .help(L10n.text(mode.label) + " · " + workspace.executionDevice)
-        .accessibilityLabel(L10n.text(mode.label))
+        let title = L10n.text(mode.label)
+        ChatToolbarSelector(title: title, warning: mode == .full) { choosing = true }
+        .fixedSize()
+        .help(title + " · " + workspace.executionDevice)
+        .accessibilityLabel(title)
         .accessibilityIdentifier("approval-menu")
         .popover(isPresented: $choosing, arrowEdge: .bottom) {
             VStack(alignment: .leading, spacing: 12) {
-                Text(workspace.executionDevice).font(.callout).foregroundStyle(.secondary)
+                Text(workspace.executionDevice).desktopUIFont(.callout).foregroundStyle(.secondary)
                 ForEach(ApprovalMode.allCases, id: \.self) { option in
                     Button {
                         choosing = false
@@ -59,7 +50,7 @@ struct ApprovalMenu: View {
                             Image(systemName: "checkmark").opacity(mode == option ? 1 : 0)
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(L10n.text(option.label))
-                                Text(L10n.text(option.explanation)).font(.caption).foregroundStyle(.secondary)
+                                Text(L10n.text(option.explanation)).desktopUIFont(.caption).foregroundStyle(.secondary)
                             }
                             Spacer(minLength: 0)
                         }
@@ -155,7 +146,7 @@ private struct ProjectCheckForm: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(projectName).font(.headline)
+            Text(projectName).desktopUIFont(.headline)
             Text(workspace.executionDevice)
             Text(L10n.text("Inspect check.sh in the selected project folder for this message only."))
             Text(L10n.text(binding.platform.label)).foregroundStyle(.secondary)
@@ -170,9 +161,9 @@ private struct ProjectCheckForm: View {
                     if binding.canReport {
                         Toggle(L10n.text("Create and verify a Markdown report"), isOn: $write)
                         if write {
-                            TextField(L10n.text("Filename"), text: $report)
+                            TextField(L10n.text("Filename"), text: $report).desktopInput()
                             Text(L10n.text("Use 1–77 letters (A–Z, a–z), digits, underscores or hyphens, starting with a letter or digit. End with .md. Existing files stay unchanged."))
-                                .font(.caption).foregroundStyle(.secondary)
+                                .desktopUIFont(.caption).foregroundStyle(.secondary)
                         }
                     }
                 }

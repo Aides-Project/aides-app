@@ -43,11 +43,17 @@ struct AidesDesktopApp: App {
         WindowGroup(CloudPreviewData.isPreview || ComponentPreview.requested ? "Aides Preview" : "Aides", id: "aides-workspace") {
             if ComponentPreview.requested {
                 ComponentPreview()
+                    .buttonStyle(.desktopFlat)
+                    .desktopColors()
+                    .font(typography.uiFont(.body))
+                    .environment(\.desktopTypography, typography)
+                    .preferredColorScheme(appearance.colorScheme)
                     .environment(\.locale, L10n.locale)
             } else {
                 WorkspaceView(workspace: workspace, updates: updates)
                     .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
                     .buttonStyle(.desktopFlat)
+                    .desktopColors()
                     .menuStyle(.borderlessButton)
                     .font(typography.uiFont(.body))
                     .environment(\.desktopTypography, typography)

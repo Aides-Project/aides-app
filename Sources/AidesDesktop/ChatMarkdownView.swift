@@ -4,11 +4,12 @@ import SwiftUI
 
 struct ChatMarkdownView: View {
     let source: String
-    var bodySize: CGFloat = 13
-    var codeSize: CGFloat = 12
     var streaming = false
 
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.desktopTypography) private var typography
+    private var bodySize: CGFloat { typography.contentSize }
+    private var codeSize: CGFloat { typography.codeSize }
 
     var body: some View {
         let document = streaming ? ChatMarkdownDocument(source) : ChatMarkdownCache.document(for: source)
@@ -19,7 +20,7 @@ struct ChatMarkdownView: View {
                     .padding(.top, spacing(before: index, in: document))
             }
         }
-        .font(.system(size: bodySize))
+        .desktopContentFont()
         .textSelection(.enabled)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -27,14 +28,14 @@ struct ChatMarkdownView: View {
     private func spacing(before index: Int, in document: ChatMarkdownDocument) -> CGFloat {
         guard index > 0 else { return 0 }
         if document.sections[index - 1].isHeading { return bodySize * 0.75 }
-        return document.sections[index].isListItem ? 5 : bodySize * 0.7
+        return bodySize * (document.sections[index].isListItem ? 0.31 : 0.7)
     }
 
     @ViewBuilder
     private func sectionView(_ section: ChatMarkdownDocument.Section) -> some View {
         switch section {
         case .block(let block):
-            MarkdownIndent(depth: block.listDepth, quoteDepth: block.quoteDepth) {
+            MarkdownIndent(depth: block.listDepth, quoteDepth: block.quoteDepth, bodySize: bodySize) {
                 HStack(alignment: .top, spacing: 8) {
                     if block.isListItem {
                         Text(block.listMarker ?? " ")
@@ -84,7 +85,7 @@ struct ChatMarkdownView: View {
             HStack(alignment: .top, spacing: 4) {
                 ScrollView(.horizontal) {
                     Text(verbatim: code.hasSuffix("\n") ? String(code.dropLast()) : code)
-                        .font(.system(size: codeSize, design: .monospaced))
+                        .desktopCodeFont()
                         .lineSpacing(codeSize * 0.24)
                         .fixedSize(horizontal: true, vertical: false)
                         .padding(.leading, 14)
@@ -241,6 +242,7 @@ private struct InlineCodeBackground: TextRenderer {
 private struct MarkdownIndent: Layout {
     let depth: Int
     let quoteDepth: Int
+    let bodySize: CGFloat
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         guard let view = subviews.first else { return .zero }
@@ -260,7 +262,7 @@ private struct MarkdownIndent: Layout {
     }
 
     private func indentation(at width: CGFloat?) -> CGFloat {
-        let desired = CGFloat(max(depth - 1, 0)) * 18 + CGFloat(quoteDepth) * 12
+        let desired = (CGFloat(max(depth - 1, 0)) * 1.125 + CGFloat(quoteDepth) * 0.75) * bodySize
         // Preserve space for text even when generated Markdown nests many levels.
         return min(desired, (width ?? 320) * 0.30)
     }

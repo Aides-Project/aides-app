@@ -42,30 +42,33 @@ struct ChatSearchOverlay: View {
 
                 VStack(spacing: 0) {
                     HStack(spacing: 10) {
-                        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                            .accessibilityHidden(true)
-                        TextField(L10n.text("Search chats"), text: $query)
-                            .textFieldStyle(.plain)
-                            .focused($searchFocused)
-                            .accessibilityIdentifier("chat-search-input")
-                            .onSubmit {
-                                // AppKit can retain the original field action across
-                                // highlight changes. Resolve the current state here.
-                                let live = matchingChats(chats, query: query)
-                                if let id = live.first(where: { $0.id == selected })?.id ?? live.first?.id {
-                                    openChat(id)
+                        HStack(spacing: 6) {
+                            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                                .accessibilityHidden(true)
+                            TextField(L10n.text("Search chats"), text: $query)
+                                .textFieldStyle(.plain)
+                                .focused($searchFocused)
+                                .accessibilityIdentifier("chat-search-input")
+                                .onSubmit {
+                                    // AppKit can retain the original field action across
+                                    // highlight changes. Resolve the current state here.
+                                    let live = matchingChats(chats, query: query)
+                                    if let id = live.first(where: { $0.id == selected })?.id ?? live.first?.id {
+                                        openChat(id)
+                                    }
                                 }
-                            }
-                            .onKeyPress(keys: [.upArrow, .downArrow]) { press in
-                                let live = matchingChats(chats, query: query)
-                                guard !live.isEmpty,
-                                      (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() != true
-                                else { return .ignored }
-                                let offset = press.key == .upArrow ? -1 : 1
-                                let index = live.firstIndex { $0.id == selected } ?? 0
-                                selected = live[min(live.count - 1, max(0, index + offset))].id
-                                return .handled
-                            }
+                                .onKeyPress(keys: [.upArrow, .downArrow]) { press in
+                                    let live = matchingChats(chats, query: query)
+                                    guard !live.isEmpty,
+                                          (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() != true
+                                    else { return .ignored }
+                                    let offset = press.key == .upArrow ? -1 : 1
+                                    let index = live.firstIndex { $0.id == selected } ?? 0
+                                    selected = live[min(live.count - 1, max(0, index + offset))].id
+                                    return .handled
+                                }
+                            DesktopClearSearch(text: $query) { searchFocused = true }
+                        }.desktopInput(.search)
                         Text(scope).lineLimit(1).help(scope).desktopUIFont(.callout, weight: .medium)
                             .foregroundStyle(.secondary).padding(.horizontal, 9).padding(.vertical, 4)
                             .background(.primary.opacity(0.06), in: .capsule)

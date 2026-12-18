@@ -3,6 +3,22 @@ import Testing
 @testable import AidesDesktop
 
 struct DesktopLocalizationTests {
+    @Test func languageAndThemeUseTheSameSystemOption() {
+        #expect(AppLanguage.system.label == DesktopAppearance.system.label)
+        #expect(AppLanguage.system.label == L10n.text("System"))
+        for (language, system, light, dark) in [
+            (AppLanguage.english, "System", "Light", "Dark"),
+            (AppLanguage.simplifiedChinese, "跟随系统", "浅色", "深色")
+        ] {
+            let languageChoices = AppLanguage.allCases.map { $0.label(in: language) }
+            let themeChoices = DesktopAppearance.allCases.map { $0.label(in: language) }
+            #expect(languageChoices == [system, "English", "简体中文"])
+            #expect(themeChoices == [system, light, dark])
+            #expect(AppLanguage.system.label(in: language) == DesktopAppearance.system.label(in: language))
+            #expect(!(languageChoices + themeChoices).contains("System language"))
+        }
+    }
+
     @Test func chineseResourcesHaveUniqueKeysAndKeepAllPlaceholders() throws {
         var seen = Set<String>()
         for name in L10n.interfaceFiles + ["Errors.zh-Hans"] {
@@ -22,6 +38,20 @@ struct DesktopLocalizationTests {
                 #expect(L10n.lookup(key, language: .simplifiedChinese) == translation)
                 #expect(L10n.error(key, language: .simplifiedChinese) == translation)
             }
+        }
+        #expect(!seen.contains("System language"), "Language and Theme both use the System option")
+        #expect(!seen.contains("General & Appearance"))
+    }
+
+    @Test func settingsGroupsAndUsageHaveLocalizedTitles() {
+        for (key, value) in [
+            "App": "应用", "AI": "智能助手", "Workspace": "工作区",
+            "General": "通用", "Appearance": "外观", "Usage & Billing": "用量与计费",
+            "Recorded workspace usage": "工作区已记录用量", "Not recorded": "未记录",
+            "Current connections and billing methods": "当前连接与计费方式"
+        ] {
+            #expect(L10n.lookup(key, language: .simplifiedChinese) == value)
+            #expect(L10n.lookup(key, language: .english) == key)
         }
     }
 

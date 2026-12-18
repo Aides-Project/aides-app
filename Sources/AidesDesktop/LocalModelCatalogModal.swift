@@ -83,8 +83,7 @@ struct LocalModelCatalogModal: View {
                     .accessibilityLabel(L10n.text("Clear search"))
                 }
             }
-            .padding(9)
-            .background(.primary.opacity(0.055), in: .rect(cornerRadius: 8))
+            .desktopInput(.search)
         }
         .padding(20)
     }
@@ -169,7 +168,7 @@ struct LocalModelCatalogModal: View {
                     ForEach(model.variants) { item in
                         Text(item.name).tag(Optional(item.id))
                     }
-                }
+                }.desktopSelectionControl()
                 .accessibilityIdentifier("local-model-quantization")
                 if let variant {
                     variantInfo(variant)
@@ -187,7 +186,7 @@ struct LocalModelCatalogModal: View {
     private func variantInfo(_ item: LocalModelVariant) -> some View {
         VStack(alignment: .leading, spacing: 9) {
             SettingsField(L10n.text("Source")) {
-                Link(item.repository, destination: URL(string: "https://huggingface.co")!.appending(path: item.repository))
+                Link(item.repository, destination: URL(string: "https://huggingface.co")!.appending(path: item.repository)).desktopLink()
                     .fixedSize(horizontal: false, vertical: true)
                     .disabled(workspace.isPreview)
             }

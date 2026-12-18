@@ -26,23 +26,26 @@ struct DesktopTypography: Equatable, Sendable {
 
     enum UIStyle {
         case largeTitle, title2, title3, headline, body, callout, caption, caption2
+        case sidebar, sidebarGroup
+    }
 
-        var baseSize: CGFloat {
-            switch self {
-            case .largeTitle: 26
-            case .title2: 20
-            case .title3: 15
-            case .headline, .body: 13
-            case .callout: 12
-            case .caption: 11
-            case .caption2: 10
-            }
+    func pointSize(for style: UIStyle) -> CGFloat {
+        switch style {
+        case .largeTitle: uiSize + 13
+        case .title2: uiSize + 7
+        case .title3: uiSize + 2
+        case .headline, .body: uiSize
+        case .callout: uiSize - 1
+        case .caption: uiSize - 2
+        case .caption2: uiSize - 3
+        case .sidebar: max(11, (uiSize * 0.9).rounded())
+        case .sidebarGroup: pointSize(for: .sidebar) - 1
         }
     }
 
     func uiFont(_ style: UIStyle, weight: Font.Weight? = nil, design: Font.Design = .default) -> Font {
         .system(
-            size: uiSize + style.baseSize - CGFloat(Self.defaultUISize),
+            size: pointSize(for: style),
             weight: weight ?? (style == .headline ? .semibold : .regular),
             design: design
         )
@@ -61,6 +64,14 @@ extension EnvironmentValues {
 }
 
 extension View {
+    func desktopCodeFont(weight: Font.Weight = .regular) -> some View {
+        modifier(DesktopReadingFontModifier(code: true, weight: weight))
+    }
+
+    func desktopContentFont() -> some View {
+        modifier(DesktopReadingFontModifier(code: false, weight: .regular))
+    }
+
     func desktopUIFont(
         _ style: DesktopTypography.UIStyle,
         weight: Font.Weight? = nil,
@@ -82,5 +93,16 @@ private struct DesktopUIFontModifier: ViewModifier {
     func body(content: Content) -> some View {
         let font = typography.uiFont(style, weight: weight, design: design)
         content.font(monospacedDigit ? font.monospacedDigit() : font)
+    }
+}
+
+private struct DesktopReadingFontModifier: ViewModifier {
+    @Environment(\.desktopTypography) private var typography
+    let code: Bool
+    let weight: Font.Weight
+
+    func body(content: Content) -> some View {
+        content.font(.system(size: code ? typography.codeSize : typography.contentSize,
+                             weight: weight, design: code ? .monospaced : .default))
     }
 }

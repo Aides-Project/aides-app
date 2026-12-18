@@ -24,7 +24,7 @@ struct ComponentSettings: View {
     var body: some View {
         Form {
             if let warning = error ?? client.message {
-                Text(warning).foregroundStyle(.orange).textSelection(.enabled)
+                Text(warning).foregroundStyle(DesktopWarning()).textSelection(.enabled)
             }
             if let revision = client.revision {
                 if client.area == nil {
@@ -89,18 +89,20 @@ struct ComponentSettings: View {
                     ForEach(client.installations, id: \.fieldID) { item in
                         Text(item.packageLabel).tag(item.fieldID)
                     }
-                }
+                }.desktopSelectionControl()
             }
         }
         ForEach(client.installations, id: \.fieldID) { item in
             let bound = client.bindings.filter { $0.text("installation") == item.fieldID }
             if selected == item.fieldID || (selected.isEmpty && !bound.isEmpty) {
-                Section(item.packageLabel) {
+                Section {
                     if item.flag("invalid") {
-                        Text(L10n.text("Invalid package. Reinstall it.")).foregroundStyle(.orange)
+                        Text(L10n.text("Invalid package. Reinstall it.")).foregroundStyle(DesktopWarning())
                     } else {
                         entries(item, revision: revision)
                     }
+                } header: {
+                    DesktopSectionHeader(item.packageLabel)
                 }
             }
         }
@@ -137,6 +139,7 @@ extension Workspace {
 }
 
 struct ComponentSources: View {
+    @Environment(\.desktopPalette) private var palette
     let workspace: Workspace
     let client: ComponentClient
     let revision: Int
@@ -169,7 +172,7 @@ struct ComponentSources: View {
     }
 
     var body: some View {
-        Section(L10n.text("Install")) {
+        Section {
             Label(workspace.isLocalMode ? L10n.text("Runs on this Mac") :
                     L10n.text("Runs on the remote Mac · \(workspace.address)"),
                   systemImage: workspace.isLocalMode ? "desktopcomputer" : "network")
@@ -177,23 +180,23 @@ struct ComponentSources: View {
             SettingsActions {
                 Button(L10n.text("Official catalog")) { loadIndex() }.disabled(loading)
                 Button(L10n.text("Import ZIP or folder…")) { pick(nil) }
-                Link(L10n.text("Marketplace"), destination: AidesSite.page("marketplace"))
+                Link(L10n.text("Marketplace"), destination: AidesSite.page("marketplace")).desktopLink()
                 if loading { ProgressView().controlSize(.small) }
             }
             if let index {
                 if index.flag("cached") {
-                    Text(L10n.text("Offline catalog · Read only")).foregroundStyle(.orange)
+                    Text(L10n.text("Offline catalog · Read only")).foregroundStyle(DesktopWarning())
                     Text(L10n.error(index.text("reason"))).foregroundStyle(.secondary)
-                    Text(L10n.text("Catalog issued at \(index.text("issuedAt"))")).font(.caption)
+                    Text(L10n.text("Catalog issued at \(index.text("issuedAt"))")).desktopUIFont(.caption)
                 }
                 if index.items("entries").isEmpty { Text(L10n.text("No published components yet.")).foregroundStyle(.secondary) }
                 ForEach(index.items("entries"), id: \.fieldID) { entry in
                     HStack {
                         VStack(alignment: .leading) {
                             Text(entry.fieldName + " · " + entry.text("version"))
-                            Text(entry.text("description")).font(.caption).foregroundStyle(.secondary)
+                            Text(entry.text("description")).desktopUIFont(.caption).foregroundStyle(.secondary)
                             if let url = AidesSite.marketplace(entry.fieldID) {
-                                Link(L10n.text("View in Marketplace"), destination: url).font(.caption)
+                                Link(L10n.text("View in Marketplace"), destination: url).desktopUIFont(.caption).desktopLink()
                             }
                         }
                         Spacer()
@@ -204,14 +207,17 @@ struct ComponentSources: View {
                 }
             }
             DisclosureGroup(L10n.text("Install directly from GitHub")) {
-                TextField(L10n.text("Repository"), text: $repo, prompt: Text("owner/repository"))
-                TextField(L10n.text("Version"), text: $version, prompt: Text(L10n.text("Latest release")))
+                TextField("", text: $repo, prompt: Text("owner/repository")).desktopInput(label: L10n.text("Repository"))
+                TextField("", text: $version, prompt: Text(L10n.text("Latest release"))).desktopInput(label: L10n.text("Version"))
                 Button(L10n.text("Install")) { install(repo: repo.trimmed, version: version.trimmed) }
                     .disabled(repo.trimmed.isEmpty)
             }
             Text(L10n.text("Installation grants no access. Choose resources and permissions in Area Settings."))
-                .font(.caption).foregroundStyle(.secondary)
+                .desktopUIFont(.caption).foregroundStyle(.secondary)
+        } header: {
+            DesktopSectionHeader(L10n.text("Install"))
         }
+        .preference(key: SettingsDraftKey.self, value: !repo.trimmed.isEmpty || !version.trimmed.isEmpty)
         .sheet(item: $setup) { target in
             ComponentSetupFlow(workspace: workspace, target: target, close: { setup = nil }) { area, page in
                 setup = nil
@@ -221,21 +227,21 @@ struct ComponentSources: View {
         .task(id: updateKey) { await checkUpdates() }
         if client.installations.isEmpty { Text(L10n.text("No components added")) }
         ForEach(client.installations, id: \.fieldID) { item in
-            Section(item["manifest"]?.fieldName ?? item.fieldID) {
+            Section {
                 Text(item.sourceLabel + " · " + (item["manifest"]?.text("version") ?? ""))
-                    .font(.callout).textSelection(.enabled)
+                    .desktopUIFont(.callout).textSelection(.enabled)
                 if let target = ComponentSetupTarget(item, device: workspace.deviceID, reset: workspace.workspaceResetRevision) {
                     Button(L10n.text("Set up in an Area")) { setup = target }
                         .accessibilityIdentifier("setup-installation-" + item.fieldID)
                 }
-                if item.flag("invalid") { Text(L10n.text("Invalid package. Reinstall it.")).foregroundStyle(.orange) }
+                if item.flag("invalid") { Text(L10n.text("Invalid package. Reinstall it.")).foregroundStyle(DesktopWarning()) }
                 if item.text("source") == "github" {
                     if let notice = notices.first(where: { $0.text("installation") == item.fieldID }) {
                         switch notice.text("status") {
-                        case "available": Text(L10n.text("Update available · \(notice.text("version"))")).foregroundStyle(.tint)
-                        case "withdrawn": Text(L10n.text("No longer listed. Your existing data is unchanged.")).foregroundStyle(.orange)
-                        case "incompatible": Text(L10n.text("Update the App Server before installing this version.")).foregroundStyle(.orange)
-                        case "blocked": Text(L10n.text("Update paused. Check the repository owner and release integrity.")).foregroundStyle(.orange)
+                        case "available": Text(L10n.text("Update available · \(notice.text("version"))")).foregroundStyle(palette.link)
+                        case "withdrawn": Text(L10n.text("No longer listed. Your existing data is unchanged.")).foregroundStyle(DesktopWarning())
+                        case "incompatible": Text(L10n.text("Update the App Server before installing this version.")).foregroundStyle(DesktopWarning())
+                        case "blocked": Text(L10n.text("Update paused. Check the repository owner and release integrity.")).foregroundStyle(DesktopWarning())
                         case "unavailable": Text(L10n.text("Could not check for updates.")).foregroundStyle(.secondary)
                         default: EmptyView()
                         }
@@ -250,19 +256,19 @@ struct ComponentSources: View {
                         Text(L10n.text("Manual")).tag("manual")
                         Text(L10n.text("Notify")).tag("notify")
                         Text(L10n.text("Automatic")).tag("auto")
-                    }
+                    }.desktopSelectionControl()
                     if item.text("updatePolicy") == "auto" {
                         Text(L10n.text("Only version changes with no active grants can install automatically."))
-                            .font(.caption).foregroundStyle(.secondary)
+                            .desktopUIFont(.caption).foregroundStyle(.secondary)
                     }
                 }
                 DisclosureGroup(L10n.text("Package details")) {
                     Text(item.fieldID).textSelection(.enabled)
                     if let target = OfficialInstallRequest.installed(item), let url = AidesSite.marketplace(target.id) {
-                        Link(L10n.text("View in Marketplace"), destination: url)
+                        Link(L10n.text("View in Marketplace"), destination: url).desktopLink()
                     }
                     if item.text("source") == "github", let url = AidesSite.source(item.text("repository")) {
-                        Link(item.text("repository"), destination: url)
+                        Link(item.text("repository"), destination: url).desktopLink()
                     }
                     Text("SHA-256 · " + item.text("digest")).textSelection(.enabled)
                     ForEach(ComponentSettingsEntry.list(in: item)) { entry in
@@ -304,10 +310,12 @@ struct ComponentSources: View {
                         }
                     }
                 }
+            } header: {
+                DesktopSectionHeader(item["manifest"]?.fieldName ?? item.fieldID)
             }
         }
         if !client.connections.isEmpty {
-            Section(L10n.text("Connected accounts")) {
+            Section {
                 ForEach(client.connections, id: \.fieldID) { connection in
                     HStack {
                         Text(connection.fieldName + " · " + connection.text("origin"))
@@ -321,6 +329,8 @@ struct ComponentSources: View {
                         }
                     }
                 }
+            } header: {
+                DesktopSectionHeader(L10n.text("Connected accounts"))
             }
         }
     }
@@ -377,6 +387,10 @@ struct ComponentSources: View {
                       target == nil ? nil : L10n.text("Updating pauses affected bindings until you review them.")].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n"),
             button: L10n.text("Install")) {
             try await installAndLocate(body)
+            if target == nil, self.repo.trimmed == input, self.version.trimmed == version {
+                self.repo = ""
+                self.version = ""
+            }
         }
     }
 

@@ -207,7 +207,7 @@ private struct MLXProfileControls: View {
                     ForEach(contextOptions, id: \.self) { context in
                         Text(contextLabel(context)).tag(Optional(context))
                     }
-                }
+                }.desktopSelectionControl()
                 Text(L10n.text("Maximum context: \(maximumContext.formatted(.number.locale(L10n.locale))) tokens"))
                     .desktopUIFont(.caption)
                     .foregroundStyle(.secondary)
@@ -223,6 +223,7 @@ private struct MLXProfileControls: View {
             }
             .padding(.top, 8)
         }
+        .preference(key: SettingsDraftKey.self, value: selectedContext != model.contextLength)
         .onChange(of: model.contextLength) { previous, updated in
             if selectedContext == previous { selectedContext = updated }
         }
@@ -231,11 +232,12 @@ private struct MLXProfileControls: View {
 
 struct ModelSettingsError: View {
     let message: String
+    @Environment(\.desktopPalette) private var palette
 
     var body: some View {
         Label(L10n.error(message), systemImage: "exclamationmark.circle")
             .desktopUIFont(.callout)
-            .foregroundStyle(.red)
+            .foregroundStyle(palette.deletion)
             .fixedSize(horizontal: false, vertical: true)
     }
 }

@@ -20,10 +20,10 @@ struct LinuxPreparationNote: View {
             DisclosureGroup(L10n.text("Prepare a build with Linux support")) {
                 Text(L10n.text("Run the preparation script from the source folder. Include the verified assets and signed helper when packaging Aides."))
                 Text(verbatim: "scripts/macos/prepare-linux-vm.py --approve-download <NEW_DIRECTORY>")
-                    .font(.caption.monospaced()).textSelection(.enabled)
+                    .desktopUIFont(.caption, design: .monospaced).textSelection(.enabled)
             }
         }
-        .font(.caption)
+        .desktopUIFont(.caption)
         .fixedSize(horizontal: false, vertical: true)
     }
 }
@@ -51,7 +51,7 @@ private struct ProjectFolderForm: View {
 
     var body: some View {
         Form {
-            Section(project.name) {
+            Section {
                 Text(workspace.executionDevice)
                 if let binding {
                     Text(L10n.text(binding.platform.label))
@@ -63,6 +63,8 @@ private struct ProjectFolderForm: View {
                         }
                     }
                 }
+            } header: {
+                DesktopSectionHeader(project.name)
             }
             if workspace.isLocalMode && !workspace.isPreview {
                 Section {
@@ -74,7 +76,7 @@ private struct ProjectFolderForm: View {
                             ForEach(ProjectPlatform.allCases, id: \.self) { value in
                                 Text(L10n.text(value.label)).tag(value)
                             }
-                        }
+                        }.desktopSelectionControl()
                         .onChange(of: platform) { _, _ in trusted = false; canReport = false }
                         if platform == .linux { LinuxPreparationNote() }
                         if platform == .trustedMac {
@@ -95,7 +97,7 @@ private struct ProjectFolderForm: View {
             } else {
                 Text(L10n.text("Choose a check folder in Project Settings on the server Mac."))
             }
-            if let error = workspace.error { Text(L10n.error(error)).foregroundStyle(.orange) }
+            if let error = workspace.error { Text(L10n.error(error)).foregroundStyle(DesktopWarning()) }
         }
         .formStyle(.grouped)
         .disabled(!workspace.isConnected || workspace.isWorking || workspace.isConnectionBusy)

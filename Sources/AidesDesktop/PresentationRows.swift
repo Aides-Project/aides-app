@@ -3,6 +3,7 @@ import AppKit
 import SwiftUI
 
 struct PresentationRows: View {
+    @FocusState private var searchFocused: Bool
     let table: Bool
     let title: String
     let columns: [PageColumn]
@@ -32,7 +33,11 @@ struct PresentationRows: View {
         VStack(alignment:.leading,spacing:8) {
             if !title.isEmpty { Text(title).desktopUIFont(.headline) }
             if rows.count > 6 || !search.isEmpty {
-                TextField(L10n.text("Filter"),text:$search).textFieldStyle(.roundedBorder)
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                    TextField(L10n.text("Filter"), text: $search).focused($searchFocused)
+                    DesktopClearSearch(text: $search) { searchFocused = true }
+                }.desktopInput(.search)
                     .onChange(of:search) { choose(nil) }
             }
             if wide && !rows.isEmpty {
@@ -118,6 +123,7 @@ struct PresentationRows: View {
 }
 
 struct PresentationResult: View {
+    @Environment(\.desktopPalette) private var palette
     let node: ComponentJSON
     let title: String
     let result: ComponentJSON
@@ -129,7 +135,7 @@ struct PresentationResult: View {
         let items = ComponentPage.rows(node["itemsKey"] == nil ? result : result[node.text("itemsKey")])
         VStack(alignment:.leading,spacing:10) {
             if !title.isEmpty { Text(title).desktopUIFont(.headline) }
-            if result.flag("partial") { Text(L10n.text("Some results are incomplete.")).foregroundStyle(.orange) }
+            if result.flag("partial") { Text(L10n.text("Some results are incomplete.")).foregroundStyle(DesktopWarning()) }
             if items.isEmpty { Text(L10n.text("No results")).foregroundStyle(.secondary) }
             ForEach(items.indices,id:\.self) { index in
                 let item = items[index]
@@ -186,7 +192,7 @@ struct PresentationResult: View {
         var value = AttributedString(text)
         let needle = query.trimmingCharacters(in:.whitespacesAndNewlines)
         if !needle.isEmpty, let range = value.range(of:needle,options:[.caseInsensitive,.diacriticInsensitive]) {
-            value[range].backgroundColor = .accentColor.opacity(0.23)
+            value[range].backgroundColor = palette.selection.background
             value[range].inlinePresentationIntent = .stronglyEmphasized
         }
         return value
@@ -194,6 +200,7 @@ struct PresentationResult: View {
 }
 
 struct PresentationBars: View {
+    @Environment(\.desktopPalette) private var palette
     let title: String
     let rows: [ComponentJSON]
     let columns: [PageColumn]
@@ -215,7 +222,7 @@ struct PresentationBars: View {
                             let finish = axis.position(number) * geometry.size.width
                             ZStack(alignment:.leading) {
                                 Color.clear
-                                Capsule().fill(number < 0 ? Color.orange : .accentColor)
+                                Capsule().fill(number < 0 ? palette.warning : palette.focus)
                                     .frame(width:abs(finish-start),height:7).offset(x:min(start,finish))
                                 Rectangle().fill(.secondary).frame(width:1)
                                     .offset(x:min(start,max(0,geometry.size.width-1)))

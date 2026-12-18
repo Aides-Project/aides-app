@@ -54,7 +54,7 @@ struct ChatModelCatalog: Equatable {
         var title: String {
             switch self {
             case .cloud(let provider): provider.modelSeries
-            case .local: L10n.text("Local models")
+            case .local: L10n.text("Local Models")
             }
         }
     }
@@ -125,6 +125,7 @@ struct ChatModelCatalog: Equatable {
 }
 
 struct ChatModelPicker: View {
+    @Environment(\.desktopPalette) private var palette
     let workspace: Workspace
     let session: ChatSession
     let chat: Chat
@@ -182,7 +183,7 @@ struct ChatModelPicker: View {
                 if results.isEmpty { empty } else { choices }
                 if let error {
                     Label(error, systemImage: "exclamationmark.circle")
-                        .desktopUIFont(.callout).foregroundStyle(.orange)
+                        .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
                         .lineLimit(3).help(error)
                         .padding(.horizontal, 18).padding(.vertical, 6)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -190,7 +191,7 @@ struct ChatModelPicker: View {
                 Divider()
                 HStack {
                     Button(L10n.text("Manage models…")) { setup(.manage) }
-                        .buttonStyle(.link)
+                        .desktopLink()
                         .focusable().focused($focus, equals: .manage)
                         .onKeyPress(.return) { setup(.manage); return .handled }
                     Spacer()
@@ -252,7 +253,8 @@ struct ChatModelPicker: View {
     private var seriesList: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(L10n.text("Model series"))
-                .desktopUIFont(.headline).foregroundStyle(.secondary)
+                .desktopUIFont(.sidebarGroup, weight: .medium).foregroundStyle(.secondary)
+                .accessibilityAddTraits(.isHeader)
                 .padding(.horizontal, 18).padding(.top, 20)
             ScrollViewReader { proxy in
                 ScrollView {
@@ -261,13 +263,16 @@ struct ChatModelPicker: View {
                             if item == .local && catalog.series.count > 1 { Divider().padding(6) }
                             Button { browse(item) } label: {
                                 HStack(spacing: 8) {
-                                    if case .cloud(let provider) = item { CloudSeriesLogo(provider: provider) }
-                                    else { Image(systemName: "desktopcomputer").frame(width: 29, height: 29) }
-                                    Text(item.title).lineLimit(2).multilineTextAlignment(.leading)
+                                    if case .cloud(let provider) = item { CloudSeriesLogo(provider: provider, size: 25) }
+                                    else { Image(systemName: "desktopcomputer").frame(width: 25, height: 25) }
+                                    Text(item.title)
+                                        .desktopUIFont(.sidebar, weight: series == item ? .medium : .regular)
+                                        .lineLimit(2).multilineTextAlignment(.leading)
+                                        .fixedSize(horizontal: false, vertical: true)
                                     Spacer(minLength: 0)
                                 }
-                                .padding(.horizontal, 8).padding(.vertical, 5)
-                                .background(series == item ? DesktopSurface.selection : .clear, in: .rect(cornerRadius: 8))
+                                .padding(.horizontal, 8).padding(.vertical, 4)
+                                .background(series == item ? palette.selection.background : .clear, in: .rect(cornerRadius: 8))
                                 .overlay { rowFocus(series == item && focus == .series) }
                                 .contentShape(.rect)
                             }
@@ -317,9 +322,8 @@ struct ChatModelPicker: View {
                             .buttonStyle(.plain).accessibilityLabel(L10n.text("Clear"))
                     }
                 }
-                .padding(.horizontal, 8).padding(.vertical, 6)
+                .desktopInput(.search)
                 .frame(width: max(175, typography.uiSize * 11))
-                .background(.primary.opacity(0.065), in: .rect(cornerRadius: 8))
             }
             let billing = results.first?.billing
             Text(searchActive ? L10n.text("All model series") : billing ?? host)
@@ -359,7 +363,7 @@ struct ChatModelPicker: View {
     @ViewBuilder private func rowFocus(_ visible: Bool) -> some View {
         if visible {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(Color.accentColor, lineWidth: 1.5)
+                .strokeBorder(palette.focus, lineWidth: 1.5)
                 .allowsHitTesting(false)
         }
     }
@@ -369,7 +373,7 @@ struct ChatModelPicker: View {
         let active = highlighted == row.id && (focus == .models || searchActive)
         return Button { confirm(row) } label: {
             HStack(spacing: 8) {
-                Image(systemName: "checkmark").foregroundStyle(Color.accentColor)
+                Image(systemName: "checkmark").foregroundStyle(palette.focus)
                     .fontWeight(.semibold).opacity(current == row.id ? 1 : 0)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
@@ -382,7 +386,7 @@ struct ChatModelPicker: View {
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 9).padding(.vertical, 10)
-            .background(active ? DesktopSurface.selection : Color.primary.opacity(hovered == row.id ? 0.06 : 0),
+            .background(active ? palette.selection.background : Color.primary.opacity(hovered == row.id ? 0.06 : 0),
                         in: .rect(cornerRadius: 8))
             .overlay { rowFocus(active && focus == .models) }
             .contentShape(.rect)

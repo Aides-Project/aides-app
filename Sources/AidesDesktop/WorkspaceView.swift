@@ -7,10 +7,12 @@ struct WorkspaceView: View {
     @Bindable var workspace: Workspace
     let updates: DesktopUpdates
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.desktopPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @ViewState private var showsSettings: Bool
     @ViewState private var settingsPane = SettingsPane.models
+    @ViewState private var setupDeparture: SettingsHistory.Departure?
     @ViewState private var navigation = WorkspaceNavigation()
     @ViewState private var scrollPositions = [WorkspaceLocation: ScrollPosition]()
     @ViewState private var areaSession: AreaSession?
@@ -67,6 +69,22 @@ struct WorkspaceView: View {
             !workspace.hasPendingTransition && workspace.deviceID != nil
     }
 
+    private func requestSetupPage(_ area: UUID, _ page: WorkspacePage) {
+        if showsSettings {
+            // An installation sheet can open over a settings draft.
+            setupDeparture = .openArea(area, page)
+        } else {
+            openSetupPage(area, page)
+        }
+    }
+
+    private func openSetupPage(_ area: UUID, _ page: WorkspacePage) {
+        guard readyForInstall, workspace.state.areas.contains(where: { $0.id == area }) else { return }
+        showsChatSearch = false
+        navigate(to: .area(area))
+        navigation.show(page)
+    }
+
     private func openInstall(_ target: OfficialInstallRequest) {
         guard creationSheet == nil, !showsModelDialog, !workspace.isPreview else { return }
         if workspace.finishedInitialRestore && !readyForInstall {
@@ -96,11 +114,7 @@ struct WorkspaceView: View {
             }
             .sheet(item: $installs.review) { target in
                 OfficialInstallSheet(workspace: workspace, target: target) { area in
-                    guard readyForInstall, workspace.state.areas.contains(where: { $0.id == area }) else { return }
-                    showsSettings = false
-                    showsChatSearch = false
-                    navigate(to: .area(area))
-                    navigation.show(.dashboard)
+                    requestSetupPage(area, .dashboard)
                 }
             }
             .alert("Aides", isPresented: Binding(
@@ -122,13 +136,11 @@ struct WorkspaceView: View {
             } message: {
                 Text(updates.manualMessage ?? "")
             }
-            .sheet(item: $creationSheet, onDismiss: { workspace.error = nil }, content: creationForm)
+            .sheet(item: $creationSheet, onDismiss: {
+                if workspace.error != Workspace.areaAppearanceWarning { workspace.error = nil }
+            }, content: creationForm)
             .environment(\.componentSetupNavigation, ComponentSetupNavigation { area, page in
-                guard readyForInstall, workspace.state.areas.contains(where: { $0.id == area }) else { return }
-                showsSettings = false
-                showsChatSearch = false
-                navigate(to: .area(area))
-                navigation.show(page)
+                requestSetupPage(area, page)
             })
             .focusedSceneValue(\.createWorkspaceChat, allowsWorkspaceCommands ? WorkspaceChatCommand {
                 guard allowsWorkspaceCommands, NSApp.keyWindow?.sheetParent == nil,
@@ -158,9 +170,12 @@ struct WorkspaceView: View {
         .overlay {
             if showsSettings {
                 SettingsOverlay(workspace: workspace, updates: updates, pane: $settingsPane,
-                                cloudDialog: $cloudDialog,
-                                showsLocalCatalog: $showsLocalCatalog, localModels: localModels) {
+                                cloudDialog: $cloudDialog, showsLocalCatalog: $showsLocalCatalog,
+                                localModels: localModels, setupDeparture: $setupDeparture) { target in
                     showsSettings = false
+                    if case .openArea(let area, let page) = target {
+                        openSetupPage(area, page)
+                    }
                 }
                 .opacity(showsModelDialog ? 0 : 1)
                 .disabled(showsModelDialog)
@@ -183,6 +198,7 @@ struct WorkspaceView: View {
             }
         }
         .onChange(of: workspace.workspaceResetRevision) {
+            setupDeparture = nil
             showsChatSearch = false
             showsLocalCatalog = false
             localModels.reset()
@@ -576,8 +592,8 @@ struct WorkspaceView: View {
             let ordered = Area.ordered(workspace.state.areas)
             ForEach(ordered) { area in
                 let selected = navigation.location == .area(area.id)
-                NavigationRailButton(area.name, icon: area.icon.rawValue, highlighted: selected,
-                                     tint: area.tint == .monochrome ? nil : area.tint.color) {
+                NavigationRailButton(area.name, icon: area.icon.displaySymbol, highlighted: selected,
+                                     tint: area.tint == .monochrome ? nil : palette.areaIcon(area.tint).color) {
                     navigate(to: .area(area.id))
                 }
                 .contextMenu {
@@ -659,6 +675,8 @@ struct WorkspaceView: View {
             documentRequest: $documentRequest
         )
         .id(chat.id)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background { ChatPaper() }
     }
 
     private enum CreationSheet: Hashable, Identifiable {

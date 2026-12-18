@@ -1,5 +1,18 @@
 import SwiftUI
 
+struct DesktopSectionHeader: View {
+    let title: String
+
+    init(_ title: String) { self.title = title }
+
+    var body: some View {
+        Text(verbatim: title)
+            .desktopUIFont(.body, weight: .semibold)
+            .textCase(nil)
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+
 struct SettingsField<Control: View>: View {
     let title: String
     @ViewBuilder var control: () -> Control

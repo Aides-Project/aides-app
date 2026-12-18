@@ -69,6 +69,7 @@ extension View {
         let typography = DesktopTypography()
         return self
             .buttonStyle(.desktopFlat)
+            .desktopColors()
             .menuStyle(.borderlessButton)
             .font(typography.uiFont(.body))
             .environment(\.desktopTypography, typography)

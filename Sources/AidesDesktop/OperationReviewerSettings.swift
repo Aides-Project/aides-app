@@ -20,7 +20,7 @@ struct OperationReviewerSettings: View {
     private var installation: LocalModelInstallation? { library.installations.first { $0.id == choice.rawValue } }
 
     var body: some View {
-        Section(L10n.text("Operation reviewer")) {
+        Section {
             if let status {
                 Picker(L10n.text("Review on the server Mac"), selection: $choice) {
                     ForEach(OperationReviewerModel.allCases, id: \.self) { model in
@@ -28,7 +28,7 @@ struct OperationReviewerSettings: View {
                             Text(model.name + " · " + modelBytes(option.sizeBytes)).tag(model)
                         }
                     }
-                }
+                }.desktopSelectionControl()
                 .disabled(busy)
                 if let active = status.selection {
                     Text(active.model.name + " · " + label(status.state))
@@ -61,6 +61,8 @@ struct OperationReviewerSettings: View {
                 ProgressView().controlSize(.small)
             }
             if let failure { ModelSettingsError(message: failure) }
+        } header: {
+            DesktopSectionHeader(L10n.text("Operation reviewer"))
         }
         .task(id: scope) {
             request = UUID()

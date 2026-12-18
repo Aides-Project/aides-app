@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct NavigationRailButton: View {
+    @Environment(\.desktopPalette) private var palette
+    @Environment(\.isEnabled) private var enabled
     let title: String
     let icon: String
     let highlighted: Bool
@@ -22,7 +24,7 @@ struct NavigationRailButton: View {
                 .desktopUIFont(.title3, weight: .medium)
                 .foregroundStyle(tint ?? .primary)
                 .frame(width: 36, height: 36)
-                .background(highlighted ? (tint ?? .accentColor).opacity(0.22) : hover ? .primary.opacity(0.07) : .clear, in: .rect(cornerRadius: 8))
+                .background(highlighted ? palette.selection.background : hover && enabled ? palette.hover.background : .clear, in: .rect(cornerRadius: 8))
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)

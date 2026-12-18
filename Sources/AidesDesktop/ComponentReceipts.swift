@@ -144,7 +144,7 @@ struct ComponentApprovalSheet: View {
                         reviewField("Resources", fields.resources.joined(separator: "\n"))
                         reviewField("Content", fields.arguments == "{}" ? L10n.text("No additional parameters") : fields.arguments)
                         DisclosureGroup(L10n.text("Original request summary")) {
-                            Text(summary).desktopUIFont(.callout, design: .monospaced).fixedSize(horizontal: false, vertical: true)
+                            Text(summary).desktopCodeFont().fixedSize(horizontal: false, vertical: true)
                         }
                     } else {
                         Text(L10n.text("Operation, effects, destination and content")).desktopUIFont(.headline)
@@ -176,6 +176,7 @@ struct ComponentApprovalSheet: View {
 }
 
 struct ComponentReceipts: View {
+    @Environment(\.desktopPalette) private var palette
     let inbox: ComponentReceiptInbox?
     let feed: AreaRunFeed
     let openChat: (UUID) -> Void
@@ -195,7 +196,7 @@ struct ComponentReceipts: View {
                 }.labelStyle(.iconOnly).disabled(inbox?.busy != false)
             }
             if let message = inbox?.message {
-                Text(message).foregroundStyle(.orange).textSelection(.enabled)
+                Text(message).foregroundStyle(DesktopWarning()).textSelection(.enabled)
             } else if rows.isEmpty && feed.rows.isEmpty && history.isEmpty && rules.isEmpty && inbox?.busy != true {
                 Text(L10n.text("No activity to show.")).foregroundStyle(.secondary)
             }
@@ -210,7 +211,7 @@ struct ComponentReceipts: View {
                                     Label(L10n.text("Pending approval"), systemImage: "clock")
                                     Button(L10n.text("Review…")) { reviewing = row.id }.disabled(inbox?.busy == true)
                                 } else {
-                                    Label(L10n.text("Result unknown"), systemImage: "questionmark.circle").foregroundStyle(.orange)
+                                    Label(L10n.text("Result unknown"), systemImage: "questionmark.circle").foregroundStyle(DesktopWarning())
                                 }
                             }
                             Text(row.source).desktopUIFont(.caption).foregroundStyle(.secondary)
@@ -228,7 +229,7 @@ struct ComponentReceipts: View {
                                 HStack {
                                     Text(chatTitle(row.chat)).lineLimit(2)
                                     Spacer()
-                                    Text(row.title).foregroundStyle(row.needsAttention ? Color.orange : Color.secondary)
+                                    Text(row.title).foregroundStyle(row.needsAttention ? palette.warning : Color.secondary)
                                     Image(systemName: "chevron.right").foregroundStyle(.tertiary)
                                 }.frame(minHeight: 26).contentShape(.rect)
                             }.buttonStyle(.plain)

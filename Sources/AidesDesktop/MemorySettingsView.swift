@@ -13,7 +13,7 @@ struct MemorySettingsView: View {
 
     var body: some View {
         Form {
-            if let error { Text(error).foregroundStyle(.orange) }
+            if let error { Text(error).foregroundStyle(DesktopWarning()) }
             if let settings {
                 Section {
                     Picker(L10n.text("Scope"), selection: $scope) {
@@ -21,7 +21,7 @@ struct MemorySettingsView: View {
                         ForEach(workspace.state.areas) { Text(L10n.text("Area") + " · " + $0.name).tag(ContextScope.area($0.id)) }
                         ForEach(workspace.state.projects) { Text(L10n.text("Project") + " · " + $0.name).tag(ContextScope.project($0.id)) }
                         ForEach(workspace.state.chats) { Text(L10n.text("Chat") + " · " + chatTitle($0)).tag(ContextScope.chat($0.id)) }
-                    }.disabled(draft != nil && message == nil)
+                    }.disabled(draft != nil && message == nil).desktopSelectionControl()
                     if message == nil {
                         Toggle(L10n.text("Automatic chat memory"), isOn: Binding(get: { !settings.disabled.contains(scope) },
                             set: { edit(.automatic(scope, $0)) }))
@@ -32,9 +32,9 @@ struct MemorySettingsView: View {
                                 ForEach(workspace.state.models.filter { $0.supportsLocalReview }) { model in
                                     Text(model.name).tag(Optional(model.id))
                                 }
-                            }
+                            }.desktopSelectionControl()
                             Text(L10n.text("When idle, use the local model to suggest quotes for review."))
-                                .font(.caption).foregroundStyle(.secondary)
+                                .desktopUIFont(.caption).foregroundStyle(.secondary)
                         }
                         Button(L10n.text("Add memory")) { draft = ContextNote(scope: scope, value: "") }
                         if supportsRequirements {
@@ -52,7 +52,7 @@ struct MemorySettingsView: View {
                             VStack(alignment: .leading, spacing: 6) {
                                 Text(note.type == .instruction ? L10n.text("Standing instructions") :
                                          note.automatic && note.topic == "latest" ? L10n.text("Latest chat goal") : note.topic)
-                                    .font(.caption).foregroundStyle(.secondary)
+                                    .desktopUIFont(.caption).foregroundStyle(.secondary)
                                 Text(note.value).textSelection(.enabled)
                                 HStack {
                                     if note.status == .candidate {
@@ -90,12 +90,12 @@ struct MemorySettingsView: View {
     }
 
     private func editor(_ note: ContextNote) -> some View {
-        Section(L10n.text("Review before saving")) {
+        Section {
             if note.type != .instruction {
-                TextField(L10n.text("Topic"), text: Binding(get: { draft?.topic ?? "" }, set: { draft?.topic = $0 }))
+                TextField("", text: Binding(get: { draft?.topic ?? "" }, set: { draft?.topic = $0 })).desktopInput(label: L10n.text("Topic"))
             }
-            TextField(L10n.text("Content"), text: Binding(get: { draft?.value ?? "" }, set: { draft?.value = $0 }), axis: .vertical)
-                .lineLimit(3...10)
+            TextField("", text: Binding(get: { draft?.value ?? "" }, set: { draft?.value = $0 }), axis: .vertical)
+                .lineLimit(3...10).desktopInput(.multiline, label: L10n.text("Content"))
             if note.source == nil {
                 Toggle(L10n.text("Eligible for cloud approval"), isOn: Binding(get: { draft?.eligible == true }, set: { draft?.eligible = $0 }))
             }
@@ -107,6 +107,8 @@ struct MemorySettingsView: View {
                     edit(.save(copy))
                 }.buttonStyle(.desktopFlatProminent).disabled(note.value.trimmed.isEmpty)
             }
+        } header: {
+            DesktopSectionHeader(L10n.text("Review before saving"))
         }
     }
 
@@ -145,7 +147,7 @@ struct ContextSettingsSheet: View {
                 Text(L10n.text("Components")).tag(Section.components)
                 Text(L10n.text("Memory & Instructions")).tag(Section.memory)
                 if project != nil { Text(L10n.text("Project checks")).tag(Section.checks) }
-            }.pickerStyle(.segmented)
+            }.pickerStyle(.segmented).desktopSelectionControl()
             if section == .checks, let project {
                 ProjectFolderSettings(workspace: workspace, projectID: project)
             } else if section == .components {

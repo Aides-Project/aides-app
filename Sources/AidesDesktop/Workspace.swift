@@ -652,6 +652,25 @@ final class Workspace {
         }
     }
 
+    private func submitArea(_ route: [String], _ input: AreaDetails) async throws {
+        guard state.supportsExtendedAreaAppearance || !input.needsExtendedAppearance else {
+            throw ServerError.response(status: 409, message: "Update the host to save this Area icon or color.")
+        }
+        try await update(route, input)
+    }
+
+    static let areaAppearanceWarning = "The host saved the Area with a different appearance. Update the host to use this icon or color."
+
+    private func recordAreaAppearance(_ area: Area, icon: AreaIcon, tint: AreaTint) {
+        if area.icon == icon && area.tint == tint {
+            AreaIconCatalog.record(icon)
+        } else {
+            // First-generation hosts ignore symbol/color. The Area was saved,
+            // so dismiss the sheet once and report the discrepancy in the workspace.
+            error = Self.areaAppearanceWarning
+        }
+    }
+
     func createArea(name: String, icon: AreaIcon, tint: AreaTint = .monochrome) async -> UUID? {
         let id = UUID()
         await perform {
@@ -660,10 +679,12 @@ final class Workspace {
                     next.areas.append(Area(id: id, name: name, icon: icon, sortOrder: next.areas.count, tint: tint))
                 }
             } else {
-                try await update(["areas"], AreaDetails(id: id, name: name, icon: icon, tint: tint))
+                try await submitArea(["areas"], AreaDetails(id: id, name: name, icon: icon, tint: tint))
             }
         }
-        return state.areas.contains { $0.id == id } ? id : nil
+        guard let created = state.areas.first(where: { $0.id == id }) else { return nil }
+        recordAreaAppearance(created, icon: icon, tint: tint)
+        return created.id
     }
 
     func updateArea(id: UUID, name: String, icon: AreaIcon, tint: AreaTint = .monochrome) async -> Area? {
@@ -677,9 +698,10 @@ final class Workspace {
                     next.areas[index].tint = tint
                 }
             } else {
-                try await update(["areas", id.uuidString], AreaDetails(name: name, icon: icon, tint: tint))
+                try await submitArea(["areas", id.uuidString], AreaDetails(name: name, icon: icon, tint: tint))
             }
             saved = state.areas.first { $0.id == id }
+            if let saved { recordAreaAppearance(saved, icon: icon, tint: tint) }
         }
         return saved
     }

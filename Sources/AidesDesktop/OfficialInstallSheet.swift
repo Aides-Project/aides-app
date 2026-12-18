@@ -57,13 +57,13 @@ struct OfficialInstallSheet: View {
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 13) {
-                    if let error { Text(error).foregroundStyle(.orange) }
+                    if let error { Text(error).foregroundStyle(DesktopWarning()) }
                     if let review {
                         Label(finished ? L10n.text("Installed") : review.statusLabel,
                               systemImage: installed != nil ? "checkmark.circle" : "shippingbox")
                             .desktopUIFont(.title3, weight: .semibold)
                         if review.index.flag("cached") {
-                            Text(L10n.error(review.index.text("reason"))).foregroundStyle(.orange)
+                            Text(L10n.error(review.index.text("reason"))).foregroundStyle(DesktopWarning())
                             Text(L10n.text("Catalog issued at \(review.index.text("issuedAt"))")).desktopUIFont(.caption)
                         }
                         if let item = review.entry { details(item, in: review) }
@@ -109,12 +109,12 @@ struct OfficialInstallSheet: View {
         let impact = ComponentImpact(item.items("capabilities"))
         if !impact.sensitive.isEmpty {
             Label(impact.sensitive.joined(separator: " · "), systemImage: "exclamationmark.shield")
-                .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                .foregroundStyle(DesktopWarning()).fixedSize(horizontal: false, vertical: true)
         }
         VStack(alignment: .leading, spacing: 8) {
             LabeledContent(L10n.text("Source")) {
                 if let url = AidesSite.source(item.text("repository")) {
-                    Link(item.text("repository"), destination: url).buttonStyle(.link)
+                    Link(item.text("repository"), destination: url).desktopLink()
                 }
             }
             LabeledContent(L10n.text("App Server"), value: workspace.isLocalMode
@@ -125,13 +125,13 @@ struct OfficialInstallSheet: View {
         .desktopUIFont(.callout)
         if !finished, review.request?["installation"] != nil {
             Label(L10n.text("Updating pauses affected bindings until you review them."),
-                  systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                  systemImage: "exclamationmark.triangle").foregroundStyle(DesktopWarning())
         }
         ForEach(client.installations.filter {
             $0["manifest"]?.fieldID == target.id && (!$0.isOfficial || $0["repositoryID"] != item["repositoryID"])
         }, id: \.fieldID) { other in
             Label(L10n.text("Separate installation with the same ID · \(other.sourceLabel)"),
-                  systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                  systemImage: "exclamationmark.triangle").foregroundStyle(DesktopWarning())
         }
         Divider()
         Text(L10n.text("Capabilities and permissions")).desktopUIFont(.headline)

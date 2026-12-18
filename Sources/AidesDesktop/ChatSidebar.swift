@@ -171,6 +171,7 @@ enum SidebarRowActions {
 }
 
 struct SidebarListRow<Content: View>: View {
+    @Environment(\.desktopPalette) private var palette
     var selected = false
     let rowActions: SidebarRowActions?
     let labelHelp: String
@@ -219,7 +220,7 @@ struct SidebarListRow<Content: View>: View {
             }
         }
         .background(
-            selected ? DesktopSurface.selection : isHovering ? Color.primary.opacity(0.065) : .clear,
+            selected ? palette.selection.background : isHovering ? Color.primary.opacity(0.065) : .clear,
             in: .rect(cornerRadius: 8)
         )
         .contentShape(.rect)

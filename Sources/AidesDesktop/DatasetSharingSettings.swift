@@ -38,7 +38,7 @@ struct DatasetSharingSettings: View {
     }
 
     var body: some View {
-        Section(L10n.text("Read-only sharing")) {
+        Section {
             if unavailable {
                 Text(L10n.text("Sharing is unavailable.")).foregroundStyle(.secondary)
             } else if !choices.isEmpty && !destinations.isEmpty {
@@ -46,21 +46,21 @@ struct DatasetSharingSettings: View {
                     Picker(L10n.text("Collection"), selection:$selected) {
                         Text(L10n.text("None")).tag("")
                         ForEach(choices.indices,id:\.self) { i in Text(label(choices[i])).tag(key(choices[i])) }
-                    }.onChange(of:selected) { fields.removeAll() }
+                    }.onChange(of:selected) { fields.removeAll() }.desktopSelectionControl()
                     Picker(L10n.text("Share with Area"), selection:$target) {
                         Text(L10n.text("None")).tag("")
                         ForEach(destinations) { area in
                             Text(area.name + " · " + String(area.id.uuidString.prefix(8))).tag(area.id.uuidString)
                         }
-                    }
+                    }.desktopSelectionControl()
                     Picker(L10n.text("Duration"),selection:$seconds) {
                         Text(L10n.text("15 minutes")).tag(900)
                         Text(L10n.text("1 hour")).tag(3600)
                         Text(L10n.text("1 day")).tag(86400)
                         Text(L10n.text("7 days")).tag(604800)
-                    }
+                    }.desktopSelectionControl()
                     if let choice {
-                        Text(L10n.text("Choose up to 16 fields.")).font(.caption)
+                        Text(L10n.text("Choose up to 16 fields.")).desktopUIFont(.caption)
                         ForEach(choice.strings("fields"), id:\.self) { field in
                             Toggle(field,isOn:Binding(get:{ fields.contains(field) },set:{ enabled in
                                 if enabled { fields.insert(field) } else { fields.remove(field) }
@@ -80,7 +80,7 @@ struct DatasetSharingSettings: View {
                     Button(L10n.text("Stop sharing"),role:.destructive) { revoke(item) }
                 }
             }
-            if !incoming.isEmpty { Text(L10n.text("Shared with this Area")).font(.headline) }
+            if !incoming.isEmpty { Text(L10n.text("Shared with this Area")).desktopUIFont(.headline) }
             ForEach(incoming,id:\.fieldID) { item in
                 VStack(alignment:.leading) {
                     Text(name(item.text("source")) + " · " + String(item.fieldID.prefix(8)))
@@ -91,6 +91,8 @@ struct DatasetSharingSettings: View {
                     }
                 }
             }
+        } header: {
+            DesktopSectionHeader(L10n.text("Read-only sharing"))
         }
         .task(id:revision) { await load() }
         .onDisappear { opened = nil }
@@ -101,7 +103,7 @@ struct DatasetSharingSettings: View {
 
     private func detail(_ item: ComponentJSON) -> some View {
         Text(item.strings("fields").joined(separator:", ") + " · " + L10n.text("Expires") + " " + expiry(item).formatted(.dateTime.year().month().day().hour().minute().locale(L10n.locale)))
-            .font(.caption).foregroundStyle(.secondary)
+            .desktopUIFont(.caption).foregroundStyle(.secondary)
     }
 
     private func load() async {
@@ -160,7 +162,7 @@ private struct SharedRows: View {
 
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
-            Text(title).font(.headline)
+            Text(title).desktopUIFont(.headline)
             if let data {
                 if data.items("items").isEmpty { Text(L10n.text("No results")) }
                 ScrollView([.horizontal,.vertical]) {

@@ -194,7 +194,7 @@ struct CloudProviderSettings: View {
                     Button(L10n.text("Sign in again")) { openReplacement(for: method) }
                     if !workspace.isPreview {
                         Button(L10n.text("Refresh models")) { Task { await workspace.refreshChatGPTModels() } }
-                        Link(L10n.text("Manage usage"), destination: ChatGPTLinks.usage)
+                        Link(L10n.text("Manage usage"), destination: ChatGPTLinks.usage).desktopLink()
                     }
                 } else {
                     Button(L10n.text("Replace key")) { openReplacement(for: method) }
@@ -234,6 +234,7 @@ struct CloudProviderSettings: View {
 }
 
 struct CloudProviderModal: View {
+    @Environment(\.desktopPalette) private var palette
     let workspace: Workspace
     let dialog: CloudProviderDialog
     let dismiss: () -> Void
@@ -360,22 +361,23 @@ struct CloudProviderModal: View {
                         selectProvider(item)
                     } label: {
                         HStack(spacing: 8) {
-                            CloudSeriesLogo(provider: item)
-                            CloudSeriesTitle(provider: item, prominence: .callout)
+                            CloudSeriesLogo(provider: item, size: 25)
+                            CloudSeriesTitle(provider: item, prominence: .sidebar,
+                                             weight: provider == item ? .medium : .regular)
                             Spacer(minLength: 0)
                             Image(systemName: "checkmark").imageScale(.small)
-                                .foregroundStyle(Color.accentColor)
+                                .foregroundStyle(palette.focus)
                                 .opacity(provider == item ? 1 : 0)
                                 .accessibilityHidden(true)
                         }
                         .padding(.horizontal, 9)
-                        .padding(.vertical, 6)
+                        .padding(.vertical, 4)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(provider == item ? Color.accentColor.opacity(0.12) : .primary.opacity(0.04),
+                        .background(provider == item ? palette.selection.background : .primary.opacity(0.04),
                                     in: .rect(cornerRadius: 8))
                         .overlay {
                             RoundedRectangle(cornerRadius: 8)
-                                .strokeBorder(provider == item ? Color.accentColor.opacity(0.58) : .primary.opacity(0.08))
+                                .strokeBorder(provider == item ? palette.focus : .primary.opacity(0.08))
                         }
                         .contentShape(Rectangle())
                     }
@@ -422,7 +424,7 @@ struct CloudProviderModal: View {
             if method != .chatGPTSubscription {
                 Text(method.keyLabel).desktopUIFont(.headline)
                 SecureField(method.keyLabel, text: $key)
-                    .textFieldStyle(.roundedBorder)
+                    .desktopInput()
                     .accessibilityIdentifier("cloud-api-key")
                     .disabled(workspace.isWorking)
             }
@@ -517,7 +519,7 @@ struct ModelsSectionHeading: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(title).desktopUIFont(.title3, weight: .semibold)
+            DesktopSectionHeader(title)
             Spacer(minLength: 8)
             Button(action: add) {
                 Label(actionTitle, systemImage: "plus")
@@ -554,12 +556,13 @@ struct ModelsModalCard<Content: View>: View {
 private struct CloudSeriesTitle: View {
     let provider: CloudProvider
     let prominence: DesktopTypography.UIStyle
+    var weight: Font.Weight = .semibold
 
     var body: some View {
         Text(provider.modelSeries)
-            .desktopUIFont(prominence, weight: .semibold)
-            .lineLimit(1)
-            .minimumScaleFactor(0.85)
+            .desktopUIFont(prominence, weight: weight)
+            .lineLimit(2).multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
             .help(provider.modelSeries)
     }
 }

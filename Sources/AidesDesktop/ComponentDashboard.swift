@@ -228,7 +228,7 @@ private struct ComponentPanel: View {
                     Label(L10n.text("Reload"), systemImage: "arrow.clockwise")
                 }.labelStyle(.iconOnly).help(L10n.text("Reload")).disabled(busy || waiting != nil)
             }.buttonStyle(.plain)
-            if let message { Text(message).foregroundStyle(.orange).textSelection(.enabled) }
+            if let message { Text(message).foregroundStyle(DesktopWarning()).textSelection(.enabled) }
             if let page {
                 if !page.sources.isEmpty && !busy && message == nil &&
                     data.values.allSatisfy({ ComponentPage.rows($0).isEmpty }) {
@@ -399,12 +399,12 @@ private struct ComponentResult: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(L10n.text("Result")).font(.headline)
-            if output.flag("partial") { Text(L10n.text("Some results are incomplete.")).foregroundStyle(.orange) }
+            Text(L10n.text("Result")).desktopUIFont(.headline)
+            if output.flag("partial") { Text(L10n.text("Some results are incomplete.")).foregroundStyle(DesktopWarning()) }
             if let code = output["exitCode"]?.intValue, let text = output["output"]?.stringValue {
                 Text(L10n.text("Exit code · \(code)")).foregroundStyle(.secondary)
                 ScrollView([.horizontal,.vertical]) {
-                    Text(text).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
+                    Text(text).desktopCodeFont().textSelection(.enabled)
                 }.frame(maxHeight: 250)
             } else if let items = output["records"]?.arrayValue ?? output["items"]?.arrayValue {
                 if output["records"] != nil {
@@ -419,9 +419,9 @@ private struct ComponentResult: View {
                     }
                     Divider()
                 }
-                DisclosureGroup(L10n.text("JSON")) { Text(output.prettyJSON).textSelection(.enabled) }
+                DisclosureGroup(L10n.text("JSON")) { Text(output.prettyJSON).desktopCodeFont().textSelection(.enabled) }
             } else {
-                Text(output.printable).textSelection(.enabled).font(.callout)
+                Text(output.printable).textSelection(.enabled).desktopUIFont(.callout)
             }
         }
     }
@@ -433,7 +433,7 @@ private struct ComponentResult: View {
         let conflicts = output.strings("conflicts")
         if !conflicts.isEmpty {
             Text(L10n.text("Conflicting IDs · \(conflicts.joined(separator: ", "))"))
-                .foregroundStyle(.orange).textSelection(.enabled)
+                .foregroundStyle(DesktopWarning()).textSelection(.enabled)
         }
     }
 }

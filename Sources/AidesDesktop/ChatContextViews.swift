@@ -31,25 +31,27 @@ struct ChatContextPicker: View {
 
     var body: some View {
         VStack(alignment: .leading) {
-            Text(L10n.text("Context for next message")).font(.headline)
+            Text(L10n.text("Context for next message")).desktopUIFont(.headline)
             Text(model.name + " · " + workspace.state.billingLabel(for: model)).foregroundStyle(.secondary)
-            if let error { Text(error).foregroundStyle(.orange) }
+            if let error { Text(error).foregroundStyle(DesktopWarning()) }
             if !selection.withinLimits {
-                Text(L10n.text("Use up to 8 documents and 64 approved sources.")).foregroundStyle(.orange)
+                Text(L10n.text("Use up to 8 documents and 64 approved sources.")).foregroundStyle(DesktopWarning())
             }
             if let options, live {
                 Form {
                     if !model.kind.isLocal {
-                        Section(L10n.text("Cloud approval")) {
+                        Section {
                             Text(L10n.text("Only selected sources may be sent with this message. Expand a source to review it."))
                             Toggle(L10n.text("Allow up to 3 additional lookup requests"), isOn: $selection.lookup)
                             if !preference.isEmpty {
                                 Toggle(preference, isOn: Binding(get: { selection.approvePreference == true },
                                                                  set: { selection.approvePreference = $0 }))
                             }
+                        } header: {
+                            DesktopSectionHeader(L10n.text("Cloud approval"))
                         }
                     }
-                    Section(L10n.text("Skills and references")) {
+                    Section {
                         ForEach(ordered(options.items)) { item in
                             VStack(alignment: .leading) {
                                 if model.kind.isLocal && (item.kind == .memory || item.kind == .instruction) {
@@ -72,14 +74,14 @@ struct ChatContextPicker: View {
                                             }
                                         }))
                                 }
-                                if !item.eligible && !model.kind.isLocal { Text(L10n.text("Local only")).font(.caption) }
-                                if !item.preview.isEmpty { Text(item.preview).font(.caption).foregroundStyle(.secondary) }
+                                if !item.eligible && !model.kind.isLocal { Text(L10n.text("Local only")).desktopUIFont(.caption) }
+                                if !item.preview.isEmpty { Text(item.preview).desktopUIFont(.caption).foregroundStyle(.secondary) }
                                 Button {
                                     togglePreview(item)
                                 } label: {
                                     Label(expanded.contains(item.id) ? L10n.text("Hide content") : L10n.text("Review content"),
                                           systemImage: expanded.contains(item.id) ? "chevron.down" : "chevron.right")
-                                        .font(.callout)
+                                        .desktopUIFont(.callout)
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                         .contentShape(.rect)
                                 }
@@ -87,32 +89,36 @@ struct ChatContextPicker: View {
                                 .accessibilityIdentifier("preview-" + item.id.uuidString)
                                 if expanded.contains(item.id) {
                                     if let text = previews[item.id] {
-                                        Text(text).textSelection(.enabled).font(.callout)
+                                        Text(text).desktopContentFont().textSelection(.enabled)
                                     } else { ProgressView() }
                                 }
                             }
                         }
                         if options.items.isEmpty { Text(L10n.text("No additional sources available.")) }
+                    } header: {
+                        DesktopSectionHeader(L10n.text("Skills and references"))
                     }
                     if model.kind.isLocal {
-                        Section(L10n.text("Reference one message")) {
+                        Section {
                             Picker(L10n.text("Chat"), selection: $fromChat) {
                                 Text(L10n.text("None")).tag(UUID?.none)
                                 ForEach(workspace.state.chats.filter { $0.archivedAt == nil }) { Text(chatTitle($0)).tag(Optional($0.id)) }
-                            }.onChange(of: fromChat) { old, _ in if old != nil { selection.reference = nil } }
+                            }.onChange(of: fromChat) { old, _ in if old != nil { selection.reference = nil } }.desktopSelectionControl()
                             if let source = workspace.state.chats.first(where: { $0.id == fromChat }) {
                                 Picker(L10n.text("Message"), selection: $selection.reference) {
                                     Text(L10n.text("None")).tag(UUID?.none)
                                     ForEach(source.messages.filter { $0.role != .system }) {
                                         Text(String($0.text.prefix(60))).tag(Optional($0.id))
                                     }
-                                }
+                                }.desktopSelectionControl()
                                 if let message = source.messages.first(where: { $0.id == selection.reference }) {
-                                    Text(message.text).textSelection(.enabled)
+                                    Text(message.text).desktopContentFont().textSelection(.enabled)
                                     Text(L10n.text("The reply will be saved in the current chat. Access is limited to this turn."))
                                         .foregroundStyle(.secondary)
                                 }
                             }
+                        } header: {
+                            DesktopSectionHeader(L10n.text("Reference one message"))
                         }
                     }
                 }.formStyle(.grouped)
@@ -225,15 +231,15 @@ struct UsedContext: View {
                                         evidence = result.text
                                     } catch { evidence = L10n.text("This source is no longer available.") }
                                 }
-                            }.buttonStyle(.link)
+                            }.desktopLink()
                         }
                         ForEach(Array(trace.omissions.enumerated()), id: \.offset) { Text(L10n.lookup($0.element)) }
                         if let evidence {
-                            Text(evidence).textSelection(.enabled)
+                            Text(evidence).desktopContentFont().textSelection(.enabled)
                             Button(L10n.text("Close")) { self.evidence = nil }
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading)
-                }.font(.callout).foregroundStyle(.secondary)
+                }.desktopUIFont(.callout).foregroundStyle(.secondary)
             } else { Color.clear.frame(height: 0) }
         }
         .task(id: messageID) {
