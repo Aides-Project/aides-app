@@ -29,6 +29,10 @@ if (import.meta.main) {
   const env=process.env
   const client=github(env.GH_TOKEN)
   await client.validateTag(env.GITHUB_REF_NAME,env.GITHUB_SHA)
-  const build=await nextBuild(env.GITHUB_REF_NAME,Number(env.GITHUB_RUN_NUMBER),await client.latest())
+  const githubOnly=env.AIDES_RELEASE_CHANNEL==='github'
+  const old=await client.latest(githubOnly)
+  if (githubOnly) requireValid(version(env.GITHUB_REF_NAME)==='0.6.0' && old.version==='0.5.0' && old.build===9,
+    'Expected the signed 0.5.0 (9) GitHub predecessor')
+  const build=await nextBuild(env.GITHUB_REF_NAME,Number(env.GITHUB_RUN_NUMBER),old)
   appendFileSync(env.GITHUB_OUTPUT,'build='+build+'\n')
 }

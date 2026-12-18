@@ -7,15 +7,28 @@ if [[ $# -ne 4 || "$1" != Aides-Project/aides-app || ! "$2" =~ ^v?[0-9]+\.[0-9]+
     printf 'Usage: release.sh Aides-Project/aides-app <version-tag> <build-number> <products-dir>\n' >&2
     exit 64
 fi
-for name in AIDES_UPDATE_PUBLIC_KEY AIDES_SPARKLE_PRIVATE_KEY AIDES_DEVELOPER_ID_P12 AIDES_DEVELOPER_ID_PASSWORD \
-            AIDES_CODESIGN_IDENTITY AIDES_NOTARY_P8 AIDES_NOTARY_KEY_ID AIDES_NOTARY_ISSUER; do
+required=(AIDES_UPDATE_PUBLIC_KEY AIDES_SPARKLE_PRIVATE_KEY)
+case "${AIDES_RELEASE_CHANNEL:-production}" in
+    github)
+        [[ "${2#v}" == 0.6.0 && "$3" -gt 9 ]] || { echo 'GitHub requires 0.6.0 and build > 9.' >&2; exit 1; }
+        export AIDES_CODESIGN_IDENTITY=- AIDES_NOTARIZE=0
+        export AIDES_UPDATE_FEED_URL=https://github.com/Aides-Project/aides-app/releases/latest/download/appcast.xml
+        ;;
+    production)
+        required+=(AIDES_DEVELOPER_ID_P12 AIDES_DEVELOPER_ID_PASSWORD AIDES_CODESIGN_IDENTITY
+                   AIDES_NOTARY_P8 AIDES_NOTARY_KEY_ID AIDES_NOTARY_ISSUER)
+        ;;
+    *) echo 'Unknown macOS release channel.' >&2; exit 1 ;;
+esac
+for name in "${required[@]}"; do
     if [[ -z "${!name:-}" ]]; then
         printf 'Release configuration is missing %s.\n' "$name" >&2
         exit 1
     fi
 done
-if [[ "$AIDES_UPDATE_PUBLIC_KEY" != coNeb5xea8czBpJQH8QKpH24RrR60wJlcLfPEjySKss= || "$AIDES_CODESIGN_IDENTITY" != "Developer ID Application: "* || "${AIDES_NOTARIZE:-0}" != 1 ]]; then
-    echo 'Production requires the original Sparkle public key, Developer ID Application and notarization.' >&2
+if [[ "$AIDES_UPDATE_PUBLIC_KEY" != coNeb5xea8czBpJQH8QKpH24RrR60wJlcLfPEjySKss= ||
+      ( "${AIDES_RELEASE_CHANNEL:-production}" == production && ( "$AIDES_CODESIGN_IDENTITY" != "Developer ID Application: "* || "${AIDES_NOTARIZE:-0}" != 1 ) ) ]]; then
+    echo 'Production requires Developer ID and notarization. All releases require the original Sparkle public key.' >&2
     exit 1
 fi
 if [[ ! -d "$4" || ! -x "$4/AidesServer" ]]; then
@@ -28,28 +41,31 @@ if [[ -e "$AIDES_DIST_DIR" ]]; then
     exit 1
 fi
 
-stage="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/aides-sign.XXXXXX")"
-keychain="$stage/release.keychain-db"
-cleanup() {
-    security delete-keychain "$keychain" >/dev/null 2>&1 || true
-    rm -rf "$stage"
-}
-trap cleanup EXIT
-printf '%s' "$AIDES_DEVELOPER_ID_P12" | base64 -D > "$stage/developer-id.p12"
-printf '%s' "$AIDES_NOTARY_P8" | base64 -D > "$stage/notary.p8"
 sparkle_private="$AIDES_SPARKLE_PRIVATE_KEY"
-unset AIDES_DEVELOPER_ID_P12 AIDES_NOTARY_P8 AIDES_SPARKLE_PRIVATE_KEY
-password="$(openssl rand -hex 24)"
-security create-keychain -p "$password" "$keychain"
-security set-keychain-settings -lut 3600 "$keychain"
-security unlock-keychain -p "$password" "$keychain"
-security import "$stage/developer-id.p12" -k "$keychain" -P "$AIDES_DEVELOPER_ID_PASSWORD" -T /usr/bin/codesign
-unset AIDES_DEVELOPER_ID_PASSWORD
-security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain"
-unset password
-export AIDES_CODESIGN_KEYCHAIN="$keychain"
-export AIDES_NOTARY_KEY_FILE="$stage/notary.p8"
-export AIDES_UPDATE_FEED_URL="https://download.aides.dev/macos/appcast.xml"
+unset AIDES_SPARKLE_PRIVATE_KEY
+if [[ "${AIDES_RELEASE_CHANNEL:-production}" == production ]]; then
+    stage="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/aides-sign.XXXXXX")"
+    keychain="$stage/release.keychain-db"
+    cleanup() {
+        security delete-keychain "$keychain" >/dev/null 2>&1 || true
+        rm -rf "$stage"
+    }
+    trap cleanup EXIT
+    printf '%s' "$AIDES_DEVELOPER_ID_P12" | base64 -D > "$stage/developer-id.p12"
+    printf '%s' "$AIDES_NOTARY_P8" | base64 -D > "$stage/notary.p8"
+    unset AIDES_DEVELOPER_ID_P12 AIDES_NOTARY_P8
+    password="$(openssl rand -hex 24)"
+    security create-keychain -p "$password" "$keychain"
+    security set-keychain-settings -lut 3600 "$keychain"
+    security unlock-keychain -p "$password" "$keychain"
+    security import "$stage/developer-id.p12" -k "$keychain" -P "$AIDES_DEVELOPER_ID_PASSWORD" -T /usr/bin/codesign
+    unset AIDES_DEVELOPER_ID_PASSWORD
+    security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain"
+    unset password
+    export AIDES_CODESIGN_KEYCHAIN="$keychain"
+    export AIDES_NOTARY_KEY_FILE="$stage/notary.p8"
+    export AIDES_UPDATE_FEED_URL="https://download.aides.dev/macos/appcast.xml"
+fi
 export AIDES_BUILD_PRODUCTS_DIR="$4"
 "$script_dir/package.sh" "${2#v}" "$3"
 dmg="$AIDES_DIST_DIR/Aides-${2#v}-arm64.dmg"

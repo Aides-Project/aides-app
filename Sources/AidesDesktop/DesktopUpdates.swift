@@ -123,22 +123,22 @@ final class DesktopUpdates {
         checkingMetadata = true
         defer { checkingMetadata = false }
         do {
-            var request = URLRequest(url: MacRelease.latestURL)
-            request.setValue("application/json", forHTTPHeaderField: "Accept")
+            let channel = MacRelease.Channel.current
+            var request = URLRequest(url: channel.latestURL)
+            request.setValue(channel == .github ? "application/vnd.github+json" : "application/json", forHTTPHeaderField: "Accept")
             request.setValue("Aides", forHTTPHeaderField: "User-Agent")
             let (bytes, response) = try await Self.session.bytes(for: request, delegate: NoUpdateRedirects())
             guard (response as? HTTPURLResponse)?.statusCode == 200,
-                  response.url == MacRelease.latestURL, response.expectedContentLength <= MacRelease.limit else {
+                  response.url == channel.latestURL, response.expectedContentLength <= channel.limit else {
                 throw URLError(.badServerResponse)
             }
             var data = Data()
             for try await byte in bytes {
-                guard data.count < MacRelease.limit else { throw URLError(.dataLengthExceedsMaximum) }
+                guard data.count < channel.limit else { throw URLError(.dataLengthExceedsMaximum) }
                 data.append(byte)
             }
-            let latest = try MacRelease.parse(data)
             let build = Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "") ?? 0
-            manualUpdate = latest.update(after: installedVersion, build: build, architecture: Self.architecture)
+            manualUpdate = try channel.update(from: data, after: installedVersion, build: build, architecture: Self.architecture)
             if showStatus {
                 if let manualUpdate {
                     manualStatus = .available(manualUpdate.version)

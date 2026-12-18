@@ -7,6 +7,9 @@ on:
 permissions:
   contents: read
 
+env:
+  AIDES_RELEASE_CHANNEL: ${{ (github.ref_name == '0.6.0' || github.ref_name == 'v0.6.0') && 'github' || 'production' }}
+
 concurrency:
   group: macos-release
   cancel-in-progress: false
@@ -85,7 +88,16 @@ jobs:
         run: |
           git diff --exit-code -- Package.resolved
           node scripts/macos/deliver/sparkle-check.mjs
+      - name: Package the GitHub update with ad hoc signing
+        if: env.AIDES_RELEASE_CHANNEL == 'github'
+        env:
+          PRODUCTS_DIR: ${{ steps.build.outputs.products }}
+          RELEASE_BUILD: ${{ steps.plan.outputs.build }}
+          AIDES_UPDATE_PUBLIC_KEY: ${{ vars.AIDES_UPDATE_PUBLIC_KEY }}
+          AIDES_SPARKLE_PRIVATE_KEY: ${{ secrets.AIDES_SPARKLE_PRIVATE_KEY }}
+        run: scripts/macos/release.sh "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" "$RELEASE_BUILD" "$PRODUCTS_DIR"
       - name: Package and sign the update
+        if: env.AIDES_RELEASE_CHANNEL == 'production'
         env:
           PRODUCTS_DIR: ${{ steps.build.outputs.products }}
           RELEASE_BUILD: ${{ steps.plan.outputs.build }}
@@ -101,7 +113,7 @@ jobs:
         run: scripts/macos/release.sh "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" "$RELEASE_BUILD" "$PRODUCTS_DIR"
       - name: Verify the bundled MLX App Server
         run: bash scripts/macos/verify-mlx-dmg.sh dist/*.dmg
-      - name: Keep the exact stapled bytes for delivery retries
+      - name: Keep the exact signed bytes for delivery retries
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: macos-signed-${{ github.run_id }}
@@ -133,11 +145,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/macos/restore-release.sh
-      - name: Verify the final archive, ticket, signing identity and signatures
+      - name: Verify the final archive and channel signatures
         env:
           RELEASE_BUILD: ${{ needs.release.outputs.build }}
         run: bash scripts/macos/verify-release.sh dist/*.dmg "$GITHUB_REF_NAME" "$RELEASE_BUILD"
+      - name: Publish 0.6.0 to GitHub Releases
+        if: env.AIDES_RELEASE_CHANNEL == 'github'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/macos/deliver/publish.mjs dist "$GITHUB_REF_NAME"
       - name: Publish immutable files and promote signed updates
+        if: env.AIDES_RELEASE_CHANNEL == 'production'
         env:
           GH_TOKEN: ${{ github.token }}
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
@@ -147,7 +165,7 @@ jobs:
           CACHE_PURGE_TOKEN: ${{ secrets.CACHE_PURGE_TOKEN }}
         run: node scripts/macos/deliver/publish.mjs dist "$GITHUB_REF_NAME"
       - name: Preserve the previous public channel for recovery
-        if: always()
+        if: always() && env.AIDES_RELEASE_CHANNEL == 'production'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: macos-recovery-${{ github.run_id }}-${{ github.run_attempt }}
@@ -155,6 +173,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
       - name: Request an independent website rescan when authorized
+        if: env.AIDES_RELEASE_CHANNEL == 'production'
         env:
           GH_TOKEN: ${{ secrets.WEBSITE_DISPATCH_TOKEN }}
         run: |

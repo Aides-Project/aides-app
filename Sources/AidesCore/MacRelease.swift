@@ -2,7 +2,55 @@ import Foundation
 
 /// Public metadata for manual checks only. No URL in a response authorizes installation.
 public struct MacRelease: Decodable, Sendable {
-    public static let latestURL = URL(string: "https://download.aides.dev/macos/latest.json")!
+    public enum Channel: Sendable {
+        case github, production
+
+        public static var current: Self { AidesVersion.current == "0.6.0" ? .github : .production }
+
+        public var latestURL: URL {
+            switch self {
+            case .github: URL(string: "https://api.github.com/repos/Aides-Project/aides-app/releases/latest")!
+            case .production: URL(string: "https://download.aides.dev/macos/latest.json")!
+            }
+        }
+
+        public var limit: Int { self == .github ? 1024 * 1024 : MacRelease.limit }
+
+        public func update(from data: Data, after installed: String, build: Int, architecture: String,
+                           system: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion) throws -> Available? {
+            guard self == .github else {
+                return try MacRelease.parse(data).update(after: installed, build: build, architecture: architecture, system: system)
+            }
+            guard data.count <= limit else { throw URLError(.dataLengthExceedsMaximum) }
+            let release = try JSONDecoder().decode(GitHubRelease.self, from: data)
+            let tag = release.tag_name
+            let version = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
+            guard !release.draft, !release.prerelease, let next = parts(version) else {
+                throw URLError(.cannotParseResponse)
+            }
+            for name in ["Aides-\(version)-arm64.dmg", "appcast.xml", "SHA256SUMS.txt"] {
+                let matches = release.assets.filter { $0.name == name }
+                guard matches.count == 1, matches[0].state == "uploaded", matches[0].size > 0 else {
+                    throw URLError(.cannotParseResponse)
+                }
+            }
+            // The Releases API has no Sparkle build number. Only offer a link to a newer stable tag.
+            guard architecture == "arm64", system.majorVersion >= 15, build > 0,
+                  let old = parts(installed), old.lexicographicallyPrecedes(next) else { return nil }
+            return Available(version: version, releaseURL: URL(string: "https://github.com/Aides-Project/aides-app/releases/tag/" + tag)!)
+        }
+    }
+
+    private struct GitHubRelease: Decodable {
+        struct Asset: Decodable {
+            let name, state: String
+            let size: Int
+        }
+        let tag_name: String
+        let draft, prerelease: Bool
+        let assets: [Asset]
+    }
+
     public static let limit = 16 * 1024
     public let version: String
     public let build: Int
@@ -12,7 +60,7 @@ public struct MacRelease: Decodable, Sendable {
 
     public struct Available: Equatable, Sendable {
         public let version: String
-        public var releaseURL: URL { URL(string: "https://aides.dev/download")! }
+        public let releaseURL: URL
     }
 
     public static func parse(_ data: Data) throws -> Self {
@@ -58,6 +106,6 @@ public struct MacRelease: Decodable, Sendable {
               let minimum = Self.parts(minimumSystemVersion, count: 2...3),
               ![system.majorVersion,system.minorVersion,system.patchVersion].lexicographicallyPrecedes(minimum)
         else { return nil }
-        return Available(version: version)
+        return Available(version: version, releaseURL: URL(string: "https://aides.dev/download")!)
     }
 }

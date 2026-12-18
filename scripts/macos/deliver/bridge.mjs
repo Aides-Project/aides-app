@@ -53,7 +53,7 @@ export function github(token,request=fetch,pause=delay,key=publicKey) {
     }
     throw new Error('Too many GitHub download redirects')
   }
-  async function latest() {
+  async function latest(githubOnly=false) {
     const response=await request(releases+'/latest',{redirect:'error',signal:AbortSignal.timeout(30000)})
     requireValid(response.status===200,'Legacy release API is unavailable')
     const release=JSON.parse((await read(response,1024*1024)).toString('utf8'))
@@ -61,6 +61,7 @@ export function github(token,request=fetch,pause=delay,key=publicKey) {
     const get=name=>bytes(oldBase+'latest/download/'+name,asset(release,name).size)
     const xml=await get('appcast.xml'), info=feed(xml,key)
     const bridge=info.url===base+info.version+'/'+dmg.name && info.notes==='https://aides.dev/changelog/'+info.version
+    requireValid(!githubOnly || (!bridge && info.notes===oldBase+'tag/'+tag),'Expected GitHub-only updates')
     requireValid(info.version===version(tag) && info.size===dmg.size &&
       (bridge || info.url===oldBase+'download/'+tag+'/'+dmg.name),'GitHub latest and Sparkle disagree')
     const image=await get(dmg.name), digest=sha(image), sum=await get('SHA256SUMS.txt')
@@ -89,9 +90,10 @@ export function github(token,request=fetch,pause=delay,key=publicKey) {
     const r=await request(url,{headers:{Authorization:'Bearer '+token},redirect:'error',signal:AbortSignal.timeout(30000)})
     requireValid(r.status===200 && JSON.parse((await read(r,10*1024*1024)).toString()).sha===commit,'Release tag does not match the workflow commit')
   }
-  async function stage(bundle,commit) {
+  async function stage(bundle,commit,notes) {
     const {tag,m}=bundle
-    const body=m.releaseNotesURL+'\n\n<!-- aides-bridge '+commit+' '+m.sha256+' -->'
+    const githubOnly=notes!==undefined
+    const body=(notes??m.releaseNotesURL)+'\n\n<!-- aides-bridge '+commit+' '+m.sha256+' -->'
     const found=await drafts(bundle)
     requireValid(found.length<=1,'Ambiguous existing release')
     const draft=found[0]??await api(releases,'POST',{tag_name:tag,target_commitish:commit,
@@ -120,13 +122,13 @@ export function github(token,request=fetch,pause=delay,key=publicKey) {
     return async()=>{
       await inspect()
       const live=await api(releases+'/'+draft.id,'PATCH',{draft:false,make_latest:'true'})
-      requireValid(live.id===draft.id && live.tag_name===tag && !live.draft,'Bridge was not published')
+      requireValid(live.id===draft.id && live.tag_name===tag && !live.draft,'GitHub release was not published')
       // Retry only public reads. Never repeat an uncertain write.
       for (const wait of [0,5000,15000,45000,60000]) {
         if (wait) await pause(wait)
         try {
-          const confirmed=await latest()
-          if (confirmed.id===draft.id && confirmed.tag===tag && confirmed.bridge
+          const confirmed=await latest(githubOnly)
+          if (confirmed.id===draft.id && confirmed.tag===tag && confirmed.bridge!==githubOnly
             && confirmed.digest===m.sha256 && confirmed.xml.equals(bundle.xml)) return
         } catch { /* A public redirect may still resolve to the preceding release. */ }
       }

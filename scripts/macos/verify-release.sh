@@ -16,9 +16,20 @@ cleanup() {
     rmdir "$stage"
 }
 trap cleanup EXIT
-xcrun stapler validate "$dmg"
-codesign --verify --strict "$dmg"
-spctl --assess --type open --context context:primary-signature --verbose=2 "$dmg"
+channel="${AIDES_RELEASE_CHANNEL:-production}"
+case "$channel" in
+    github)
+        [[ "${2#v}" == 0.6.0 && "$3" -gt 9 ]]
+        feed=https://github.com/Aides-Project/aides-app/releases/latest/download/appcast.xml
+        ;;
+    production)
+        feed=https://download.aides.dev/macos/appcast.xml
+        xcrun stapler validate "$dmg"
+        codesign --verify --strict "$dmg"
+        spctl --assess --type open --context context:primary-signature --verbose=2 "$dmg"
+        ;;
+    *) exit 64 ;;
+esac
 hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$dmg" >/dev/null
 app="$mount/Aides.app"
 contents="$app/Contents"
@@ -28,22 +39,32 @@ plist() { plutil -extract "$1" raw "$contents/Info.plist"; }
 [[ "$(plist CFBundleExecutable)" == AidesDesktop ]]
 [[ "$(plist CFBundleShortVersionString)" == "${2#v}" && "$(plist CFBundleVersion)" == "$3" ]]
 [[ "$(plist LSMinimumSystemVersion)" == 15.0 && "$(plist CFBundleURLTypes.0.CFBundleURLSchemes.0)" == aides ]]
-[[ "$(plist SUFeedURL)" == https://download.aides.dev/macos/appcast.xml ]]
+[[ "$(plist SUFeedURL)" == "$feed" ]]
 [[ "$(plist SUPublicEDKey)" == coNeb5xea8czBpJQH8QKpH24RrR60wJlcLfPEjySKss= ]]
 for flag in SUVerifyUpdateBeforeExtraction SURequireSignedFeed SUEnableAutomaticChecks; do
     [[ "$(plist "$flag")" == true ]]
 done
 [[ "$(plist SUAllowsAutomaticUpdates)" == false ]]
 codesign --verify --deep --strict "$app"
-xcrun stapler validate "$app"
-spctl --assess --type execute --verbose=2 "$app"
-team="$(codesign -dv --verbose=4 "$app" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
-[[ "$team" =~ ^[A-Z0-9]{10}$ ]]
+if [[ "$channel" == production ]]; then
+    xcrun stapler validate "$app"
+    spctl --assess --type execute --verbose=2 "$app"
+    team="$(codesign -dv --verbose=4 "$app" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
+    [[ "$team" =~ ^[A-Z0-9]{10}$ ]]
+else
+    team=adhoc
+fi
 for product in "$dmg" "$app" "$contents/Helpers/AidesServer" "$contents/Helpers/AidesComponentRunner" \
                "$framework" "$framework/Versions/Current/Autoupdate" "$framework/Versions/Current/Updater.app" \
                "$framework/Versions/Current/XPCServices/"*.xpc; do
+    # GitHub DMGs are authenticated by Sparkle. Check the ad hoc signature on every bundled product.
+    if [[ "$channel" == github && "$product" == "$dmg" ]]; then continue; fi
     codesign --verify --strict "$product"
     info="$(codesign -dv --verbose=4 "$product" 2>&1)"
+    if [[ "$channel" == github ]]; then
+        grep -qx 'Signature=adhoc' <<< "$info"
+        continue
+    fi
     grep -q '^Authority=Developer ID Application:' <<< "$info"
     grep -qx "TeamIdentifier=$team" <<< "$info"
     grep -q '^Timestamp=' <<< "$info"
@@ -61,4 +82,4 @@ if [[ "${4:-}" == --record ]]; then
 else
     node "$script_dir/deliver/record.mjs" "$dmg" "$2" "$3"
 fi
-printf 'Verified Apple signing team %s, release %s, build %s and signed Sparkle inputs.\n' "$team" "${2#v}" "$3"
+printf 'Verified signing %s, release %s, build %s and signed Sparkle inputs.\n' "$team" "${2#v}" "$3"

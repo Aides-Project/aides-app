@@ -33,13 +33,15 @@ requires confirmation. Older clients without Sparkle use the latest stable
 [GitHub Release](https://github.com/Aides-Project/aides-app/releases/latest)
 to download a matching DMG manually.
 
+Version 0.6.0 keeps the same GitHub feed and checks the GitHub Releases API
+when Sparkle is unavailable. It uses ad hoc signing without Apple notarization.
 The first notarized transition release must keep both GitHub entry points
 working. Its signed appcast points to the same DMG on the download domain.
 Once installed, the transition build and later Sparkle builds check
 `https://download.aides.dev/macos/appcast.xml` directly. A signature failure
 stops the update.
 
-New builds with a valid product version and no configured Sparkle feed
+Later production builds with a valid product version and no configured Sparkle feed
 read `https://download.aides.dev/macos/latest.json` at startup, every six
 hours and on request. A compatible newer build opens the
 [download page](https://aides.dev/download) when selected. This metadata
@@ -117,8 +119,8 @@ GitHub CLI stub and disposable signing keys. They need no release secrets.
 node --test scripts/macos/deliver/*.test.mjs
 ```
 
-On Apple silicon, CI also builds two inert test applications in a temporary
-directory. Sparkle signs and verifies both test disk images and feeds. An
+On Apple silicon, CI builds two pairs of inert test applications in a temporary
+directory. Sparkle signs and verifies the test disk images and feeds. An
 independent Ed25519 check rejects the test releases under the production
 public key. The test never installs a package or writes to Keychain.
 
@@ -127,7 +129,18 @@ AIDES_ENABLE_SPARKLE=1 swift package --force-resolved-versions resolve
 node scripts/macos/deliver/sparkle-check.mjs
 ```
 
-## Signed releases
+## GitHub release for 0.6.0
+
+After macOS CI passes, push only one of `0.6.0` and `v0.6.0`. The workflow
+selects `AIDES_RELEASE_CHANNEL=github` only for those tags. It needs the
+two Sparkle settings in `macos-release` and the workflow token. It verifies
+the public 0.5.0 build 9 and uses at least build 10. The same CI restore,
+source fallback, MLX and runner checks apply. The GitHub release contains
+the DMG, signed appcast and checksum with [Chinese notes](deliver/0.6.0.md).
+The internal release record stays in the workflow artifact. If delivery
+fails, retry the delivery job with that artifact.
+
+## Production releases after 0.6.0
 
 Only trusted tags from the default branch of `Aides-Project/aides-app` can
 run the production workflow. Protect release tags and both jobs with the

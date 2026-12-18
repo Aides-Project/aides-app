@@ -26,7 +26,14 @@ export function compare(a,b) {
 const decode = bytes => new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes)
 const positive = n => Number.isSafeInteger(n) && n > 0
 const fields = 'schemaVersion version build publishedAt minimumSystemVersion architecture filename sizeBytes sha256 downloadURL checksumsURL releaseNotesURL'.split(' ')
-export function metadata(bytes) {
+export function destinations(v,tag,channel) {
+  requireValid(version(tag)===v && ['production','github'].includes(channel),'Invalid channel or tag')
+  const github=channel==='github'
+  const root=github ? oldBase+'download/'+tag+'/' : base+v+'/'
+  return {downloadURL:root+'Aides-'+v+'-arm64.dmg',checksumsURL:root+'SHA256SUMS.txt',
+    releaseNotesURL:github ? oldBase+'tag/'+tag : 'https://aides.dev/changelog/'+v}
+}
+export function metadata(bytes,channel='production',tag) {
   requireValid(bytes.length <= 16384,'Oversized release metadata')
   const text = decode(bytes), m = JSON.parse(text)
   requireValid(m && !text.includes("\\") && Object.keys(m).length===fields.length && fields.every(k=>Object.hasOwn(m,k))
@@ -39,10 +46,10 @@ export function metadata(bytes) {
     && /^\d+\.\d+(?:\.\d+)?$/.test(m.minimumSystemVersion) && +m.minimumSystemVersion.split('.')[0]>=15
     && m.minimumSystemVersion.split('.').every(n=>String(+n)===n && +n<=4294967295),
     'Invalid release record')
+  const urls=destinations(v,tag??v,channel)
   requireValid(m.filename==='Aides-'+v+'-arm64.dmg' && positive(m.sizeBytes)
     && typeof m.sha256==='string' && /^[a-f0-9]{64}$/.test(m.sha256)
-    && m.downloadURL===base+v+'/'+m.filename && m.checksumsURL===base+v+'/SHA256SUMS.txt'
-    && m.releaseNotesURL==='https://aides.dev/changelog/'+v,'Unexpected release assets or destination')
+    && Object.entries(urls).every(([name,url])=>m[name]===url),'Unexpected release assets or destination')
   return m
 }
 
@@ -85,13 +92,13 @@ export function verifyPair(m,info) {
   requireValid(info.version===m.version && info.build===m.build && info.size===m.sizeBytes && info.url===m.downloadURL
     && info.notes===m.releaseNotesURL && info.system===m.minimumSystemVersion,'Signed feed and release record disagree')
 }
-export function bundle(directory,tag,key=publicKey) {
+export function bundle(directory,tag,key=publicKey,channel='production') {
   function load(filename,max) {
     const path = join(directory,filename), stat = lstatSync(path)
     requireValid(stat.isFile() && stat.size>0 && stat.size<=max,'Unexpected release input')
     return readFileSync(path)
   }
-  const record=load('release.json',65536), m=metadata(record)
+  const record=load('release.json',65536), m=metadata(record,channel,tag)
   requireValid(version(tag)===m.version && readdirSync(directory).length===4,'Expected one matching release bundle')
   const xml=load('appcast.xml',1024*1024), info=feed(xml,key)
   verifyPair(m,info)

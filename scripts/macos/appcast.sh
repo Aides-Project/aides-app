@@ -20,10 +20,20 @@ generate="$swiftpm_dir/artifacts/sparkle/Sparkle/bin/generate_appcast"
 stage="$(mktemp -d "${TMPDIR:-/tmp}/aides-appcast.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
 ditto "$archive" "$stage/$(basename "$archive")"
-url="https://download.aides.dev/macos/${3#v}"
+case "${AIDES_RELEASE_CHANNEL:-production}" in
+    github)
+        url="https://github.com/$2/releases/download/$3"
+        notes="https://github.com/$2/releases/tag/$3"
+        ;;
+    production)
+        url="https://download.aides.dev/macos/${3#v}"
+        notes="https://aides.dev/changelog/${3#v}"
+        ;;
+    *) exit 64 ;;
+esac
 
 printf '%s\n' "$key" | "$generate" --ed-key-file - \
-    --download-url-prefix "$url/" --full-release-notes-url "https://aides.dev/changelog/${3#v}" \
+    --download-url-prefix "$url/" --full-release-notes-url "$notes" \
     --maximum-deltas 0 "$stage"
 [[ -s "$stage/appcast.xml" ]] || { printf 'Missing generated appcast.xml.\n' >&2; exit 1; }
 enclosure="/rss/channel/item/enclosure[@url='$url/$(basename "$archive")']"

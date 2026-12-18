@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { bundle, base, oldBase, metadata, feed, repository, sha, version } from './artifacts.mjs'
 import { github } from './bridge.mjs'
 import { downloads } from './downloads.mjs'
-import { deliver } from './publish.mjs'
+import { deliver, deliverGitHub } from './publish.mjs'
 import vectors from '../../../distribution/vectors.json' with {type:'json'}
 
 // Every request is handled locally and every signature uses a disposable key.
@@ -22,7 +22,12 @@ function fixture(t,tag='v0.6.0',build=10,legacy=false) {
   const m={...vectors.example,version:v,build,filename,sha256:sha(dmg),sizeBytes:dmg.length,
     checksumsURL:base+v+'/SHA256SUMS.txt',downloadURL:base+v+'/'+filename,
     releaseNotesURL:'https://aides.dev/changelog/'+v}
-  const url=legacy?oldBase+'download/'+tag+'/'+filename:m.downloadURL
+  if (legacy) {
+    m.downloadURL=oldBase+'download/'+tag+'/'+filename
+    m.checksumsURL=oldBase+'download/'+tag+'/SHA256SUMS.txt'
+    m.releaseNotesURL=oldBase+'tag/'+tag
+  }
+  const url=m.downloadURL
   const body=Buffer.from(`<?xml version="1.0"?><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
     <channel><item><sparkle:version>${build}</sparkle:version><sparkle:shortVersionString>${v}</sparkle:shortVersionString>
     <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion><sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
@@ -33,14 +38,14 @@ function fixture(t,tag='v0.6.0',build=10,legacy=false) {
   const files={[filename]:dmg,'SHA256SUMS.txt':Buffer.from(sha(dmg)+'  '+filename+'\n'),'appcast.xml':xml}
   for (const [name,bytes] of Object.entries(files)) writeFileSync(join(directory,name),bytes)
   writeFileSync(join(directory,'release.json'),JSON.stringify(m))
-  return {tag,m,directory,files,input:legacy?null:bundle(directory,tag,key)}
+  return {tag,m,directory,files,input:bundle(directory,tag,key,legacy?'github':'production')}
 }
 const api='https://api.github.com/repos/'+repository
 const account='0'.repeat(32)
 const origin='https://'+account+'.r2.cloudflarestorage.com/aides-downloads/macos/'
 const json=(x,status=200)=>Response.json(x,{status})
 
-function environment(t) {
+function environment(t,githubOnly=false) {
   const old=fixture(t,'0.5.0',9,true),assets=new Map()
   function asset(name,bytes) {
     const id=assets.size+1
@@ -109,7 +114,8 @@ function environment(t) {
     if (url===api+'/releases/2') {
       if (method==='PATCH') {
         assert.deepEqual(JSON.parse(body),{draft:false,make_latest:'true'})
-        assert.ok(state.objects.has('appcast.xml') && state.objects.has('latest.json'))
+        if (githubOnly) assert.equal(state.objects.size,0)
+        else assert.ok(state.objects.has('appcast.xml') && state.objects.has('latest.json'))
         state.live={...state.draft,draft:false}
         state.draft=null
         state.writes.push('GitHub latest')
@@ -121,6 +127,7 @@ function environment(t) {
   }
   const store=downloads({CLOUDFLARE_ACCOUNT_ID:account,R2_ACCESS_KEY_ID:'test',R2_SECRET_ACCESS_KEY:'test'},request,async()=>{})
   const client=github('example',request,async()=>{},key)
+  state.publishGitHub=input=>deliverGitHub(input,{github:client,commit})
   state.run=input=>deliver(input,{store,github:client,key,commit,save:async(...x)=>state.saved.push(x)})
   return state
 }
@@ -278,4 +285,29 @@ test('a workflow number reset cannot lower the signed build or repeat an existin
   await assert.rejects(nextBuild('0.7.1',24,bridge,reader,key))
   await assert.rejects(nextBuild('0.8.0',24,bridge,reader))
   await assert.rejects(nextBuild('0.8.0',24,bridge,async()=>new Response(null,{status:503}),key))
+})
+
+test('0.5.0 (9) updates from GitHub alone, retries preserve signed assets',async t=>{
+  for (const tag of ['0.6.0','v0.6.0']) {
+    const state=environment(t,true),{input,directory}=fixture(t,tag,10,true)
+    assert.throws(()=>bundle(directory,tag,key))
+    assert.throws(()=>bundle(directory,tag,key,'invalid'))
+    assert.throws(()=>bundle(directory,tag==='0.6.0'?'v0.6.0':'0.6.0',key,'github'))
+    assert.throws(()=>bundle(directory,tag,undefined,'github'))
+    await assert.rejects(state.publishGitHub(fixture(t,tag,9,true).input))
+    await assert.rejects(state.publishGitHub(fixture(t,'0.7.0',11,true).input))
+    state.interrupt=url=>url.endsWith('assets?name=appcast.xml')
+    await assert.rejects(state.publishGitHub(input),/interruption/)
+    assert.equal(state.live.tag_name,'0.5.0')
+    state.interrupt=null
+    assert.equal((await state.publishGitHub(input)).changed,true)
+    assert.equal(state.live.tag_name,tag)
+    assert.match(state.live.body,/更新说明/)
+    assert.deepEqual(state.live.assets.map(a=>a.name),['Aides-0.6.0-arm64.dmg','appcast.xml','SHA256SUMS.txt'])
+    assert.equal((await state.publishGitHub(input)).changed,false)
+    await assert.rejects(state.publishGitHub(fixture(t,tag,11,true).input),/Conflicting/)
+    assert.deepEqual(state.writes,['GitHub latest'])
+    assert.ok(state.requests.every(url=>['github.com','api.github.com','uploads.github.com',
+      'release-assets.githubusercontent.com'].includes(new URL(url).hostname)))
+  }
 })

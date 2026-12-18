@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { readFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { bundle, metadata, feed, verifyPair, publicKey, compare, requireValid, repository, sha } from './artifacts.mjs'
 import { downloads } from './downloads.mjs'
@@ -90,6 +90,27 @@ export async function deliver(input,{store,github,commit,save,key=publicKey}) {
     bridge:finishBridge?input.tag:legacy.tag,changed:Boolean(finishBridge||!complete)}
 }
 
+export async function deliverGitHub(input,{github,commit}) {
+  const {m,tag,xml}=input
+  requireValid(m.version==='0.6.0' && m.build>9,'GitHub delivery is limited to 0.6.0 after build 9')
+  await github.validateTag(tag,commit)
+  const old=await github.latest(true)
+  const summary={version:m.version,build:m.build,sha256:m.sha256,commit,tag}
+  if (old.tag===tag) {
+    requireValid(old.digest===m.sha256 && old.xml.equals(xml),'Conflicting GitHub release')
+    return {...summary,changed:false}
+  }
+  requireValid(old.version==='0.5.0' && old.build===9,'Expected the signed 0.5.0 (9) GitHub predecessor')
+  const notes=readFileSync(new URL('./0.6.0.md',import.meta.url),'utf8').trim()
+  const publish=await github.stage(input,commit,notes)
+  await github.validateTag(tag,commit)
+  const current=await github.latest(true)
+  requireValid(current.id===old.id && current.xml.equals(old.xml) && current.digest===old.digest,
+    'GitHub latest changed before promotion')
+  await publish()
+  return {...summary,changed:true}
+}
+
 function recovery(root) {
   return async (previousFeed,previousRecord)=>{
     const dir=join(root,'aides-macos-recovery')
@@ -109,9 +130,11 @@ async function main() {
   requireValid(env.GITHUB_ACTIONS==='true' && env.GITHUB_REPOSITORY===repository &&
     env.GITHUB_EVENT_NAME==='push' && env.GITHUB_REF==='refs/tags/'+tag && env.RUNNER_TEMP
     && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(env.GITHUB_SHA),'Require a trusted macOS release tag workflow')
-  const input=bundle(directory,tag)
-  const summary=await deliver(input,{store:downloads(env),github:github(env.GH_TOKEN),
-    commit:env.GITHUB_SHA,save:recovery(env.RUNNER_TEMP)})
+  const input=bundle(directory,tag,publicKey,env.AIDES_RELEASE_CHANNEL)
+  const options={github:github(env.GH_TOKEN),commit:env.GITHUB_SHA}
+  const summary=env.AIDES_RELEASE_CHANNEL==='github'
+    ? await deliverGitHub(input,options)
+    : await deliver(input,{...options,store:downloads(env),save:recovery(env.RUNNER_TEMP)})
   console.log(JSON.stringify(summary))
 }
 if (import.meta.main) await main()

@@ -73,3 +73,15 @@ esac
   for (const [file,value] of Object.entries(files)) assert.equal(readFileSync(join(scratch,'dist',file),'utf8'),value)
   assert.notEqual(restore().status,0)
 })
+
+test('GitHub signing requires the existing Sparkle pair and only accepts 0.6.0 after build 9',()=>{
+  const env={AIDES_RELEASE_CHANNEL:'github',AIDES_UPDATE_PUBLIC_KEY:'coNeb5xea8czBpJQH8QKpH24RrR60wJlcLfPEjySKss=',
+    AIDES_SPARKLE_PRIVATE_KEY:'test-secret'}
+  const check=(tag,build,patch={})=>run('release.sh',['Aides-Project/aides-app',tag,build,'/no-test-products'],{...env,...patch})
+  for (const tag of ['0.6.0','v0.6.0']) assert.match(check(tag,'10').stderr,/Missing tested release products/)
+  for (const result of [check('0.6.0','9'),check('0.7.0','11'),check('0.6.0','10',{AIDES_UPDATE_PUBLIC_KEY:'changed'}),
+    check('0.6.0','10',{AIDES_SPARKLE_PRIVATE_KEY:''})]) {
+    assert.equal(result.status,1)
+    assert.doesNotMatch(result.stderr,/Missing tested release products|test-secret/)
+  }
+})
