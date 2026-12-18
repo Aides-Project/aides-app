@@ -2,9 +2,9 @@
 
 Run `node --test scripts/macos/deliver/*.test.mjs` at the repository root on Node.js 24. The transport fixtures are in memory, use ephemeral Ed25519 keys and never issue network requests. They exercise the two distinct update entry points, a second simulated build, interruptions and stale writes. The synthetic bytes cannot pass the production trust check.
 
-## GitHub Releases for 0.6.0
+## GitHub Releases for 0.6.1
 
-The workflow selects `github` for 0.6.0 only. The app and its nested products
+The workflow selects `github` for 0.6.1 only. The app and its nested products
 use ad hoc signatures. The workflow verifies the Sparkle feed and DMG against
 the public key from 0.5.0, checks the three GitHub draft assets, and reads
 them back again through the public latest URLs after promotion. Keep the
@@ -15,7 +15,7 @@ are public. This path needs no Apple credentials, R2 access or website changes.
 
 The protected macOS release workflow calls `node scripts/macos/deliver/publish.mjs dist "$GITHUB_REF_NAME"` after validation of the tag source, Apple signature, notarization, staple, packaged executables and Sparkle signatures. The dist directory must contain only the final DMG, SHA256SUMS.txt, release.json and appcast.xml. The script rechecks the signatures using the trusted legacy Sparkle public key. The version-specific notes must already be public.
 
-Restrict R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY to object reads and writes in aides-downloads. Supply CLOUDFLARE_ACCOUNT_ID and the release repository token GH_TOKEN only during delivery. Optionally set CLOUDFLARE_ZONE_ID and a zone-scoped CACHE_PURGE_TOKEN for exact URL refreshes. No credential is sent to a public read or redirected asset destination.
+Restrict R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY to object reads and writes in aides-downloads. Supply CLOUDFLARE_ACCOUNT_ID and the release repository token GH_TOKEN only during delivery. Optionally set CLOUDFLARE_ZONE_ID and a zone-scoped CACHE_PURGE_TOKEN for exact URL refreshes. The GitHub API uses GH_TOKEN. Public asset downloads and redirects receive no credentials.
 
 ## Order and recovery
 

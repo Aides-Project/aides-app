@@ -54,9 +54,8 @@ export function github(token,request=fetch,pause=delay,key=publicKey) {
     throw new Error('Too many GitHub download redirects')
   }
   async function latest(githubOnly=false) {
-    const response=await request(releases+'/latest',{redirect:'error',signal:AbortSignal.timeout(30000)})
-    requireValid(response.status===200,'Legacy release API is unavailable')
-    const release=JSON.parse((await read(response,1024*1024)).toString('utf8'))
+    // Use the workflow token for the API quota. Asset downloads remain anonymous.
+    const release=await api(releases+'/latest')
     const dmg=compatibility(release), tag=release.tag_name
     const get=name=>bytes(oldBase+'latest/download/'+name,asset(release,name).size)
     const xml=await get('appcast.xml'), info=feed(xml,key)

@@ -37,7 +37,7 @@ if [[ "$(uname -m)" != arm64 || "${AIDES_ENABLE_MLX:-1}" == 0 ]]; then
 fi
 if [[ -n "$feed_url" || -n "$update_key" ]]; then
     if [[ "${AIDES_RELEASE_CHANNEL:-production}" == github ]]; then
-        if [[ "$version" != 0.6.0 || "$build_number" -le 9 || "$identity" != - || "$notarize" != 0 ||
+        if [[ "$version" != 0.6.1 || "$build_number" -le 10 || "$identity" != - || "$notarize" != 0 ||
               "$feed_url" != https://github.com/Aides-Project/aides-app/releases/latest/download/appcast.xml ||
               "$update_key" != coNeb5xea8czBpJQH8QKpH24RrR60wJlcLfPEjySKss= ]]; then
             echo 'Invalid GitHub update configuration.' >&2

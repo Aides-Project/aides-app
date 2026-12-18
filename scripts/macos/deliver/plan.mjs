@@ -31,8 +31,8 @@ if (import.meta.main) {
   await client.validateTag(env.GITHUB_REF_NAME,env.GITHUB_SHA)
   const githubOnly=env.AIDES_RELEASE_CHANNEL==='github'
   const old=await client.latest(githubOnly)
-  if (githubOnly) requireValid(version(env.GITHUB_REF_NAME)==='0.6.0' && old.version==='0.5.0' && old.build===9,
-    'Expected the signed 0.5.0 (9) GitHub predecessor')
+  if (githubOnly) requireValid(version(env.GITHUB_REF_NAME)==='0.6.1' && old.version==='0.6.0' && old.build===10,
+    'Expected the signed 0.6.0 (10) GitHub predecessor')
   const build=await nextBuild(env.GITHUB_REF_NAME,Number(env.GITHUB_RUN_NUMBER),old)
   appendFileSync(env.GITHUB_OUTPUT,'build='+build+'\n')
 }

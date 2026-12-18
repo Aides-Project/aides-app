@@ -19,7 +19,7 @@ trap cleanup EXIT
 channel="${AIDES_RELEASE_CHANNEL:-production}"
 case "$channel" in
     github)
-        [[ "${2#v}" == 0.6.0 && "$3" -gt 9 ]]
+        [[ "${2#v}" == 0.6.1 && "$3" -gt 10 ]]
         feed=https://github.com/Aides-Project/aides-app/releases/latest/download/appcast.xml
         ;;
     production)
@@ -74,6 +74,10 @@ for binary in "$contents/MacOS/AidesDesktop" "$contents/Helpers/AidesServer" "$c
 done
 [[ "$("$contents/Helpers/AidesServer" --version)" == "${2#v}" ]]
 [[ -s "$contents/Resources/mlx.metallib" && -d "$contents/Resources/swift-transformers_Hub.bundle" ]]
+# Check the actual packaged UI resources against the tagged checkout, including restored CI builds.
+for resource in "$script_dir"/../../Sources/AidesDesktop/Resources/*.json; do
+    cmp "$resource" "$contents/Resources/Aides_AidesDesktop.bundle/$(basename "$resource")"
+done
 for notice in Aides.txt quickjs/LICENSE mlx-swift-lm/LICENSE Sparkle/LICENSE; do
     [[ -s "$contents/Resources/Licenses/$notice" ]]
 done

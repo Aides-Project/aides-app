@@ -46,7 +46,8 @@ const origin='https://'+account+'.r2.cloudflarestorage.com/aides-downloads/macos
 const json=(x,status=200)=>Response.json(x,{status})
 
 function environment(t,githubOnly=false) {
-  const old=fixture(t,'0.5.0',9,true),assets=new Map()
+  const old=githubOnly?fixture(t,'0.6.0',10,true):fixture(t,'0.5.0',9,true)
+  const assets=new Map()
   function asset(name,bytes) {
     const id=assets.size+1
     assets.set(id,bytes)
@@ -86,7 +87,11 @@ function environment(t,githubOnly=false) {
     }
     if (url.startsWith('https://aides.dev/changelog/')) return new Response(url,{headers:{'Content-Type':'text/html'}})
     if (url.startsWith(api+'/commits/')) return json({sha:state.tagMoved?'b'.repeat(40):commit})
-    if (url===api+'/releases/latest') return json(state.live)
+    if (url===api+'/releases/latest') {
+      assert.equal(headers.Authorization,'Bearer example')
+      assert.equal(options.redirect,'error')
+      return json(state.live)
+    }
     if (url.startsWith(oldBase+'latest/download/')) {
       assert.equal(headers.Authorization,undefined)
       const asset=state.live.assets.find(a=>a.name===url.split('/').at(-1))
@@ -222,8 +227,8 @@ test('failed public checks and redirect attempts stop before promoting a draft',
   const requests=[]
   const client=github('example',async (url,o)=>{
     requests.push(url)
-    assert.equal(o.headers?.Authorization,undefined)
     if (url===api+'/releases/latest') return json(env.live)
+    assert.equal(o.headers?.Authorization,undefined)
     return Response.redirect('https://example.invalid/file')
   },async()=>{},key)
   await assert.rejects(client.latest(),/destination/)
@@ -287,25 +292,25 @@ test('a workflow number reset cannot lower the signed build or repeat an existin
   await assert.rejects(nextBuild('0.8.0',24,bridge,async()=>new Response(null,{status:503}),key))
 })
 
-test('0.5.0 (9) updates from GitHub alone, retries preserve signed assets',async t=>{
-  for (const tag of ['0.6.0','v0.6.0']) {
-    const state=environment(t,true),{input,directory}=fixture(t,tag,10,true)
+test('0.6.0 (10) updates from GitHub alone, retries preserve signed assets',async t=>{
+  for (const tag of ['0.6.1','v0.6.1']) {
+    const state=environment(t,true),{input,directory}=fixture(t,tag,11,true)
     assert.throws(()=>bundle(directory,tag,key))
     assert.throws(()=>bundle(directory,tag,key,'invalid'))
-    assert.throws(()=>bundle(directory,tag==='0.6.0'?'v0.6.0':'0.6.0',key,'github'))
+    assert.throws(()=>bundle(directory,tag==='0.6.1'?'v0.6.1':'0.6.1',key,'github'))
     assert.throws(()=>bundle(directory,tag,undefined,'github'))
-    await assert.rejects(state.publishGitHub(fixture(t,tag,9,true).input))
+    await assert.rejects(state.publishGitHub(fixture(t,tag,10,true).input))
     await assert.rejects(state.publishGitHub(fixture(t,'0.7.0',11,true).input))
     state.interrupt=url=>url.endsWith('assets?name=appcast.xml')
     await assert.rejects(state.publishGitHub(input),/interruption/)
-    assert.equal(state.live.tag_name,'0.5.0')
+    assert.equal(state.live.tag_name,'0.6.0')
     state.interrupt=null
     assert.equal((await state.publishGitHub(input)).changed,true)
     assert.equal(state.live.tag_name,tag)
     assert.match(state.live.body,/更新说明/)
-    assert.deepEqual(state.live.assets.map(a=>a.name),['Aides-0.6.0-arm64.dmg','appcast.xml','SHA256SUMS.txt'])
+    assert.deepEqual(state.live.assets.map(a=>a.name),['Aides-0.6.1-arm64.dmg','appcast.xml','SHA256SUMS.txt'])
     assert.equal((await state.publishGitHub(input)).changed,false)
-    await assert.rejects(state.publishGitHub(fixture(t,tag,11,true).input),/Conflicting/)
+    await assert.rejects(state.publishGitHub(fixture(t,tag,12,true).input),/Conflicting/)
     assert.deepEqual(state.writes,['GitHub latest'])
     assert.ok(state.requests.every(url=>['github.com','api.github.com','uploads.github.com',
       'release-assets.githubusercontent.com'].includes(new URL(url).hostname)))
