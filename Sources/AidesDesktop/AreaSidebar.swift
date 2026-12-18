@@ -118,23 +118,19 @@ private struct ProjectSidebarRow: View {
     let openChat: (UUID) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.desktopTypography) private var typography
     @ViewState private var showsSettings = false
     private var isExpanded: Bool { !collapsed.contains(project.id) }
-    private var chevronWidth: CGFloat { max(10, typography.uiSize - 3) }
-    private var folderWidth: CGFloat { max(17, typography.uiSize * 1.3) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             SidebarListRow(rowActions: .project(enabled: canEdit, settings: { showsSettings = true }, newChat: newChat),
                            labelHelp: project.name, action: toggleExpanded) {
-                HStack(spacing: 6) {
-                    Image(systemName: "chevron.right")
-                        .desktopUIFont(.caption2, weight: .medium).foregroundStyle(.secondary)
-                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
-                        .frame(width: chevronWidth).accessibilityHidden(true)
-                    Image(systemName: "folder").frame(width: folderWidth).accessibilityHidden(true)
+                Label {
                     Text(project.name)
+                } icon: {
+                    Image(systemName: isExpanded ? "folder.badge.plus" : "folder.badge.minus")
+                        .frame(width: 22)
+                        .accessibilityHidden(true)
                 }
             }
             .sheet(isPresented: $showsSettings) { ContextSettingsSheet(workspace: workspace, area: project.areaID, project: project.id) }
@@ -142,7 +138,8 @@ private struct ProjectSidebarRow: View {
             if isExpanded {
                 ChatSidebarRows(chats: chats, selection: selection, canArchive: canEdit,
                                 archiveChat: archiveChat, openChat: openChat)
-                    .padding(.leading, chevronWidth + folderWidth + 12).transition(.opacity)
+                    .padding(.leading, 22)
+                    .transition(.opacity)
             }
         }
     }
