@@ -132,3 +132,21 @@ private struct PreviousAreaReader: Decodable {
     let result = try await reopened.editArea(second.id, input: reset, deviceID: desk.id)
     #expect(result.areas.first?.icon == .folder && result.areas.first?.tint == .blue)
 }
+
+@Test func areaRequestsKeepLegacyIconValidationAndAcceptFutureExtendedSymbols() throws {
+    func decode(_ json: String) throws -> AreaDetails {
+        try JSONDecoder().decode(AreaDetails.self, from: Data(json.utf8))
+    }
+    #expect(throws: DecodingError.self) {
+        try decode(#"{"name":"Area","icon":"invalid"}"#)
+    }
+    #expect(throws: DecodingError.self) {
+        try decode(#"{"name":"Area","icon":"folder","symbol":"invalid"}"#)
+    }
+    #expect(throws: DecodingError.self) {
+        try decode(#"{"name":"Area","icon":"folder","extendedSymbol":"bad/name"}"#)
+    }
+    let current = try decode(#"{"name":"Area","icon":"folder","symbol":"folder","extendedSymbol":"future.icon"}"#)
+    #expect(current.selectedIcon.rawValue == "future.icon")
+    #expect(try decode(#"{"name":"Area","icon":"chart.bar"}"#).selectedIcon == .chart)
+}

@@ -177,6 +177,24 @@ public struct AreaDetails: Codable, Sendable {
         self.extendedColor = tint
     }
 
+    public init(from decoder: Decoder) throws {
+        let box = try decoder.container(keyedBy: CodingKeys.self)
+        id = try box.decodeIfPresent(UUID.self, forKey: .id)
+        name = try box.decode(String.self, forKey: .name)
+        icon = try box.decode(AreaIcon.self, forKey: .icon)
+        symbol = try box.decodeIfPresent(AreaIcon.self, forKey: .symbol)
+        color = try box.decodeIfPresent(AreaTint.self, forKey: .color)
+        // Legacy requests used a closed enum. Only extendedSymbol accepts future identifiers.
+        guard AreaIcon.pairedSymbols.contains(icon) else {
+            throw DecodingError.dataCorruptedError(forKey: .icon, in: box, debugDescription: "Unknown legacy Area icon")
+        }
+        if let symbol, !AreaIcon.pairedSymbols.contains(symbol) {
+            throw DecodingError.dataCorruptedError(forKey: .symbol, in: box, debugDescription: "Unknown legacy Area symbol")
+        }
+        extendedSymbol = try box.decodeIfPresent(AreaIcon.self, forKey: .extendedSymbol)
+        extendedColor = try box.decodeIfPresent(AreaTint.self, forKey: .extendedColor)
+    }
+
     package var selectedIcon: AreaIcon { extendedSymbol ?? symbol ?? icon }
     package var selectedTint: AreaTint { extendedColor ?? color ?? .monochrome }
     package var needsExtendedAppearance: Bool {
