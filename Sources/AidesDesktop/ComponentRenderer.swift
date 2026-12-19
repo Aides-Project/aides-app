@@ -53,6 +53,8 @@ struct ComponentRenderer: View {
             }
         }
         .frame(maxWidth:.infinity,alignment:.leading)
+        .environment(\.componentMessages, page.localized ? page.copy : nil)
+        .environment(\.layoutDirection, page.copy.direction)
         .environment(\.openURL, OpenURLAction { _ in .discarded })
         .accessibilityElement(children: .contain)
         .accessibilityLabel(page.content["accessibility"]?.stringValue.map(page.localize) ?? page.title)
@@ -62,7 +64,11 @@ struct ComponentRenderer: View {
         ForEach(nodes.indices, id: \.self) { index in
             let node = nodes[index]
             if node["visibleWhen"] == nil || state.flag(node.text("visibleWhen")) {
-                control(node, row:row)
+                if let label = node["accessibility"]?.stringValue {
+                    control(node, row:row).accessibilityLabel(page.localize(label))
+                } else {
+                    control(node, row:row)
+                }
             }
         }
     }
@@ -77,7 +83,18 @@ struct ComponentRenderer: View {
         let response = data[node.text("source")]
         let rows = ComponentPage.rows(response)
         let columns = fields.map { PageColumn($0, in:node, page:page) }
-        let raw = node["text"]?.stringValue.map(page.localize) ?? title
+        let raw: String
+        if let params = node["arguments"]?.objectValue, page.localized {
+            let values = params.mapValues { reference -> ComponentJSON in
+                let path = reference.stringValue ?? ""
+                let source = path.hasPrefix("$row.") ? row : state
+                return source[String(path.split(separator: ".").last ?? "")] ?? .null
+            }
+            let count = Double(values["count"]?.printable ?? "")
+            raw = page.copy.resolve(node.text("text"), values: values.mapValues { $0 == .null ? "—" : $0.printable }, count: count ?? 0)
+        } else {
+            raw = node["text"]?.stringValue.map(page.localize) ?? title
+        }
         let text = columns.first.map { $0.display(response?[$0.key] ?? rows.first?[$0.key]) } ?? raw
         let key = node.fieldID
         let action = node.text("action")
@@ -134,7 +151,10 @@ struct ComponentRenderer: View {
         case "picker":
             return AnyView(Picker(title,selection:value(key)) {
                 Text(L10n.text("None")).tag("")
-                ForEach(node.strings("options"),id:\.self) { Text(page.localize($0)).tag($0) }
+                ForEach(Array(node.strings("options").enumerated()),id:\.offset) { index, value in
+                    let labels = node.strings("optionLabels")
+                    Text(page.localize(labels.indices.contains(index) ? labels[index] : value)).tag(value)
+                }
             }.desktopSelectionControl().fixedSize())
         case "button":
             let ready = page.action(action).map { ComponentActionForm.ready($0,result:result) } ?? false
@@ -175,7 +195,7 @@ struct ComponentRenderer: View {
                 kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 1024
                ] as CFDictionary) {
                 return AnyView(Image(decorative: image, scale: 1).resizable().scaledToFit()
-                    .frame(maxHeight: 220).accessibilityLabel(node.text("accessibility")))
+                    .frame(maxHeight: 220).accessibilityLabel(page.localize(node.text("accessibility"))))
             }
             return AnyView(Text(L10n.text("Image unavailable")).foregroundStyle(.secondary))
         case "markdown":

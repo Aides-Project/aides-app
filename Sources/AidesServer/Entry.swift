@@ -34,7 +34,7 @@ struct Entry {
             }
             return
         }
-        if ["workspace-data", "workspace-stopped", "workspace-erase"].contains(command) {
+        if ["workspace-data", "workspace-stopped", "workspace-identity", "workspace-residue", "workspace-erase"].contains(command) {
             let workspace = HostWorkspace(directory: Host.workspaceDirectory(environment: ProcessInfo.processInfo.environment))
             do {
                 switch command {
@@ -42,7 +42,16 @@ struct Entry {
                     let device = CommandLine.arguments.dropFirst(2).first.flatMap(UUID.init(uuidString:))
                     print(workspace.containsUserData(ignoringLocalDevice: device) ? "yes" : "no")
                 case "workspace-stopped": try workspace.verifyStopped()
-                case "workspace-erase": try workspace.erase()
+                case "workspace-residue": print(try workspace.residue())
+                case "workspace-identity":
+                    let option = CommandLine.arguments.dropFirst(2).first
+                    let identity = try workspace.identity(stopped:option == "stopped", idle:option != "inspect")
+                    print(String(decoding:try JSONEncoder().encode(identity),as:UTF8.self))
+                case "workspace-erase":
+                    guard let proof = CommandLine.arguments.dropFirst(2).first, !proof.isEmpty else {
+                        throw StorageError("Missing local workspace identity.")
+                    }
+                    try workspace.erase(matching:proof)
                 default: break
                 }
             } catch {
@@ -52,6 +61,14 @@ struct Entry {
             return
         }
         let host = try Host()
+        if command == "desktop-proof" {
+            let proof = Host.token()
+            let folder = host.directory.appending(path:"invites")
+            try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+            try Data().write(to:folder.appending(path:"desktop-" + Host.digest(proof)),options:.withoutOverwriting)
+            print(proof)
+            return
+        }
         if command == "invite" {
             print(try host.createInvite())
             return

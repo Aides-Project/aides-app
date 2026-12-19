@@ -237,12 +237,10 @@ enum CredentialStore {
         try store.save(JSONEncoder().encode(credential), account: stagingAccount(transitionID))
     }
 
-    static func finalize(transitionID: UUID, for endpoint: ServerEndpoint) throws {
-        let account = stagingAccount(transitionID)
-        if let data = try store.read(account: account) {
-            try store.save(data, account: endpoint.url.absoluteString)
-            try store.delete(account: account)
-        }
+    static func read(account: UUID?, endpoint: ServerEndpoint) throws -> AccountCredential? {
+        guard let account else { return try read(for:endpoint) }
+        guard let data = try store.read(account:stagingAccount(account)) else { return nil }
+        return try JSONDecoder().decode(AccountCredential.self, from:data)
     }
 
     static func discard(transitionID: UUID) throws {

@@ -42,6 +42,7 @@ struct ChatView: View {
     @ViewState private var remember: Message?
     @ViewState private var reference: Message?
     @ViewState private var showsFilesMenu = false
+    @ViewState private var devicePanel = false
     @ViewState private var isPickingFiles = false
     @ViewState private var showsArchive = false
     @ViewState private var showsPreference = false
@@ -391,6 +392,18 @@ struct ChatView: View {
                     showContext = true
                 }
             }
+            if let target = workspace.files.targets[chat.id] {
+                Button { workspace.files.targets[chat.id] = nil } label: {
+                    Label(workspace.deviceLabel(target),systemImage:"xmark.circle")
+                }.buttonStyle(.borderless).accessibilityLabel(L10n.text("Clear target device"))
+            }
+            if let turn = workspace.files.board.turns.first(where:{ $0.chat == chat.id }),
+               turn.action != nil || turn.clarify || workspace.files.board.tickets.contains(where:{ $0.basis.run == turn.id }) {
+                Button { devicePanel = true } label: {
+                    Label(turn.clarify ? L10n.text("Which device should handle these files?") : L10n.text("Review device files"),
+                          systemImage:"folder.badge.gearshape")
+                }.buttonStyle(.borderless)
+            }
             if !draftAttachments.isEmpty { draftAttachmentList }
             if let attachmentWarning {
                 Text(attachmentWarning)
@@ -471,7 +484,14 @@ struct ChatView: View {
         .help(L10n.text("Add images or files"))
         .accessibilityLabel(L10n.text("Add images or files"))
         .disabled(workspace.isWorking || isPickingFiles)
+        .sheet(isPresented:$devicePanel) { DeviceFilePanel(workspace:workspace,chat:chat) }
         .popover(isPresented: $showsFilesMenu, arrowEdge: .bottom) {
+            VStack(alignment:.leading,spacing:6) {
+            TargetPicker(workspace:workspace,chat:chat) { showsFilesMenu = false }
+            Button { showsFilesMenu = false; devicePanel = true } label: {
+                Label(L10n.text("Device files"),systemImage:"folder")
+            }.buttonStyle(.borderless)
+            Divider()
             Button {
                 showsFilesMenu = false
                 Task { await pickFiles() }
@@ -484,6 +504,7 @@ struct ChatView: View {
             .frame(minWidth: 180)
             .disabled(!canPickFiles)
             .help(L10n.text("Choose local images or files"))
+            }.padding(10).frame(width:230)
         }
     }
 

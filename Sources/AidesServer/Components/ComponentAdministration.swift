@@ -15,17 +15,91 @@ extension ServerState {
                 if let manager = set.manager { usage[manager.uuidString,default:[]].insert(set.area) }
             }
         }
+        let visible = (bindings ?? []).filter {
+            $0.area == area && (project == nil || $0.projects.isEmpty || $0.projects.contains(where:{ $0 == project }))
+        }
+        let ids = Set(visible.filter { bindingInTime($0.id) }.map(\.id))
+        let active = visible.filter { $0.enabled && ids.contains($0.id) }
+        let localized = query["localeCapability"]?.intValue == NativePresentation.localizedVersion
         let packages = try (installed ?? [:]).values.sorted { $0.storageKey < $1.storageKey }.map { package -> CJ in
             var metadata = [String:CJ](), pages = [String:CJ]()
+            var presentation = [String:CJ]()
+            var names = [String:CJ]()
+            // Management sees names and form labels. Limit other page copy to
+            // enabled bindings in the requested Area and project.
+            var keys: Set<String> = ["component.name","component.description"]
+            var includeControls = false
+            func collect(_ data: CJ?) {
+                guard let data else { return }
+                if let text = data.stringValue, text.hasPrefix(ComponentMessages.marker) {
+                    keys.insert(String(text.dropFirst(ComponentMessages.marker.count)))
+                }
+                if let fields = data.objectValue { for value in fields.values { collect(value) } }
+                if let list = data.arrayValue { for value in list { collect(value) } }
+            }
             for (kind,entry) in package.manifest.entries {
+                let identity = kind.rawValue + "." + entry.id
+                keys.insert(identity + ".name")
+                keys.insert(identity + ".description")
                 guard let body = package.definitions?[entry.entry] else { continue }
+                if localized {
+                    collect(body["configuration"])
+                    collect(body["title"])
+                    if (kind == .view || kind == .widget) && active.contains(where: {
+                        $0.component == package.storageKey && $0.kind == kind && $0.entry == entry.id
+                    }) {
+                        includeControls = true
+                        collect(body)
+                    }
+                }
+                if kind == .view || kind == .widget {
+                    let key = kind.rawValue + "." + entry.id
+                    if let version = body["presentationVersion"] { presentation[key] = version }
+                    if let title = body["title"] {
+                        var display: [String:CJ] = ["title":title]
+                        if let translation = body["translations"]?[title.text] {
+                            display["translations"] = .object([title.text:translation])
+                        }
+                        names[key] = .object(display)
+                    }
+                }
                 if kind == .connector {
                     var display = body.objectValue ?? [:]
                     display["supportsDocuments"] = .bool(body["resources"]?.list.contains { $0["type"] == .string("documents") } == true)
                     metadata[entry.id] = .object(display)
                 } else if let schema = body["configuration"] { pages[entry.id] = .object(["configuration":schema]) }
             }
-            return .object(["id":.string(package.storageKey),"manifest":try .encoding(package.manifest),
+            var extra = [String:CJ]()
+            if localized, !invalid.contains(package.storageKey), let definitions = package.definitions {
+                extra["presentations"] = .object(presentation)
+                extra["pageNames"] = .object(names)
+                // The authorized installation catalog contains static UI data only.
+                // A generation and revision match is required before omitting known dictionaries.
+                var tables = [String:CJ]()
+                for (path,value) in definitions where path.hasPrefix("locales/") {
+                    tables[String(path.dropFirst(8).dropLast(5))] = value
+                }
+                let legacy = definitions.values.contains { $0["translations"]?.objectValue?.isEmpty == false }
+                let tags = Set(tables.keys).union(legacy ? ["en","zh-Hans"] : [])
+                extra["languages"] = .array(tags.sorted().map(CJ.string))
+                if query["languagesOnly"] == .bool(true) {
+                    return .object(["id":.string(package.storageKey),"languages":extra["languages"] ?? .array([])])
+                }
+                if !tables.isEmpty, let generation = package.generation {
+                    let scope = [workspaceID?.uuidString, area?.uuidString, project?.uuidString,
+                                 package.storageKey, generation.uuidString, package.digest].map { $0 ?? "-" }
+                    let grants = active.filter { $0.component == package.storageKey }.map { $0.id.uuidString }.sorted()
+                    let stamp = LocalImport.digest(Data((scope + grants + [String(contextRevision ?? 0)]).joined(separator: ":").utf8))
+                    extra["localeStamp"] = .string(stamp)
+                    if query["knownLocales"]?[package.storageKey] != .string(stamp) {
+                        extra["locales"] = .object(tables.mapValues { table in
+                            .object((table.objectValue ?? [:]).filter { keys.contains($0.key) ||
+                                (includeControls && $0.key.hasPrefix("ui.")) })
+                        })
+                    }
+                }
+            }
+            let summary: [String:CJ] = ["id":.string(package.storageKey),"manifest":try .encoding(package.manifest),
                             "source":.string(package.github == nil ? "local" : "github"),"official":.bool(package.github?.official == true),
                             "repository":.string(package.github?.repository ?? ""),"digest":.string(package.digest ?? ""),
                             "ownerID":package.github.map { .int($0.ownerID) } ?? .null,
@@ -33,19 +107,16 @@ extension ServerState {
                             "generation":package.generation.map(CJ.id) ?? .null,
                             "updatePolicy":.string(package.updatePolicy ?? "notify"),"connectors":.object(metadata),"pages":.object(pages),
                             "areas":.array((usage[package.storageKey] ?? []).map(\.uuidString).sorted().map(CJ.string)),
-                            "invalid":.bool(package.definitions == nil || invalid.contains(package.storageKey))])
+                            "invalid":.bool(package.definitions == nil || invalid.contains(package.storageKey))]
+            return .object(summary.merging(extra) { prior,_ in prior })
         }
-        let visible = (bindings ?? []).filter {
-            $0.area == area && (project == nil || $0.projects.isEmpty || $0.projects.contains(where:{ $0 == project }))
-        }
-        let ids = Set(visible.filter { bindingInTime($0.id) }.map(\.id))
         let rows = try visible.map { binding -> CJ in
             var fields = components.settings[binding.id]?.objectValue ?? [:]
             fields.merge(try CJ.encoding(binding).objectValue ?? [:]) { _,new in new }
             fields.removeValue(forKey:"generation")
             fields.removeValue(forKey:"directoryID")
             fields.removeValue(forKey:"mcpPins")
-            if [.widget, .view].contains(binding.kind),
+            if !localized, [.widget, .view].contains(binding.kind),
                let page = installed?[binding.component]?.definition(binding),
                let title = page["title"]?.stringValue,
                let translation = page["translations"]?[title]?.stringValue {

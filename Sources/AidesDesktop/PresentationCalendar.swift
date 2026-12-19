@@ -5,6 +5,7 @@ import SwiftUI
 struct PresentationCalendar: View {
     @Environment(\.desktopPalette) private var palette
     @Environment(\.locale) private var locale
+    @Environment(\.componentMessages) private var messages
     let rows: [ComponentJSON]
     let writable: Bool
     let canCreate: Bool
@@ -62,19 +63,19 @@ struct PresentationCalendar: View {
 
     private var controls: some View {
         HStack(spacing:6) {
-            Button { offset(-7) } label: { Label(L10n.text("Previous week"),systemImage:"chevron.left") }
-                .labelStyle(.iconOnly).help(L10n.text("Previous week"))
-            Button(L10n.text("Today")) { start = Date() }
-            Button { offset(7) } label: { Label(L10n.text("Next week"),systemImage:"chevron.right") }
-                .labelStyle(.iconOnly).help(L10n.text("Next week"))
+            Button { offset(-7) } label: { Label((messages?.message("ui.previous_week") ?? L10n.text("Previous week")),systemImage:"chevron.left") }
+                .labelStyle(.iconOnly).help((messages?.message("ui.previous_week") ?? L10n.text("Previous week")))
+            Button((messages?.message("ui.today") ?? L10n.text("Today"))) { start = Date() }
+            Button { offset(7) } label: { Label((messages?.message("ui.next_week") ?? L10n.text("Next week")),systemImage:"chevron.right") }
+                .labelStyle(.iconOnly).help((messages?.message("ui.next_week") ?? L10n.text("Next week")))
         }.buttonStyle(.desktopFlat).fixedSize()
     }
 
     private var actions: some View {
         HStack(spacing:10) {
-            DatePicker(L10n.text("Start date"),selection:$start,displayedComponents:.date).labelsHidden().desktopSelectionControl()
+            DatePicker((messages?.message("ui.start_date") ?? L10n.text("Start date")),selection:$start,displayedComponents:.date).labelsHidden().desktopSelectionControl()
             if canCreate {
-                Button { edit(start) } label: { Label(L10n.text("New event"),systemImage:"plus") }
+                Button { edit(start) } label: { Label((messages?.message("ui.new_event") ?? L10n.text("New event")),systemImage:"plus") }
                     .buttonStyle(.desktopFlat)
             }
         }.fixedSize()
@@ -99,7 +100,7 @@ struct PresentationCalendar: View {
                 .frame(width:115,alignment:.leading)
             if canCreate {
                 Button { edit(day) } label: { date }.buttonStyle(.plain)
-                    .help(L10n.text("New event"))
+                    .help((messages?.message("ui.new_event") ?? L10n.text("New event")))
             } else { date }
             VStack(alignment:.leading,spacing:6) {
                 ForEach(rows.indices,id:\.self) { index in
@@ -109,7 +110,7 @@ struct PresentationCalendar: View {
                             .background(palette.selection.background,in:RoundedRectangle(cornerRadius:6))
                         if writable {
                             Button { edit(day,item:item) } label: { label }.buttonStyle(.plain)
-                                .help(L10n.text("Move event"))
+                                .help((messages?.message("ui.move_event") ?? L10n.text("Move event")))
                                 .highPriorityGesture(reschedule(item, at: revision))
                                 .id("\(revision)-\(index)")
                         } else { label }
@@ -118,7 +119,7 @@ struct PresentationCalendar: View {
             }
             Spacer(minLength:0)
             if canCreate {
-                Button { edit(day) } label: { Label(L10n.text("New event"),systemImage:"plus") }
+                Button { edit(day) } label: { Label((messages?.message("ui.new_event") ?? L10n.text("New event")),systemImage:"plus") }
                     .buttonStyle(.plain).labelStyle(.iconOnly).foregroundStyle(.secondary)
             }
         }
@@ -162,13 +163,13 @@ struct PresentationCalendar: View {
         let adding = current.original == nil
         return VStack(alignment:.leading,spacing:10) {
             if adding {
-                TextField(L10n.text("Event title"),text:binding.title).desktopInput()
+                TextField((messages?.message("ui.event_title") ?? L10n.text("Event title")),text:binding.title).desktopInput()
             } else { Text(current.title).desktopUIFont(.headline) }
-            DatePicker(L10n.text("All-day date"),selection:binding.day,displayedComponents:.date).desktopSelectionControl()
+            DatePicker((messages?.message("ui.all_day_date") ?? L10n.text("All-day date")),selection:binding.day,displayedComponents:.date).desktopSelectionControl()
             HStack {
-                Button(L10n.text("Cancel")) { draft = nil; pending = false }.buttonStyle(.desktopFlat)
+                Button((messages?.message("ui.cancel") ?? L10n.text("Cancel"))) { draft = nil; pending = false }.buttonStyle(.desktopFlat)
                     .keyboardShortcut(.cancelAction)
-                Button(adding ? L10n.text("Create event") : L10n.text("Move event")) {
+                Button(adding ? (messages?.message("ui.create_event") ?? L10n.text("Create event")) : (messages?.message("ui.move_event") ?? L10n.text("Move event"))) {
                     pending = true
                     if adding { create(current.record) }
                     else { move(current.record) }

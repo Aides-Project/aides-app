@@ -42,14 +42,60 @@ struct HostWorkspace {
         }
     }
 
-    func erase() throws {
-        _ = try withDirectory { folder, device in
+    func identity(stopped: Bool = false, idle: Bool = false) throws -> WorkspaceIdentity {
+        guard let identity = try withDirectory({ folder, _ in
+            let lock = stopped ? try Host.acquireProcessLock(in: folder) : -1
+            defer { if lock >= 0 { close(lock) } }
+            return try inspect(folder, idle: idle)
+        }) else { throw StorageError("Local workspace is missing.") }
+        return identity
+    }
+
+    private func inspect(_ folder: Int32, idle: Bool) throws -> WorkspaceIdentity {
+        var root = stat(), current = stat()
+        guard directory.path != "/", !directory.path.split(separator:"/").contains(".."),
+              fstat(folder, &root) == 0,
+              let db = try metadata(for:"aides.sqlite3", in:folder),
+              db.st_mode & S_IFMT == S_IFREG, db.st_uid == getuid(), db.st_nlink == 1, db.st_dev == root.st_dev,
+              db.st_size > 0 else { throw StorageError("Unsafe workspace or database directory.") }
+        let pinned = open(directory.path,O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
+        guard pinned >= 0 else { throw StorageError("Linked workspace directory.") }
+        defer { close(pinned) }
+        guard fstat(pinned,&current) == 0, current.st_dev == root.st_dev, current.st_ino == root.st_ino,
+              let state = try StateStore<ServerState>.readExisting(directory:directory),
+              let id = state.workspaceID, state.schemaVersion == 3,
+              !idle || (!state.runs.contains(where: { $0.status == .running }) &&
+                        !state.components.rules.values.contains(where:{ $0["status"]?.text == "running" }) &&
+                        !state.components.receipts.values.contains(where:{ $0["status"]?.text == "dispatching" }) &&
+                        state.devices?.tickets.contains(where:{ [.approved,.dispatched].contains($0.status) && $0.basis.expires > .now }) != true),
+              lstat(directory.path, &current) == 0, current.st_dev == root.st_dev, current.st_ino == root.st_ino,
+              try metadata(for:"aides.sqlite3", in:folder)?.st_ino == db.st_ino
+        else { throw StorageError("The workspace is busy or its identity cannot be verified.") }
+        return WorkspaceIdentity(id:id, path:directory.path, volume:root.st_dev, directory:root.st_ino, database:db.st_ino)
+    }
+
+    /// Inspection only. An old journal has no database proof and cannot authorize removal.
+    func residue() throws -> String {
+        try withDirectory { folder,_ in
+            if (try? inspect(folder,idle:false)) != nil { return "database" }
+            for name in Self.storedFolders + Self.persistentFiles + ["Logs"] {
+                if try metadata(for:name,in:folder) != nil { return "partial" }
+            }
+            return "empty"
+        } ?? "missing"
+    }
+
+    func erase(matching proof: String) throws {
+        let removed = try withDirectory { folder, device in
             let lock = try Host.acquireProcessLock(in: folder)
             defer { close(lock) }
-            for name in Self.storedFolders + Self.persistentFiles + ["Logs"] {
+            guard try inspect(folder, idle:true).proof == proof else { throw StorageError("Workspace identity changed.") }
+            for name in Self.storedFolders + ["Logs"] + Self.persistentFiles.reversed() {
                 try remove(name, from: folder, device: device)
             }
+            return true
         }
+        if removed != true { throw StorageError("Workspace no longer exists.") }
     }
 
     private func withDirectory<T>(_ operation: (Int32, dev_t) throws -> T) throws -> T? {
@@ -105,7 +151,7 @@ struct HostWorkspace {
         guard child >= 0 else { throw StorageError("Cannot open local workspace folder safely") }
         defer { close(child) }
         var info = stat()
-        guard fstat(child, &info) == 0, info.st_dev == device else {
+        guard fstat(child, &info) == 0, info.st_dev == device, info.st_uid == getuid(), info.st_ino == entry.st_ino else {
             throw StorageError("A mounted volume was found inside the local workspace")
         }
         for entry in try names(in: child) {

@@ -34,6 +34,11 @@ extension TurnSession {
                 }
             }
         }
+        if let deviceContext {
+            candidates.append(.init(kind:.progress,source:.init(request.taskID,position:"device"),
+                                    scope:.chat(request.scope.chatID),label:"Device scope",text:deviceContext,
+                                    required:true,localOnly:false))
+        }
         if let operationObservation {
             guard local, !lookup, request.projectWork != nil else { throw StorageError("Invalid operation scope.") }
             candidates.append(.init(kind: .progress, source: .init(request.taskID, position: "execution"),

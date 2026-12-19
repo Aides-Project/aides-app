@@ -1,0 +1,181 @@
+import Foundation
+import JavaScriptCore
+
+/// The platform's Intl implementation supplies Unicode tag canonicalization and CLDR
+/// cardinal categories. Only built-in functions are called, with values as data.
+package enum ComponentLanguage {
+    package static func canonical(_ raw: String) -> String? {
+        guard raw.utf8.count <= 220, raw.wholeMatch(of: /[a-zA-Z0-9-]+/) != nil,
+              let context = JSContext(),
+              let result = context.objectForKeyedSubscript("Intl")?.invokeMethod("getCanonicalLocales", withArguments: [raw]),
+              result.isArray else { return nil }
+        return result.atIndex(0)?.toString()
+    }
+
+    package static func plural(_ count: Double, tag: String) -> String {
+        guard let context = JSContext(),
+              let constructor = context.objectForKeyedSubscript("Intl")?.objectForKeyedSubscript("PluralRules"),
+              let rules = constructor.construct(withArguments: [tag]),
+              let result = rules.invokeMethod("select", withArguments: [count]), result.isString else { return "other" }
+        return result.toString()
+    }
+}
+
+package struct ComponentMessages: Sendable {
+    package static let marker = "@l10n:"
+    package static let minimumHost = "0.7.0"
+    package let tables: [String:ComponentJSON]
+    package init(_ tables: [String:ComponentJSON]) { self.tables = tables }
+
+    private typealias Value = ComponentJSON
+    private static func invalid(_ field: String) -> StorageError { StorageError("localization: " + field) }
+    private static func validKey(_ key: String) -> Bool {
+        key.utf8.count <= 128 && key.wholeMatch(of: /[A-Za-z][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*/) != nil
+    }
+    private static func nonempty(_ value: Value) -> Bool {
+        value.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+    }
+
+    private static func parameters(_ value: Value, key: String) throws -> Set<String> {
+        if let text = value.stringValue {
+            let pattern = /\{([A-Za-z][A-Za-z0-9_]*)\}/
+            guard nonempty(value), text.utf8.count <= 8192,
+                  !text.replacing(pattern, with: "").contains(where: { "{}\0".contains($0) }) else { throw invalid(key) }
+            return Set(text.matches(of: pattern).map { String($0.1) })
+        }
+        guard let forms = value.objectValue, let other = forms["other"], other.stringValue != nil,
+              Set(forms.keys).isSubset(of: ["zero","one","two","few","many","other"]) else { throw invalid(key) }
+        let names = try parameters(other, key: key)
+        guard names.contains("count") else { throw invalid(key) }
+        for v in forms.values {
+            guard v.stringValue != nil, try parameters(v, key: key) == names else { throw invalid(key) }
+        }
+        return names
+    }
+
+    /// Folder imports and offline previews use the same data-only checks as archive installation.
+    package static func preflight(_ files: [String:Data]) throws -> Self {
+        var tables = [String:Value]()
+        for (path,bytes) in files where path.hasPrefix("locales/") {
+            guard path.hasSuffix(".json") else { throw invalid(path) }
+            let tag = String(path.dropFirst(8).dropLast(5))
+            tables[tag] = try ComponentJSONDocument.decode(bytes,path:path)
+        }
+        let result = Self(tables)
+        guard let raw = files["component.json"] else {
+            guard tables.isEmpty else { throw invalid("component.json") }
+            return result
+        }
+        let manifest = try ComponentJSONDocument.decode(raw,path:"component.json")
+        guard manifest["defaultLocale"] == nil else { throw invalid("defaultLocale") }
+        var pages = [Value]()
+        for item in (manifest["views"]?.arrayValue ?? []) + (manifest["widgets"]?.arrayValue ?? []) {
+            guard let path = item["entry"]?.stringValue, let bytes = files[path] else { throw invalid("entry") }
+            let page = try ComponentJSONDocument.decode(bytes,path:path)
+            if page["presentationVersion"]?.intValue == NativePresentation.localizedVersion {
+                guard page["defaultLocale"] == nil else { throw invalid(path) }
+                try NativePresentation.validate(page)
+                pages.append(page)
+            }
+        }
+        if !pages.isEmpty {
+            let version = manifest["minAidesVersion"]?.stringValue ?? ""
+            let parts = version.split(separator:".")
+            guard parts.count >= 3, let major = Int(parts[0]), let minor = Int(parts[1]),
+                  major > 0 || (minor >= 7 && !version.hasPrefix("0.7.0-")) else { throw invalid("minAidesVersion") }
+        }
+        try result.validate(pages:pages, manifest:manifest)
+        return result
+    }
+
+    package func validate(pages: [ComponentJSON], manifest: ComponentJSON? = nil) throws {
+        let modern = pages.filter { $0["presentationVersion"]?.intValue == 3 }
+        if modern.isEmpty && tables.isEmpty { return }
+        guard !modern.isEmpty, let english = tables["en"]?.objectValue else { throw Self.invalid("en.json") }
+        var signatures = [String:Set<String>]()
+        for (key, value) in english {
+            guard Self.validKey(key) else { throw Self.invalid(key) }
+            signatures[key] = try Self.parameters(value, key: key)
+        }
+        // Names and built-in controls are displayed without template arguments.
+        var labels = ["component.name", "component.description"]
+        labels += ["previous_week","next_week","today","start_date","new_event","move_event","event_title",
+                   "all_day_date","cancel","create_event","filter","no_results","no_visible_entries","copy"].map { "ui." + $0 }
+        for kind in ["view", "widget", "connector", "skill"] {
+            for entry in manifest?[kind + "s"]?.arrayValue ?? [] {
+                if let id = entry["id"]?.stringValue {
+                    labels += [kind + "." + id + ".name", kind + "." + id + ".description"]
+                }
+            }
+        }
+        for key in labels where signatures[key]?.isEmpty == false { throw Self.invalid(key) }
+        for (tag, table) in tables {
+            guard ComponentLanguage.canonical(tag) == tag, let fields = table.objectValue else { throw Self.invalid(tag) }
+            if tag == "en" { continue }
+            for (key, value) in fields {
+                guard try Self.parameters(value, key: key) == signatures[key] else { throw Self.invalid(tag + "/" + key) }
+            }
+        }
+        for page in modern { try Self.walk(page, .page, signatures) }
+    }
+
+    private enum Role { case page, control, column, columns, schema, properties, operation, message, data }
+    private static func walk(_ value: Value, _ role: Role, _ signatures: [String:Set<String>], args: Set<String> = []) throws {
+        if role == .message && !nonempty(value) { throw invalid("text") }
+        if let text = value.stringValue, text.hasPrefix(marker) {
+            let key = String(text.dropFirst(marker.count))
+            guard role == .message, signatures[key] == args else { throw invalid(key) }
+        }
+        if let list = value.arrayValue {
+            for item in list { try walk(item, role, signatures) }
+        }
+        guard let fields = value.objectValue else { return }
+        var names = Set<String>()
+        let type = fields["type"]?.stringValue ?? ""
+        if role == .control {
+            if let params = fields["arguments"] {
+                guard type == "text", fields["fields"] == nil, fields["text"]?.stringValue?.hasPrefix(marker) == true,
+                      let map = params.objectValue, (1...16).contains(map.count),
+                      map.allSatisfy({ $0.key.wholeMatch(of: /[A-Za-z][A-Za-z0-9_]*/) != nil &&
+                          $0.value.stringValue?.wholeMatch(of: /\$(state|row)\.[A-Za-z0-9_-]+/) != nil })
+                else { throw invalid("arguments") }
+                names = Set(map.keys)
+            }
+            if let labels = fields["optionLabels"] {
+                guard type == "picker", let list = labels.arrayValue, list.count == fields["options"]?.arrayValue?.count
+                else { throw invalid("optionLabels") }
+                for label in list { try walk(label, .message, signatures) }
+            }
+        }
+        for (k,v) in fields {
+            var next = Role.data
+            var params = Set<String>()
+            switch role {
+            case .page:
+                if ["title","emptyState","errorState","accessibility"].contains(k) { next = .message }
+                if k == "layout" { next = .control }
+                if k == "configuration" { next = .schema }
+                if ["actions","dataSources"].contains(k) { next = .operation }
+            case .operation: if k == "name" { next = .message }
+            case .schema:
+                if ["title","description"].contains(k) { next = .message }
+                if k == "properties" { next = .properties }
+                if k == "items" { next = .schema }
+            case .properties: next = .schema
+            case .control:
+                if k == "optionLabels" { continue }
+                if ["title","accessibility"].contains(k) { next = .message }
+                if k == "text", !["code","diff","icon","image"].contains(type) { next = .message; params = names }
+                if k == "children" { next = .control }
+                if k == "columns" { next = .columns }
+            case .columns: next = .column
+            case .column:
+                if k == "label" { next = .message }
+                if k == "unit" { next = .message; params = ["count"] }
+                if k == "unitOne" { throw invalid(k) }
+            default: break
+            }
+            try walk(v,next,signatures,args:params)
+        }
+    }
+}

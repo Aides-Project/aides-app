@@ -13,11 +13,21 @@ final class Workspace {
     let previewHost: URL?
     @ObservationIgnored private var previewProcess: Process?
 
+    #if DEBUG
+    func previewConnection(_ value:WorkspaceConnection) {
+        guard isPreview else { return }
+        connection = value
+        if case .remote(let endpoint) = value.mode { address = endpoint }
+        localServerStatus = "Local App Server is disabled."
+    }
+    #endif
+
     func stopContextPreview() {
         if let previewProcess, previewProcess.isRunning { previewProcess.terminate() }
         previewProcess = nil
     }
     private(set) var draftApprovals: [UUID: ApprovalMode] = [:]
+    let files = DeviceSession()
     var projectSelections: [UUID: ProjectSelection] = [:]
     var turnSelections: [UUID: TurnSelection] = [:]
     var chatRoutesSeen: [UUID: ChatModelRoute] = [:]
@@ -113,65 +123,73 @@ final class Workspace {
         }
         await connectionOperation {
             try await loadConnection()
-            let rolledBackLocal = connection.transition?.step == .checkingRemote
-            if hasPendingTransition {
-                try await transition().resume(connection)
+            if let tx = connection.transition, tx.step == .erasingLocal, let path = tx.localLocation {
+                let residue = try await LocalService.run("workspace-residue",arguments:[path])
+                switch residue {
+                case "empty","missing": throw ConnectionChangeError.legacyAbsent
+                case "partial": throw ConnectionChangeError.legacyPartial
+                default: throw ConnectionChangeError.legacyRemoval
+                }
             }
-            if !rolledBackLocal {
-                try await openConfiguredConnection()
+            if let tx = connection.transition, tx.step == .checkingRemote {
+                guard try await LocalService.run("workspace-location") == tx.localLocation else { throw ConnectionChangeError.invalidProgress }
             }
-        }
-    }
-
-    func localWorkspaceRequiresConfirmation() async -> Bool? {
-        guard !isPreview, isLocalMode, !hasPendingTransition, !isConnectionBusy, !isWorking else { return nil }
-        var required: Bool?
-        await connectionOperation(reportWhileConnected: true) {
-            try await loadConnection()
-            if isLocalMode {
-                required = try await localWorkspaceHasData(automaticDevice: deviceID)
-            }
-        }
-        return required
-    }
-
-    func switchToLocal() async {
-        guard !hasPendingTransition else { return }
-        await connectionOperation {
-            try await loadConnection()
-            guard case .remote(let oldAddress) = connection.mode else { return }
-            try await transition().leaveRemote(oldAddress, for: .local)
+            if hasPendingTransition { try await transition().resume(connection) }
             try await openConfiguredConnection()
         }
     }
 
-    func switchToRemote(address requestedAddress: String, code: String, name: String, confirmed: Bool) async {
+    var retainedWorkspaces: [SavedWorkspace] { connection.saved }
+    var localWorkspace: SavedWorkspace? { connection.active }
+    var pendingRemoval: SavedWorkspace? { connection.pendingRemoval }
+    var currentWorkspaceID: UUID? { syncCursor?.workspaceID }
+    var protectedWorkspaces: [String] {
+        (connection.saved + [connection.active,connection.pendingRemoval].compactMap { $0 }).map { $0.identity.path }
+    }
+
+    func rename(_ item: SavedWorkspace, to name: String) async {
+        await connectionOperation(reportWhileConnected:true) {
+            guard !hasPendingTransition, let index = connection.saved.firstIndex(of:item), !name.trimmed.isEmpty else { return }
+            var next = connection
+            next.retained?[index].name = String(name.trimmed.prefix(80))
+            try persistConnection(next)
+        }
+    }
+
+    func removeRetained(_ item: SavedWorkspace) async {
+        await connectionOperation(reportWhileConnected:true) {
+            try await transition().remove(connection,confirmed:item.identity)
+        }
+    }
+
+    func switchToLocal(_ item: SavedWorkspace? = nil) async {
         guard !hasPendingTransition else { return }
-        await connectionOperation(reportWhileConnected: true) {
+        await connectionOperation(reportWhileConnected:true) {
+            try await loadConnection()
+            try await transition().restore(connection,item:item)
+            try await openConfiguredConnection()
+        }
+    }
+
+    func switchToRemote(address requestedAddress: String, code: String, name: String, choice: WorkspaceChoice) async {
+        guard !hasPendingTransition else { return }
+        await connectionOperation(reportWhileConnected:true) {
             try await loadConnection()
             let endpoint = try ServerEndpoint(requestedAddress)
             guard !endpoint.isLoopback else { throw ConnectionChangeError.enterRemoteAddress }
-            let code = code.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !code.isEmpty else { throw ConnectionChangeError.enterPairingCode }
-            let target = endpoint.url.absoluteString
-            switch connection.mode {
-            case .local:
-                let localEndpoint = try await configuredLocalEndpoint()
-                let automaticDevice = try CredentialStore.read(for: localEndpoint)?.deviceID
-                let location = try await LocalService.run("workspace-location")
-                try await transition(pairCode: code, name: name, automaticDevice: automaticDevice)
-                    .switchToRemote(fromLocalAt: localEndpoint.url.absoluteString, location: location,
-                                    to: target, confirmed: confirmed)
-                try await connectSavedRemote(endpoint)
-            case .remote(let current):
-                if current != target {
-                    try await transition().leaveRemote(current, for: .remote(target))
-                }
-                let (credential, initial) = try await verifyPairing(code, name: name, endpoint: endpoint) {
-                    try CredentialStore.save($0, for: endpoint)
-                }
-                activate(endpoint, credential: credential, state: initial)
+            guard !code.trimmed.isEmpty else { throw ConnectionChangeError.enterPairingCode }
+            let previous = connection
+            do {
+                try await transition(pairCode:code.trimmed,name:name).switchRemote(connection,from:address,
+                    to:endpoint.url.absoluteString,choice:choice)
+            } catch {
+                if !hasPendingTransition && !isConnected { try await openConfiguredConnection() }
+                throw error
             }
+            if previous.account == nil, case .remote(let remote) = previous.mode {
+                try? CredentialStore.delete(for:ServerEndpoint(remote))
+            }
+            try await connectSavedRemote(endpoint)
         }
     }
 
@@ -197,6 +215,10 @@ final class Workspace {
 
     private func persistConnection(_ next: WorkspaceConnection) throws {
         try connectionStore.save(next)
+        if next.transition == nil && (next.mode != connection.mode || next.account != connection.account) {
+            disconnect()
+            workspaceResetRevision += 1
+        }
         connection = next
         if case .remote(let remote) = next.mode { address = remote }
         UserDefaults.standard.removeObject(forKey: "aides.serverAddress")
@@ -212,6 +234,9 @@ final class Workspace {
         connectionError = nil
         defer { isConnectionBusy = false }
         do {
+            let lock = try connectionStore.lock()
+            defer { close(lock) }
+            if hasLoadedConnection, try connectionStore.load() != connection { throw ConnectionChangeError.invalidProgress }
             try await action()
         } catch is CancellationError {
             connectionError = "Connection setup was interrupted. Try again."
@@ -228,48 +253,42 @@ final class Workspace {
         }
     }
 
-    private func transition(
-        pairCode: String = "", name: String = "", automaticDevice: UUID? = nil
-    ) -> WorkspaceTransition {
-        WorkspaceTransition(
-            save: { try self.persistConnection($0) },
-            hasLocalData: { try await self.localWorkspaceHasData(automaticDevice: automaticDevice) },
-            stopLocal: { location in
-                self.disconnect()
-                try await self.disableLocalServer(location: location)
-            },
-            startLocal: { try await self.openLocal() },
-            verifyRemote: { address, id in
-                let endpoint = try ServerEndpoint(address)
-                _ = try await self.verifyPairing(pairCode, name: name, endpoint: endpoint) {
-                    try CredentialStore.stage($0, transitionID: id)
+    private func inspectLocal(_ path: String, _ check: String) async throws -> WorkspaceIdentity {
+        let value = try await LocalService.run("workspace-identity", arguments:[path,check])
+        let identity = try JSONDecoder().decode(WorkspaceIdentity.self,from:Data(value.utf8))
+        guard identity.path == path else { throw ConnectionChangeError.invalidProgress }
+        return identity
+    }
+
+    private func transition(pairCode: String = "", name: String = "") -> WorkspaceTransition {
+        WorkspaceTransition(save:persistConnection, inspect:inspectLocal, stop:{ location in
+            if location != nil { self.disconnect() }
+            try await self.disableLocalServer(location:location)
+        }, start:{ item,id in
+            if let item {
+                if !self.connection.mode.isLocal {
+                    _ = try await LocalService.run("select-retained",arguments:[item.identity.path])
                 }
-            },
-            finalizeRemoteCredential: { remote, id in
-                let endpoint = try ServerEndpoint(remote)
-                try CredentialStore.finalize(transitionID: id, for: endpoint)
-            },
-            eraseLocal: { location in
-                _ = try await LocalService.run("erase-workspace", arguments: [location])
-            },
-            clearClient: { try self.clearClientWorkspace(at: $0) },
-            clearSavedRemoteCredential: { try CredentialStore.delete(for: ServerEndpoint($0)) },
-            prepareFreshLocal: { id in
-                _ = try await LocalService.run("prepare-fresh", arguments: [id.uuidString])
-            },
-            discardRemoteCredential: { try CredentialStore.discard(transitionID: $0) }
-        )
-    }
-
-    private func clearClientWorkspace(at oldAddress: String) throws {
-        disconnect()
-        workspaceResetRevision += 1
-        try WorkspaceClientData.clear(for: ServerEndpoint(oldAddress))
-    }
-
-    private func localWorkspaceHasData(automaticDevice: UUID?) async throws -> Bool {
-        let arguments = automaticDevice.map { [$0.uuidString] } ?? []
-        return try await LocalService.run("workspace-data", arguments: arguments) != "no"
+            } else {
+                _ = try await LocalService.run("prepare-fresh",arguments:[id.uuidString])
+            }
+            let (opened,_,_) = try await self.prepareLocal(item, account:id, adoptLegacy:false)
+            return opened
+        }, verify:{ address,id in
+            let endpoint = try ServerEndpoint(address)
+            let (_,baseline) = try await self.verifyPairing(pairCode,name:name,endpoint:endpoint) {
+                try CredentialStore.stage($0,transitionID:id)
+            }
+            guard let identity = baseline.sync?.cursor.workspaceID else { throw ConnectionChangeError.invalidProgress }
+            return identity
+        }, discard:{ try CredentialStore.discard(transitionID:$0) }, erase:{ identity in
+            _ = try await LocalService.run("erase-workspace",arguments:[identity.path,identity.proof])
+        }, clearBookmark:{ item in
+            if let device = item.pairedID {
+                try LocalKeychain(service:"org.typogalaxy.aides.device-folders")
+                    .delete(account:item.id.uuidString + "/" + device.uuidString)
+            }
+        })
     }
 
     private func configuredLocalEndpoint() async throws -> ServerEndpoint {
@@ -296,37 +315,60 @@ final class Workspace {
         }
     }
 
-    private func openLocal() async throws {
+    private func prepareLocal(_ item: SavedWorkspace?, account: UUID, adoptLegacy: Bool) async throws
+        -> (SavedWorkspace, AccountCredential, WorkspaceSubscriptions.Baseline) {
         localServerStatus = "Starting local App Server…"
-        do {
-            let endpoint = try await configuredLocalEndpoint()
-            address = endpoint.url.absoluteString
-            _ = try await LocalService.run("start")
-            try await waitForLocalService(ServerClient(endpoint: endpoint))
-            localServerStatus = "Local App Server is running."
-            if let credential = try CredentialStore.read(for: endpoint) {
-                do {
-                    try await connect(endpoint, credential: credential)
-                    return
-                } catch let failure as ServerError where failure.isUnauthorized {
-                    try CredentialStore.delete(for: endpoint)
-                }
+        let endpoint = try await configuredLocalEndpoint()
+        let path = try await LocalService.run("workspace-location")
+        if let item {
+            guard item.identity.path == path, try await inspectLocal(path,"inspect") == item.identity else {
+                throw ConnectionChangeError.invalidProgress
             }
-            let code = try await LocalService.run("invite")
-            let (credential, initial) = try await verifyPairing(code, name: deviceName, endpoint: endpoint) {
-                try CredentialStore.save($0, for: endpoint)
-            }
-            activate(endpoint, credential: credential, state: initial)
-        } catch {
-            if localServerStatus == "Starting local App Server…" {
-                localServerStatus = "Could not connect to the local App Server."
-            }
-            throw error
         }
+        _ = try await LocalService.run("start")
+        try await waitForLocalService(ServerClient(endpoint:endpoint))
+        let identity = try await inspectLocal(path,"inspect")
+        guard item == nil || item?.identity == identity else { throw ConnectionChangeError.invalidProgress }
+        var opened = item ?? SavedWorkspace(identity:identity,name:deviceName,owner:deviceName,lastUsed:.now)
+        var session: (AccountCredential,WorkspaceSubscriptions.Baseline)?
+        if (item?.account != nil || adoptLegacy), let credential = try CredentialStore.read(account:item?.account,endpoint:endpoint) {
+            do {
+                let service = ServerClient(endpoint:endpoint,credential:credential)
+                session = (credential,try await WorkspaceSubscriptions.Source.server(service).connect())
+            } catch let failure as ServerError where failure.isUnauthorized { }
+        }
+        if session == nil {
+            let code = try await LocalService.run("invite")
+            session = try await verifyPairing(code,name:deviceName,endpoint:endpoint) { _ in }
+            opened.account = nil
+        }
+        guard let (credential,initial) = session, initial.sync?.cursor.workspaceID == identity.id else {
+            throw ConnectionChangeError.invalidProgress
+        }
+        if opened.account == nil {
+            try CredentialStore.stage(credential,transitionID:account)
+            opened.account = account
+        }
+        localServerStatus = "Local App Server is running."
+        opened.pairedID = credential.deviceID
+        return (opened,credential,initial)
+    }
+
+    private func openLocal() async throws {
+        let endpoint = try await configuredLocalEndpoint()
+        let legacy = connection.active == nil && connection.account == nil
+        let (opened,credential,initial) = try await prepareLocal(connection.active,account:UUID(),adoptLegacy:legacy)
+        var updated = connection
+        updated.active = opened
+        updated.workspaceID = opened.id
+        updated.account = opened.account
+        if updated != connection { try persistConnection(updated) }
+        if legacy { try? CredentialStore.delete(for:endpoint) }
+        activate(endpoint,credential:credential,state:initial)
     }
 
     private func connectSavedRemote(_ endpoint: ServerEndpoint) async throws {
-        guard let credential = try CredentialStore.read(for: endpoint) else {
+        guard let credential = try CredentialStore.read(account:connection.account,endpoint:endpoint) else {
             throw ConnectionChangeError.enterPairingCode
         }
         try await connect(endpoint, credential: credential)
@@ -335,7 +377,7 @@ final class Workspace {
     private func scheduleRemoteReconnect() {
         guard !isConnected, !hasPendingTransition, case .remote(let address) = connection.mode,
               let endpoint = try? ServerEndpoint(address),
-              (try? CredentialStore.read(for: endpoint)) != nil else { return }
+              (try? CredentialStore.read(account:connection.account,endpoint:endpoint)) != nil else { return }
         reconnectTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(4))
             guard !Task.isCancelled, let self else { return }
@@ -381,6 +423,9 @@ final class Workspace {
     private func connect(_ endpoint: ServerEndpoint, credential: AccountCredential) async throws {
         let service = ServerClient(endpoint: endpoint, credential: credential)
         let initial = try await WorkspaceSubscriptions.Source.server(service).connect()
+        if previewHost == nil, let expected = connection.workspaceID, initial.sync?.cursor.workspaceID != expected {
+            throw ConnectionChangeError.invalidProgress
+        }
         activate(endpoint, credential: credential, state: initial)
     }
 
@@ -393,6 +438,9 @@ final class Workspace {
         isConnected = true
         connectionError = nil
         subscribe(service, after: initial.sync)
+        if previewHost == nil, !isPreview, let id = currentWorkspaceID {
+            files.start(self,id:id,device:credential.deviceID)
+        }
     }
 
     private func subscribe(_ service: ServerClient, after sync: WorkspaceSync?) {
@@ -423,6 +471,7 @@ final class Workspace {
     }
 
     private func disconnect() {
+        files.stop()
         draftApprovals.removeAll()
         projectSelections.removeAll()
         turnSelections.removeAll()
@@ -449,6 +498,12 @@ final class Workspace {
         switch update {
         case .baseline(let initial):
             guard let client else { return }
+            if let expected = connection.workspaceID, initial.sync?.cursor.workspaceID != expected {
+                disconnect()
+                workspaceResetRevision += 1
+                connectionError = ConnectionChangeError.invalidProgress.localizedDescription
+                return
+            }
             if let previous = syncCursor, let next = initial.sync?.cursor,
                previous.workspaceID == next.workspaceID, previous.generation == next.generation,
                next.position >= previous.position {
@@ -894,9 +949,10 @@ final class Workspace {
                     selection: turnSelections[source],
                     cloudPreferenceRevision: approveCloud && turnSelections[source]?.approvePreference == true
                         ? turnSelections[source]?.preferenceRevision : nil,
-                    attachments: attachments.isEmpty ? nil : attachments, operation: operation, expectedRoute: route
+                    attachments: attachments.isEmpty ? nil : attachments, operation: operation, expectedRoute: route, targetDevice:files.targets[source]
                 )
             )
+            files.targets[source] = nil
             projectSelections[source] = nil
             turnSelections[source] = nil
             if source != chatID { chatRoutesSeen[source] = nil }
@@ -1001,7 +1057,8 @@ final class Workspace {
             let result: AppState = try await authenticated().delete(["devices", id.uuidString])
             if wasCurrent {
                 disconnect()
-                try CredentialStore.delete(for: currentEndpoint)
+                if let account = connection.account { try CredentialStore.discard(transitionID:account) }
+                else { try CredentialStore.delete(for:currentEndpoint) }
             } else {
                 apply(result)
             }
@@ -1039,6 +1096,7 @@ private struct MessageRequest: Encodable {
     let attachments: [ChatFileAttachment]?
     let operation: ProjectIntent?
     let expectedRoute: ChatModelRoute
+    let targetDevice: UUID?
 }
 private struct ReplyPreferenceRequest: Encodable { let preference: String }
 

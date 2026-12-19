@@ -51,7 +51,7 @@ The app includes `AidesServer` and a per-user launch agent helper. A local
 server keeps running after the desktop window closes. On the first launch
 after Sparkle installs an update or Finder replaces the app, Aides restarts the
 local service if it is still running the previous executable. Use
-**Settings → Server & Devices** to view the active server and switch this Mac
+**Settings → Server** to view the active server and switch this Mac
 to client mode. A Mac in client mode
 keeps its local App Server disabled across restarts.
 
@@ -98,12 +98,13 @@ tailscale serve --bg 8317
 tailscale serve status
 ```
 
-On the client Mac, go to **Settings → Server & Devices**, enter the printed
-`https://…ts.net` address, and pair with a fresh code from the server. Moving
-from an existing workspace on that Mac to the remote server requires confirming
-permanent deletion of that Mac's workspace. Aides deletes local workspace data only
-after the remote server is verified and retains the files in linked external
-folders. Limit access with your tailnet
+On the client Mac, go to **Settings → Server**, enter the printed
+`https://…ts.net` address, and pair with a fresh code from the server. In development builds from 0.7.0, choose **Keep on this Mac** to stop
+the local service and retain the workspace. Restore a saved workspace
+under Server. Deleting the selected local workspace requires separate
+confirmation. Settings → Devices manages pairing and folder access.
+On 0.6.1 and earlier, switching in Server & Devices can permanently
+delete the original workspace. Back it up before switching. Limit access with your tailnet
 rules. Keep Aides private with Serve and use `tailscale serve --https=443 off`
 to turn off this HTTPS proxy when done. A reverse proxy you already manage
 also works if it exposes trusted HTTPS only on your private network and

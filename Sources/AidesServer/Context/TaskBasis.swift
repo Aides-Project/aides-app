@@ -148,6 +148,12 @@ extension ContextRequest {
     }
 
     func validateFormat() throws {
+        if let turn = deviceTurn {
+            guard turn.id == taskID, turn.origin == deviceID, turn.chat == scope.chatID,
+                  turn.cloud == basis?.approvedCloud, !turn.clarify || turn.target == nil else {
+                throw StorageError("Invalid device scope.")
+            }
+        }
         guard (0...LookupLimits.callsPerRun).contains(lookupCount ?? 0) else {
             throw StorageError("Invalid lookup count.")
         }

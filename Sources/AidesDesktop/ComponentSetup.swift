@@ -27,7 +27,7 @@ struct ComponentSetupTarget: Identifiable, Equatable {
         self.generation = generation
         self.device = device
         self.reset = reset
-        name = manifest.fieldName
+        name = item.componentCopy.message("component.name") ?? manifest.fieldName
         source = item.sourceLabel
     }
 

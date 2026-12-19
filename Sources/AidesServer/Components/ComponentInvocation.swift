@@ -145,8 +145,9 @@ private struct ComponentInvocation: Sendable {
                 let preview = input["document"] != nil || input["version"] != nil
                 let detailed = input["metadata"]?.boolValue == true
                 if preview || detailed {
-                    guard payload["presentationVersion"]?.intValue == NativePresentation.version,
-                          case .page(let page) = source, record.definition(page)?["presentationVersion"]?.intValue == NativePresentation.version,
+                    guard case .page(let page) = source, let definition = record.definition(page),
+                          definition["presentationVersion"] != nil,
+                          NativePresentation.accepts(definition, capability: payload["presentationVersion"]),
                           let properties = schema["properties"],
                           !preview || (!detailed && input["query"] == nil && input["document"]?.uuid != nil &&
                               input["version"]?.intValue != nil && properties["document"]?["format"]?.text == "uuid" &&

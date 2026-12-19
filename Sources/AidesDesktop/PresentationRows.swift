@@ -3,6 +3,7 @@ import AppKit
 import SwiftUI
 
 struct PresentationRows: View {
+    @Environment(\.componentMessages) private var messages
     @FocusState private var searchFocused: Bool
     let table: Bool
     let title: String
@@ -35,7 +36,7 @@ struct PresentationRows: View {
             if rows.count > 6 || !search.isEmpty {
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
-                    TextField(L10n.text("Filter"), text: $search).focused($searchFocused)
+                    TextField((messages?.message("ui.filter") ?? L10n.text("Filter")), text: $search).focused($searchFocused)
                     DesktopClearSearch(text: $search) { searchFocused = true }
                 }.desktopInput(.search)
                     .onChange(of:search) { choose(nil) }
@@ -50,7 +51,7 @@ struct PresentationRows: View {
                     if let action { Button(action) {}.buttonStyle(.desktopFlat).hidden() }
                 }.padding(.horizontal,8).accessibilityHidden(true)
             }
-            if matches.isEmpty && !search.isEmpty { Text(L10n.text("No results")).foregroundStyle(.secondary) }
+            if matches.isEmpty && !search.isEmpty { Text((messages?.message("ui.no_results") ?? L10n.text("No results"))).foregroundStyle(.secondary) }
             LazyVStack(alignment:.leading,spacing:0) {
                 ForEach(matches,id:\.self) { index in
                     let item = rows[index]
@@ -123,6 +124,7 @@ struct PresentationRows: View {
 }
 
 struct PresentationResult: View {
+    @Environment(\.componentMessages) private var messages
     @Environment(\.desktopPalette) private var palette
     let node: ComponentJSON
     let title: String
@@ -136,7 +138,7 @@ struct PresentationResult: View {
         VStack(alignment:.leading,spacing:10) {
             if !title.isEmpty { Text(title).desktopUIFont(.headline) }
             if result.flag("partial") { Text(L10n.text("Some results are incomplete.")).foregroundStyle(DesktopWarning()) }
-            if items.isEmpty { Text(L10n.text("No results")).foregroundStyle(.secondary) }
+            if items.isEmpty { Text((messages?.message("ui.no_results") ?? L10n.text("No results"))).foregroundStyle(.secondary) }
             ForEach(items.indices,id:\.self) { index in
                 let item = items[index]
                 if index > 0 { Divider() }
@@ -160,7 +162,7 @@ struct PresentationResult: View {
         if column.format == "path" || column.format == "lines" {
             let lines = value.split(separator:"\n",omittingEmptySubsequences:false)
             let entries = value.hasSuffix("\n") ? lines.dropLast() : lines[...]
-            if value.isEmpty || entries.isEmpty { Text(L10n.text("No visible entries")).foregroundStyle(.secondary) }
+            if value.isEmpty || entries.isEmpty { Text((messages?.message("ui.no_visible_entries") ?? L10n.text("No visible entries"))).foregroundStyle(.secondary) }
             else {
                 HStack(alignment:.top) {
                     ScrollView {
@@ -174,8 +176,8 @@ struct PresentationResult: View {
                     Button {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(value,forType:.string)
-                    } label: { Label(L10n.text("Copy"),systemImage:"doc.on.doc") }
-                        .labelStyle(.iconOnly).buttonStyle(.desktopFlat).help(L10n.text("Copy"))
+                    } label: { Label((messages?.message("ui.copy") ?? L10n.text("Copy")),systemImage:"doc.on.doc") }
+                        .labelStyle(.iconOnly).buttonStyle(.desktopFlat).help((messages?.message("ui.copy") ?? L10n.text("Copy")))
                 }
             }
         } else {

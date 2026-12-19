@@ -152,6 +152,7 @@ public struct LocalImport: Codable, Sendable {
         }
         try visit(folder, prefix: "", depth: 0)
         guard !collected.isEmpty else { throw StorageError("No supported files found.") }
+        if !documents { _ = try ComponentMessages.preflight(collected) }
         files = collected
         skipped = excluded
     }

@@ -3,7 +3,8 @@ import Foundation
 /// Both the installer and the paired app validate the same presentation dialect.
 /// The capability flag only selects a renderer. It never grants permission.
 package enum NativePresentation {
-    package static let version = 2
+    package static let version = 2 // fallback for peers without negotiated presentation metadata
+    package static let localizedVersion = 3
     package static let minimumHost = "0.6.0"
     package static let pageFields = "title layout dataSources state actions navigation configuration emptyState errorState accessibility size refresh target presentationVersion translations"
     package static let nodeFields = "type id title text source fields children action options asset target visibleWhen accessibility"
@@ -11,23 +12,25 @@ package enum NativePresentation {
     private static let controls: Set<String> = ["stack","row","group","text","icon","image","markdown","list","table","stat","form","input","toggle","picker","chart","calendar","code","diff","button","navigation"]
 
     package static func accepts(_ page: ComponentJSON, capability: ComponentJSON?) -> Bool {
-        page["presentationVersion"] == nil ||
-            (page["presentationVersion"]?.intValue == version && capability?.intValue == version)
+        guard let field = page["presentationVersion"] else { return true }
+        guard let required = field.intValue, [version, localizedVersion].contains(required) else { return false }
+        return capability?.intValue == required
     }
 
     package static func validate(_ page: ComponentJSON) throws {
         let invalid = StorageError("layout: unsupported presentation")
         let modern = page["presentationVersion"] != nil
-        guard !modern || page["presentationVersion"]?.intValue == version else { throw invalid }
+        let localized = page["presentationVersion"]?.intValue == localizedVersion
+        guard !modern || localized || page["presentationVersion"]?.intValue == version else { throw invalid }
         func text(_ string: String?) -> Bool {
             string?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
         }
         if let entries = page["translations"] {
-            guard modern, let pairs = entries.objectValue, pairs.count <= 256,
+            guard modern, !localized, let pairs = entries.objectValue, pairs.count <= 256,
                   pairs.allSatisfy({ text($0.key) && text($0.value.stringValue) }) else { throw invalid }
         }
         let actions = Set((page["actions"]?.arrayValue ?? []).compactMap { $0["id"]?.stringValue })
-        let allowed = Set((nodeFields + (modern ? extraFields : "")).split(separator: " ").map(String.init))
+        let allowed = Set((nodeFields + (modern ? extraFields : "") + (localized ? " arguments optionLabels" : "")).split(separator: " ").map(String.init))
         var count = 0
         func visit(_ node: ComponentJSON, _ depth: Int) throws {
             count += 1

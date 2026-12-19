@@ -1,0 +1,214 @@
+import Foundation
+
+package enum FileAction: String, Codable, Sendable, CaseIterable {
+    case list, read, save, organize, rename, folder
+    package static func intent(_ text: String) -> Self? {
+        let q = text.lowercased()
+        if q.contains("整理") || q.contains("organize") { return .organize }
+        if q.contains("重命名") || q.contains("rename") { return .rename }
+        if q.contains("新建文件夹") || q.contains("create folder") { return .folder }
+        if q.contains("保存") || q.contains("save ") { return .save }
+        if q.contains("读取文件") || q.contains("read file") { return .read }
+        if q.contains("列出文件") || q.contains("list files") { return .list }
+        return nil
+    }
+
+    package static func leaf(_ name: String) -> Bool {
+        !name.isEmpty && name.utf8.count <= 180 && !name.hasPrefix(".") &&
+        !name.contains(where: { "/:\\\0".contains($0) }) &&
+        !name.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) ||
+            $0.properties.isBidiControl }) && name == name.trimmingCharacters(in:.whitespacesAndNewlines)
+    }
+}
+
+package struct FileEntry: Codable, Equatable, Sendable, Identifiable {
+    package let name: String
+    package let stamp: String
+    package let directory: Bool
+    package var conflicts: [String]?
+    package var id: String { name }
+    package init(_ name: String, stamp: String, directory: Bool = false) {
+        self.name = name
+        self.stamp = stamp
+        self.directory = directory
+    }
+}
+
+package struct FolderGrant: Codable, Equatable, Sendable, Identifiable {
+    package let id: UUID
+    package let version: UUID
+    package let workspace: UUID
+    package let device: UUID
+    package let area: UUID?
+    package let project: UUID?
+    package let label: String
+    package let listing: [FileEntry]
+    package let offset: Int
+    package let more: Bool
+    package init(id:UUID = UUID(),version:UUID = UUID(),workspace:UUID,device:UUID,area:UUID?,project:UUID?,
+                 label:String,listing:[FileEntry],offset:Int = 0,more:Bool = false) {
+        self.id = id
+        self.version = version
+        self.workspace = workspace
+        self.device = device
+        self.area = area
+        self.project = project
+        self.label = label
+        self.listing = listing
+        self.offset = offset
+        self.more = more
+    }
+    package func matches(_ chat:Chat) -> Bool { area == chat.areaID && project == chat.projectID }
+}
+
+package struct DeviceProfile: Codable, Sendable, Identifiable {
+    package let id: UUID
+    package var alias: String
+    package var enabled: Bool
+    package var version: Int
+    package var lastSeen: Date
+    package var grant: FolderGrant?
+    package var available: Bool { enabled && version == 1 && abs(lastSeen.timeIntervalSinceNow) < 30 }
+    package init(_ id:UUID,alias:String,enabled:Bool,version:Int = 1,now:Date = .now,grant:FolderGrant? = nil) {
+        self.id = id
+        self.alias = alias
+        self.enabled = enabled
+        self.version = version
+        self.lastSeen = now
+        self.grant = grant
+    }
+}
+
+package struct DeviceTurn: Codable, Sendable, Equatable, Identifiable {
+    package let id: UUID
+    package let chat: UUID
+    package let origin: UUID
+    package let host: UUID?
+    package let target: UUID?
+    package let action: FileAction?
+    package let clarify: Bool
+    package let cloud: Bool
+    package init(id:UUID, chat:UUID, origin:UUID, host:UUID?, target:UUID?, action:FileAction?, clarify:Bool, cloud:Bool) {
+        self.id = id
+        self.chat = chat
+        self.origin = origin
+        self.host = host
+        self.target = target
+        self.action = action
+        self.clarify = clarify
+        self.cloud = cloud
+    }
+}
+
+package enum FileOutcome: String, Codable, Sendable {
+    case ready, skipped, failed, done, unknown, unattempted
+}
+
+package struct FileStep: Codable, Equatable, Sendable, Identifiable {
+    package let id: UUID
+    package let source: FileEntry?
+    package let name: String
+    package let folder: String?
+    package let parent: FileEntry?
+    package let conflict: Bool
+    package init(source:FileEntry? = nil,name:String,folder:String? = nil,parent:FileEntry? = nil,conflict:Bool = false) {
+        id = UUID()
+        self.source = source
+        self.name = name
+        self.folder = folder
+        self.parent = parent
+        self.conflict = conflict
+    }
+}
+
+package struct FileBasis: Codable, Equatable, Sendable {
+    package let id: UUID
+    package let run: UUID
+    package let workspace: UUID
+    package let caller: UUID
+    package let origin: UUID
+    package let target: UUID
+    package let resource: UUID
+    package let generation: UUID
+    package let policy: UUID?
+    package let action: FileAction
+    package let steps: [FileStep]
+    package let artifact: UUID?
+    package let digest: String?
+    package let bytes: Int
+    package let expires: Date
+    package init(run:UUID,caller:UUID,origin:UUID,grant:FolderGrant,policy:UUID?,action:FileAction,steps:[FileStep],
+                 artifact:UUID? = nil, data:Data? = nil, expires:Date = .now.addingTimeInterval(600)) {
+        self.id = UUID()
+        self.run = run
+        self.caller = caller
+        self.origin = origin
+        self.workspace = grant.workspace
+        self.target = grant.device
+        self.resource = grant.id
+        self.generation = grant.version
+        self.policy = policy
+        self.action = action
+        self.steps = steps
+        self.artifact = artifact
+        self.digest = data.map { LocalImport.digest($0) }
+        self.bytes = data?.count ?? 0
+        self.expires = expires
+    }
+}
+
+package struct FileTicket: Codable, Equatable, Sendable, Identifiable {
+    package let basis: FileBasis
+    package let fingerprint: String
+    package var status: OperationStatus
+    package var sequence: Int
+    package var approver: UUID?
+    package var dispatch: UUID?
+    package var outcomes: [FileOutcome]
+    package var id: UUID { basis.id }
+    package init(_ basis:FileBasis,fingerprint:String) {
+        self.basis = basis
+        self.fingerprint = fingerprint
+        status = .pending
+        sequence = 1
+        outcomes = basis.steps.map { $0.conflict ? .skipped : .ready }
+    }
+}
+
+package struct DeviceBoard: Codable, Sendable {
+    package var host: UUID?
+    package var profiles: [DeviceProfile] = []
+    package var turns: [DeviceTurn] = []
+    package var tickets: [FileTicket] = []
+    package init() {}
+}
+
+package struct DeviceCall: Codable, Sendable {
+    package enum Action: String, Codable, Sendable {
+        case poll, register, plan, decide, claim, check, receipt, cancel, view
+    }
+    package let action: Action
+    package let workspace: UUID
+    package var profile: DeviceProfile?
+    package var localProof: String?
+    package var run: UUID?
+    package var target: UUID?
+    package var grant: UUID?
+    package var operation: FileAction?
+    package var artifact: UUID?
+    package var source: String?
+    package var name: String?
+    package var decision: OperationDecision?
+    package var dispatch: UUID?
+    package var index: Int?
+    package var outcome: FileOutcome?
+    package var digest: String?
+    package var data: Data?
+    package init(_ action: Action,workspace:UUID) { self.action = action; self.workspace = workspace }
+}
+
+package struct DeviceReply: Codable, Sendable {
+    package var board: DeviceBoard
+    package var data: Data?
+    package init(_ board:DeviceBoard,data:Data? = nil) { self.board = board; self.data = data }
+}

@@ -54,6 +54,15 @@ struct TurnSession: Sendable {
     private var selection: TurnSelection? { request.selection }
     private var question: String { base.currentMessage.text }
 
+    var deviceContext: String? {
+        guard let turn = request.deviceTurn, turn.action != nil || turn.target != nil else { return nil }
+        let destination = turn.clarify ? "ask for clarification" : turn.target == turn.origin ? "initiator" :
+            turn.target == turn.host && turn.host != nil ? "workspace host" : "selected peer"
+        let route = turn.cloud ? "cloud" : "host"
+        let intent = turn.action?.rawValue ?? "unspecified"
+        return "Initiator D1. Inference: \(route). File intent: \(intent). Target: \(destination). File actions require the separate device preview. No file access or completion is established."
+    }
+
     init(_ request: ContextRequest, latest: @Sendable () async -> ServerState, work: Run, model: ModelProfile,
          registry: ComponentRegistry, base: ModelContext,
          recovering: Bool = false, now: @escaping @Sendable () -> ContinuousClock.Instant = { .now },

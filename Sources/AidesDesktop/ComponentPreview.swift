@@ -18,12 +18,28 @@ struct ComponentPreview: View {
             }
             func read(_ path: String) throws -> ComponentJSON {
                 let bytes = try LocalImport.read(URL(fileURLWithPath: path), limit: 524_288)
-                return try JSONDecoder().decode(ComponentJSON.self, from: bytes)
+                return try ComponentJSONDocument.decode(bytes, path: path)
             }
             guard let path = option("--component-preview") else { throw ComponentPage.Invalid.unsupported }
             mode = option("--state") ?? "normal"
             guard ["normal", "empty", "error", "denied"].contains(mode) else { throw ComponentPage.Invalid.unsupported }
-            page = try ComponentPage(read(path))
+            let content = try read(path)
+            var tables = [String:ComponentJSON]()
+            if content["presentationVersion"]?.intValue == 3 {
+                var root = URL(fileURLWithPath: path).deletingLastPathComponent()
+                for _ in 0..<7 {
+                    if ["views","widgets"].contains(root.lastPathComponent) { break }
+                    root.deleteLastPathComponent()
+                }
+                guard ["views","widgets"].contains(root.lastPathComponent) else { throw ComponentPage.Invalid.unsupported }
+                let folder = root.deletingLastPathComponent()
+                let files = try LocalImport(at: folder).files
+                for (name,bytes) in files where name.hasPrefix("locales/") {
+                    guard name.hasSuffix(".json") else { throw ComponentPage.Invalid.unsupported }
+                    tables[String(name.dropFirst(8).dropLast(5))] = try ComponentJSONDocument.decode(bytes,path:name)
+                }
+            }
+            page = try ComponentPage(content, tables: tables, preferences: option("--component-language").map { [$0] })
             if mode == "normal", let fixture = option("--fixture") {
                 data = try read(fixture).objectValue ?? [:]
             } else { data = [:] }
@@ -40,7 +56,11 @@ struct ComponentPreview: View {
     }
 
     var body: some View {
-        ScrollView {
+        ScrollView { previewContent }.frame(minWidth: 480, minHeight: 350)
+    }
+
+    var previewContent: some View {
+        Group {
             VStack(alignment: .leading, spacing: 16) {
                 Label(L10n.text("Component preview · Offline"), systemImage: "rectangle.on.rectangle").foregroundStyle(.secondary)
                 if let fixture {
@@ -58,6 +78,6 @@ struct ComponentPreview: View {
                     }
                 } else { Text(L10n.text("Unsupported component page.")) }
             }.padding(28).frame(maxWidth: .infinity, alignment: .leading)
-        }.frame(minWidth: 480, minHeight: 350)
+        }
     }
 }

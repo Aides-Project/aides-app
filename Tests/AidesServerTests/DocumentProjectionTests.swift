@@ -66,11 +66,13 @@ extension DocumentProjectionTests {
             return (source,page,copy)
         }
         let gateway = OperationGateway(registry:registry)
+        let snapshot = await service.store.snapshot()
+        let presentation = try #require(snapshot.installed?[view.component]?.definition(view)?["presentationVersion"])
         let common: [String:CJ] = ["binding":.id(view.id),"version":.int(view.version),"area":.id(area.id)]
         func manage(_ action: String, operation: String, input:CJ) async throws -> CJ {
             var request = common
             request["action"] = .string(action)
-            request["presentationVersion"] = .int(2)
+            request["presentationVersion"] = presentation
             request["operation"] = .string(operation)
             request["input"] = input
             request["readOnly"] = .bool(operation == "list")
@@ -78,7 +80,7 @@ extension DocumentProjectionTests {
             return try await gateway.manage(.object(request),device:device.id,service:service)
         }
         let descriptor = try await manage("page",operation:"",input:.object([:]))
-        #expect(descriptor["page"]?["presentationVersion"] == .int(2))
+        #expect(descriptor["page"]?["presentationVersion"] == presentation)
         let listing = try await manage("invoke",operation:"list",input:.object(["metadata":.bool(true)]))
         let item = try #require(listing["data"]?["items"]?.list.first)
         #expect(item["id"] == .id(doc.id) && item["version"] == .int(doc.version) && item["updated"] != nil)

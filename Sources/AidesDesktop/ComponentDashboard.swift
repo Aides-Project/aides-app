@@ -196,7 +196,7 @@ private struct ComponentPanel: View {
         let installation = client.installations.first { $0.fieldID == binding.text("installation") }
         let entryName = installation?["manifest"]?.items(binding.text("kind") + "s")
             .first { $0.fieldID == binding.text("entry") }?.fieldName
-        if alias == entryName || alias.isEmpty || alias == binding.fieldID { return page.title }
+        if alias == entryName || alias == installation?.componentCopy.message(binding.text("kind") + "." + binding.text("entry") + ".name") || alias.isEmpty || alias == binding.fieldID { return page.title }
         return alias
     }
 
@@ -290,7 +290,9 @@ private struct ComponentPanel: View {
         defer { busy = false }
         do {
             let result = try await client.pageRequest("page", binding: binding)
-            let loaded = try ComponentPage(result["page"] ?? .null, assets: result["assets"]?.objectValue ?? [:])
+            let item = client.installations.first { $0.fieldID == binding.text("installation") }
+            let loaded = try ComponentPage(result["page"] ?? .null, assets: result["assets"]?.objectValue ?? [:],
+                                           tables: item?["locales"]?.objectValue ?? [:], preferences: client.componentPreferences)
             if page == nil {
                 form.fields = loaded.content["state"] ?? .object([:])
                 for (key, value) in binding["configuration"]?.objectValue ?? [:] {

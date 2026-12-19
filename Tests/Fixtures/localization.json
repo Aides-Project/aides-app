@@ -1,0 +1,22 @@
+[
+  {"name":"english","valid":true},
+  {"name":"partial","valid":true,"other":"{\"demo.title\":\"Bonjour\"}"},
+  {"name":"regional-only","valid":false,"tag":"en-GB"},
+  {"name":"no-base","valid":false,"en":null},
+  {"name":"missing-key","valid":false,"en":"{}"},
+  {"name":"empty-key","valid":false,"en":"{\"demo.title\":\" \"}"},
+  {"name":"override","valid":false,"override":true},
+  {"name":"legacy-version","valid":false,"version":2},
+  {"name":"old-host","valid":false,"host":"0.6.1"},
+  {"name":"duplicate","valid":false,"en":"{\"demo.title\":\"OK\",\"demo.\\u0074itle\":\"no\"}"},
+  {"name":"invalid-tag","valid":false,"tag":"en_US"},
+  {"name":"noncanonical","valid":false,"other":"{}","otherTag":"EN"},
+  {"name":"unknown-translation","valid":false,"other":"{\"wrong\":\"incorrect\"}"},
+  {"name":"malformed-key","valid":false,"text":"@l10n:bad name"},
+  {"name":"missing-parameter","valid":false,"en":"{\"demo.title\":\"Hello {person}\"}"},
+  {"name":"changed-parameter","valid":false,"other":"{\"demo.title\":\"Salut {user}\"}"},
+  {"name":"illegal-data","valid":false,"state":{"record":"@l10n:demo.title"}},
+  {"name":"unbound-caption","valid":false,"en":"{\"demo.title\":\"Demo\",\"view.demo.name\":\"Demo {name}\"}"},
+  {"name":"unbound-native-label","valid":false,"en":"{\"demo.title\":\"Demo\",\"ui.cancel\":\"Cancel {name}\"}"},
+  {"name":"bad-plural","valid":false,"other":"{\"demo.title\":{\"one\":\"one\"}}"}
+]

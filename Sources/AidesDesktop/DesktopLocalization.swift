@@ -37,19 +37,26 @@ extension DesktopAppearance {
 
 @Observable
 final class DesktopLocalization: @unchecked Sendable {
+    #if DEBUG
+    @TaskLocal static var shared = DesktopLocalization()
+    #else
     static let shared = DesktopLocalization()
+    #endif
     private static let preferenceKey = "aides.language"
+    let preferences: UserDefaults
+
+    init(preferences: UserDefaults = .standard) { self.preferences = preferences }
 
     // UserDefaults provides thread-safe reads for native panels and background errors.
     var language: AppLanguage {
         get {
             access(keyPath: \.language)
-            return UserDefaults.standard.string(forKey: Self.preferenceKey)
+            return preferences.string(forKey: Self.preferenceKey)
                 .flatMap(AppLanguage.init(rawValue:)) ?? .system
         }
         set {
             withMutation(keyPath: \.language) {
-                UserDefaults.standard.set(newValue.rawValue, forKey: Self.preferenceKey)
+                preferences.set(newValue.rawValue, forKey: Self.preferenceKey)
             }
         }
     }

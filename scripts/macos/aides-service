@@ -107,10 +107,17 @@ selected=""
 if [[ -e "$selection" || -L "$selection" ]]; then
     [[ -f "$selection" && ! -L "$selection" ]] || fail 'Cannot read the selected local workspace.'
     selected="$(cat "$selection")"
-    valid_workspace_id "$selected" || fail 'Invalid selected local workspace.'
-    data_dir="$fresh_root/$selected"
+    if [[ "$selected" == original ]]; then
+        [[ -f "$control/original" && ! -L "$control/original" ]] || fail 'Missing original location.'
+        data_dir="$(cat "$control/original")"
+    else
+        valid_workspace_id "$selected" || fail 'Invalid selected local workspace.'
+        data_dir="$fresh_root/$selected"
+    fi
 fi
 if [[ -n "$fixture" ]]; then
+    [[ "$data_dir" == "$legacy_data" || "$data_dir" == "$fresh_root/"* && "$selected" != original ]] ||
+        fail 'Workspace outside test area.'
     [[ ! -L "$control" && ! -L "$fresh_root" && ! -L "$data_dir" ]] ||
         fail 'Aides test workspace cannot traverse symbolic links.'
 fi
@@ -129,6 +136,25 @@ verify_workspace() {
 
 run_server() {
     AIDES_DATA_DIR="$data_dir" AIDES_PORT="$port" AIDES_HOST="$host" "$server" "$@"
+}
+
+known_location() {
+    local requested="$1"
+    [[ "$requested" == /* && "$requested" != / && "$requested" != *$'\n'* && ! -L "$requested" ]] || return 1
+    [[ "$requested" == "$data_dir" || "$requested" == "$legacy_data" ]] && return
+    if [[ "$requested" == "$fresh_root/"* ]]; then valid_workspace_id "${requested#"$fresh_root/"}"; return; fi
+    [[ -z "$fixture" && -f "$control/original" && ! -L "$control/original" && "$(cat "$control/original")" == "$requested" ]]
+}
+
+remember_original() {
+    mkdir -p "$control"
+    [[ ! -L "$control" && ! -L "$control/original" ]] || fail 'Invalid control directory.'
+    if [[ "$data_dir" != "$fresh_root/"* && ! -e "$control/original" ]]; then
+        local tmp
+        tmp="$(mktemp "$control/.location.XXXXXX")"
+        printf '%s\n' "$data_dir" > "$tmp"
+        mv "$tmp" "$control/original"
+    fi
 }
 
 case "${1:-}" in
@@ -179,6 +205,9 @@ case "${1:-}" in
     address)
         printf '%s\n' "$address"
         ;;
+    desktop-proof)
+        run_server desktop-proof
+        ;;
     invite)
         run_server invite
         ;;
@@ -188,11 +217,36 @@ case "${1:-}" in
     workspace-data)
         run_server workspace-data "${2:-}"
         ;;
-    erase-workspace)
-        [[ -n "${2:-}" ]] || fail 'The local workspace location must be confirmed explicitly.'
+    workspace-residue)
         verify_workspace "$2"
+        run_server workspace-residue
+        ;;
+    workspace-identity)
+        requested="${2:-$data_dir}"
+        known_location "$requested" || fail 'Unknown workspace.'
+        data_dir="$requested" run_server workspace-identity "${3:-inspect}"
+        ;;
+    select-retained)
         require_stopped
-        run_server workspace-erase
+        known_location "$2" || fail 'Unknown workspace.'
+        data_dir="$2" run_server workspace-identity stopped >/dev/null
+        remember_original
+        if [[ "$2" == "$fresh_root/"* ]]; then
+            selected="${2#"$fresh_root/"}"
+            valid_workspace_id "$selected" || fail 'Invalid workspace.'
+        else
+            [[ -f "$control/original" && "$(cat "$control/original")" == "$2" ]] || fail 'Unknown original.'
+            selected=original
+        fi
+        staged="$(mktemp "$control/.workspace.XXXXXX")"
+        trap 'rm -f "$staged"' EXIT
+        printf '%s\n' "$selected" > "$staged"
+        mv -f "$staged" "$selection"
+        ;;
+    erase-workspace)
+        known_location "$2" && [[ -n "${3:-}" ]] || fail 'Missing verified local workspace.'
+        if [[ "$data_dir" == "$2" ]]; then require_stopped; fi
+        data_dir="$2" run_server workspace-erase "$3"
         ;;
     prepare-fresh)
         workspace_id="${2:-}"
@@ -201,6 +255,7 @@ case "${1:-}" in
         run_server workspace-stopped
         if [[ "$selected" != "$workspace_id" ]]; then
             [[ ! -e "$fresh_root/$workspace_id" && ! -L "$fresh_root/$workspace_id" ]] || fail 'The new local workspace location already exists.'
+            remember_original
             mkdir -p "$control" "$fresh_root"
             [[ ! -L "$control" && ! -L "$fresh_root" ]] || fail 'Cannot create the selected local workspace safely.'
             staged="$(mktemp "$control/.workspace.XXXXXX")"
@@ -210,7 +265,7 @@ case "${1:-}" in
         fi
         ;;
     *)
-        printf 'Usage: aides-service {start|stop|status|address|invite|workspace-location|workspace-data|erase-workspace|prepare-fresh}\n' >&2
+        printf 'Usage: aides-service {start|stop|status|address|invite|workspace-location|workspace-data|workspace-identity|select-retained|erase-workspace|prepare-fresh}\n' >&2
         exit 64
         ;;
 esac

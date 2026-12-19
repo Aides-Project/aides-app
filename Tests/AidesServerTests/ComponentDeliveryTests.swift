@@ -106,20 +106,21 @@ struct ComponentDeliveryTests {
             }
             return pages
         }
+        let installed = await service.store.snapshot()
+        let version = installed.installed?[pages[0].component]?.definition(pages[0])?["presentationVersion"] ?? .int(2)
         func invoke(_ index: Int, _ operation: String, _ input: CJ, readOnly: Bool = false) async throws -> CJ {
             let page = pages[index]
-            return try await service.invokePage(.object(["presentationVersion": .int(2), "action": .string("invoke"), "operation": .string(operation),
+            return try await service.invokePage(.object(["presentationVersion": version, "action": .string("invoke"), "operation": .string(operation),
                 "area": .id(area.id), "binding": .id(page.id), "version": .int(page.version), "requestID": .id(UUID()),
                 "readOnly": .bool(readOnly), "input": input]), device: user.id, delivery: io)
         }
         let work = pages[0]
         func approve(_ key: UUID, _ device: UUID) async throws -> CJ {
-            try await service.invokePage(.object(["presentationVersion": .int(2), "action": .string("approve"), "approval": .id(key),
+            try await service.invokePage(.object(["presentationVersion": version, "action": .string("approve"), "approval": .id(key),
                 "area": .id(area.id), "binding": .id(work.id), "version": .int(work.version), "allow": .bool(true)]),
                 device: device, delivery: io)
         }
-        let installed = await service.store.snapshot()
-        let modern = installed.installed?[work.component]?.definition(work)?["presentationVersion"] == .int(2)
+        let modern = installed.installed?[work.component]?.definition(work)?["presentationVersion"] != nil
         if modern {
             let gateway = OperationGateway(registry: registry)
             let read: [String: CJ] = ["area": .id(area.id), "binding": .id(work.id), "version": .int(work.version)]
@@ -185,7 +186,7 @@ struct ComponentDeliveryTests {
             #expect(item["payload"] == nil)
             let key = try item.identifier("id")
             await #expect(throws:(any Error).self) {
-                try await recovered.invokePage(.object(["presentationVersion": .int(2), "action":.string("approve"),"approval":.id(key),
+                try await recovered.invokePage(.object(["presentationVersion": version, "action":.string("approve"),"approval":.id(key),
                     "area":.id(area.id),"binding":.id(work.id),"version":.int(work.version),"allow":.bool(true)]),
                     device:user.id,delivery:io)
             }

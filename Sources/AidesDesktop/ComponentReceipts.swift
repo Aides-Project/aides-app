@@ -65,7 +65,7 @@ final class ComponentReceiptInbox {
                       let page = bindings[row.text("binding")], page.flag("enabled"), page.items("projects").isEmpty,
                       ["view", "widget"].contains(page.text("kind")), let version = page["version"]?.intValue,
                       row["version"]?.intValue == version, !client.pagePresentation(page).needsReview else { return nil }
-                return row.updating("source", .string(client.entryTitle(page)))
+                return row.updating("source", .string(client.entryTitle(page, localized: false)))
             }
             automations = response.items("rules").filter { row in
                 guard row.text("area") == area.uuidString, let source = bindings[row.text("binding")],

@@ -8,7 +8,7 @@ struct SettingsHistoryTests {
     @Test func everyPaneAppearsOnceInItsGroup() {
         #expect(SettingsGroup.app.panes == [.general, .appearance])
         #expect(SettingsGroup.ai.panes == [.models, .usage, .memory, .permissions])
-        #expect(SettingsGroup.workspace.panes == [.devices, .components, .archivedChats])
+        #expect(SettingsGroup.workspace.panes == [.server, .devices, .components, .archivedChats])
         #expect(SettingsGroup.about.panes == [.application])
         let panes = SettingsGroup.allCases.flatMap(\.panes)
         #expect(panes == SettingsPane.allCases)
@@ -49,7 +49,7 @@ struct SettingsHistoryTests {
     }
 
     @Test func startsAtActualEntryAndClearsOnClose() {
-        for entry in [SettingsPane.models, .components, .devices] {
+        for entry in [SettingsPane.models, .components, .server, .devices] {
             var history = SettingsHistory(entry: entry)
             #expect(history.pane == entry)
             #expect(history.target(.back, available: available) == nil)

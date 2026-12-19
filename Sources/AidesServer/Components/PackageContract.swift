@@ -125,6 +125,16 @@ struct PackageContract {
         }
         guard !aliases.isEmpty else { throw StorageError("empty: \(root)") }
         var definitions = [String:CJ]()
+        var localizedPages = [CJ]()
+        var locales = [String:CJ]()
+        for path in files.keys where path.hasPrefix("locales/") {
+            guard path.hasSuffix(".json") else { throw StorageError("path: " + path) }
+            let locale = String(path.dropFirst(8).dropLast(5))
+            let table = try PackageJSON.decode(read(path,path),path:path)
+            locales[locale] = table
+            definitions[path] = table
+            allowed.insert(path)
+        }
         for group in groups {
             var values = manifest[group]?.list ?? []
             for (i,item) in values.enumerated() {
@@ -187,8 +197,10 @@ struct PackageContract {
                             }
                         }
                     } else {
+                        let localized = body["presentationVersion"]?.intValue == NativePresentation.localizedVersion
+                        if localized { localizedPages.append(body) }
                         if body["presentationVersion"] != nil,
-                           try Self.precedes(manifest.field("minAidesVersion"), NativePresentation.minimumHost) {
+                           try Self.precedes(manifest.field("minAidesVersion"), localized ? ComponentMessages.minimumHost : NativePresentation.minimumHost) {
                             throw StorageError("version: presentation requires a newer minimum host")
                         }
                         try validatePage(body,path:path+"#")
@@ -201,6 +213,7 @@ struct PackageContract {
                 manifest = .object(fields)
             }
         }
+        try ComponentMessages(locales).validate(pages: localizedPages, manifest: manifest)
         for name in files.keys where !allowed.contains(name) {
             guard name.wholeMatch(of: /licenses\/[A-Za-z0-9_.-]+\.txt|assets\/[A-Za-z0-9_.-]+\.png/) != nil else { throw StorageError("undeclared: \(name)") }
         }

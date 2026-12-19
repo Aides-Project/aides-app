@@ -507,8 +507,8 @@ struct WorkspaceView: View {
                     SettingsActions(alignment: .trailing) {
                         Button(L10n.text("Retry")) { Task { await workspace.retryConnection() } }
                         if !workspace.isLocalMode && !workspace.hasPendingTransition {
-                            Button(L10n.text("Server & Devices")) {
-                                settingsPane = .devices
+                            Button(L10n.text("Server")) {
+                                settingsPane = .server
                                 showsSettings = true
                             }
                         }
@@ -576,7 +576,7 @@ struct WorkspaceView: View {
             }
 
             NavigationRailButton(L10n.text("Settings"), icon: "gearshape", highlighted: showsSettings) {
-                if !workspace.isConnected || workspace.connectionError != nil { settingsPane = .devices }
+                if !workspace.isConnected || workspace.connectionError != nil { settingsPane = .server }
                 showsSettings = true
             }
             .keyboardShortcut(",", modifiers: .command)

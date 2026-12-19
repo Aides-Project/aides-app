@@ -79,13 +79,15 @@ struct ComponentPage {
     var title: String { localize(content.text("title")) }
     var emptyMessage: String? { content["emptyState"]?.stringValue.map(localize) }
     var errorMessage: String? { content["errorState"]?.stringValue.map(localize) }
-    var rendersResult: Bool { content["presentationVersion"]?.intValue == 2 }
+    let copy: ComponentCopy
+    var localized: Bool { content["presentationVersion"]?.intValue == 3 }
+    var rendersResult: Bool { content["presentationVersion"] != nil }
     func localize(_ key: String) -> String {
-        guard DesktopLocalization.shared.language.resolved == .simplifiedChinese else { return key }
-        return content["translations"]?[key]?.stringValue ?? key
+        localized ? copy.resolve(key) : (copy.message(key) ?? key)
     }
 
-    init(_ content: ComponentJSON, assets: [String: ComponentJSON] = [:]) throws {
+    init(_ content: ComponentJSON, assets: [String: ComponentJSON] = [:],
+         tables: [String:ComponentJSON] = [:], preferences: [String]? = nil) throws {
         func check(_ object: ComponentJSON, _ keys: Set<String>) throws {
             guard let fields = object.objectValue, Set(fields.keys).isSubset(of: keys) else { throw Invalid.unsupported }
         }
@@ -112,6 +114,14 @@ struct ComponentPage {
             for child in node.items("children") { try validate(child) }
         }
         for node in content.items("layout") { try validate(node) }
+        if content["presentationVersion"]?.intValue == 3 {
+            try ComponentMessages(tables).validate(pages: [content])
+            copy = ComponentCopy(tables: tables, preferences: preferences)
+        } else {
+            var legacy = ComponentCopy.legacy(content["translations"])
+            legacy.preferences = preferences
+            copy = legacy
+        }
         self.content = content
         self.assets = assets
     }

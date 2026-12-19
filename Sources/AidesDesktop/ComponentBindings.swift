@@ -28,7 +28,7 @@ struct ComponentEntrySettings: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text(ComponentSettingsEntry(installation: item.fieldID, kind: kind, definition: entry).title).desktopUIFont(.headline)
+                Text(L10n.lookup(kind == "view" ? "Page" : kind.capitalized) + " · " + item.displayName(kind,entry)).desktopUIFont(.headline)
                 Spacer()
                 if client.project == nil && (bound.isEmpty || kind != "skill") {
                     Button(L10n.text("Add…")) {
@@ -38,7 +38,7 @@ struct ComponentEntrySettings: View {
                 }
             }
             if !entry.text("description").isEmpty {
-                Text(entry.text("description")).desktopUIFont(.callout).foregroundStyle(.secondary)
+                Text(item.componentCopy.message(kind + "." + entry.fieldID + ".description") ?? entry.text("description")).desktopUIFont(.callout).foregroundStyle(.secondary)
             }
             if client.project == nil {
                 if connector?.items("connections").isEmpty == false {
@@ -71,7 +71,7 @@ struct ComponentEntrySettings: View {
                         Button(L10n.text("Edit…")) { edit = BindingDraft(existing: binding) }
                         Button(L10n.text("Remove"), role: .destructive) {
                             confirmation = ComponentConfirmation(title: L10n.text("Remove binding?"),
-                                summary: [client.entryTitle(binding), detail, binding.fieldID, L10n.text("Your data stays in the workspace.")].filter { !$0.isEmpty }.joined(separator: "\n"),
+                                summary: [client.entryTitle(binding, localized: false), detail, binding.fieldID, L10n.text("Your data stays in the workspace.")].filter { !$0.isEmpty }.joined(separator: "\n"),
                                 button: L10n.text("Remove"), destructive: true) {
                                 try await client.change("remove", ["binding": .string(binding.fieldID)], at: revision)
                             }
@@ -204,7 +204,7 @@ private struct ComponentBindingEditor: View {
 
     var body: some View {
         VStack(alignment: .leading) {
-            Text(entry.fieldName).desktopUIFont(.title2)
+            Text(item.displayName(kind,entry)).desktopUIFont(.title2)
             Text(item.packageLabel).desktopUIFont(.callout).foregroundStyle(.secondary)
             if let error { Text(error).foregroundStyle(DesktopWarning()) }
             Form {
@@ -240,7 +240,7 @@ private struct ComponentBindingEditor: View {
                 if kind == "connector", let connector { access(connector) }
                 if let schema = (kind == "connector" ? connector?["configuration"] : item["pages"]?[entry.fieldID]?["configuration"]) {
                     ComponentConfiguration(schema: schema, value: Binding(get: { draft.value["configuration"] ?? .object([:]) },
-                        set: { put("configuration", $0) }), references: references)
+                        set: { put("configuration", $0) }), references: references, copy: item.componentCopy)
                 }
                 if kind == "connector" || kind == "skill" {
                     Section {

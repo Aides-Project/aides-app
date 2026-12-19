@@ -10,6 +10,9 @@ final class ComponentClient {
     typealias Payload = [String: ComponentJSON]
     let area: UUID?
     let project: UUID?
+    // Explicit preferences are useful for independent offline and paired sessions.
+    // Live clients read the local observable setting when rendering.
+    var componentPreferences: [String]?
     private(set) var catalog: ComponentJSON?
     private(set) var message: String?
     private(set) var busy = false
@@ -92,7 +95,7 @@ final class ComponentClient {
         message = nil
     }
 
-    func refresh(force: Bool = false) async {
+    func refresh(force: Bool = false, languagesOnly: Bool = false) async {
         let id = UUID()
         refreshID = id
         do {
@@ -105,7 +108,14 @@ final class ComponentClient {
                     epoch = UUID()
                 } else if stamp["widgetRevision"]?.intValue == widgetRevision { return }
             }
-            var payload = Payload()
+            var payload: Payload = ["localeCapability":.number(Double(NativePresentation.localizedVersion))]
+            if languagesOnly { payload["languagesOnly"] = .bool(true) }
+            let cached = installations.filter { $0["locales"] != nil && !$0.text("localeStamp").isEmpty }
+            if !cached.isEmpty {
+                var stamps = Payload()
+                for item in cached { stamps[item.fieldID] = item["localeStamp"] }
+                payload["knownLocales"] = .object(stamps)
+            }
             if let area { payload["area"] = .string(area.uuidString) }
             if let project { payload["project"] = .string(project.uuidString) }
             let next = try await request("catalog", payload)
@@ -114,7 +124,13 @@ final class ComponentClient {
                 throw ServerError.invalidResponse
             }
             if revision != nextRevision { epoch = UUID() }
-            catalog = next
+            let packages = next.items("installations").map { item in
+                guard !item.flag("invalid"), item["locales"] == nil, let stamp = item["localeStamp"],
+                      let old = cached.first(where: { $0.fieldID == item.fieldID && $0["localeStamp"] == stamp &&
+                        $0["generation"] == item["generation"] && $0["digest"] == item["digest"] }) else { return item }
+                return item.updating("locales", old["locales"])
+            }
+            catalog = next.updating("installations",.array(packages))
             message = nil
             watchExpiry()
         } catch {
@@ -181,7 +197,12 @@ final class ComponentClient {
         body["binding"] = id
         body["version"] = version
         body["area"] = .string(area.uuidString)
-        body["presentationVersion"] = .number(Double(NativePresentation.version))
+        let item = installations.first { $0.fieldID == binding.text("installation") }
+        let required = item?["presentations"]?[binding.text("kind") + "." + binding.text("entry")]?.intValue
+        guard required == nil || [NativePresentation.version,NativePresentation.localizedVersion].contains(required) else {
+            throw ComponentPage.Invalid.unsupported
+        }
+        body["presentationVersion"] = .number(Double(required ?? NativePresentation.version))
         let result = try await request(action, body)
         if action == "approve" || result.text("status") == "waiting" || result.text("status") == "unknown" {
             activityChanged()
@@ -209,7 +230,7 @@ extension ComponentClient {
         let package = installations.first { $0.fieldID == page.text("installation") }
         let entry = package?["manifest"]?.items(page.text("kind") + "s").first { $0.fieldID == page.text("entry") }
         func display(_ details: [String] = [], review: Bool = false) -> ComponentPagePresentation {
-            let names = [entryTitle(page)] + details + [package?.sourceLabel].compactMap { $0 }
+            let names = [entryTitle(page, localized: false)] + details + [package?.sourceLabel].compactMap { $0 }
             return ComponentPagePresentation(label: names.joined(separator: " · "), needsReview: review,
                 sourceSummary: details.joined(separator: " · "))
         }
@@ -238,7 +259,7 @@ extension ComponentClient {
             guard let dataset = datasets.first(where: { $0.fieldID == id }) else { return display(review: true) }
             details.append(dataset.fieldName + " · " + String(id.prefix(8)))
         }
-        details.append(entryTitle(connector) + " · " + String(id.prefix(8)))
+        details.append(entryTitle(connector, localized: false) + " · " + String(id.prefix(8)))
         return display(details)
     }
 }
@@ -263,13 +284,29 @@ extension ComponentClient {
         }
     }
 
-    func entryTitle(_ item: ComponentJSON) -> String {
+    func entryTitle(_ item: ComponentJSON, localized: Bool = true) -> String {
         let package = installations.first { $0.fieldID == item.text("installation") }
         let definition = package?["manifest"]?.items(item.text("kind") + "s").first { $0.fieldID == item.text("entry") }
         let name = item.text("name").trimmed
         if !name.isEmpty, name != definition?.fieldName { return name }
-        if DesktopLocalization.shared.language.resolved == .simplifiedChinese,
-           let translated = item["presentationTitleZH"]?.stringValue, !translated.isEmpty { return translated }
+        if !localized { return definition?.fieldName ?? (name.isEmpty ? item.text("entry") : name) }
+        let key = item.text("kind") + "." + item.text("entry")
+        if let package {
+            var copy = package.componentCopy
+            copy.preferences = componentPreferences
+            if let title = copy.message(key + ".name") { return title }
+            if let record = package["pageNames"]?[key] {
+                let title = record.text("title")
+                if package["presentations"]?[key]?.intValue == 3 {
+                    return copy.resolve(title)
+                }
+                var legacy = ComponentCopy.legacy(record["translations"])
+                legacy.preferences = componentPreferences
+                if let translated = legacy.message(title) { return translated }
+            }
+        }
+        if ComponentCopy.prefersLegacyChinese, let translated = item["presentationTitleZH"]?.stringValue,
+           !translated.isEmpty { return translated }
         return definition?.fieldName ?? (name.isEmpty ? item.text("entry") : name)
     }
 

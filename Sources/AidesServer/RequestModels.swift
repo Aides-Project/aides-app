@@ -27,6 +27,7 @@ struct NewMessage: Decodable {
     let toolkitMailAccountID: String?
     var selection: TurnSelection? = nil
     var operation: ProjectIntent? = nil
+    var targetDevice: UUID? = nil
     var expectedRoute: ChatModelRoute? = nil
 }
 struct ChatModelSelection: Decodable {

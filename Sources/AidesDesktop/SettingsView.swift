@@ -225,7 +225,7 @@ struct SettingsOverlay: View {
     @ViewBuilder
     private var content: some View {
         switch pane {
-        case .general: GeneralSettingsView()
+        case .general: GeneralSettingsView(workspace: workspace)
         case .usage:
             UsageSettingsView(workspace: workspace, canManageModels: isAvailable(.models)) {
                 leave(.pane(.models))
@@ -235,7 +235,8 @@ struct SettingsOverlay: View {
                               showsLocalCatalog: $showsLocalCatalog, localModels: localModels)
         case .components: ComponentSettings(workspace: workspace).id(workspace.workspaceResetRevision)
         case .memory: MemorySettingsView(workspace: workspace)
-        case .devices: ServerDeviceSettingsView(workspace: workspace)
+        case .server: ServerDeviceSettingsView(workspace: workspace)
+        case .devices: ServerDeviceSettingsView(workspace: workspace, devicesOnly:true)
         case .appearance: AppearanceSettingsView()
         case .archivedChats: ArchivedChatSettings(workspace: workspace)
         case .application: ApplicationSettingsView(updates: updates)
@@ -259,14 +260,14 @@ enum SettingsGroup: CaseIterable {
         switch self {
         case .app: [.general, .appearance]
         case .ai: [.models, .usage, .memory, .permissions]
-        case .workspace: [.devices, .components, .archivedChats]
+        case .workspace: [.server, .devices, .components, .archivedChats]
         case .about: [.application]
         }
     }
 }
 
 enum SettingsPane: String, CaseIterable {
-    case general, appearance, models, usage, memory, permissions, devices, components, archivedChats, application
+    case general, appearance, models, usage, memory, permissions, server, devices, components, archivedChats, application
 
     var title: String {
         switch self {
@@ -276,7 +277,8 @@ enum SettingsPane: String, CaseIterable {
         case .usage: L10n.text("Usage & Billing")
         case .memory: L10n.text("Memory & Instructions")
         case .permissions: L10n.text("Permissions")
-        case .devices: L10n.text("Server & Devices")
+        case .server: L10n.text("Server")
+        case .devices: L10n.text("Devices")
         case .components: L10n.text("Components & Data")
         case .archivedChats: L10n.text("Archived Chats")
         case .application: L10n.text("About Aides")
@@ -291,6 +293,7 @@ enum SettingsPane: String, CaseIterable {
         case .permissions: "hand.raised"
         case .components: "square.stack.3d.up"
         case .memory: "brain"
+        case .server: "server.rack"
         case .devices: "desktopcomputer"
         case .appearance: "paintbrush"
         case .archivedChats: "archivebox"
@@ -298,11 +301,11 @@ enum SettingsPane: String, CaseIterable {
         }
     }
 
-    var supportsPreview: Bool { self != .devices && self != .permissions && self != .components && self != .memory }
+    var supportsPreview: Bool { self != .server && self != .devices && self != .permissions && self != .components && self != .memory }
     var requiresConnection: Bool { self == .models || self == .permissions || self == .archivedChats || self == .components || self == .memory }
 
     func isAvailable(connected: Bool, preview: Bool, previewHost: Bool) -> Bool {
-        if previewHost && (self == .devices || self == .models || self == .permissions) { return false }
+        if previewHost && (self == .server || self == .devices || self == .models || self == .permissions) { return false }
         if preview && !supportsPreview { return false }
         return !requiresConnection || connected
     }
@@ -473,8 +476,12 @@ private struct ModelSettingsView: View {
 }
 
 private struct GeneralSettingsView: View {
+    let workspace: Workspace
     var body: some View {
-        Form { LanguagePicker() }
+        Form {
+            LanguagePicker()
+            ComponentLanguagePicker(workspace: workspace)
+        }
             .formStyle(.grouped)
     }
 }

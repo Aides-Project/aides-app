@@ -51,6 +51,6 @@ extension Workspace {
     }
 
     var executionDevice: String {
-        isLocalMode ? L10n.text("Runs on this Mac") : L10n.text("Runs on the remote Mac at \(address)")
+        L10n.text("The target is chosen per action. Review the device and folder before approving.")
     }
 }

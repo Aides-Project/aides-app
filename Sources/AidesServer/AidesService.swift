@@ -9,6 +9,7 @@ struct AidesService: Sendable {
     let store: StateStore<ServerState>
     let jobs: JobRunner
     let widgetReads = WidgetReads()
+    let fileViews = FileViews()
     let chatGPT: ChatGPTConnection
     let localModels: LocalModelLibrary
     let cloudCatalog: @Sendable (CloudConnectionMethod, String) async throws -> [CloudModel]
@@ -106,6 +107,7 @@ struct AidesService: Sendable {
     func revoke(_ id: UUID) async throws -> AppState {
         let (app, running) = try await store.update { state in
             state.app.devices.removeAll { $0.id == id }
+            state.devices?.revoke(id)
             state.tokenOwners = state.tokenOwners.filter { $0.value != id }
             let running = state.revokeChatAttachments(from: id)
             state.revise()
@@ -292,6 +294,17 @@ struct AidesService: Sendable {
                 state.pendingChatAttachments?[reply.id] = PendingChatAttachments(deviceID: deviceID, files: attachments)
             }
             request.projectWork = projectWork
+            if state.devices != nil || input.targetDevice != nil {
+                let turn = try Policy().resolveTurn(request, text:text, selected:input.targetDevice, cloud:!model.kind.isLocal,in:state)
+                if projectWork != nil && turn.clarify {
+                    throw Abort(.conflict,reason:"The project is bound to the workspace host. Review the target.")
+                }
+                request.deviceTurn = turn
+                var board = state.devices ?? DeviceBoard()
+                board.turns.removeAll { $0.chat == id }
+                board.turns.append(turn)
+                state.devices = board
+            }
             try request.freeze(work: reply, model: model, in: state)
             state.context.requests[reply.id] = request
             state.context.replyRevision = state.app.revision + 1

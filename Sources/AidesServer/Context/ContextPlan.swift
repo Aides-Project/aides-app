@@ -33,6 +33,7 @@ struct ContextRequest: Codable, Sendable {
     var basisVersion: Int?
     var basis: TaskBasis?
     var projectWork: ProjectAuthority?
+    var deviceTurn: DeviceTurn?
 
     func accepts(_ current: ResolvedScope) -> Bool {
         if basis == nil { return basisVersion == nil && scope == current }

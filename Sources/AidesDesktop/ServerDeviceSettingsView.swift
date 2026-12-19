@@ -3,6 +3,11 @@ import SwiftUI
 
 struct ServerDeviceSettingsView: View {
     let workspace: Workspace
+    var devicesOnly = false
+    @ViewState private var renameItem: SavedWorkspace?
+    @ViewState private var newName = ""
+    @ViewState private var deletion: SavedWorkspace?
+    @ViewState private var destructiveSwitch: RemoteConnection?
 
     @ViewState private var remoteAddress = ""
     @ViewState private var deviceName = ""
@@ -14,6 +19,10 @@ struct ServerDeviceSettingsView: View {
 
     var body: some View {
         Form {
+            if devicesOnly {
+                if workspace.isConnected { pairedDevices }
+                else { Text(L10n.text("Not connected")) }
+            } else {
             Section {
                 SettingsDetail(L10n.text("Device mode"), value: workspace.isLocalMode
                     ? L10n.text("Run on This Mac") : L10n.text("Connect to Another Device"))
@@ -38,8 +47,8 @@ struct ServerDeviceSettingsView: View {
                         Button(L10n.text("Retry")) { Task { await workspace.retryConnection() } }
                             .disabled(isBusy)
                     }
-                    if !workspace.isLocalMode {
-                        Button(L10n.text("Run on This Mac")) {
+                    if !workspace.isLocalMode && workspace.retainedWorkspaces.isEmpty {
+                        Button(L10n.text("Create local workspace")) {
                             closePairing()
                             Task { await workspace.switchToLocal() }
                         }
@@ -56,7 +65,7 @@ struct ServerDeviceSettingsView: View {
                     }
                 }
                 if !workspace.isLocalMode {
-                    Text(L10n.text("Switching clears this Mac’s saved connection and local workspace data. The remote server keeps its data and tasks."))
+                    Text(L10n.text("Switching changes this connection only. The other server keeps its data and tasks."))
                         .desktopUIFont(.callout)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -65,23 +74,53 @@ struct ServerDeviceSettingsView: View {
                 DesktopSectionHeader(L10n.text("Server"))
             }
             if showsPairing { pairingSection }
-            if workspace.isConnected { pairedDevices }
+            if !workspace.retainedWorkspaces.isEmpty || workspace.pendingRemoval != nil {
+                Section {
+                    if let pending = workspace.pendingRemoval {
+                        Text(L10n.text("Deletion interrupted. Check the original folder before trying again."))
+                        retainedRow(pending, pending:true)
+                    }
+                    ForEach(workspace.retainedWorkspaces) { item in retainedRow(item,pending:false) }
+                    if !workspace.isLocalMode {
+                        Button(L10n.text("Create local workspace")) { Task { await workspace.switchToLocal() } }
+                    }
+                } header: { DesktopSectionHeader(L10n.text("Saved on this Mac")) }
+                .disabled(!canSwitch)
+            }
+            }
         }
         .formStyle(.grouped)
         .preference(key: SettingsDraftKey.self, value: showsPairing && (
             !pairingCode.isEmpty || deviceName != workspace.deviceName ||
             remoteAddress != (workspace.isLocalMode ? "" : workspace.address)
         ))
-        .alert(L10n.text("Permanently delete the local workspace?"), isPresented: Binding(
-            get: { pendingConfirmation != nil },
-            set: { if !$0 { pendingConfirmation = nil } }
-        ), presenting: pendingConfirmation) { connection in
-            Button(L10n.text("Cancel"), role: .cancel) {}
-            Button(L10n.text("Switch and Delete Local Workspace"), role: .destructive) {
-                Task { await switchToRemote(connection, confirmed: true) }
+        .sheet(item:$pendingConfirmation) { remote in
+            if let item = remote.local {
+                WorkspaceChoiceView(item:item,target:remote.address) { choice in
+                    pendingConfirmation = nil
+                    if choice == .keep { Task { await switchToRemote(remote,choice:.keep) } }
+                    if case .delete = choice { destructiveSwitch = remote; deletion = item }
+                }
             }
-        } message: { _ in
-            Text(L10n.text("After the remote server is verified, Aides permanently deletes this Mac’s local chats, tasks and schedules, projects and Aides-managed project files, memories, profile, model and tool settings, credentials and authorizations. Linked folders and files outside the workspace are kept."))
+        }
+        .alert(L10n.text("Rename"),isPresented: Binding(get:{ renameItem != nil },set:{ if !$0 { renameItem = nil } }),presenting:renameItem) { item in
+            TextField(L10n.text("Name"),text:$newName)
+            Button(L10n.text("Cancel"),role:.cancel) {}
+            Button(L10n.text("Save")) { Task { await workspace.rename(item,to:newName) } }
+        }
+        .alert(L10n.text("Permanently delete the local workspace?"),isPresented: Binding(
+            get:{ deletion != nil },set:{ if !$0 { deletion = nil } }),presenting:deletion) { item in
+            Button(L10n.text("Cancel"),role:.cancel) { destructiveSwitch = nil }.keyboardShortcut(.defaultAction)
+            Button(L10n.text("Permanently delete"),role:.destructive) {
+                let remote = destructiveSwitch
+                destructiveSwitch = nil
+                Task {
+                    if let remote { await switchToRemote(remote,choice:.delete(item.identity)) }
+                    else { await workspace.removeRetained(item) }
+                }
+            }
+        } message: { item in
+            Text(verbatim:item.name + " · " + item.id.uuidString + "\n" + item.identity.path + "\n" + L10n.text("This permanently deletes chats, projects, documents, memories, components, credentials and schedules. External files and shared models are kept."))
         }
         .confirmationDialog(L10n.text("Revoke this device?"), isPresented: Binding(
             get: { revoking != nil },
@@ -116,7 +155,7 @@ struct ServerDeviceSettingsView: View {
             SettingsField(L10n.text("Pairing code")) {
                 SecureField(L10n.text("Pairing code"), text: $pairingCode).labelsHidden().multilineTextAlignment(.leading).desktopInput()
             }
-            Text(L10n.text("Create a pairing code in Server & Devices on a Mac already connected to that server."))
+            Text(L10n.text("Create a pairing code in Devices on a Mac already connected to that server."))
                 .desktopUIFont(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -137,13 +176,18 @@ struct ServerDeviceSettingsView: View {
 
     private var pairedDevices: some View {
         Section {
+            DeviceControls(workspace:workspace)
             ForEach(workspace.state.devices) { device in
                 HStack {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(device.name).desktopUIFont(.body, weight: .medium)
-                        Text(device.id == workspace.deviceID ? L10n.text("This Mac") :
-                            device.createdAt.formatted(.dateTime.year().month(.abbreviated).day().locale(L10n.locale)))
-                            .desktopUIFont(.caption).foregroundStyle(.secondary)
+                        Text(verbatim:workspace.deviceLabel(device.id)).desktopUIFont(.body, weight: .medium)
+                        if let profile = workspace.files.board.profiles.first(where:{ $0.id == device.id }) {
+                            Text(verbatim:"macOS · " + (profile.enabled ? L10n.text("Device files") : L10n.text("Off")) +
+                                " · " + (abs(profile.lastSeen.timeIntervalSinceNow) < 30 ? L10n.text("Online") : L10n.text("Offline")))
+                                .desktopUIFont(.caption).foregroundStyle(.secondary)
+                            Text(verbatim:profile.lastSeen.formatted()).desktopUIFont(.caption).foregroundStyle(.secondary)
+                            if let grant = profile.grant { Label(grant.label,systemImage:"folder") }
+                        } else { Text(L10n.text("Unknown")).desktopUIFont(.caption) }
                     }
                     Spacer()
                     Button(L10n.text("Revoke"), role: .destructive) { revoking = device }
@@ -166,23 +210,37 @@ struct ServerDeviceSettingsView: View {
         .disabled(!canSwitch || workspace.connectionError != nil)
     }
 
+    private func retainedRow(_ item:SavedWorkspace,pending:Bool) -> some View {
+        VStack(alignment:.leading,spacing:6) {
+            Text(verbatim:item.name).desktopUIFont(.body,weight:.medium)
+            Text(verbatim:item.owner + " · " + item.lastUsed.formatted()).desktopUIFont(.caption).foregroundStyle(.secondary)
+            Text(verbatim:item.identity.path).desktopUIFont(.caption).textSelection(.enabled)
+            HStack {
+                if !workspace.isLocalMode && !pending {
+                    Button(L10n.text("Restore")) { Task { await workspace.switchToLocal(item) } }
+                }
+                Menu(L10n.text("More")) {
+                    if !pending { Button(L10n.text("Rename")) { newName = item.name; renameItem = item } }
+                    Button(L10n.text("Permanently delete"),role:.destructive) { destructiveSwitch = nil; deletion = item }
+                }.fixedSize()
+            }
+        }
+    }
+
     private func requestRemoteSwitch(_ connection: RemoteConnection) async {
         guard canSwitch else { return }
         if workspace.isLocalMode {
-            checkingWorkspace = true
-            let requiresConfirmation = await workspace.localWorkspaceRequiresConfirmation()
-            checkingWorkspace = false
-            guard let requiresConfirmation else { return }
-            if requiresConfirmation {
-                pendingConfirmation = connection
-                return
-            }
+            var selected = connection
+            guard let item = workspace.localWorkspace else { return }
+            selected.local = item
+            pendingConfirmation = selected
+            return
         }
-        await switchToRemote(connection, confirmed: false)
+        await switchToRemote(connection,choice:.keep)
     }
 
-    private func switchToRemote(_ connection: RemoteConnection, confirmed: Bool) async {
-        await workspace.switchToRemote(address: connection.address, code: connection.code, name: connection.name, confirmed: confirmed)
+    private func switchToRemote(_ connection: RemoteConnection, choice: WorkspaceChoice) async {
+        await workspace.switchToRemote(address: connection.address, code: connection.code, name: connection.name, choice:choice)
         if workspace.isConnected && !workspace.isLocalMode &&
             workspace.connectionError == nil && workspace.connectionActionError == nil {
             closePairing()
@@ -195,14 +253,16 @@ struct ServerDeviceSettingsView: View {
     }
 }
 
-private struct RemoteConnection {
+private struct RemoteConnection: Identifiable {
+    let id = UUID()
+    var local: SavedWorkspace?
     let address: String
     let code: String
     let name: String
 }
 
 #if DEBUG
-#Preview("Server & Devices") {
+#Preview("Devices") {
     WorkspaceCanvas(settings: .devices)
         .allowsHitTesting(false)
 }

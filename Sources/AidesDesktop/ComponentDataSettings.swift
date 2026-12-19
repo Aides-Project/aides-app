@@ -78,7 +78,7 @@ struct ComponentDataSettings: View {
                 let preview = try await client.request("migrationPreview", request)
                 guard epoch == client.epoch else { return }
                 let migration = preview["migration"]
-                var lines = [dataset.fieldName,item.packageLabel]
+                var lines = [dataset.fieldName,item.trustedPackageLabel]
                 if let migration {
                     guard let from = migration["from"]?.intValue, let to = migration["to"]?.intValue,
                           !migration.strings("changes").isEmpty else { throw ServerError.invalidResponse }

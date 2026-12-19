@@ -7,6 +7,7 @@ struct ComponentConfiguration: View {
     let schema: ComponentJSON
     @Binding var value: ComponentJSON
     var references: [String: [ComponentJSON]] = [:]
+    var copy = ComponentCopy(tables: [:])
 
     var body: some View {
         let fields = schema["properties"]?.objectValue ?? [:]
@@ -15,7 +16,7 @@ struct ComponentConfiguration: View {
                 if let field = fields[key] {
                     control(key, field)
                     if let help = field["description"]?.stringValue {
-                        Text(help).desktopUIFont(.caption).foregroundStyle(.secondary)
+                        Text(copy.resolve(help)).desktopUIFont(.caption).foregroundStyle(.secondary)
                     }
                 }
             }
@@ -30,7 +31,7 @@ struct ComponentConfiguration: View {
     }
 
     @ViewBuilder private func control(_ key: String, _ field: ComponentJSON) -> some View {
-        let title = (field["title"]?.stringValue ?? key) + (schema.strings("required").contains(key) ? " *" : "")
+        let title = copy.resolve(field["title"]?.stringValue ?? key) + (schema.strings("required").contains(key) ? " *" : "")
         let format = field.text("format")
         let text = Binding<String>(
             get: { value[key]?.printable ?? "" },

@@ -15,6 +15,7 @@ struct ServerState: Codable, Sendable {
     var runs: [Run] = []
     var legacy = LegacyArchive()
     var workspaceID: UUID?
+    var devices: DeviceBoard?
     var installed: [String: InstalledComponent]?
     var checkFolders: [UUID: ProjectGrant]?
     var bindings: [ComponentBinding]?
@@ -44,7 +45,7 @@ struct ServerState: Codable, Sendable {
         let hasPairingsOrActivity = app.devices.contains { $0.id != deviceID } ||
             tokenOwners.values.contains { $0 != deviceID } || pendingChatAttachments?.isEmpty == false ||
             cloudCredentialIDs?.isEmpty == false
-        return components.hasData || checkFolders?.isEmpty == false || installed?.isEmpty == false || bindings?.isEmpty == false || documents?.isEmpty == false ||
+        return devices?.profiles.contains { $0.enabled || $0.grant != nil } == true || devices?.tickets.isEmpty == false || components.hasData || checkFolders?.isEmpty == false || installed?.isEmpty == false || bindings?.isEmpty == false || documents?.isEmpty == false ||
             hasWorkspaceContent || hasPairingsOrActivity
     }
 

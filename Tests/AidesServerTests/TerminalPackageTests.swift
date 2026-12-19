@@ -40,10 +40,12 @@ struct TerminalPackageTests {
             ]),registry:registry)
             return try #require(state.bindings?.first(where:{ $0.kind == .view }))
         }
+        let snapshot = await service.store.snapshot()
+        let presentation = snapshot.installed?[page.component]?.definition(page)?["presentationVersion"] ?? .int(2)
         func action(_ operation: String) async throws -> UUID {
             let id = UUID()
             let result = try await service.invokePage(.object([
-                "presentationVersion":.int(NativePresentation.version),"action":.string("invoke"),"area":.id(area.id),"binding":.id(page.id),
+                "presentationVersion":presentation,"action":.string("invoke"),"area":.id(area.id),"binding":.id(page.id),
                 "requestID":.id(id),"version":.int(page.version),"operation":.string(operation),
                 "readOnly":.bool(false),"input":.object([:])
             ]),device:paired.id)
@@ -63,11 +65,35 @@ struct TerminalPackageTests {
         }
         func approve(_ id:UUID, _ allow:Bool, _ device:UUID) async throws -> CJ {
             try await service.invokePage(.object([
-                "presentationVersion":.int(NativePresentation.version),"action":.string("approve"),"area":.id(area.id),"binding":.id(page.id),
+                "presentationVersion":presentation,"action":.string("approve"),"area":.id(area.id),"binding":.id(page.id),
                 "approval":.id(id),"version":.int(page.version),"allow":.bool(allow)
             ]),device:device)
         }
+        if presentation == .int(3) {
+            let gateway = OperationGateway(registry:registry)
+            let old: [String:CJ] = ["presentationVersion":.int(2),"action":.string("page"),
+                "area":.id(area.id),"binding":.id(page.id),"version":.int(page.version)]
+            await #expect(throws:(any Error).self) {
+                try await gateway.manage(.object(old),device:paired.id,service:service)
+            }
+            let localCatalog = try await gateway.manage(.object(["action":.string("catalog"),"localeCapability":.int(3),
+                "area":.id(area.id)]),device:paired.id,service:service)
+            let tables = try #require(localCatalog["installations"]?.list.first?["locales"]?.objectValue)
+            #expect(tables["zh-Hans"]?["inspect.showPath"] == .string("显示文件夹路径"))
+            let loaded = try await gateway.manage(.object(old.merging(["presentationVersion":presentation]) { _,new in new }),
+                                                   device:paired.id,service:service)
+            #expect(loaded["page"]?["title"] == .string("@l10n:inspect.title"))
+            #expect(loaded["locales"] == nil)
+            try ComponentMessages(tables).validate(pages:[try #require(loaded["page"])])
+        }
         let refused = try await action("entries")
+        if presentation == .int(3) {
+            await #expect(throws:(any Error).self) {
+                try await service.invokePage(.object(["presentationVersion":.int(2),"action":.string("approve"),
+                    "area":.id(area.id),"binding":.id(page.id),"version":.int(page.version),
+                    "approval":.id(refused),"allow":.bool(true)]),device:paired.id)
+            }
+        }
         #expect(try await approve(refused,false,paired.id)["status"] == .string("denied"))
         let pwd = try await action("location")
         await #expect(throws:(any Error).self) { try await approve(pwd,true,other.id) }

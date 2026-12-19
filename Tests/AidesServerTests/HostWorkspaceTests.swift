@@ -6,6 +6,83 @@ import Vapor
 @testable import AidesServer
 
 @Suite struct HostWorkspaceTests {
+    @Test(arguments:["empty","settings","paired","data"])
+    func sealedDatabaseReopensInPlace(_ kind:String) throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let id = UUID(), component = UUID()
+        let device = PairedDevice(name:"Workspace client")
+        let project = Project(name:"Review")
+        let note = ContextNote(scope:.global,value:"Synthetic memory")
+        var state = ServerState()
+        state.workspaceID = id
+        if kind == "settings" { state.app.settings.preference = "Configured" }
+        if kind == "paired" {
+            state.app.devices = [device]
+            state.tokenOwners = ["fixture":device.id]
+        }
+        if kind == "data" {
+            var chat = Chat(title:"History",role:.task,projectID:project.id)
+            chat.messages = [Message("Saved message",role:.user)]
+            state.app.chats = [chat]
+            state.app.projects = [project]
+            state.context.notes[note.id] = note
+            state.components.settings[component] = .object(["language":.string("zh-Hans")])
+        }
+        _ = try StateStore(directory:fixture.directory,defaultState:state)
+        let workspace = HostWorkspace(directory:fixture.directory)
+        let proof = try workspace.identity(stopped:true,idle:true)
+        #expect(proof.id == id)
+        #expect(try workspace.residue() == "database")
+        #expect(workspace.containsUserData(ignoringLocalDevice:nil) == (kind != "empty"))
+        let opened = try #require(try StateStore<ServerState>.readExisting(directory:fixture.directory))
+        #expect(opened.workspaceID == id)
+        #expect(opened.app.settings.preference == state.app.settings.preference)
+        #expect(opened.tokenOwners == state.tokenOwners)
+        if kind == "data" {
+            #expect(opened.app.projects.first?.id == project.id)
+            #expect(opened.app.chats.first?.messages.first?.text == "Saved message")
+            #expect(opened.context.notes[note.id]?.value == note.value)
+            #expect(opened.components.settings[component]?["language"]?.text == "zh-Hans")
+        }
+        #expect(try workspace.identity(stopped:true,idle:true) == proof)
+    }
+
+    @Test func missingAndIncompatibleDatabasesStayUntouched() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let workspace = HostWorkspace(directory:fixture.directory)
+        #expect(try workspace.residue() == "empty")
+        #expect(throws:StorageError.self) { try workspace.identity(stopped:true) }
+        var state = ServerState()
+        state.schemaVersion = 999
+        state.workspaceID = UUID()
+        _ = try StateStore(directory:fixture.directory,defaultState:state)
+        #expect(throws:(any Error).self) { try workspace.identity(stopped:true) }
+        #expect(try workspace.residue() == "partial")
+        #expect(fixture.exists("aides.sqlite3"))
+        let absent = HostWorkspace(directory:fixture.directory.appending(path:"absent"))
+        #expect(try absent.residue() == "missing")
+        #expect(throws:StorageError.self) { try absent.identity(stopped:true) }
+        #expect(!fixture.exists("absent"))
+    }
+
+    @Test func proofRequiresDatabaseAndDirectoryIdentity() async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        var state = ServerState()
+        state.workspaceID = UUID()
+        let store = try StateStore(directory:fixture.directory,defaultState:state)
+        let workspace = HostWorkspace(directory:fixture.directory)
+        let initial = try workspace.identity(stopped:true)
+        #expect(initial.id == state.workspaceID)
+        try await store.update { $0.workspaceID = UUID() }
+        #expect(throws:StorageError.self) { try workspace.erase(matching:initial.proof) }
+        #expect(fixture.exists("aides.sqlite3"))
+        try workspace.erase(matching:workspace.identity(stopped:true).proof)
+        #expect(!fixture.exists("aides.sqlite3"))
+    }
+
     @Test func detectsConfigurationAndPairingsBeforeAnyChatMessage() async throws {
         let fixture = try Fixture()
         defer { fixture.cleanup() }
@@ -51,6 +128,7 @@ import Vapor
         let original = external.appending(path: "notes.txt")
         try Data("keep me".utf8).write(to: original)
         var state = ServerState()
+        state.workspaceID = UUID()
         state.app.projects.append(Project(name: "External project", directory: external.path))
         let store = try StateStore(directory: fixture.directory, defaultState: state)
         await #expect(!store.snapshot().app.projects.isEmpty)
@@ -65,8 +143,9 @@ import Vapor
         let link = fixture.directory.appending(path: "Projects/managed-project/external")
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: external)
 
-        try workspace.erase()
-        try workspace.erase()
+        let proof = try workspace.identity(stopped:true).proof
+        try workspace.erase(matching:proof)
+        #expect(throws:StorageError.self) { try workspace.erase(matching:proof) }
         #expect(!fixture.exists("aides.sqlite3"))
         for folder in ["Components", "Context", "Toolkit", "credentials", "chatgpt", "invites", "Logs", "Projects"] {
             #expect(!fixture.exists(folder))
@@ -85,7 +164,7 @@ import Vapor
         let workspace = HostWorkspace(directory: fixture.directory)
         #expect(workspace.containsUserData(ignoringLocalDevice: nil))
         #expect(throws: StorageError.self) { try workspace.verifyStopped() }
-        #expect(throws: StorageError.self) { try workspace.erase() }
+        #expect(throws: StorageError.self) { try workspace.erase(matching:"invalid") }
         #expect(fixture.exists("aides.sqlite3"))
         #expect(fixture.exists("credentials/key"))
     }
@@ -115,7 +194,7 @@ import Vapor
         let directory: URL
 
         init() throws {
-            root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            root = URL(fileURLWithPath:"/private/tmp").appending(path:"aides-host-" + UUID().uuidString)
             directory = root.appending(path: "workspace", directoryHint: .isDirectory)
             try FileManager.default.createDirectory(
                 at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]

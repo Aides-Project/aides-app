@@ -124,8 +124,12 @@ struct ComponentConfirmation {
 }
 
 extension ComponentJSON {
-    var packageLabel: String {
+    var trustedPackageLabel: String {
         [self["manifest"]?.fieldName, self["manifest"]?["version"]?.stringValue, sourceLabel]
+            .compactMap { $0 }.joined(separator: " · ")
+    }
+    var packageLabel: String {
+        [componentCopy.message("component.name") ?? self["manifest"]?.fieldName, self["manifest"]?["version"]?.stringValue, sourceLabel]
             .compactMap { $0 }.joined(separator: " · ")
     }
 }
@@ -272,7 +276,7 @@ struct ComponentSources: View {
                     }
                     Text("SHA-256 · " + item.text("digest")).textSelection(.enabled)
                     ForEach(ComponentSettingsEntry.list(in: item)) { entry in
-                        Text(entry.title)
+                        Text(L10n.lookup(entry.kind == "view" ? "Page" : entry.kind.capitalized) + " · " + item.displayName(entry.kind,entry.definition))
                         if entry.kind == "connector" {
                             ForEach(item["connectors"]?[entry.definition.fieldID]?.items("operations") ?? [], id: \.fieldID) { op in
                                 Text(op.permissionLabel).desktopUIFont(.caption).foregroundStyle(.secondary)
@@ -300,7 +304,7 @@ struct ComponentSources: View {
                             let name = workspace.state.areas.first { $0.id.uuidString == id }?.name ?? id
                             return L10n.text("Area") + " · " + name
                         }.sorted()
-                        let summary = [item.packageLabel] + areas + [
+                        let summary = [item.trustedPackageLabel] + areas + [
                             L10n.text("Bindings will be removed. Your data stays in the workspace.")
                         ]
                         confirmation = ComponentConfirmation(title: L10n.text("Uninstall component?"),
@@ -311,7 +315,7 @@ struct ComponentSources: View {
                     }
                 }
             } header: {
-                DesktopSectionHeader(item["manifest"]?.fieldName ?? item.fieldID)
+                DesktopSectionHeader(item.componentCopy.message("component.name") ?? item["manifest"]?.fieldName ?? item.fieldID)
             }
         }
         if !client.connections.isEmpty {
@@ -383,7 +387,7 @@ struct ComponentSources: View {
         if let digest { body["expectedDigest"] = .string(digest) }
         body["installation"] = target?["id"]
         confirmation = ComponentConfirmation(title: L10n.text("Install component?"),
-            summary: [repo, version, digest, target?.packageLabel, hostSummary,
+            summary: [repo, version, digest, target?.trustedPackageLabel, hostSummary,
                       target == nil ? nil : L10n.text("Updating pauses affected bindings until you review them.")].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n"),
             button: L10n.text("Install")) {
             try await installAndLocate(body)
@@ -403,7 +407,7 @@ struct ComponentSources: View {
             guard result == .OK, let url = panel.url else { return }
             Task {
                 do {
-                    let summary = url.lastPathComponent + "\n" + (target?.packageLabel ?? L10n.text("New installation")) + "\n" + hostSummary
+                    let summary = url.lastPathComponent + "\n" + (target?.trustedPackageLabel ?? L10n.text("New installation")) + "\n" + hostSummary
                     if url.hasDirectoryPath {
                         let batch = try await Task.detached { try LocalImport(at: url) }.value
                         confirmation = ComponentConfirmation(title: L10n.text("Import selected folder?"),

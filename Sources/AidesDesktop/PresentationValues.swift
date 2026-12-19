@@ -7,6 +7,7 @@ struct PageColumn {
     let label: String
     let unit: String?
     let unitOne: String?
+    private let messages: ComponentCopy?
     var detailOnly: Bool { spec.flag("detail") }
     var format: String { spec.text("format") }
     var numeric: Bool { ["decimal","currency","percent"].contains(format) }
@@ -15,6 +16,7 @@ struct PageColumn {
         self.key = key
         spec = node["columns"]?[key] ?? .null
         label = page.localize(spec["label"]?.stringValue ?? key)
+        messages = page.localized ? page.copy : nil
         unit = spec["unit"]?.stringValue.map(page.localize)
         unitOne = spec["unitOne"]?.stringValue.map(page.localize)
     }
@@ -45,6 +47,10 @@ struct PageColumn {
             let sign = rounded < 0 ? "−" : (rounded > 0 && spec.flag("signed") ? "+" : "")
             let prefix = format == "currency" ? spec.text("currency") + " " : ""
             let suffix = format == "percent" ? "%" : ""
+            if let messages, let template = spec["unit"]?.stringValue, template.hasPrefix(ComponentMessages.marker) {
+                return messages.resolve(template, values: ["count":sign + prefix + digits + suffix],
+                                        count: NSDecimalNumber(decimal: rounded).doubleValue)
+            }
             let countUnit = abs(rounded) == 1 ? (unitOne ?? unit) : unit
             return sign + prefix + digits + suffix + (countUnit.map { " " + $0 } ?? "")
         }
