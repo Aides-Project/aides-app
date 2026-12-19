@@ -136,7 +136,8 @@ selects `AIDES_RELEASE_CHANNEL=github` only for those tags. It needs the
 two Sparkle settings in `macos-release` and the workflow token. It verifies
 the public 0.6.0 build 10 and uses at least build 11. The same CI restore,
 source fallback, MLX and runner checks apply. The GitHub release contains
-the DMG, signed appcast and checksum with [Chinese notes](deliver/0.6.1.md).
+the DMG, signed appcast and checksum with [English notes](deliver/0.6.1.md).
+Write all GitHub release descriptions in English only.
 The internal release record stays in the workflow artifact. If delivery
 fails, retry the delivery job with that artifact.
 

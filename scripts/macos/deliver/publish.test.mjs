@@ -307,7 +307,9 @@ test('0.6.0 (10) updates from GitHub alone, retries preserve signed assets',asyn
     state.interrupt=null
     assert.equal((await state.publishGitHub(input)).changed,true)
     assert.equal(state.live.tag_name,tag)
-    assert.match(state.live.body,/更新说明/)
+    assert.ok(state.live.body.startsWith('## Aides '+input.m.version+' release notes'))
+    assert.match(state.live.body, /^- [A-Za-z]/m)
+    assert.doesNotMatch(state.live.body, /\p{Script=Han}/u)
     assert.deepEqual(state.live.assets.map(a=>a.name),['Aides-0.6.1-arm64.dmg','appcast.xml','SHA256SUMS.txt'])
     assert.equal((await state.publishGitHub(input)).changed,false)
     await assert.rejects(state.publishGitHub(fixture(t,tag,12,true).input),/Conflicting/)
