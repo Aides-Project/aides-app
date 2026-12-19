@@ -107,27 +107,20 @@ struct ApprovalMenuTests {
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_APPROVAL_RENDER"] != nil))
-    func chatPaperUsesPointSpacingAndFadesBehindTheReadingColumn() throws {
+    func chatAndSidebarDrawUniformOpaqueSurfaces() throws {
         for scheme in [ColorScheme.light, .dark] {
             for scale in [CGFloat(1), 2] {
-                let view = ChatPaper()
-                    .frame(width: 264, height: 224)
-                    .environment(\.displayScale, scale)
-                    .environment(\.colorScheme, scheme)
-                let renderer = ImageRenderer(content: view)
-                renderer.scale = scale
-                let pixels = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
-                func sample(_ x: Int) throws -> CGFloat {
-                    let color = pixels.colorAt(x: x * Int(scale), y: 112 * Int(scale))
-                    return try #require(color?.usingColorSpace(.sRGB)).redComponent
+                for color in [DesktopSurface.chat(in: scheme), DesktopSurface.sidebar(in: scheme)] {
+                    let renderer = ImageRenderer(content: color.frame(width: 264, height: 224))
+                    renderer.scale = scale
+                    let pixels = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
+                    let center = try #require(pixels.colorAt(x: pixels.pixelsWide / 2, y: pixels.pixelsHigh / 2))
+                    #expect(center.alphaComponent == 1)
+                    for (x, y) in [(12, 112), (24, 112), (36, 112), (132, 208)] {
+                        let pixel = try #require(pixels.colorAt(x: x * Int(scale), y: y * Int(scale)))
+                        #expect(pixel == center)
+                    }
                 }
-                let edge = try sample(12)
-                let neighbor = try sample(36)
-                let center = try sample(132)
-                let paper = try sample(24)
-                #expect(scheme == .light ? edge < paper : edge > paper)
-                #expect(abs(edge - paper) > abs(neighbor - paper))
-                #expect(abs(neighbor - paper) > abs(center - paper))
             }
         }
     }

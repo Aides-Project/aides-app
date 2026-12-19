@@ -40,18 +40,14 @@ struct DesktopPalette: Equatable, Sendable {
 
     let surface, accent, text: RGB
     let increased: Bool
-    let active: Bool
     let dark: Bool
 
-    init(accent: RGB, dark: Bool, active: Bool = true, increased: Bool = false) {
+    init(accent: RGB, dark: Bool, increased: Bool = false) {
         self.dark = dark
-        self.active = active
         self.increased = increased
         surface = dark ? RGB(0.10, 0.10, 0.11) : RGB(1, 1, 1)
         text = dark ? RGB(0.97, 0.97, 0.98) : RGB(0.10, 0.10, 0.11)
-        // Use a neutral tint in inactive windows. Transparent materials never
-        // contribute to the final pair, including in Reduce Transparency mode.
-        self.accent = active ? accent : accent.mix(RGB(0.48, 0.48, 0.5), 0.72)
+        self.accent = accent
     }
 
     func readable(_ hue: RGB, on fill: RGB, target: Double, minimumMix: Double) -> RGB {
@@ -92,8 +88,8 @@ struct DesktopPalette: Equatable, Sendable {
     }
 }
 
-/// Resolve both variants when system colors change. A sheet can have a
-/// different scheme, contrast or active state from the window presenting it.
+/// Resolve both variants when system colors change. Sheets may use a
+/// different color scheme or contrast from their parent window.
 struct DesktopAccent: Equatable, Sendable {
     let light, dark: DesktopPalette.RGB
 
@@ -112,11 +108,12 @@ struct DesktopAccent: Equatable, Sendable {
 extension EnvironmentValues {
     @Entry var desktopAccent = DesktopAccent()
 
+    // Activation changes during Space transitions. Leave focus indications to
+    // individual controls so switching windows doesn't recolor the workspace.
     var desktopPalette: DesktopPalette {
         let dark = colorScheme == .dark
         return DesktopPalette(accent: dark ? desktopAccent.dark : desktopAccent.light,
-                              dark: dark, active: controlActiveState != .inactive,
-                              increased: colorSchemeContrast == .increased)
+                              dark: dark, increased: colorSchemeContrast == .increased)
     }
 }
 

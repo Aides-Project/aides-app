@@ -1,4 +1,3 @@
-import AppKit
 import SwiftUI
 
 enum DesktopSurface {
@@ -9,6 +8,11 @@ enum DesktopSurface {
 
     static func sidebar(in scheme: ColorScheme) -> Color {
         scheme == .dark ? Color(white: 0.145) : Color(white: 0.95)
+    }
+
+    static func chat(in scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color(red: 17/255, green: 17/255, blue: 18/255)
+                        : Color(red: 250/255, green: 250/255, blue: 249/255)
     }
 
     static func content(in scheme: ColorScheme) -> Color {
@@ -112,18 +116,6 @@ struct DesktopIconButtonStyle: ButtonStyle {
             .contentShape(Rectangle())
             .onHover { hovered = $0 }
     }
-}
-
-struct DesktopNavigationMaterial: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSVisualEffectView {
-        let view = NSVisualEffectView()
-        view.material = .sidebar
-        view.blendingMode = .behindWindow
-        view.state = .followsWindowActiveState
-        return view
-    }
-
-    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {}
 }
 
 private struct DesktopLinkStyle: ButtonStyle {

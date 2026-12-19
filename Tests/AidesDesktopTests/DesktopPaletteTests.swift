@@ -19,9 +19,9 @@ struct DesktopPaletteTests {
                        RGB(1, 0.22, 0.18), RGB(0.5, 0.5, 0.52)]
         var minText = 21.0, minFocus = 21.0
         for accent in accents {
-            for flags in 0..<8 {
+            for flags in 0..<4 {
                 let palette = DesktopPalette(accent: accent, dark: flags & 1 != 0,
-                                             active: flags & 2 != 0, increased: flags & 4 != 0)
+                                             increased: flags & 2 != 0)
                 var pairs = [palette.bubble, palette.selection, palette.hover]
                 for state in 0..<32 {
                     pairs.append(palette.action(hovered: state & 1 != 0, pressed: state & 2 != 0,
@@ -76,6 +76,27 @@ struct DesktopPaletteTests {
             #expect(blue.selection != yellow.selection)
             #expect(blue.action() != yellow.action())
             #expect(blue.bubble != yellow.bubble)
+        }
+    }
+
+    @Test func activationDoesNotRecolorTheWorkspace() {
+        var values = EnvironmentValues()
+        values.desktopAccent = DesktopAccent(.purple)
+        for scheme in [ColorScheme.light, .dark] {
+            values.colorScheme = scheme
+            values.appearsActive = true
+            let active = values.desktopPalette
+            values.appearsActive = false
+            #expect(values.desktopPalette == active)
+            #expect(active.dark == (scheme == .dark))
+        }
+    }
+
+    @Test func workspaceBackgroundsAreOpaqueAndAdaptToAppearance() {
+        for surface in [DesktopSurface.sidebar(in:), DesktopSurface.chat(in:)] {
+            let light = resolved(surface(.light))
+            let dark = resolved(surface(.dark))
+            #expect(light.contrast(with: dark) > 7)
         }
     }
 

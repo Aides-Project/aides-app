@@ -17,7 +17,6 @@ struct WorkspaceView: View {
     @ViewState private var scrollPositions = [WorkspaceLocation: ScrollPosition]()
     @ViewState private var areaSession: AreaSession?
     @ViewState private var documentRequest: ChatDocumentRequest?
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @ViewState private var drafts: [UUID: String] = [:]
     @ViewState private var draftAttachments: [UUID: [ChatFileAttachment]] = [:]
     @ViewState private var unsentChats: [DraftChatLocation: Chat] = [.home: DraftChatLocation.home.makeChat()]
@@ -362,21 +361,9 @@ struct WorkspaceView: View {
             }
         }
         .frame(width: navigationWidth)
-        .background(alignment: .leading) {
-            DesktopNavigationMaterial()
-                .overlay {
-                    if colorScheme == .light {
-                        Color.white.opacity(0.63)
-                    }
-                }
-                .frame(width: railWidth + sidebarWidth + 1)
-                .opacity(showsChatSidebar && !reduceTransparency ? 1 : 0)
-                .frame(width: navigationWidth, alignment: .leading)
-                .clipped()
-                .background(DesktopSurface.content(in: colorScheme))
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-        }
+        // Avoid sampling the desktop behind a transitioning full-screen window.
+        .background(showsChatSidebar ? DesktopSurface.sidebar(in: colorScheme)
+                                     : DesktopSurface.content(in: colorScheme))
         .overlay(alignment: .trailing) {
             if showsChatSidebar {
                 ChatSidebarDivider(width: sidebarWidth, size: size) { width in
@@ -676,7 +663,7 @@ struct WorkspaceView: View {
         )
         .id(chat.id)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background { ChatPaper() }
+        .background(DesktopSurface.chat(in: colorScheme))
     }
 
     private enum CreationSheet: Hashable, Identifiable {
