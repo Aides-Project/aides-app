@@ -74,13 +74,13 @@ esac
   assert.notEqual(restore().status,0)
 })
 
-test('GitHub signing requires the existing Sparkle pair and only accepts 0.6.1 after build 10',()=>{
+test('GitHub signing requires the existing Sparkle pair and only accepts 0.7.0 after build 11',()=>{
   const env={AIDES_RELEASE_CHANNEL:'github',AIDES_UPDATE_PUBLIC_KEY:'coNeb5xea8czBpJQH8QKpH24RrR60wJlcLfPEjySKss=',
     AIDES_SPARKLE_PRIVATE_KEY:'test-secret'}
   const check=(tag,build,patch={})=>run('release.sh',['Aides-Project/aides-app',tag,build,'/no-test-products'],{...env,...patch})
-  for (const tag of ['0.6.1','v0.6.1']) assert.match(check(tag,'11').stderr,/Missing tested release products/)
-  for (const result of [check('0.6.1','10'),check('0.7.0','11'),check('0.6.1','11',{AIDES_UPDATE_PUBLIC_KEY:'changed'}),
-    check('0.6.1','11',{AIDES_SPARKLE_PRIVATE_KEY:''})]) {
+  for (const tag of ['0.7.0','v0.7.0']) assert.match(check(tag,'12').stderr,/Missing tested release products/)
+  for (const result of [check('0.7.0','11'),check('0.7.1','12'),check('0.7.0','12',{AIDES_UPDATE_PUBLIC_KEY:'changed'}),
+    check('0.7.0','12',{AIDES_SPARKLE_PRIVATE_KEY:''})]) {
     assert.equal(result.status,1)
     assert.doesNotMatch(result.stderr,/Missing tested release products|test-secret/)
   }

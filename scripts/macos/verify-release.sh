@@ -19,7 +19,7 @@ trap cleanup EXIT
 channel="${AIDES_RELEASE_CHANNEL:-production}"
 case "$channel" in
     github)
-        [[ "${2#v}" == 0.6.1 && "$3" -gt 10 ]]
+        [[ "${2#v}" == 0.7.0 && "$3" -gt 11 ]]
         feed=https://github.com/Aides-Project/aides-app/releases/latest/download/appcast.xml
         ;;
     production)

@@ -4,11 +4,11 @@ A personal AI agent for macOS. The desktop app pairs with an App Server that own
 
 ## Install Aides
 
-[Download Aides 0.5.0 for macOS from GitHub](https://github.com/Aides-Project/aides-app/releases/tag/0.5.0). This checkout is the 0.7.0 development line. The signed component catalog and native Marketplace confirmation described below require the updated desktop app and App Server. Existing releases keep their original update channel.
+[Download the latest Aides for macOS from GitHub](https://github.com/Aides-Project/aides-app/releases/latest). The signed component catalog and native Marketplace confirmation described below require the updated desktop app and App Server. Existing releases keep their original update channel.
 
 ## Switching workspaces and using device files
 
-In development builds from 0.7.0, Settings → Server keeps the original
+Starting with 0.7.0, Settings → Server keeps the original
 workspace on this Mac by default. Its server stops until you restore it.
 A saved workspace remains in its original location and is not a backup.
 On 0.6.1 and older builds, switching can permanently delete local data.
