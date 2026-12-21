@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 env:
-  AIDES_RELEASE_CHANNEL: ${{ (github.ref_name == '0.7.2' || github.ref_name == 'v0.7.2') && 'github' || 'production' }}
+  AIDES_RELEASE_CHANNEL: ${{ (github.ref_name == '0.7.3' || github.ref_name == 'v0.7.3') && 'github' || 'production' }}
 
 concurrency:
   group: macos-release
@@ -149,7 +149,7 @@ jobs:
         env:
           RELEASE_BUILD: ${{ needs.release.outputs.build }}
         run: bash scripts/macos/verify-release.sh dist/*.dmg "$GITHUB_REF_NAME" "$RELEASE_BUILD"
-      - name: Publish 0.7.2 to GitHub Releases
+      - name: Publish 0.7.3 to GitHub Releases
         if: env.AIDES_RELEASE_CHANNEL == 'github'
         env:
           GH_TOKEN: ${{ github.token }}

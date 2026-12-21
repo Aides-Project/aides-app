@@ -2,9 +2,9 @@
 
 Run `node --test scripts/macos/deliver/*.test.mjs` at the repository root on Node.js 24. The transport fixtures are in memory, use ephemeral Ed25519 keys and never issue network requests. They exercise the two distinct update entry points, a second simulated build, interruptions and stale writes. The synthetic bytes cannot pass the production trust check.
 
-## GitHub Releases for 0.7.2
+## GitHub Releases for 0.7.3
 
-The workflow selects `github` for 0.7.2 only. The app and its nested products
+The workflow selects `github` for 0.7.3 only. The app and its nested products
 use ad hoc signatures. The workflow verifies the Sparkle feed and DMG against
 the public key from 0.5.0, checks the three GitHub draft assets, and reads
 them back again through the public latest URLs after promotion. Keep the
