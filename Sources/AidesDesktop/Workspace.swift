@@ -256,7 +256,7 @@ final class Workspace {
     private func inspectLocal(_ path: String, _ check: String) async throws -> WorkspaceIdentity {
         let value = try await LocalService.run("workspace-identity", arguments:[path,check])
         let identity = try JSONDecoder().decode(WorkspaceIdentity.self,from:Data(value.utf8))
-        guard identity.path == path else { throw ConnectionChangeError.invalidProgress }
+        guard identity.path == path else { throw ConnectionChangeError.workspaceChanged }
         return identity
     }
 
@@ -288,7 +288,7 @@ final class Workspace {
                 try LocalKeychain(service:"org.typogalaxy.aides.device-folders")
                     .delete(account:item.id.uuidString + "/" + device.uuidString)
             }
-        })
+        }, store:connectionStore)
     }
 
     private func configuredLocalEndpoint() async throws -> ServerEndpoint {
@@ -315,14 +315,18 @@ final class Workspace {
         }
     }
 
-    private func prepareLocal(_ item: SavedWorkspace?, account: UUID, adoptLegacy: Bool) async throws
+    private func prepareLocal(_ item: SavedWorkspace?, account: UUID, adoptLegacy: Bool, opening: Bool = false) async throws
         -> (SavedWorkspace, AccountCredential, WorkspaceSubscriptions.Baseline) {
         localServerStatus = "Starting local App Server…"
         let endpoint = try await configuredLocalEndpoint()
         let path = try await LocalService.run("workspace-location")
-        if let item {
-            guard item.identity.path == path, try await inspectLocal(path,"inspect") == item.identity else {
-                throw ConnectionChangeError.invalidProgress
+        var item = item
+        if let saved = item {
+            guard saved.identity.path == path else { throw ConnectionChangeError.workspaceChanged }
+            if opening {
+                item = try await transition().checked(saved,"inspect",stage:"startup")
+            } else {
+                guard try await inspectLocal(path,"inspect") == saved.identity else { throw ConnectionChangeError.invalidProgress }
             }
         }
         _ = try await LocalService.run("start")
@@ -357,7 +361,7 @@ final class Workspace {
     private func openLocal() async throws {
         let endpoint = try await configuredLocalEndpoint()
         let legacy = connection.active == nil && connection.account == nil
-        let (opened,credential,initial) = try await prepareLocal(connection.active,account:UUID(),adoptLegacy:legacy)
+        let (opened,credential,initial) = try await prepareLocal(connection.active,account:UUID(),adoptLegacy:legacy,opening:true)
         var updated = connection
         updated.active = opened
         updated.workspaceID = opened.id

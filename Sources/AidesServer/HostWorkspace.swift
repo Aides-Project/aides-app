@@ -69,9 +69,12 @@ struct HostWorkspace {
                         !state.components.receipts.values.contains(where:{ $0["status"]?.text == "dispatching" }) &&
                         state.devices?.tickets.contains(where:{ [.approved,.dispatched].contains($0.status) && $0.basis.expires > .now }) != true),
               lstat(directory.path, &current) == 0, current.st_dev == root.st_dev, current.st_ino == root.st_ino,
-              try metadata(for:"aides.sqlite3", in:folder)?.st_ino == db.st_ino
+              let checked = try metadata(for:"aides.sqlite3", in:folder),
+              checked.st_dev == db.st_dev, checked.st_ino == db.st_ino,
+              checked.st_uid == getuid(), checked.st_nlink == 1, checked.st_mode & S_IFMT == S_IFREG
         else { throw StorageError("The workspace is busy or its identity cannot be verified.") }
-        return WorkspaceIdentity(id:id, path:directory.path, volume:root.st_dev, directory:root.st_ino, database:db.st_ino)
+        return WorkspaceIdentity(id:id, path:directory.path, volume:root.st_dev, directory:root.st_ino,
+                                 database:db.st_ino, volumeUUID:WorkspaceIdentity.persistentVolumeID(of:folder))
     }
 
     /// Inspection only. An old journal has no database proof and cannot authorize removal.

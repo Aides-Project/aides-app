@@ -1,6 +1,7 @@
 import Foundation
 import Darwin
 import AidesCore
+import OSLog
 
 enum WorkspaceServerMode: Codable, Equatable {
     case local
@@ -61,6 +62,7 @@ struct WorkspaceConnection: Codable, Equatable {
 
 struct WorkspaceConnectionStore {
     private let file: URL
+    private static let log = Logger(subsystem:"org.typogalaxy.aides", category:"WorkspaceIdentity")
 
     init(directory: URL) {
         file = directory.appending(path: "connection.json")
@@ -101,6 +103,53 @@ struct WorkspaceConnectionStore {
         )
         try JSONEncoder().encode(connection).write(to: file, options: .atomic)
     }
+
+    // Pre-0.7.2 records lack a volume UUID. Anchor app-managed locations to
+    // the connection store even if the old device number has been reused.
+    private func matchesLegacyVolume(_ disk: WorkspaceIdentity, previous: Int32) -> Bool {
+        guard let uuid = disk.volumeUUID else { return false }
+        let desktop = file.deletingLastPathComponent()
+        let support = desktop.deletingLastPathComponent()
+        let leaf = URL(fileURLWithPath:disk.path).lastPathComponent
+        guard disk.path == support.appending(path:"Aides").path ||
+              (UUID(uuidString:leaf) != nil && disk.path == support.appending(path:"Aides Local Workspaces").appending(path:leaf).path)
+        else { return previous == disk.volume }
+        let fd = open(desktop.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        var info = stat()
+        return fstat(fd,&info) == 0 && info.st_uid == getuid() && info.st_mode & 0o022 == 0 &&
+            info.st_dev == disk.volume && WorkspaceIdentity.persistentVolumeID(of:fd) == uuid
+    }
+
+    /// Only at operation boundaries. Mid-operation checks and deletion proofs
+    /// must continue to match the exact identity observed at preflight.
+    func revalidated(_ item: SavedWorkspace, against disk: WorkspaceIdentity, stage: String) throws -> SavedWorkspace {
+        let saved = item.identity
+        if saved == disk { return item }
+        let changed = [
+            saved.id != disk.id ? "id" : nil,
+            saved.path != disk.path ? "path" : nil,
+            saved.directory != disk.directory ? "directory" : nil,
+            saved.database != disk.database ? "database" : nil
+        ].compactMap { $0 }
+        if !changed.isEmpty {
+            Self.log.error("Workspace check failed at \(stage, privacy:.public): \(changed.joined(separator:","), privacy:.public)")
+            throw ConnectionChangeError.workspaceChanged
+        }
+        let verified: Bool
+        if let uuid = saved.volumeUUID {
+            verified = disk.volumeUUID == uuid
+        } else {
+            verified = matchesLegacyVolume(disk,previous:saved.volume)
+        }
+        guard verified else {
+            Self.log.error("Workspace check failed at \(stage, privacy:.public): volume or volumeUUID")
+            throw ConnectionChangeError.volumeChanged
+        }
+        return SavedWorkspace(identity:disk, name:item.name, owner:item.owner, lastUsed:item.lastUsed,
+                              account:item.account, pairedID:item.pairedID)
+    }
 }
 
 enum WorkspaceChoice: Equatable {
@@ -120,25 +169,34 @@ struct WorkspaceTransition {
     let discard: (UUID) throws -> Void
     let erase: (WorkspaceIdentity) async throws -> Void
     var clearBookmark: (SavedWorkspace) throws -> Void = { _ in }
+    let store: WorkspaceConnectionStore
+
+    func checked(_ item: SavedWorkspace, _ check: String, stage: String) async throws -> SavedWorkspace {
+        let disk = try await inspect(item.identity.path,check)
+        return try store.revalidated(item,against:disk,stage:stage)
+    }
 
     func switchRemote(_ source: WorkspaceConnection, from address: String, to target: String,
                       choice: WorkspaceChoice = .keep) async throws {
         try source.validate()
         guard source.transition == nil, source.pendingRemoval == nil, !target.isEmpty else { throw ConnectionChangeError.invalidProgress }
         var journal = source
-        var original = source.active
+        if source.mode.isLocal {
+            guard let active = source.active else { throw ConnectionChangeError.invalidProgress }
+            journal.active = try await checked(active,"idle",stage:"pair")
+        }
+        var original = journal.active
         original?.lastUsed = .now
         let consent: WorkspaceIdentity?
         switch choice {
         case .keep: consent = nil
         case .delete(let identity):
-            guard original?.identity == identity else { throw ConnectionChangeError.confirmationRequired }
-            consent = identity
-        }
-        if source.mode.isLocal {
-            guard let original, try await inspect(original.identity.path,"idle") == original.identity else {
-                throw ConnectionChangeError.invalidProgress
+            guard source.active?.identity == identity else { throw ConnectionChangeError.confirmationRequired }
+            guard original?.identity == identity else {
+                try save(journal)
+                throw ConnectionChangeError.confirmationRequired
             }
+            consent = identity
         }
         let tx = WorkspaceConnection.Transition(id:UUID(),destination:.remote(target),oldAddress:address,
             localLocation:original?.identity.path,step:.verifying,original:original,deletionConsent:consent)
@@ -174,9 +232,17 @@ struct WorkspaceTransition {
         try source.validate()
         guard source.transition == nil, source.active?.id != confirmed.id, source.workspaceID != confirmed.id,
               let item = source.pendingRemoval ?? source.saved.first(where: { $0.identity == confirmed }),
-              item.identity == confirmed, try await inspect(confirmed.path,"stopped") == confirmed
+              item.identity == confirmed
         else { throw ConnectionChangeError.invalidProgress }
         var pending = source
+        let current = try await checked(item,"stopped",stage:"remove")
+        guard current.identity == confirmed else {
+            // Refresh the displayed record only. Never carry consent across a remount.
+            if source.pendingRemoval != nil { pending.pendingRemoval = current }
+            else { pending.retained = source.saved.map { $0.id == item.id ? current : $0 } }
+            try save(pending)
+            throw ConnectionChangeError.confirmationRequired
+        }
         pending.retained = source.saved.filter { $0.id != item.id }
         pending.pendingRemoval = item
         if source.pendingRemoval == nil { try save(pending) }
@@ -193,10 +259,10 @@ struct WorkspaceTransition {
         guard case .remote(let address) = source.mode, source.transition == nil, source.pendingRemoval == nil else {
             throw ConnectionChangeError.invalidProgress
         }
-        if let item {
-            guard source.saved.contains(item), try await inspect(item.identity.path,"stopped") == item.identity else {
-                throw ConnectionChangeError.invalidProgress
-            }
+        var item = item
+        if let saved = item {
+            guard source.saved.contains(saved) else { throw ConnectionChangeError.invalidProgress }
+            item = try await checked(saved,"stopped",stage:"restore")
         }
         var journal = source
         let tx = WorkspaceConnection.Transition(id:UUID(),destination:.local,oldAddress:address,
@@ -224,8 +290,8 @@ struct WorkspaceTransition {
         previous.transition = nil
         switch (source.mode,tx.step,tx.destination) {
         case (.local,.verifying,.remote):
-            guard let item = source.active, item.identity == tx.original?.identity,
-                  try await inspect(item.identity.path,"inspect") == item.identity else { throw ConnectionChangeError.invalidProgress }
+            guard let active = source.active, active.identity == tx.original?.identity else { throw ConnectionChangeError.invalidProgress }
+            let item = try await checked(active,"inspect",stage:"rollback")
             let reopened = try await start(item, UUID())
             guard reopened.identity == item.identity else { throw ConnectionChangeError.invalidProgress }
             previous.active = reopened
@@ -247,7 +313,7 @@ struct WorkspaceTransition {
 
 enum ConnectionChangeError: LocalizedError {
     case legacyRemoval, legacyAbsent, legacyPartial
-    case invalidProgress
+    case invalidProgress, workspaceChanged, volumeChanged
     case confirmationRequired
     case enterPairingCode
     case enterRemoteAddress
@@ -259,6 +325,8 @@ enum ConnectionChangeError: LocalizedError {
         case .legacyPartial: "Some workspace files remain. Check the folder and backups before reconnecting."
         case .legacyRemoval: "A previous deletion was interrupted. Check the original workspace and backups before continuing."
         case .invalidProgress: "The saved server switch could not be recovered."
+        case .workspaceChanged: "The local workspace folder or database has changed. Check the original workspace before retrying."
+        case .volumeChanged: "The original workspace volume could not be verified. Check the disk containing the workspace before retrying."
         case .confirmationRequired: "Review the selected workspace before switching."
         case .enterPairingCode: "Enter a pairing code from the server Mac."
         case .enterRemoteAddress: "Enter the HTTPS address of another device."

@@ -6,6 +6,32 @@ import Vapor
 @testable import AidesServer
 
 @Suite struct HostWorkspaceTests {
+    @Test func proofBindsPinnedVolumeAndRejectsDatabaseReplacement() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        var state = ServerState()
+        state.workspaceID = UUID()
+        _ = try StateStore(directory:fixture.directory,defaultState:state)
+        let workspace = HostWorkspace(directory:fixture.directory)
+        let before = try workspace.identity(stopped:true)
+        let uuid = try #require(before.volumeUUID)
+        let values = try fixture.directory.resourceValues(forKeys:[.volumeUUIDStringKey])
+        #expect(uuid.uuidString == values.volumeUUIDString)
+        for wrong in [nil, UUID()] as [UUID?] {
+            let other = WorkspaceIdentity(id:before.id,path:before.path,volume:before.volume,
+                                          directory:before.directory,database:before.database,volumeUUID:wrong)
+            #expect(throws:StorageError.self) { try workspace.erase(matching:other.proof) }
+        }
+        let file = fixture.directory.appending(path:"aides.sqlite3")
+        let copy = fixture.root.appending(path:"duplicate.sqlite3")
+        try FileManager.default.copyItem(at:file,to:copy)
+        try #require(rename(copy.path,file.path) == 0)
+        let after = try workspace.identity(stopped:true)
+        #expect(after.id == before.id && after.volumeUUID == uuid && after.database != before.database)
+        #expect(throws:StorageError.self) { try workspace.erase(matching:before.proof) }
+        #expect(fixture.exists("aides.sqlite3"))
+    }
+
     @Test(arguments:["empty","settings","paired","data"])
     func sealedDatabaseReopensInPlace(_ kind:String) throws {
         let fixture = try Fixture()

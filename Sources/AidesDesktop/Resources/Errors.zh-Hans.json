@@ -51,6 +51,8 @@
   "This task cannot be rebound to the selected MLX model.": "无法将此任务换绑到所选 MLX 模型。",
   "This schedule cannot be rebound to the selected MLX model.": "无法将此定时计划换绑到所选 MLX 模型。",
   "The saved server switch could not be recovered.": "无法恢复已保存的服务器切换。",
+  "The local workspace folder or database has changed. Check the original workspace before retrying.": "本地工作区目录或数据库已更改。请核对原工作区后重试。",
+  "The original workspace volume could not be verified. Check the disk containing the workspace before retrying.": "无法确认原工作区所在的卷。请检查工作区所在磁盘后重试。",
   "Confirm permanent deletion of the local workspace before switching.": "切换前请确认永久删除本机工作区。",
   "Enter a pairing code from the server Mac.": "请输入服务器 Mac 生成的配对码。",
   "Enter the HTTPS address of another device.": "请输入另一台设备的 HTTPS 地址。",
