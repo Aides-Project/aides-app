@@ -183,7 +183,9 @@ final class Workspace {
                 try await transition(pairCode:code.trimmed,name:name).switchRemote(connection,from:address,
                     to:endpoint.url.absoluteString,choice:choice)
             } catch {
-                if !hasPendingTransition && !isConnected { try await openConfiguredConnection() }
+                if !hasPendingTransition && !isConnected {
+                    try await WorkspaceRecoveryError.propagate(error) { try await openConfiguredConnection() }
+                }
                 throw error
             }
             if previous.account == nil, case .remote(let remote) = previous.mode {
@@ -399,6 +401,13 @@ final class Workspace {
                 return
             } catch {
                 try await Task.sleep(for: .milliseconds(300))
+            }
+        }
+        if previewHost == nil, let failure = try? await LocalService.run("startup-failure") {
+            switch failure {
+            case "codesigning": throw ConnectionChangeError.localServiceSigning
+            case "unloaded": throw ConnectionChangeError.localServiceUnloaded
+            default: break
             }
         }
         throw ConnectionChangeError.localServiceStillStarting
@@ -1134,6 +1143,10 @@ enum LocalService {
             process.waitUntilExit()
             let message = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             guard process.terminationStatus == 0 else {
+                if command == "stop" || command == "start", process.terminationStatus == 75 {
+                    throw ConnectionChangeError.localServiceStopping
+                }
+                if command == "stop" { throw ConnectionChangeError.localServiceStopFailed }
                 if command == "start", !message.isEmpty {
                     throw ServerError.response(status: 500, message: message)
                 }

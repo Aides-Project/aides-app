@@ -21,6 +21,7 @@ struct WorkspaceTransitionTests {
         var events = [String]()
         var rejected = false
         var busy = false
+        var startFailure: ConnectionChangeError?
         var failedRemoval = false
         var diskFull = false
         var swapped = false
@@ -42,11 +43,12 @@ struct WorkspaceTransitionTests {
                 if self.swapped { throw ConnectionChangeError.invalidProgress }
                 return self.inspected ?? self.item.identity
             },stop:{ _ in
-                if self.busy { throw ConnectionChangeError.invalidProgress }
+                if self.busy { throw ConnectionChangeError.localServiceStopFailed }
                 self.events.append("stop")
                 if let next = self.afterStop { self.inspected = next }
             },start:{ old,id in
                 self.events.append("start")
+                if let failure = self.startFailure { throw failure }
                 return old ?? SavedWorkspace(identity:.init(id:UUID(),path:"/fresh",volume:1,directory:4,database:5),
                                              name:"Fresh",owner:"Mac",lastUsed:.now,account:id)
             },verify:{ _,_ in
@@ -178,6 +180,59 @@ struct WorkspaceTransitionTests {
             try await t.controller.switchRemote(t.current,from:local,to:remoteA,choice:.delete(t.item.identity))
         }
         #expect(!t.events.contains("erase") && t.current.active == t.item && t.current.transition == nil)
+    }
+
+    @Test(arguments:["stop","pair"])
+    func failedRollbackKeepsBothErrorsAndRetryOnlyRestoresLocal(_ stage: String) async throws {
+        let t = try Fixture()
+        defer { t.clean() }
+        let original = t.current
+        t.busy = stage == "stop"
+        t.rejected = stage == "pair"
+        t.startFailure = .localServiceStillStarting
+        let first: ConnectionChangeError = t.busy ? .localServiceStopFailed : .enterPairingCode
+        do {
+            try await t.controller.switchRemote(original,from:local,to:remoteA,choice:.delete(t.item.identity))
+            Issue.record("The simulated server switch must fail")
+        } catch let failure as WorkspaceRecoveryError {
+            #expect(failure.original as? ConnectionChangeError == first)
+            #expect(failure.recovery as? ConnectionChangeError == .localServiceStillStarting)
+            #expect(failure.localizedDescription.hasPrefix(L10n.error(first.localizedDescription)))
+            #expect(failure.localizedDescription.hasSuffix(L10n.error(ConnectionChangeError.localServiceStillStarting.localizedDescription)))
+        }
+        #expect(t.events == (t.busy ? ["start"] : ["stop","verify","start"]))
+        let journal = try #require(try t.store.load())
+        #expect(journal.mode.isLocal && journal.transition?.step == .verifying)
+        #expect(journal.transition?.deletionConsent == t.item.identity && journal.pendingRemoval == nil)
+
+        t.events.removeAll()
+        t.startFailure = .localServiceSigning
+        await #expect(throws:ConnectionChangeError.localServiceSigning) { try await t.controller.resume(journal) }
+        #expect(try t.store.load() == journal)
+        t.startFailure = nil
+        try await t.controller.resume(try #require(try t.store.load()))
+        #expect(t.events == ["start","start","discard"])
+        #expect(try t.store.load() == original)
+    }
+
+    @Test func failedRestorePreservesStartAndCleanupErrors() async throws {
+        let t = try Fixture()
+        defer { t.clean() }
+        try await t.controller.switchRemote(t.current,from:local,to:remoteA)
+        let remote = t.current
+        t.startFailure = .localServiceUnloaded
+        t.busy = true
+        do {
+            try await t.controller.restore(remote,item:remote.saved.first)
+            Issue.record("The simulated restore must fail")
+        } catch let failure as WorkspaceRecoveryError {
+            #expect(failure.original as? ConnectionChangeError == .localServiceUnloaded)
+            #expect(failure.recovery as? ConnectionChangeError == .localServiceStopFailed)
+        }
+        #expect(t.current.transition?.step == .restoring)
+        t.busy = false
+        try await t.controller.resume(try #require(try t.store.load()))
+        #expect(t.current == remote && !t.events.contains("erase"))
     }
 
     @Test func interruptedDeletionRequiresReview() async throws {

@@ -35,14 +35,45 @@ fresh_root="$support/Aides Local Workspaces"
 fail() { printf '%s\n' "$1" >&2; exit 1; }
 configured() { plutil -extract "EnvironmentVariables.$1" raw "$configuration" 2>/dev/null || true; }
 valid_workspace_id() { [[ "$1" =~ ^[A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12}$ ]]; }
-is_loaded() { launchctl print "$service" >/dev/null 2>&1; }
+is_loaded() {
+    local status=0
+    launchctl print "$service" >/dev/null 2>&1 || status=$?
+    # launchctl error 113 means the service was not found. An inspection
+    # failure must never authorize a workspace switch.
+    case "$status" in
+        0) return 0 ;;
+        113) return 1 ;;
+        *) fail 'Could not check the local App Server in launchd.' ;;
+    esac
+}
+
+# bootout can return while the old job is still terminating. During this
+# interval its PID and executable still match, but it cannot be reused.
+wait_until_unloaded() {
+    local attempt
+    for ((attempt = 0; attempt < 120; attempt++)); do
+        if ! is_loaded; then return 0; fi
+        sleep 0.1
+    done
+    if is_loaded; then
+        printf 'The previous local App Server is still shutting down. Try again shortly.\n' >&2
+        exit 75
+    fi
+}
+
+unload_service() {
+    if is_loaded; then
+        launchctl bootout "$service" || ! is_loaded || fail 'Could not unload the local App Server.'
+        wait_until_unloaded
+    fi
+}
 
 service_pid() {
     launchctl list | awk -v label="$label" '$3 == label && $1 ~ /^[0-9]+$/ { print $1 }'
 }
 
 start_loaded_service() {
-    local pid expected mapped current_pid attempt
+    local pid expected mapped current_pid
     launchctl enable "$service"
     pid="$(service_pid)"
     if [[ -z "$pid" ]]; then
@@ -68,19 +99,18 @@ start_loaded_service() {
         return
     fi
     [[ -n "$mapped" ]] || fail 'Could not identify the running local App Server.'
-    [[ "$(plutil -extract ProgramArguments.0 raw "$configuration")" == "$server" ]] ||
+    [[ "$(plutil -extract Label raw "$configuration")" == "$label" &&
+       "$(plutil -extract ProgramArguments.0 raw "$configuration")" == "$server" ]] ||
         fail 'The local App Server runs from a different Aides installation. Open that copy of Aides.'
-    launchctl kill SIGTERM "$service"
-    for ((attempt = 0; attempt < 100; attempt++)); do
-        [[ "$(service_pid)" != "$pid" ]] && return
-        sleep 0.1
-    done
-    fail 'The previous local App Server is still shutting down. Try again shortly.'
+    # The installed executable changed. Register the new build with launchd
+    # instead of asking the previous registration to respawn a different binary.
+    unload_service
+    launchctl bootstrap "$domain" "$configuration"
 }
 
 is_disabled() {
     local listing
-    listing="$(launchctl print-disabled "$domain")" || return 1
+    listing="$(launchctl print-disabled "$domain")" || fail 'Could not check the local App Server in launchd.'
     awk -v label="\"$label\"" '$1 == label && $2 == "=>" && ($3 == "disabled" || $3 == "true") { found=1 } END { exit !found }' <<< "$listing"
 }
 
@@ -159,6 +189,9 @@ remember_original() {
 
 case "${1:-}" in
     start)
+        # Recovery may run after an interrupted or timed-out stop. Do not
+        # enable a dying job even if it still has the expected executable.
+        if is_disabled; then wait_until_unloaded; fi
         if is_loaded; then
             [[ -z "$selected" || "$configured_data" == "$data_dir" ]] || fail 'The running service owns a different local workspace.'
             start_loaded_service
@@ -189,9 +222,7 @@ case "${1:-}" in
     stop)
         verify_workspace "${2:-}"
         launchctl disable "$service"
-        if is_loaded; then
-            launchctl bootout "$service" || ! is_loaded
-        fi
+        unload_service
         require_stopped
         for ((attempt = 0; attempt < 50; attempt++)); do
             if run_server workspace-stopped >/dev/null 2>&1; then exit; fi
@@ -201,6 +232,17 @@ case "${1:-}" in
         ;;
     status)
         launchctl print "$service" 2>/dev/null
+        ;;
+    startup-failure)
+        if ! is_loaded; then
+            echo unloaded
+        else
+            launchctl print "$service" | awk '
+                $1 == "pid" && $2 == "=" { running = 1 }
+                $1 == "last" && $2 == "exit" && $3 == "reason" && $5 == "OS_REASON_CODESIGNING" { blocked = 1 }
+                END { if (blocked && !running) print "codesigning" }
+            '
+        fi
         ;;
     address)
         printf '%s\n' "$address"
@@ -265,7 +307,7 @@ case "${1:-}" in
         fi
         ;;
     *)
-        printf 'Usage: aides-service {start|stop|status|address|invite|workspace-location|workspace-data|workspace-identity|select-retained|erase-workspace|prepare-fresh}\n' >&2
+        printf 'Usage: aides-service {start|stop|status|startup-failure|address|invite|workspace-location|workspace-data|workspace-identity|select-retained|erase-workspace|prepare-fresh}\n' >&2
         exit 64
         ;;
 esac

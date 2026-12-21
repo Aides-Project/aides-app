@@ -157,6 +157,24 @@ enum WorkspaceChoice: Equatable {
     case delete(WorkspaceIdentity)
 }
 
+/// Keep both causes in memory. Never write error details or credentials to the journal.
+struct WorkspaceRecoveryError: LocalizedError {
+    let original: Error
+    let recovery: Error
+
+    @MainActor
+    static func propagate(_ original: Error, after recover: () async throws -> Void) async throws -> Never {
+        do { try await recover() }
+        catch { throw Self(original:original, recovery:error) }
+        throw original
+    }
+
+    var errorDescription: String? {
+        let detail = L10n.lookup("Restoring the previous connection also failed.")
+        return "\(L10n.error(original.localizedDescription))\n\(detail) \(L10n.error(recovery.localizedDescription))"
+    }
+}
+
 /// One atomic record contains both connection and retained workspaces.
 /// An interrupted verification always rolls back. No replay can initiate deletion.
 @MainActor
@@ -221,8 +239,7 @@ struct WorkspaceTransition {
             try save(next)
             committed = next
         } catch {
-            try await resume(journal)
-            throw error
+            try await WorkspaceRecoveryError.propagate(error) { try await resume(journal) }
         }
         if !source.mode.isLocal, let old = source.account { try? discard(old) }
         if let consent { try await remove(committed, confirmed:consent) }
@@ -276,8 +293,7 @@ struct WorkspaceTransition {
             try save(.init(mode:.local,workspaceID:opened.id,account:opened.account,active:opened,
                            retained:source.saved.filter { $0.id != item?.id }))
         } catch {
-            try await resume(journal)
-            throw error
+            try await WorkspaceRecoveryError.propagate(error) { try await resume(journal) }
         }
         if let old = source.account { try? discard(old) }
     }
@@ -317,7 +333,8 @@ enum ConnectionChangeError: LocalizedError {
     case confirmationRequired
     case enterPairingCode
     case enterRemoteAddress
-    case localServiceStillStarting
+    case localServiceStillStarting, localServiceStopping, localServiceStopFailed
+    case localServiceUnloaded, localServiceSigning
 
     var errorDescription: String? {
         switch self {
@@ -331,6 +348,10 @@ enum ConnectionChangeError: LocalizedError {
         case .enterPairingCode: "Enter a pairing code from the server Mac."
         case .enterRemoteAddress: "Enter the HTTPS address of another device."
         case .localServiceStillStarting: "The local App Server did not become ready. Try again."
+        case .localServiceStopping: "The previous local App Server is still shutting down. Try again shortly."
+        case .localServiceStopFailed: "Could not confirm that the local App Server stopped."
+        case .localServiceUnloaded: "The local App Server was removed from launchd before it was ready. Check the Aides background service in System Settings."
+        case .localServiceSigning: "macOS blocked the local App Server during code signing checks. Verify the installed Aides update."
         }
     }
 }
