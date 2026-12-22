@@ -37,6 +37,7 @@ let package = Package(
     name: "Aides",
     platforms: [.macOS(.v15)],
     products: [
+        .executable(name: "AidesFormatRunner", targets: ["AidesFormatRunner"]),
         .executable(name: "AidesComponentRunner", targets: ["AidesComponentRunner"]),
         .executable(name: "AidesServer", targets: ["AidesServer"]),
         .executable(name: "AidesDesktop", targets: ["AidesDesktop"])
@@ -46,6 +47,7 @@ let package = Package(
         .target(name: "AidesCore"),
         .target(name: "QuickJS", path: "Vendor/quickjs", exclude: ["LICENSE", "README.md", "VERSION"],
                 cSettings: [.define("CONFIG_VERSION", to: #""2026-06-04""#), .unsafeFlags(["-fwrapv", "-Wno-shorten-64-to-32"])]),
+        .executableTarget(name: "AidesFormatRunner", dependencies: ["AidesCore"]),
         .executableTarget(name: "AidesComponentRunner", dependencies: ["QuickJS"]),
         .target(name: "AidesExecution", dependencies: executionDependencies),
         .executableTarget(
