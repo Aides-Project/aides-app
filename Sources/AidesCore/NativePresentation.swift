@@ -115,5 +115,6 @@ package enum NativePresentation {
             }
         }
         for node in page["layout"]?.arrayValue ?? [] { try visit(node, 0) }
+        _ = try PresentationEditor(page)
     }
 }
