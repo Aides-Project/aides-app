@@ -5,7 +5,7 @@ import Testing
 @testable import AidesServer
 
 struct GmailMCPTests {
-    private struct Peer: Sendable {
+    struct Peer: Sendable {
         let root: URL
         let transport: ServiceTransport
         let host: AidesServer.Host
@@ -51,7 +51,7 @@ struct GmailMCPTests {
         }
     }
 
-    private func loopback(_ body: (Peer) async throws -> Void) async throws {
+    func loopback(_ body: (Peer) async throws -> Void) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
         try FileManager.default.createDirectory(at:root,withIntermediateDirectories:false)
         defer { try? FileManager.default.removeItem(at:root) }

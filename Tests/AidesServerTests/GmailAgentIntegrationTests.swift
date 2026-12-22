@@ -1,0 +1,209 @@
+#if DEBUG
+import AidesCore
+import AidesExecution
+import Foundation
+import Testing
+@testable import AidesServer
+
+extension GmailMCPTests {
+    private enum Trial: ServiceAdapter {
+        @TaskLocal static var review: GmailAgentReview?
+        static let routes = GmailAgentService.operations
+        static func execute(_ session: ServiceSession) async throws -> CJ {
+            try await GmailAgentService.execute(session,review:#require(review))
+        }
+    }
+
+    @Test(arguments:["extract","archive","trash","decline","revoke"])
+    func gmailAgentWorkspace(_ trial: String) async throws {
+        try await loopback { peer in
+            let review = try GmailAgentOAuthTests.review()
+            let provider = try GmailAgentOAuth.profile(review)
+            try peer.scenario("workspace")
+            try await OAuthCoordinator.$current.withValue(OAuthCoordinator(providers:[provider],transport:peer.transport)) {
+                try await Trial.$review.withValue(review) {
+                    try await exerciseAgent(peer,trial:trial)
+                }
+            }
+        }
+    }
+
+    private func fixture() throws -> LocalImport {
+        if let archive = ProcessInfo.processInfo.environment["AIDES_TEST_GMAIL_AGENT_ARCHIVE"] {
+            return try ComponentArchive.unpack(Data(contentsOf:URL(filePath:archive)))
+        }
+        let manifest = #"""
+        {"id":"demo","name":"Demo","schemaVersion":1,"minAidesVersion":"0.8.0","version":"1.0.0",
+        "connectors":[{"id":"gmailagent","name":"Agent","entry":"connector/source.json"}]}
+        """#
+        let operations = Trial.routes.map { route in
+            #"""
+            {"id":"\#(route.operation)","name":"Test","effects":["\#(route.action)","outbound"],"availability":["agent"],
+            "connection":"gmailagent","input":{"type":"object","additionalProperties":true},
+            "output":{"type":"object","additionalProperties":true},
+            "execution":{"adapter":"host","capability":"service","action":"\#(route.action)","version":1,"profile":{"id":"gmailagent"}}}
+            """#
+        }
+        let body = #"""
+        {"connections":[{"id":"gmailagent","origin":"https://gmailmcp.googleapis.com"}],"operations":[\#(operations.joined(separator:","))]}
+        """#
+        return LocalImport(source:"test",files:["component.json":Data(manifest.utf8),"connector/source.json":Data(body.utf8)])
+    }
+
+    private func exerciseAgent(_ peer: Peer, trial: String) async throws {
+        let service = try await AidesService(host:peer.host)
+        let store = service.store
+        let owner = PairedDevice(name:"Host"), remote = PairedDevice(name:"Remote")
+        let area = Area(name:"Mail",icon:.book,sortOrder:0)
+        let registry = ComponentRegistry(workspace:peer.host.directory)
+        let gateway = OperationGateway(registry:registry)
+        let archive = try fixture()
+        let installation = try await store.update { state in
+            state.app.devices += [owner,remote]
+            var profile = DeviceProfile(owner.id,alias:"Host",enabled:false)
+            profile.verifiedHost = true
+            state.devices = DeviceBoard()
+            state.devices?.host = owner.id
+            state.devices?.profiles = [profile]
+            state.app.areas.append(area)
+            try registry.install(archive,state:&state)
+            let id = try #require(state.installed?.values.first?.installation)
+            state.components.areaMembers = [area.id:[id.uuidString]]
+            return id
+        }
+        let initial = await store.snapshot(), workspace = try #require(initial.workspaceID)
+        let permissions = Set(Trial.routes.flatMap(\.scopes)).union(["mail.cloud"])
+        let start = try await gateway.manage(.object(["action":.string("oauthBegin"),
+            "workspaceID":.id(workspace),"revision":.int(initial.contextRevision ?? 0),
+            "hostCapabilities":HostCapability.advertisement,"installation":.id(installation),
+            "entry":.string("gmailagent"),"origin":.string(GmailAgentOAuth.origin),"declaration":.string("gmailagent"),
+            "name":.string("Hidden mailbox alias"),"method":.string("oauth"),
+            "subject":.string("synthetic-user"),"scopes":.array(permissions.map(CJ.string))]),device:owner.id,service:service)
+        let items = try #require(URLComponents(string:start.field("authorization"))?.queryItems)
+        let redirect = try #require(items.first(where: { $0.name == "redirect_uri" })?.value)
+        let nonce = try #require(items.first(where: { $0.name == "state" })?.value)
+        let callback = try #require(URL(string: redirect + "?code=synthetic&state=" + nonce))
+        let (_, response) = try await URLSession(configuration:.ephemeral).data(from:callback)
+        #expect((response as? HTTPURLResponse)?.statusCode == 200)
+        let linked = try await gateway.manage(.object(["action":.string("oauthPoll"),
+            "workspaceID":.id(workspace),"flow":try #require(start["flow"])]),device:owner.id,service:service)
+        let id = try linked.identifier("connection")
+        let source = try await store.update { state in
+            try state.saveBinding(.object(["installation":.id(installation),"area":.id(area.id),"kind":.string("connector"),
+                "entry":.string("gmailagent"),"connection":.id(id),"eligible":.bool(true),
+                "operations":.array(Trial.routes.map { .string($0.operation) })]),registry:registry)
+            return try #require(state.bindings?.last)
+        }
+        let account = try HostAccount.decode(#require(await store.snapshot().components.connections[id]))
+        let delivery = ComponentDelivery(testHostHandler:{ request in
+            let state = await store.snapshot()
+            let task = try #require(state.components.receipts[request.id]?["task"]?.uuid)
+            let address = ServiceApprovals.Address(store,task:task,device:remote.id)
+            let responder = Task {
+                for _ in 0..<1000 {
+                    try await Task.sleep(for:.milliseconds(10))
+                    guard let prompt = await ServiceApprovals.shared.prompt(at:address) else { continue }
+                    #expect(prompt.account == account.name && prompt.operationID == request.id)
+                    #expect(prompt.message == "**Preview**\nOriginal")
+                    #expect(await ServiceApprovals.shared.prompt(at:.init(store,task:task,device:owner.id)) == nil)
+                    #expect(prompt.choices.count == (prompt.tool == "trash_message" ? 2 : 3))
+                    #expect(prompt.choices.last?.persistent == (prompt.tool != "trash_message"))
+                    if trial == "revoke" {
+                        try await store.update { state in state.retireAccount(id); state.revise() }
+                        return
+                    }
+                    let answer = ServiceApprovalAnswer(id:prompt.id,operationID:prompt.operationID,
+                                                       choice:trial == "decline" ? "DENY_ONCE" : "ALLOW_ONCE")
+                    try await ServiceApprovals.shared.answer(answer,at:address)
+                }
+                Issue.record("Unexpected wait for service approval")
+            }
+            defer { responder.cancel() }
+            return try await ServiceHost.execute(request,adapters:[Trial.self],transport:peer.transport)
+        })
+        if trial == "extract" {
+            try await FastmailTests().verifyMailBoundary(service,registry:registry,source:source,
+                device:remote.id,account:account,delivery:delivery,revoke:false)
+            #expect(peer.calls == 6)
+            return
+        }
+        let connection = CloudConnection(method:.openAIKey,isEnabled:true)
+        let model = ModelProfile(name:"Cloud",kind:.openAI,endpoint:"",model:"fixture",
+                                 hasCredential:true,connectionID:connection.id)
+        let chat = Chat(title:"Synthetic",role:.area,areaID:source.area)
+        try await store.update { state in
+            state.app.cloudConnections = [connection]
+            state.app.models = [model]
+            state.app.chats = [chat]
+            state.contextRevision = state.contextRevision ?? 0
+            state.revise()
+        }
+        let state = await store.snapshot()
+        try service.host.saveAPIKey("synthetic-model-token",for:state.keyFiles(for:connection).id(for:model))
+        var selected = TurnSelection(revision:state.contextRevision ?? 0)
+        selected.lookup = true
+        selected.approved = [source.id]
+        selected.modelID = model.id
+        selected.connectionID = connection.id
+        selected.credentialRevision = connection.credentialRevision
+        let message = NewMessage(text:"Find agenda",modelID:model.id,approveCloud:true,
+            cloudPreferenceRevision:nil,computerObservation:nil,attachments:nil,toolkitResourceID:nil,
+            toolkitMailAccountID:nil,selection:selected)
+        _ = try await service.message(in:chat.id,input:message,deviceID:remote.id)
+        let task = try #require(try await store.claimQueuedReply()).run.id
+        let latest: @Sendable () async -> ServerState = { await store.snapshot() }
+        func approve(_ name: String, _ args: CJ) async throws {
+            let pin = try #require(await latest().context.requests[task])
+            let count = peer.calls
+            await #expect(throws:ApprovalWait.self) {
+                try await gateway.invokeAgent(store:store,request:pin,binding:source,operation:name,input:args,
+                    host:service.host,delivery:delivery,requestKey:name)
+            }
+            let details = try await service.operationDetails(task,device:remote.id)
+            let review = try #require(details.componentReview)
+            #expect(peer.calls == count)
+            let decision = OperationDecision(id:try review.identifier("operationID"),fingerprint:try review.field("digest"),
+                                             sequence:try #require(details.sequence),approve:true)
+            _ = try await service.decide(task,input:decision,device:remote.id)
+            let claim = try #require(try await store.claimQueuedReply())
+            let snapshot = await latest()
+            let current = try #require(snapshot.context.requests[task])
+            let context = try ChatContextPreparation.prepare(work:claim.run,model:model,snapshot:snapshot)
+            var turn = try await TurnSession(current,latest:latest,work:claim.run,model:model,registry:registry,
+                base:context,recovering:true,componentStore:store,componentHost:service.host,delivery:delivery)
+            try await turn.continueActions(latest:latest)
+        }
+        let search = CJ.object(["keyword":.string("Agenda")])
+        if ["decline","revoke"].contains(trial) {
+            await #expect(throws:(any Error).self) { try await approve("find",search) }
+            #expect(peer.calls == 1)
+            let state = await latest()
+            if trial == "decline" {
+                #expect(state.agentReceipts(task).first?.1["serviceApprovals"]?["declined"] == .int(1))
+            } else { #expect(state.context.mail.isEmpty) }
+            #expect(await ServiceApprovals.shared.prompt(at:.init(store,task:task,device:remote.id)) == nil)
+            return
+        }
+        try await approve("find",search)
+        let item = try #require(await latest().context.mail[task]?.evidence.values.first?["items"]?.list.first)
+        var target: [String:CJ] = ["id":try #require(item["id"]),"version":try #require(item["version"])]
+        if trial == "archive" { target["change"] = .string("archive") }
+        try await approve(trial == "archive" ? "change" : "trash",.object(target))
+        let final = await latest()
+        #expect(peer.calls == 8)
+        #expect(final.context.mail[task]?.evidence.values.contains(.object(["status":.string("verified")])) == true)
+        #expect(final.agentReceipts(task).contains { $0.1["serviceApprovals"]?["accepted"] == .int(3) })
+        for bytes in try [final.workspaceSnapshot()] + Array(final.workspaceRows().values) {
+            let text = String(decoding:bytes,as:UTF8.self)
+            for marker in ["Agenda m0","Safe message","Preview**","ALLOW_ONCE","requestBinding","synthetic-mcp-access"] {
+                #expect(!text.contains(marker))
+            }
+        }
+        let result = try await gateway.manage(.object(["action":.string("disconnect"),"connection":.id(id),
+            "revision":.int(final.contextRevision ?? 0)]),device:owner.id,service:service)
+        #expect(result["provider"] == .string("accepted"))
+        #expect(await latest().context.mail.isEmpty)
+        #expect(throws:ComponentAdapterError.unavailable) { try HostAccountVault(host:peer.host).read(account) }
+    }
+}
+#endif
