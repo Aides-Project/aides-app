@@ -154,9 +154,11 @@ class Peer(http.server.BaseHTTPRequestHandler):
                 rows = []
                 for mid in reversed(args["ids"]):
                     row = dict(id=mid, threadId="t", mailboxIds=Peer.membership, keywords=Peer.keywords,
-                               subject="Agenda " + mid, receivedAt="2026-01-01T01:00:00Z",
+                               subject="Agenda " + mid, receivedAt="2026-01-01T01:00:00.125Z",
                                **{"from": [dict(email="a@example.org")]})
                     if "bodyValues" in args["properties"]:
+                        with open("calls", "a") as log:
+                            log.write("Body\n")
                         assert args["fetchHTMLBodyValues"] and args["fetchTextBodyValues"]
                         assert not args.get("fetchAllBodyValues")
                         part = dict(type="text/html", partId="1")

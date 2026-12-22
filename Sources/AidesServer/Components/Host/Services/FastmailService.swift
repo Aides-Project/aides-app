@@ -193,6 +193,9 @@ struct FastmailReader: Sendable {
         if ids.isEmpty { return .object(["status":.string("empty"), "items":.array([])]) }
         let page = try await client.get(.email, ids: ids, properties: Self.headers)
         let account = try session.principal()
+        let parser = ISO8601DateFormatter()
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         var items = [CJ]()
         for id in ids {
             guard let item = page["list"]?.list.first(where: { $0["id"] == .string(id) }) else { continue }
@@ -203,7 +206,8 @@ struct FastmailReader: Sendable {
             }
             let from = item["from"]?.list.first
             let date = try item.field("receivedAt")
-            guard date.utf8.count <= 64, date.hasSuffix("Z"), ISO8601DateFormatter().date(from: date) != nil else {
+            guard date.utf8.count <= 64, date.hasSuffix("Z"),
+                  parser.date(from: date) != nil || fractional.date(from: date) != nil else {
                 throw ComponentAdapterError.invalid
             }
             let version = try refs.version(item)
