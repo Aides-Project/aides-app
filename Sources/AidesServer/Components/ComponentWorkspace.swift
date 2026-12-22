@@ -12,6 +12,8 @@ struct ComponentWorkspace: Codable, Sendable {
     var datasets = [UUID:ComponentDataset]()
     var connections = [UUID:CJ]()
     var rules = [UUID:CJ]()
+    // Bounded private read checkpoints. Never included in the public rule projection.
+    var sync: [UUID:Data]?
     var receipts = [UUID:CJ]()
     var shares: [UUID:CJ]?
     var directories = [UUID:String]()
