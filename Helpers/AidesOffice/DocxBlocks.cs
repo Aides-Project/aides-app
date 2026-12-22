@@ -24,10 +24,10 @@ internal static partial class Docx
             return id;
         }
 
-        private XElement Definitions(string type)
+        private XElement Definitions(string type, bool edit = true)
         {
             var existing = doc.Relations.SingleOrDefault(e => Required(e, "Type") == R.NamespaceName + "/" + type);
-            if (existing != null) return doc.Part(doc.Target(existing), edit: true);
+            if (existing != null) return doc.Part(doc.Target(existing), edit);
             var path = "word/" + type + ".xml";
             doc.Add(path, new XElement(W + type, new XAttribute(XNamespace.Xmlns + "w", W.NamespaceName)));
             Link(type, path);
@@ -41,14 +41,14 @@ internal static partial class Docx
             bool title = id == "Title";
             int level = Heading(new XElement(W + "p"), id, []);
             if (id != "Normal" && !title && (level == 0 || id != "Heading" + level)) throw new InvalidDataException();
-            var root = Definitions("styles");
+            var root = Definitions("styles", edit: false);
             var existing = root.Elements(W + "style").SingleOrDefault(s => (string?)s.Attribute(W + "styleId") == id);
             if (existing != null)
             {
                 if ((string?)existing.Attribute(W + "type") != "paragraph") throw new InvalidDataException();
                 return;
             }
-            root.Add(new XElement(W + "style", new XAttribute(W + "type", "paragraph"), new XAttribute(W + "styleId", id),
+            Definitions("styles").Add(new XElement(W + "style", new XAttribute(W + "type", "paragraph"), new XAttribute(W + "styleId", id),
                 Value("name", level > 0 ? "heading " + level : id),
                 level > 0 ? new XElement(W + "pPr", new XElement(W + "keepNext"), Value("outlineLvl", level - 1)) : null,
                 title || level > 0 ? new XElement(W + "rPr", new XElement(W + "b"),
