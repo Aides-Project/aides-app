@@ -20,10 +20,13 @@ enum GmailService: ServiceAdapter {
         route("trash",["mail.trash"],["id","version"],action:"update"),
         route("folderrename",["mail.folderRename"],["id","version","name"],action:"update"),
         route("folderdelete",["mail.folderDelete"],["id","version"],action:"delete")
-    ]
+    ] + composeRoutes
 
     static func execute(_ session: ServiceSession) async throws -> CJ {
         let mail = try GmailMail(session)
+        if composeRoutes.contains(where:{ $0.operation == session.route.operation }) {
+            return try await mail.composeAction()
+        }
         guard session.request.selector == nil else { throw ComponentAdapterError.denied }
         switch session.route.operation {
         case "folders": return try await mail.folders()
