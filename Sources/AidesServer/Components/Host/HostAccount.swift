@@ -1,0 +1,137 @@
+import AidesCore
+import Foundation
+
+/// The principal is independent of the label, the initiating device and the
+/// Area. A connector may be bound in several Areas, each with narrower grants.
+struct HostAccount: Codable, Equatable, Sendable {
+    let id: UUID
+    let generation: UUID
+    let workspace: UUID
+    let owner: UUID
+    let installation: UUID
+    let entry: String
+    let declaration: String
+    let origin: String
+    let name: String
+    let subject: String
+    let method: String
+    let endpoint: String?
+    let privateNetwork: Bool
+    private let permissions: [String]
+    var scopes: Set<String> { Set(permissions) }
+
+    static func decode(_ row: CJ) throws -> Self {
+        do { return try JSONDecoder().decode(Self.self, from: JSONEncoder().encode(row)) }
+        catch { throw ComponentAdapterError.denied }
+    }
+
+    var projection: CJ {
+        .object(["id":.id(id), "installation":.id(installation), "entry":.string(entry),
+                 "origin":.string(origin), "name":.string(name), "method":.string(method),
+                 "declaration":.string(declaration), "scopes":.array(permissions.map(CJ.string))])
+    }
+
+    static func validate(_ text: String, limit: Int) throws {
+        guard !text.isEmpty, text.utf8.count <= limit,
+              text.trimmingCharacters(in:.whitespacesAndNewlines) == text,
+              text.rangeOfCharacter(from:.controlCharacters) == nil, !text.contains(where: \.isNewline)
+        else { throw ComponentAdapterError.invalid }
+    }
+
+    private static func scopes(_ p: CJ) throws -> [String] {
+        let values = try p.packageArray("scopes","account")
+        guard (1...128).contains(values.count), Set(values).count == values.count,
+              values.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 256 &&
+                  $0.utf8.allSatisfy { (33...126).contains($0) && ![34,44,92].contains($0) } })
+        else { throw ComponentAdapterError.invalid }
+        return values.sorted()
+    }
+
+    /// Only a shape check. H6 must independently validate the service profile,
+    /// endpoint, root, DNS answers and actual peer before any authentication.
+    private static func validateAddress(_ text: String, origin: Bool) throws {
+        try validate(text,limit:2048)
+        guard !text.contains("\\"), let parts = URLComponents(string:text), let host = parts.host,
+              !host.isEmpty, let scheme = parts.scheme, parts.user == nil, parts.password == nil,
+              parts.query == nil, parts.fragment == nil, (1...65535).contains(parts.port ?? 443),
+              parts.url?.absoluteString == text,
+              ["https","imaps","smtps","smtp+starttls"].contains(scheme),
+              scheme == "https" || (parts.path.isEmpty && parts.port != nil),
+              !origin || (scheme == "https" && parts.path.isEmpty && parts.port == nil && text == "https://" + host)
+        else { throw ComponentAdapterError.invalid }
+    }
+
+    init(registration p: CJ, id: UUID, generation: UUID, owner: UUID,
+         state: ServerState, oauth: Bool = false) throws {
+        guard let workspace = state.workspaceID else { throw ComponentAdapterError.denied }
+        self.workspace = workspace
+        self.id = id
+        self.generation = generation
+        self.owner = owner
+        self.installation = try p.identifier("installation")
+        entry = try p.field("entry")
+        declaration = try p.field("declaration")
+        origin = try p.field("origin")
+        name = try p.field("name")
+        subject = try p.field("subject")
+        method = try p.field("method")
+        permissions = try Self.scopes(p)
+        endpoint = try p["endpoint"].map { _ in try p.field("endpoint") }
+        privateNetwork = p["privateNetwork"] == .bool(true)
+        try Self.validate(name,limit:160)
+        try Self.validate(subject,limit:512)
+        try Self.validateAddress(origin,origin:true)
+        if let endpoint { try Self.validateAddress(endpoint,origin:false) }
+        guard oauth ? method == "oauth" : ["token","appPassword"].contains(method),
+              p["privateNetwork"] == nil || p["privateNetwork"]?.boolValue != nil,
+              !privateNetwork || endpoint != nil,
+              let package = state.installed?[installation.uuidString],
+              let connector = package.manifest.connectors?.first(where:{ $0.id == entry }),
+              let body = package.definitions?[connector.entry],
+              body["connections"]?.list.filter({ $0["id"] == .string(declaration) }).map({ $0["origin"] }) == [.string(origin)],
+              body["operations"]?.list.contains(where: {
+                  $0["execution"]?["adapter"] == .string("host") && $0["connection"] == .string(declaration)
+              }) == true
+        else { throw ComponentAdapterError.denied }
+        try package.requireClient(p)
+        try validateOwner(in:state)
+    }
+
+    func validateOwner(in state: ServerState) throws {
+        try state.requirePairedDevice(owner)
+        guard workspace == state.workspaceID, owner == state.devices?.host,
+              state.devices?.profiles.contains(where:{ $0.id == owner && $0.verifiedHost == true }) == true
+        else { throw ComponentAdapterError.denied }
+    }
+
+    func rotating(_ p: CJ, device: UUID, generation: UUID, in state: ServerState) throws -> Self {
+        guard device == owner, method != "oauth", Set(try Self.scopes(p)).isSubset(of:scopes)
+        else { throw ComponentAdapterError.denied }
+        var fields = try CJ.encoding(self).objectValue ?? [:]
+        fields["hostCapabilities"] = p["hostCapabilities"]
+        fields["scopes"] = p["scopes"]
+        return try Self(registration:.object(fields),id:id,generation:generation,owner:owner,state:state)
+    }
+}
+
+struct HostAccountSecret: Codable, Sendable {
+    let access: String
+    let refresh: String?
+    let expiresAt: Int?
+    let version: UUID
+
+    init(access: String, refresh: String? = nil, expiresAt: Int? = nil) throws {
+        try HostAccount.validate(access,limit:32768)
+        if let refresh { try HostAccount.validate(refresh,limit:32768) }
+        if let expiresAt {
+            guard Double(expiresAt) > Date.now.timeIntervalSince1970, expiresAt < 253_402_300_800
+            else { throw ComponentAdapterError.invalid }
+        }
+        self.access = access
+        self.refresh = refresh
+        self.expiresAt = expiresAt
+        version = UUID()
+    }
+
+    var expired: Bool { expiresAt.map { Double($0) <= Date.now.timeIntervalSince1970 } ?? false }
+}
