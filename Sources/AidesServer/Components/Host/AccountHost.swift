@@ -82,6 +82,7 @@ extension ServerState {
     /// commit. Preserve unrelated Areas, user datasets and delivery receipts.
     mutating func retireAccount(_ id: UUID) {
         components.connections[id] = nil
+        components.syncThrottle?[id] = nil
         let affected = Set((bindings ?? []).filter {
             $0.kind == .connector && components.settings[$0.id]?["connection"]?.uuid == id
         }.map(\.id))

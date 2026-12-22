@@ -10,6 +10,7 @@ struct ServiceSession: Sendable {
     let transport: ServiceTransport
     private let account: HostAccount?
     private let target: ServiceEndpoint?
+    let syncLeases = OSAllocatedUnfairLock(initialState: [UUID:SyncLease]())
     private enum Mutation { case none, dispatched, conflict, unknown }
     private let mutation = OSAllocatedUnfairLock(initialState: Mutation.none)
 
@@ -39,6 +40,11 @@ struct ServiceSession: Sendable {
     func check() async throws {
         try await request.check()
         if let account, try await request.account() != account { throw ComponentAdapterError.denied }
+        let leases = syncLeases.withLock { $0 }
+        if !leases.isEmpty {
+            let state = await request.store.snapshot()
+            for lease in leases.values { try lease.check(in: state) }
+        }
         if mutation.withLock({ $0 == .unknown }) { throw ComponentAdapterError.unknown }
     }
 
