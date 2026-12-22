@@ -1,4 +1,11 @@
 {
+  "Move to": "移至",
+  "Verified": "已核实",
+  "Back to inbox": "返回收件箱",
+  "Each message requires separate approval.": "每封邮件均需单独批准。",
+  "Stopped. Check Activity before retrying.": "已停止。请先在活动中核实结果再重试。",
+  "Review this message": "复核此邮件",
+  "Review selected messages": "复核所选邮件",
   "Apply filters": "应用筛选",
   "First page": "首页",
   "Select messages": "选择邮件",
