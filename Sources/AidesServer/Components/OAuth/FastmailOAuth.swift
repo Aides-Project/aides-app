@@ -4,7 +4,7 @@ import Foundation
 enum FastmailOAuth {
     static let permissions: Set<String> = [
         "mail.list", "mail.body", "mail.attachment", "mail.organize", "mail.trash",
-        "mail.draft", "mail.send", "mail.sync", "mail.agent", "mail.local", "mail.cloud"
+        "mail.folderRename", "mail.folderDelete", "mail.draft", "mail.send", "mail.sync", "mail.agent", "mail.local", "mail.cloud"
     ]
 
     static func profile() throws -> OAuthProvider {
@@ -16,7 +16,7 @@ enum FastmailOAuth {
             scopes: permissions, parameters: ["resource": origin + "/jmap/session"],
             requested: { permissions in
                 guard !permissions.isDisjoint(with: ["mail.list", "mail.body", "mail.attachment",
-                    "mail.organize", "mail.trash", "mail.draft", "mail.send"]) else { throw ComponentAdapterError.denied }
+                    "mail.folderRename", "mail.folderDelete", "mail.organize", "mail.trash", "mail.draft", "mail.send"]) else { throw ComponentAdapterError.denied }
                 var scopes: Set<String> = [JMAPSession.core, JMAPSession.mail]
                 if permissions.contains("mail.send") { scopes.insert(JMAPSession.submission) }
                 return scopes
