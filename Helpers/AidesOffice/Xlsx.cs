@@ -21,7 +21,7 @@ internal sealed partial class Xlsx : IDisposable
     private readonly List<Change> changes = [];
     private readonly bool date1904;
     private readonly bool locked;
-    private readonly string? stylePath;
+    private string? stylePath;
     private int budget = 500_000;
     private int pending;
     private int cellCount;
@@ -111,7 +111,7 @@ internal sealed partial class Xlsx : IDisposable
         var book = Part(Main);
         if (book.Name != S + "workbook") throw new InvalidDataException();
         date1904 = (bool?)book.Element(S + "workbookPr")?.Attribute("date1904") == true;
-        locked = book.Element(S + "workbookProtection") != null;
+        locked = book.Element(S + "workbookProtection")?.HasAttributes == true;
         stylePath = Optional("styles");
         if (stylePath != null)
         {
@@ -236,6 +236,14 @@ internal sealed partial class Xlsx : IDisposable
 
     internal static OfficeResult Run(string action, JsonElement parameters, byte[][] files)
     {
+        if (files.Length != (OfficeJob.HasSource ? 1 : 0)) throw new InvalidDataException();
+        if (action == "transform")
+        {
+            Fields(parameters, "sheet", "range", "filter", "edits");
+            using var copy = new Xlsx(OfficeJob.HasSource ? files[0] : Empty());
+            copy.Apply(parameters);
+            return new OfficeResult(copy.Project(parameters), copy.Save());
+        }
         if (action != "inspect") throw new NotSupportedException();
         Fields(parameters, "sheet", "range", "filter");
         if (files.Length != 1 || !OfficeJob.HasSource) throw new InvalidDataException();

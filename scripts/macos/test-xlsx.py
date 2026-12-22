@@ -10,6 +10,7 @@ import unittest
 from zipfile import ZipFile, ZIP_DEFLATED
 
 from openpyxl import Workbook, load_workbook
+from openpyxl.styles import Font
 
 binary = Path(sys.argv.pop(1)).resolve(strict=True)
 first = "xl/worksheets/sheet1.xml"
@@ -34,6 +35,8 @@ def invoke(source=None, reject=None, **params):
 
 def workbook(formula="=SUM(A1:A2)", protect=False):
     wb = Workbook()
+    # Default openpyxl font emits sz after name, which fails SDK 3.5.1 validation.
+    wb._fonts[0] = Font(name="Calibri")
     tab = wb.active
     tab.title = "Work"
     tab["A1"], tab["A2"], tab["A3"] = 2, 3, formula
@@ -100,6 +103,59 @@ class ReadTests(unittest.TestCase):
                reject="denied")
         invoke(patch(data, "xl/_rels/workbook.xml.rels", b"sheet1.xml", b"sheet9.xml"), reject="invalid")
         invoke(b"\xd0\xcf\x11\xe0", reject="invalid")
+
+
+def write(address, value, kind="number", sheet="Work"):
+    return dict(op="set", sheet=sheet, address=address, type=kind, value=value)
+
+
+def typed(value, kind="text"):
+    return dict(type=kind, value=value)
+
+
+class WriteTests(unittest.TestCase):
+    def test_blank(self):
+        _, data = invoke(edits=[])
+        self.assertEqual(load_workbook(BytesIO(data)).sheetnames, ["Sheet1"])
+
+    def test_creation(self):
+        _, data = invoke(edits=[dict(op="addSheet", sheet="Work"),
+                                dict(op="append", sheet="Work", rows=[[typed(2, "number")], [typed(3, "number")]]),
+                                write("A3", "=SUM(A1:A2)", "formula"), write("B1", "=2+3", "text"),
+                                write("C1", "2025-04-30", "date"), write("D1", 7.25, "money")])
+        tab = load_workbook(BytesIO(data)).active
+        self.assertEqual(tab["B1"].data_type, "s")
+        self.assertEqual(tab["B1"].value, "=2+3")
+        self.assertEqual(tab["A3"].value, "=SUM(A1:A2)")
+        self.assertEqual(tab["C1"].value, datetime(2025, 4, 30))
+        self.assertEqual(tab["D1"].value, 7.25)
+        self.assertEqual(load_workbook(BytesIO(data), data_only=True).active["A3"].value, 5)
+
+    def test_template(self):
+        raw = workbook()
+        _, data = invoke(raw, edits=[write("A2", 7)])
+        self.assertEqual(load_workbook(BytesIO(data)).active["C1"].value, "=AVERAGE(A1:A2)")
+        wb = load_workbook(BytesIO(data), data_only=True)
+        self.assertEqual(wb.active["A3"].value, 9)
+        self.assertEqual(wb.active["B1"].value, 10)
+        self.assertIsNone(wb.active["C1"].value)
+        self.assertIsNone(wb.active["D1"].value)
+        self.assertEqual(wb["日期"]["B1"].value, "00027")
+        self.assertEqual(wb["日期"]["A1"].value, datetime(2025, 4, 30))
+        copy = parts(data)
+        self.assertEqual([name for name, part in parts(raw).items() if part != copy[name]], [first])
+        self.assertEqual(invoke(data, range="A3")[0]["cells"][0]["value"], "9")
+
+    def test_bad_writes(self):
+        for formula in ["A3", "B1", "SQL.REQUEST(1)", "FOO(5)", "A1/0", "2;3", "1&1", "SUM(A1:A1048576)"]:
+            invoke(workbook(), edits=[write("A3", formula, "formula")], reject="invalid")
+        invoke(workbook(protect=True), edits=[write("A2", 7)], reject="denied")
+        invoke(workbook(), edits=[write("A2", "7")], reject="invalid")
+        invoke(workbook(), edits=[write("Z99", "string", "bogus")], reject="invalid")
+        invoke(workbook(), edits=[dict(op="addSheet", sheet="work")], reject="invalid")
+        invoke(workbook(), edits=[dict(op="addSheet", sheet="bad/sheet")], reject="invalid")
+        invoke(workbook(), edits=[dict(op="run", sheet="Work")], reject="invalid")
+        invoke(workbook(), edits=[write("A1", 1)] * 129, reject="limit")
 
 
 if __name__ == "__main__":

@@ -80,7 +80,8 @@ internal sealed partial class Xlsx
             }
         }
         var root = Part("_rels/.rels").Elements().Single(e => Attr(e, "Type") == R.NamespaceName + "/officeDocument");
-        var format = Part(Content).Elements(Types + "Override").Single(e => Attr(e, "PartName") == "/" + Main);
+        var format = Part(Content).Elements(Types + "Override").SingleOrDefault(e => Attr(e, "PartName") == "/" + Main) ??
+                     Part(Content).Elements(Types + "Default").Single(e => Attr(e, "Extension") == "xml");
         if (Target("_rels/.rels", root) != Main ||
             Attr(format, "ContentType") != "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml")
             throw new InvalidDataException();
