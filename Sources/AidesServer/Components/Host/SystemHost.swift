@@ -3,6 +3,11 @@ import Foundation
 
 enum SystemHost {
     static func execute(_ request: HostRequest) async throws -> CJ {
+        if request.action == "ocr" {
+            guard let server = Bundle.main.executableURL else { throw ComponentAdapterError.unavailable }
+            let directory = server.resolvingSymlinksInPath().deletingLastPathComponent()
+            return try await OCRHost.execute(request, directory: directory)
+        }
         throw ComponentAdapterError.unavailable
     }
 }
