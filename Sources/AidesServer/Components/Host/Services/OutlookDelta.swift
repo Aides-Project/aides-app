@@ -1,0 +1,97 @@
+import AidesCore
+import Foundation
+
+extension OutlookMail {
+    static let syncVersion = "graph-folders-v1"
+
+    static func deltaQuery(_ items: [URLQueryItem], key: String) -> Bool {
+        guard items.count == 1, items[0].name == key, let token = items[0].value,
+              !token.isEmpty, token.utf8.count <= 4000, !token.contains("://"),
+              token.utf8.allSatisfy({ (33...126).contains($0) }) else { return false }
+        return true
+    }
+
+    func delta(folder: String, baseline: String?) async throws -> String {
+        let path = ["me","mailFolders",folder,"messages","delta"]
+        let root = try session.endpoint().url(segments:path)
+        var pages = ServicePagination(initial:root,maxPages:48)
+        var link = baseline.map { root.absoluteString + "?" + $0 }
+        var restarting = false, continuing = false
+        while true {
+            let response: ServiceResponse
+            if let link {
+                response = try await session.next(link,pages:&pages,headers:Self.prefer) {
+                    Self.deltaQuery($0,key:continuing ? "$skiptoken" : "$deltatoken")
+                }
+            } else {
+                response = try await session.send(.get,path:path,query:[
+                    .init(name:"$select",value:"id,parentFolderId,isRead")],headers:Self.prefer)
+            }
+            if response.status == 410 || (response.status == 404 &&
+                (try? JSONDecoder().decode(CJ.self,from:response.body))?["error"]?["code"] == .string("SyncStateNotFound")) {
+                guard !restarting, link != nil else { throw ComponentAdapterError.conflict }
+                restarting = true
+                continuing = false
+                link = nil
+                pages = ServicePagination(initial:root,maxPages:48)
+                continue
+            }
+            let page = try OutlookOAuth.json(response)
+            guard let rows = page["value"]?.arrayValue, rows.count <= 2048,
+                  (page["@odata.nextLink"] == nil) != (page["@odata.deltaLink"] == nil)
+            else { throw ComponentAdapterError.invalid }
+            // Duplicates, removals and out-of-order events are legal. Never
+            // increment/decrement an unread counter based on event order.
+            for row in rows {
+                _ = try Self.remote(row)
+                if let removed = row["@removed"] {
+                    guard removed.objectValue != nil else { throw ComponentAdapterError.invalid }
+                } else if let parent = row["parentFolderId"], parent != .string(folder) {
+                    throw ComponentAdapterError.conflict
+                }
+            }
+            if page["@odata.nextLink"] != nil {
+                link = try page.field("@odata.nextLink")
+                continuing = true
+                continue
+            }
+            let terminal = try session.endpoint().validate(page.field("@odata.deltaLink"))
+            guard terminal.path(percentEncoded:true) == root.path(percentEncoded:true),
+                  let parts = URLComponents(url:terminal,resolvingAgainstBaseURL:false),
+                  Self.deltaQuery(parts.queryItems ?? [],key:"$deltatoken"),
+                  let query = parts.percentEncodedQuery, query.utf8.count <= 4096 else { throw ComponentAdapterError.denied }
+            // Persist only the opaque, exactly encoded query. The authoritative
+            // path is derived from the same current folder on the next round.
+            return query
+        }
+    }
+
+    func refresh() async throws -> CJ {
+        try await session.syncWithRows(queryVersion:Self.syncVersion,mode:.snapshot) { _, committed in
+            var rows = [SyncChange]()
+            for box in try await directory() {
+                let id = try Self.remote(box)
+                let key = try TaskBasis.fingerprint([scope,id,Self.syncVersion])
+                let query = try await delta(folder:id,baseline:committed[key]?.stringValue)
+                rows.append(.upsert(key,.string(query)))
+            }
+            let inbox = try await get(["mailFolders","inbox"],"id,unreadItemCount")
+            let key = try TaskBasis.fingerprint([scope,Self.remote(inbox),Self.syncVersion])
+            guard rows.contains(where:{ if case .upsert(let id,_) = $0 { return key == id }; return false }),
+                  let count = inbox["unreadItemCount"]?.intValue, count >= 0 else { throw ComponentAdapterError.conflict }
+            rows.append(.upsert("unread",.int(count)))
+            return .page(rows,next:nil,baseline:"folders")
+        } project: { rows in
+            guard let count = rows["unread"]?.intValue else { throw ComponentAdapterError.invalid }
+            return .object(["status":.string("ok"),"updated":.string(ISO8601DateFormatter().string(from:.now)),
+                            "unread":.int(count)])
+        }
+    }
+
+    func snapshot() async throws -> CJ {
+        guard let cached = try await session.cachedSync(operation:"refresh",input:.object([:]),queryVersion:Self.syncVersion),
+              let count = cached.result["unread"]?.intValue, let updated = cached.result["updated"]?.stringValue
+        else { return .object(["status":.string("empty")]) }
+        return .object(["status":.string("ok"),"updated":.string(updated),"unread":.int(count),"stale":.bool(cached.stale)])
+    }
+}
