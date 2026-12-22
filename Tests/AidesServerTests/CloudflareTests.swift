@@ -254,6 +254,67 @@ struct CloudflareTests {
         #expect(activity.filter { $0.hasSuffix("purge_cache") }.count == 1)
         #expect(activity.filter { $0.hasPrefix("POST zones") }.count == 2)
         #expect(activity.filter { $0.hasPrefix("DELETE") }.count == 1)
+        if path != nil {
+            let widgets = try await service.store.update { state in
+                var all = [ComponentBinding]()
+                for widget in try #require(state.installed?[installation.uuidString]?.manifest.widgets) {
+                    try state.saveBinding(.object(["installation":.id(installation),"area":.id(area.id),"kind":.string("widget"),
+                        "entry":.string(widget.id),"connector":.id(source.id)]),registry:registry)
+                    all.append(try #require(state.bindings?.last))
+                }
+                return all
+            }
+            #expect(widgets.count == 5)
+            for widget in widgets {
+                let operation = try #require(before.installed?[widget.component]?.definition(widget)?["dataSources"]?.list.first?["operation"])
+                var fields = selection
+                if operation == .string("workerstats") { fields["resource"] = .string(resources[4]) }
+                if ["workerstats","traffic"].contains(operation.text) { fields["days"] = .int(1) }
+                let answer = try await service.invokePage(.object(["action":.string("invoke"),"area":.id(area.id),
+                    "binding":.id(widget.id),"version":.int(widget.version),"operation":operation,"requestID":.id(UUID()),
+                    "hostCapabilities":HostCapability.advertisement,"presentationVersion":.int(4),"readOnly":.bool(true),
+                    "input":.object(fields)]),device:remote.id,delivery:delivery)
+                #expect(answer["data"]?["status"] == .string("ok"))
+                #expect(answer["data"]?["summary"] == nil)
+            }
+        }
+
+        // Same domain in another account and Area. Grant only read permissions
+        // even though the connector exposes a write. Approval must not elevate it.
+        let secondary = Area(name:"Other",icon:.book,sortOrder:1)
+        let secondZone = other + "/" + String(repeating:"c",count:32)
+        let secondaryAccount = try await manage("connect", [
+            "installation":.id(installation),"entry":.string(entry),"origin":.string(CloudflareService.origin),
+            "declaration":.string("cloudflare"),"name":.string("Read only"),"method":.string("token"),
+            "subject":.string(other),"scopes":.array(["zone.read","dns.read"].map(CJ.string)),"secret":.string("readonly")])
+        let secondaryID = try secondaryAccount.identifier("connection")
+        let reader = try await service.store.update { state in
+            state.app.areas.append(secondary)
+            state.components.areaMembers?[secondary.id] = [installation.uuidString]
+            try state.saveBinding(.object(["installation":.id(installation),"area":.id(secondary.id),"kind":.string("connector"),
+                "entry":.string(entry),"resources":.array([.string(secondZone)]),"connection":.id(secondaryID),
+                "operations":.array(["dns","dnscreate"].map(CJ.string))]),registry:registry)
+            let grant = try #require(state.bindings?.last)
+            try state.saveBinding(.object(["installation":.id(installation),"area":.id(secondary.id),"kind":.string("view"),
+                "entry":.string(path == nil ? "panel" : "records"),"connector":.id(grant.id)]),registry:registry)
+            return try #require(state.bindings?.last)
+        }
+        func readOnly(_ op: String, key: UUID = UUID()) async throws -> CJ {
+            var input = op == "dns" ? [:] : create
+            input["resource"] = .string(secondZone)
+            return try await service.invokePage(.object(["action":.string(op == "approve" ? "approve" : "invoke"),
+                "binding":.id(reader.id),"area":.id(secondary.id),"version":.int(reader.version),
+                "operation":.string(op),"approval":.id(key),"allow":.bool(true),"requestID":.id(key),
+                "input":.object(input),"hostCapabilities":HostCapability.advertisement,"presentationVersion":.int(4),
+                "readOnly":.bool(op == "dns")]),device:remote.id,delivery:delivery)
+        }
+        #expect(try await readOnly("dns")["data"]?["status"] == .string("empty"))
+        let unauthorized = UUID()
+        #expect(try await readOnly("dnscreate",key:unauthorized)["status"] == .string("waiting"))
+        await #expect(throws:ComponentAdapterError.denied) { try await readOnly("approve",key:unauthorized) }
+        _ = try await manage("disconnect", ["connection":.id(secondaryID)])
+        await #expect(throws:(any Error).self) { try await readOnly("dns") }
+        #expect(try await call("dns",selection)["data"]?["status"] == .string("empty"))
         let profile = try #require(try CloudflareOAuth.profile(.init(clientID: "fixture", remoteScopes: ["account.read":["account.read"]])))
         let callback = try await OAuthCallback(provider:profile,expiry:.now + .seconds(30))
         defer { callback.close() }
