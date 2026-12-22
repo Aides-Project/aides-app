@@ -82,6 +82,42 @@ class Peer(http.server.BaseHTTPRequestHandler):
         self.reply(doc)
 
 
+    def do_POST(self):
+        mode = self.mode()
+        data = self.rfile.read(int(self.headers["Content-Length"]))
+        assert self.path == "/jmap/api/"
+        packet = json.loads(data)
+        result = []
+        for index, (name, args, tag) in enumerate(packet["methodCalls"]):
+            assert args["accountId"] == "A"
+            assert tag == "c%d" % index
+            assert packet["using"] == ([core, mail, submission] if name.startswith(("Identity/", "EmailSubmission/"))
+                                       else [core, mail])
+            row = {"accountId": "B" if mode == "account" else "A"}
+            if name.endswith("/get"):
+                if index > 0:
+                    assert args["#ids"] == dict(resultOf="c0", name="Email/query", path="/ids")
+                ids = args.get("ids", ["m"])
+                if mode == "id":
+                    ids = ["unrequested"]
+                row.update(state="S", list=[{"id": x, "subject": "Demo", "bodyValues": {}} for x in ids], notFound=[])
+            elif name == "Email/query":
+                row.update(queryState="Q", ids=["m"], position=args["position"])
+            elif name.endswith("/changes"):
+                old = args["sinceState"]
+                if mode == "expired":
+                    result.append(["error", dict(type="cannotCalculateChanges"), tag])
+                    continue
+                row.update(oldState=old, newState="T" if old == "S" else ("S" if mode == "loop" else "U"),
+                           hasMoreChanges=old == "S" or mode == "loop", created=[], updated=["m"], destroyed=[])
+            else:
+                raise AssertionError(name)
+            result.append([name, row, "foreign" if mode == "tag" else tag])
+        if mode == "extra":
+            result.append(["Email/set", {"accountId": "A"}, "c2"])
+        self.reply(dict(methodResponses=result))
+
+
 with http.server.HTTPServer(("127.0.0.1", 0), Peer) as server:
     server.socket = tls.wrap_socket(server.socket, server_side=True)
     print(server.server_port, flush=True)
