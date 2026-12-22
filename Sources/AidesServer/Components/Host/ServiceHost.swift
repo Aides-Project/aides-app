@@ -59,7 +59,7 @@ struct ServiceRoute: Sendable {
 }
 
 enum ServiceHost {
-    static let adapters: [any ServiceAdapter.Type] = []
+    static let adapters: [any ServiceAdapter.Type] = [CloudflareService.self]
 
     static func execute(_ request: HostRequest, adapters: [any ServiceAdapter.Type] = adapters,
                         transport: ServiceTransport = .init()) async throws -> CJ {
