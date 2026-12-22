@@ -132,6 +132,17 @@ struct FileSavePlan {
             guard fields.isEmpty, let array = batch.arrayValue else { throw ComponentAdapterError.invalid }
             items = array
         } else { items = [.object(fields)] }
+        return try await evaluate(request, scope: scope, action: action, items: items, preview: preview)
+    }
+
+    /// Reuse the exact preflight for derived names without replacing the
+    /// invocation, its caller, or the approval payload.
+    static func previewMoves(_ items: [CJ], request: HostRequest, scope: HostFileScope) async throws -> CJ {
+        try await evaluate(request, scope: scope, action: "move", items: items, preview: true).report
+    }
+
+    private static func evaluate(_ request: HostRequest, scope: HostFileScope, action: String,
+                                 items: [CJ], preview: Bool) async throws -> Self {
         guard (1...32).contains(items.count), action != "delete" || items.count == 1 else { throw ComponentAdapterError.limit }
         var steps = [FileSaveStep](), names = [String](), statuses = [String](), seen = [String:Int]()
         var size = 0
