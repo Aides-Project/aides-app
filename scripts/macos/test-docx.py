@@ -181,6 +181,23 @@ class DocumentTests(unittest.TestCase):
         self.assertEqual(updated["sections"][1]["footer"], "B")
         self.assertEqual(parts(copy)["word/document.xml"], contents["word/document.xml"])
 
+    def test_untouched_style_and_extension(self):
+        block = dict(type="paragraph", text="Original", style="Heading1")
+        _, data = invoke(dict(blocks=[block]))
+        contents = parts(data)
+        contents["word/styles.xml"] += b"  "
+        original = contents["word/document.xml"].replace(
+            b"<w:document ", b'<w:document xmlns:custom="urn:synthetic" '
+            b'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="custom" ')
+        contents["word/document.xml"] = original.replace(b"<w:p>", b'<w:p custom:tag="unchanged">')
+        data = archive(contents)
+        edit = dict(type="insert", anchor="p0", blocks=[dict(block, text="Added")])
+        _, copy = invoke(dict(version=inspect(data)["version"], edits=[edit]), data)
+        reopened = parts(copy)
+        self.assertEqual(reopened["word/styles.xml"], contents["word/styles.xml"])
+        self.assertIn(b'custom:tag="unchanged"', reopened["word/document.xml"])
+        self.assertIn("Added", apple_read(copy))
+
     def test_attachment_guards(self):
         image = dict(type="image", attachment=0, description="Blue square")
         view, data = invoke(dict(blocks=[image]), images=[png()])
