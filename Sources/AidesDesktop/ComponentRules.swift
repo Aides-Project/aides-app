@@ -20,6 +20,11 @@ struct ComponentRules: View {
                         Text(L10n.lookup(status.capitalized) + " · " + String(rule.text("target").prefix(8)))
                             .desktopUIFont(.caption).foregroundStyle(.secondary)
                     }
+                    let sync = BackgroundReadDisclosure.status(rule)
+                    if !sync.isEmpty {
+                        Text(verbatim: sync.joined(separator:" · "))
+                            .desktopUIFont(.caption).foregroundStyle(.secondary)
+                    }
                     if let result = rule["result"] {
                         DisclosureGroup(L10n.text("Result")) { Text(result.printable).textSelection(.enabled) }
                     }
@@ -58,6 +63,57 @@ struct ComponentRules: View {
 }
 
 enum BackgroundReadDisclosure {
+    static func scope(_ binding: ComponentJSON, account: ComponentJSON?, input: ComponentJSON) -> [String] {
+        var fields = [L10n.text("Read-only sync"), binding.fieldName]
+        if let account {
+            fields.append([account.fieldName, String(account.fieldID.prefix(8)), account.text("origin")]
+                .filter { !$0.isEmpty }.joined(separator:" · "))
+        }
+        let resources = binding.strings("resources")
+        if let resource = input["resource"]?.stringValue {
+            fields.append(resource)
+        } else if !resources.isEmpty {
+            fields.append(resources.joined(separator:", "))
+        }
+        if input.objectValue?.keys.contains(where: { $0 != "resource" }) == true {
+            fields.append(input.prettyJSON)
+        }
+        return fields.filter { !$0.isEmpty }
+    }
+
+    static func status(_ rule: ComponentJSON, at now: Date = .now,
+                       language: AppLanguage = DesktopLocalization.shared.language) -> [String] {
+        guard rule.flag("network") else { return [] }
+        func label(_ key: String) -> String { L10n.lookup(key, language:language) }
+        func date(_ timestamp: Int) -> String {
+            let locale = language == .system ? Locale.autoupdatingCurrent : Locale(identifier:language.rawValue)
+            return Date(timeIntervalSince1970:Double(timestamp)).formatted(
+                Date.FormatStyle(date:.abbreviated,time:.shortened).locale(locale))
+        }
+        var fields = [String]()
+        if let stamp = rule["lastRefresh"]?.intValue {
+            fields.append(label("Last successful sync") + " " + date(stamp))
+            if rule.flag("stale") { fields.append(label("Snapshot may be outdated")) }
+        }
+        if let pages = rule["pages"]?.intValue {
+            fields.append(label(rule.flag("rebuilding") ? "Rebuilding snapshot" : "Pages saved") + " · " + String(pages))
+        }
+        let issue: String? = switch rule.text("issue") {
+        case "conflict": "Sync conflict"
+        case "invalid": "Invalid sync response"
+        case "limit": "Sync limit reached"
+        case "throttled": "Rate limited"
+        case "unavailable": "Sync unavailable"
+        case "unknown": "Unknown result"
+        default: nil
+        }
+        if let issue { fields.append(label(issue)) }
+        if let retry = rule["retryAfter"]?.intValue, Double(retry) > now.timeIntervalSince1970 {
+            fields.append(label("Retry after") + " " + date(retry))
+        }
+        return fields
+    }
+
     static func fields(_ execution: ComponentJSON, configuration: ComponentJSON?, input: ComponentJSON) -> [String] {
         let bound = Set(execution.strings("bind"))
         return execution.strings("query").compactMap { key in
@@ -153,10 +209,18 @@ private struct ComponentRuleEditor: View {
                     }.desktopSelectionControl()
                     if refresh {
                         if let execution = selected?["execution"] {
-                            Text(execution.text("url")).desktopUIFont(.caption)
-                            Text(binding?.text("name") ?? "").desktopUIFont(.caption)
-                            let fields = BackgroundReadDisclosure.fields(execution,configuration:binding?["configuration"],input:input)
-                            Text(fields.joined(separator:"\n")).desktopUIFont(.caption).textSelection(.enabled)
+                            if HostCapability.isSync(execution), let binding {
+                                let account = client.connections.first { $0.fieldID == binding.text("connection") }
+                                let scope = BackgroundReadDisclosure.scope(binding, account:account, input:input)
+                                Text(verbatim: scope.joined(separator:"\n"))
+                                    .desktopUIFont(.caption).textSelection(.enabled)
+                                    .onChange(of:scope) { network = false }
+                            } else {
+                                Text(execution.text("url")).desktopUIFont(.caption)
+                                Text(binding?.text("name") ?? "").desktopUIFont(.caption)
+                                let fields = BackgroundReadDisclosure.fields(execution,configuration:binding?["configuration"],input:input)
+                                Text(fields.joined(separator:"\n")).desktopUIFont(.caption).textSelection(.enabled)
+                            }
                         }
                         Toggle(L10n.text("Allow background network reads"),isOn:$network).toggleStyle(.switch)
                             .onChange(of:input) { network = false }
