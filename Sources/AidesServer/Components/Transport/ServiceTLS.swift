@@ -1,0 +1,181 @@
+import Foundation
+import NIOCore
+import NIOPosix
+import NIOSSL
+import NIOTLS
+import Security
+
+struct ServiceTransport: Sendable {
+    static let maximum = 64 * 1024 * 1024
+    private let anchor: Data?
+
+    init() { anchor = nil }
+
+    #if DEBUG
+    /// Test-only routing, restricted to loopback and a caller-provided isolated CA.
+    private var loopbackPort: Int?
+    init(loopbackTestAnchor: Data, port: Int) {
+        anchor = loopbackTestAnchor
+        loopbackPort = port
+    }
+    #endif
+
+    private static let workers: OperationQueue = {
+        let queue = OperationQueue()
+        queue.maxConcurrentOperationCount = 4
+        return queue
+    }()
+
+    private func resolve(_ endpoint: ServiceEndpoint, deadline: NIODeadline) async throws -> SocketAddress {
+        #if DEBUG
+        if let loopbackPort {
+            return try SocketAddress(ipAddress: "127.0.0.1", port: loopbackPort)
+        }
+        #endif
+        let loop = MultiThreadedEventLoopGroup.singleton.next()
+        let result = loop.makePromise(of: SocketAddress.self)
+        let timer = loop.scheduleTask(deadline: deadline) { result.fail(ServiceTransportError.timeout) }
+        defer { timer.cancel() }
+        Self.workers.addOperation {
+            guard NIODeadline.now() < deadline else { return }
+            result.completeWith(Result { try ServiceAddress.resolve(endpoint) })
+        }
+        return try await result.futureResult.get()
+    }
+
+    /// No system HTTP stack, proxy, automatic redirects, implicit retries or second lookup.
+    func connect<Input: Sendable, Output: Sendable, Value: Sendable>(
+        _ endpoint: ServiceEndpoint, timeout: Int,
+        configure: @escaping @Sendable (ChannelPipeline.SynchronousOperations) throws -> Void,
+        perform: @escaping @Sendable (NIOAsyncChannelInboundStream<Input>, NIOAsyncChannelOutboundWriter<Output>) async throws -> Value
+    ) async throws -> Value {
+        guard (1...120).contains(timeout) else { throw ServiceTransportError.limit }
+        let deadline = NIODeadline.now() + .seconds(Int64(timeout))
+        let address = try await resolve(endpoint, deadline: deadline)
+        try Task.checkCancellation()
+        guard deadline > .now() else { throw ServiceTransportError.timeout }
+        let connection: (NIOAsyncChannel<Input, Output>, EventLoopFuture<Void>)
+        do {
+            connection = try await ClientBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+                .connectTimeout(deadline - .now()).connect(to: address) { channel in
+                    channel.eventLoop.makeCompletedFuture {
+                        let pipeline = channel.pipeline.syncOperations
+                        let ready = channel.eventLoop.makePromise(of: Void.self)
+                        let gate = try ServiceTLS(endpoint, address: address, anchor: anchor, ready: ready)
+                        try pipeline.addHandler(gate)
+                        try configure(pipeline)
+                        return (try NIOAsyncChannel<Input, Output>(wrappingChannelSynchronously: channel), ready.futureResult)
+                    }
+                }
+        } catch {
+            throw deadline <= .now() ? ServiceTransportError.timeout : .connection
+        }
+        let (stream, ready) = connection
+        let channel = stream.channel
+        let timer = channel.eventLoop.scheduleTask(deadline: deadline) { channel.close(promise: nil) }
+        defer { timer.cancel() }
+        do {
+            return try await withTaskCancellationHandler {
+                try await stream.executeThenClose { input, output in
+                    do { try await ready.get() } catch { throw ServiceTransportError.connection }
+                    try Task.checkCancellation()
+                    let value = try await perform(input, output)
+                    try Task.checkCancellation()
+                    guard deadline > .now() else { throw ServiceTransportError.timeout }
+                    return value
+                }
+            } onCancel: {
+                channel.close(promise: nil)
+            }
+        } catch {
+            try Task.checkCancellation()
+            if deadline <= .now() { throw ServiceTransportError.timeout }
+            throw error
+        }
+    }
+}
+
+/// First handler until the peer has been checked. No application bytes are
+/// delivered or accepted before a verified TLS handshake.
+private final class ServiceTLS: ChannelInboundHandler {
+    typealias InboundIn = ByteBuffer
+    private let address: SocketAddress
+    private let handler: NIOSSLClientHandler
+    private let ready: EventLoopPromise<Void>
+    private var active = false
+
+    init(_ endpoint: ServiceEndpoint, address: SocketAddress, anchor: Data?, ready: EventLoopPromise<Void>) throws {
+        self.address = address
+        self.ready = ready
+        var config = TLSConfiguration.makeClientConfiguration()
+        config.minimumTLSVersion = .tlsv12
+        // Once the request deadline expires, do not wait for a peer close_notify.
+        config.shutdownTimeout = .seconds(0)
+        config.certificateVerification = .fullVerification
+        let context = try NIOSSLContext(configuration: config)
+        let host = endpoint.host
+        let literal = try? SocketAddress(ipAddress: host, port: endpoint.port)
+        handler = try NIOSSLClientHandler(context: context, serverHostname: literal == nil ? host : nil) { chain, promise in
+            // Prevent unsolicited network requests to certificate-supplied URLs.
+            DispatchQueue.global().async {
+                let valid = Self.verify(chain, for: host, anchor: anchor)
+                promise.succeed(valid ? .certificateVerified : .failed)
+            }
+        }
+    }
+
+    private static func verify(_ chain: [NIOSSLCertificate], for host: String, anchor: Data?) -> Bool {
+        let certificates = chain.compactMap { item -> SecCertificate? in
+            guard let bytes = try? item.toDERBytes() else { return nil }
+            return SecCertificateCreateWithData(nil, Data(bytes) as CFData)
+        }
+        var result: SecTrust?
+        let policy = SecPolicyCreateSSL(true, host as CFString)
+        guard !chain.isEmpty, certificates.count == chain.count,
+              SecTrustCreateWithCertificates(certificates as CFArray, policy, &result) == errSecSuccess,
+              let trust = result, SecTrustSetNetworkFetchAllowed(trust, false) == errSecSuccess else { return false }
+        #if DEBUG
+        if let anchor {
+            guard let ca = SecCertificateCreateWithData(nil, anchor as CFData),
+                  SecTrustSetAnchorCertificates(trust, [ca] as CFArray) == errSecSuccess,
+                  SecTrustSetAnchorCertificatesOnly(trust, true) == errSecSuccess else { return false }
+        }
+        #endif
+        return SecTrustEvaluateWithError(trust, nil)
+    }
+
+    func channelActive(context: ChannelHandlerContext) {
+        guard context.channel.remoteAddress == address else { return reject(context) }
+        context.fireChannelActive()
+        do {
+            try context.pipeline.syncOperations.addHandler(handler, position: .first)
+        } catch { reject(context) }
+    }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        guard active else { return reject(context) }
+        context.fireChannelRead(data)
+    }
+
+    func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
+        if let tls = event as? TLSUserEvent, case .handshakeCompleted = tls {
+            active = true
+            ready.succeed()
+        }
+        context.fireUserInboundEventTriggered(event)
+    }
+
+    private func reject(_ context: ChannelHandlerContext) {
+        ready.fail(ServiceTransportError.connection)
+        context.close(promise: nil)
+    }
+
+    func errorCaught(context: ChannelHandlerContext, error: Error) { reject(context) }
+
+    func channelInactive(context: ChannelHandlerContext) {
+        ready.fail(ServiceTransportError.connection)
+        context.fireChannelInactive()
+    }
+
+    func handlerRemoved(context: ChannelHandlerContext) { ready.fail(ServiceTransportError.connection) }
+}

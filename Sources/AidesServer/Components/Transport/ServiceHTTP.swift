@@ -1,0 +1,153 @@
+import Foundation
+import NIOCore
+import NIOHTTP1
+
+struct ServiceResponse: Sendable {
+    let status: Int
+    let headers: [String: String]
+    let body: Data
+
+    var retryAfter: Int? {
+        guard let value = headers["retry-after"] else { return nil }
+        if let seconds = Int(value), seconds >= 0 { return seconds }
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.timeZone = TimeZone(secondsFromGMT: 0)
+        format.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
+        guard let date = format.date(from: value) else { return nil }
+        return max(0, Int(date.timeIntervalSinceNow.rounded(.up)))
+    }
+
+    fileprivate var redirected: Bool { (300...399).contains(status) && status != 304 }
+}
+
+extension ServiceTransport {
+    func send(_ endpoint: ServiceEndpoint, url: URL, method: String, headers: [String: String] = [:],
+              body: Data? = nil, limit: Int = 2_097_152, timeout: Int = 30) async throws -> ServiceResponse {
+        let result = try await exchange(endpoint, url, method, headers, body, limit, timeout)
+        guard !result.redirected else { throw ServiceTransportError.redirect }
+        return result
+    }
+
+    func download(_ endpoint: ServiceEndpoint, url: URL, headers: [String: String] = [:],
+                  ticketHosts: Set<String>, limit: Int) async throws -> ServiceResponse {
+        var response = try await exchange(endpoint, url, "GET", headers, nil, limit, 30)
+        var seen: Set<String> = [url.absoluteString]
+        while response.redirected {
+            guard [301, 302, 303, 307, 308].contains(response.status), let location = response.headers["location"],
+                  seen.count <= 3, seen.insert(location).inserted else { throw ServiceTransportError.redirect }
+            let (target, ticket) = try Self.ticketURL(location, hosts: ticketHosts)
+            // No inheritance of caller headers (even on same-origin redirects).
+            response = try await exchange(target, ticket, "GET", [:], nil, limit, 30)
+        }
+        return response
+    }
+
+    func ticket(_ absolute: String, hosts: Set<String>, method: String = "GET", headers: [String: String] = [:],
+                body: Data? = nil, limit: Int) async throws -> ServiceResponse {
+        let (endpoint, url) = try Self.ticketURL(absolute, hosts: hosts)
+        guard ["GET", "PUT"].contains(method), headers.keys.allSatisfy({
+            ["range", "content-range", "content-type"].contains($0.lowercased())
+        }) else { throw ServiceTransportError.request }
+        return try await send(endpoint, url: url, method: method, headers: headers, body: body, limit: limit)
+    }
+
+    private static func ticketURL(_ absolute: String, hosts: Set<String>) throws -> (ServiceEndpoint, URL) {
+        guard let host = URLComponents(string: absolute, encodingInvalidCharacters: false)?.host?.lowercased(),
+              hosts.contains(host) else { throw ServiceTransportError.redirect }
+        let endpoint = try ServiceEndpoint(official: "https://" + host)
+        return (endpoint, try endpoint.validate(absolute))
+    }
+
+    private func exchange(_ endpoint: ServiceEndpoint, _ url: URL, _ method: String, _ headers: [String: String],
+                          _ body: Data?, _ limit: Int, _ timeout: Int) async throws -> ServiceResponse {
+        guard (0...Self.maximum).contains(limit), (body?.count ?? 0) <= Self.maximum else {
+            throw ServiceTransportError.limit
+        }
+        let checked = try endpoint.validate(url.absoluteString)
+        let path = checked.path(percentEncoded: true)
+        let uri = (path.isEmpty ? "/" : path) + (checked.query(percentEncoded: true).map { "?" + $0 } ?? "")
+        let fields = try Self.fields(endpoint, method: method, headers: headers, size: body?.count)
+        let head = HTTPRequestHead(version: .http1_1, method: HTTPMethod(rawValue: method), uri: uri, headers: fields)
+        do {
+            return try await connect(endpoint, timeout: timeout, configure: { pipeline in
+                var limits = NIOHTTPDecoderLimitConfiguration()
+                limits.maxHeaderFieldCount = 128
+                limits.maxHeaderListSize = 65_536
+                try pipeline.addHTTPClientHandlers(decoderLimitConfiguration: limits)
+            }) { (input: NIOAsyncChannelInboundStream<HTTPClientResponsePart>,
+                  output: NIOAsyncChannelOutboundWriter<HTTPClientRequestPart>) in
+                try await output.write(.head(head))
+                if let body {
+                    var position = body.startIndex
+                    while position < body.endIndex {
+                        try Task.checkCancellation()
+                        let end = min(position + 65_536, body.endIndex)
+                        try await output.write(.body(.byteBuffer(ByteBuffer(bytes: body[position..<end]))))
+                        position = end
+                    }
+                }
+                try await output.write(.end(nil))
+                return try await Self.receive(input, limit: limit)
+            }
+        } catch let error as ServiceTransportError { throw error }
+        catch is CancellationError { throw CancellationError() }
+        catch { throw ServiceTransportError.connection }
+    }
+
+    private static func fields(_ endpoint: ServiceEndpoint, method: String, headers: [String: String],
+                               size: Int?) throws -> HTTPHeaders {
+        let methods = ["GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE", "PROPFIND", "MKCOL", "COPY", "MOVE"]
+        let allowed: Set<String> = [
+            "authorization", "accept", "content-type", "if-none-match", "if-match", "if-modified-since", "if-range",
+            "range", "content-range", "prefer", "consistencylevel", "notion-version", "depth", "destination",
+            "overwrite", "mcp-protocol-version", "mcp-session-id", "idempotency-key"
+        ]
+        guard methods.contains(method), size == nil || !["GET", "HEAD"].contains(method),
+              headers.values.reduce(0, { $0 + $1.utf8.count }) <= 32_768 else { throw ServiceTransportError.request }
+        var fields: HTTPHeaders = ["Host": endpoint.authority, "Accept-Encoding": "identity", "Connection": "close"]
+        for (name, value) in headers {
+            guard name.utf8.allSatisfy({ $0 < 128 }), allowed.contains(name.lowercased()), !fields.contains(name: name),
+                  value.utf8.allSatisfy({ (32...126).contains($0) }) else { throw ServiceTransportError.request }
+            if name.lowercased() == "destination" {
+                guard ["COPY", "MOVE"].contains(method) else { throw ServiceTransportError.request }
+                _ = try endpoint.validate(value)
+            }
+            fields.add(name: name, value: value)
+        }
+        if let size { fields.add(name: "Content-Length", value: String(size)) }
+        return fields
+    }
+
+    private static func receive(_ input: NIOAsyncChannelInboundStream<HTTPClientResponsePart>,
+                                limit: Int) async throws -> ServiceResponse {
+        var status: Int?
+        var fields = [String: String]()
+        var bytes = Data()
+        for try await part in input {
+            try Task.checkCancellation()
+            switch part {
+            case .head(let head):
+                guard status == nil, head.status.code >= 200 else { throw ServiceTransportError.response }
+                status = Int(head.status.code)
+                for (name, value) in head.headers {
+                    let key = name.lowercased()
+                    if ["location", "etag", "retry-after", "content-encoding", "content-length", "content-range",
+                        "transfer-encoding", "content-type", "mcp-session-id"].contains(key) {
+                        guard fields.updateValue(value, forKey: key) == nil else { throw ServiceTransportError.response }
+                    }
+                }
+                guard fields["content-encoding"]?.lowercased() ?? "identity" == "identity",
+                      fields["transfer-encoding"]?.lowercased() ?? "chunked" == "chunked"
+                else { throw ServiceTransportError.response }
+            case .body(let chunk):
+                guard chunk.readableBytes <= limit - bytes.count else { throw ServiceTransportError.limit }
+                bytes.append(contentsOf: chunk.readableBytesView)
+            case .end:
+                guard let status else { throw ServiceTransportError.response }
+                return ServiceResponse(status: status, headers: fields, body: bytes)
+            }
+        }
+        throw ServiceTransportError.connection
+    }
+}
