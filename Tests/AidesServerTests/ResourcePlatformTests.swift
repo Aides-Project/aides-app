@@ -256,3 +256,35 @@ extension ResourcePlatformTests {
         #expect(try Data(contentsOf:file) == bytes)
     }
 }
+
+extension ResourcePlatformTests {
+    @Test func detachedCopiesAreVerifiedBeforeRebinding() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let registry = ComponentRegistry(workspace:root)
+        let area = Area(name:"Study",icon:.book,sortOrder:0)
+        var state = ServerState()
+        state.app.areas = [area]
+        var set = ComponentDataset(area:area.id,name:"Course",definition:ComponentDataset.documents)
+        let bytes = Data("Optics".utf8)
+        let doc = LibraryDocument(binding:set.id,name:"topic.md",digest:LocalImport.digest(bytes),version:1)
+        set.documentIDs = [doc.id]
+        state.documents = [doc]
+        state.components.datasets[set.id] = set
+        let copy = registry.file(doc.id)
+        try LocalImport.makeDirectory(copy.deletingLastPathComponent())
+        try Data("Wrong".utf8).write(to:copy)
+        try state.migrateDocumentCollections(registry:registry)
+        #expect(state.components.datasets[set.id]?.copiesVerified == false)
+        let request = CJ.object(["action":.string("deleteDataset"),"dataset":.id(set.id)])
+        #expect(throws:(any Error).self) { try state.editDataset(request,in:registry) }
+        try bytes.write(to:copy)
+        try state.migrateDocumentCollections(registry:registry)
+        #expect(state.components.datasets[set.id]?.copiesVerified == true)
+        #expect(state.components.settings.isEmpty)
+        state.documents?.append(doc)
+        try state.migrateDocumentCollections(registry:registry)
+        #expect(state.components.datasets[set.id]?.copiesVerified == false)
+        #expect(try Data(contentsOf:copy) == bytes)
+    }
+}

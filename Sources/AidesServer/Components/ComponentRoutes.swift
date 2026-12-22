@@ -33,7 +33,7 @@ extension OperationGateway {
         if current.components.areaMembers != nil || current.bindings?.isEmpty == false || current.components.pausedAreas != nil {
             try await store.update { $0.migrateComponentMembership() }
         }
-        if current.documents?.isEmpty == false {
+        if current.documents?.isEmpty == false || current.components.datasets.values.contains(where:{ !$0.documentIDs.isEmpty }) {
             try await store.update { try $0.migrateDocumentCollections(registry:registry) }
         }
         let live = Set((current.installed ?? [:]).values.map(\.directoryName))
@@ -111,7 +111,7 @@ extension ComponentRegistry {
                 guard case .deleteCopy(let collection,_,let version) = edit.change, set.id == collection,
                       document.version == version else { throw Abort(.forbidden) }
                 try state.requireArea(set.area)
-                guard set.definition == ComponentDataset.documents, set.documentIDs.contains(id), set.revision < Int.max else { throw Abort(.forbidden) }
+                guard set.copiesVerified != false, set.definition == ComponentDataset.documents, set.documentIDs.contains(id), set.revision < Int.max else { throw Abort(.forbidden) }
                 set.documentIDs.removeAll { $0 == id }
                 set.revision += 1
                 state.components.datasets[set.id] = set
@@ -125,7 +125,7 @@ extension ComponentRegistry {
             if case .importCopies = edit.change {
                 guard let set = state.components.datasets[selected] else { throw Abort(.notFound) }
                 try state.requireArea(set.area)
-                guard set.definition == ComponentDataset.documents else { throw Abort(.forbidden) }
+                guard set.copiesVerified != false, set.definition == ComponentDataset.documents else { throw Abort(.forbidden) }
                 binding = set.id
             } else {
                 let active = try state.activeBinding(selected)
@@ -134,7 +134,10 @@ extension ComponentRegistry {
                 if state.components.settings[selected]?["slots"] != nil {
                     _ = try state.grantedDocuments(active,slot:nil,permission:"manage")
                     binding = try state.grantedDataset(active,execution:.object(["action":.string("documents")])).id
-                } else { binding = selected }
+                } else {
+                    guard state.components.datasets[selected] == nil else { throw Abort(.forbidden) }
+                    binding = selected
+                }
             }
             let batch = try staged(token)
             try LocalImport.makeDirectory(data.appending(path: "Libraries"))

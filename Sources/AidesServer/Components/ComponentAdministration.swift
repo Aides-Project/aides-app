@@ -151,9 +151,9 @@ extension ServerState {
         let sets = components.datasets.values.filter { $0.area == area && project == nil }.map { set in
             CJ.object(["id":.id(set.id),"name":.string(set.name),"area":.id(set.area),"revision":.int(set.revision),
                        "definition":set.definition,"documents":.bool(set.definition == ComponentDataset.documents),
-                       "manager":set.manager.map(CJ.id) ?? .null])
+                       "quarantined":.bool(set.copiesVerified == false),"manager":set.manager.map(CJ.id) ?? .null])
         }
-        let hostSets = Set(sets.compactMap { $0["id"]?.uuid })
+        let hostSets = Set(sets.filter { $0["quarantined"] != .bool(true) }.compactMap { $0["id"]?.uuid })
         let copies = try (documents ?? []).filter { hostSets.contains($0.binding) }.map { try CJ.encoding($0) }
         let projected = try active.flatMap { binding -> [CJ] in
             let names = components.settings[binding.id]?["slots"]?.objectValue?.keys.map { Optional($0) } ?? [nil]
@@ -308,7 +308,7 @@ extension ServerState {
                 fields["slots"] = slots
                 fields["dataset"] = grants.count == 1 ? grants.values.first?["dataset"] : nil
             } else if let id = raw["dataset"]?.uuid {
-                guard let set = components.datasets[id], set.area == area else { throw Abort(.forbidden) }
+                guard let set = components.datasets[id], set.area == area, set.copiesVerified != false else { throw Abort(.forbidden) }
                 if set.definition == ComponentDataset.documents {
                     let resources = definition?["resources"]?.list.filter { $0["type"]?.text == "documents" } ?? []
                     guard resources.count == 1, let slot = resources.first?["id"]?.stringValue else { throw Abort(.forbidden) }
@@ -379,6 +379,7 @@ extension ServerState {
         } else {
             let id = try payload.identifier("dataset")
             guard var set = components.datasets[id] else { throw Abort(.notFound) }
+            guard set.copiesVerified != false else { throw Abort(.conflict) }
             switch action {
             case "copyDetail":
                 guard set.definition == ComponentDataset.documents, let doc = documents?.first(where:{

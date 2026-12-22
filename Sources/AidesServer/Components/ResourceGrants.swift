@@ -43,7 +43,7 @@ extension ServerState {
 
     func checkSlot(_ grant:CJ, key:String, binding:ComponentBinding, definition:CJ) throws -> ComponentDataset {
         let invalid = ComponentAdapterError.denied
-        guard let id = grant["dataset"]?.uuid, let set = components.datasets[id], set.area == binding.area,
+        guard let id = grant["dataset"]?.uuid, let set = components.datasets[id], set.area == binding.area, set.copiesVerified != false,
               let permissions = grant["permissions"]?.strings, !permissions.isEmpty,
               grant["permissions"]?.list.count == permissions.count else { throw invalid }
         if set.definition == ComponentDataset.documents {
@@ -122,6 +122,7 @@ extension ServerState {
 
 extension ServerState {
     func contextDocuments(_ binding:ComponentBinding, local:Bool) -> [LibraryDocument] {
+        guard components.datasets[binding.id]?.copiesVerified != false else { return [] }
         if let slots = components.settings[binding.id]?["slots"]?.objectValue {
             return slots.keys.sorted().flatMap { slot -> [LibraryDocument] in
                 let allowed = Set(slots[slot]?["permissions"]?.strings ?? [])
@@ -151,6 +152,23 @@ extension ServerState {
     mutating func migrateDocumentCollections(registry:ComponentRegistry) throws {
         let grouped = Dictionary(grouping:documents ?? [],by:\.binding)
         let identities = Dictionary(grouping:documents ?? [],by:\.id)
+        func valid(_ docs:[LibraryDocument]) -> Bool {
+            guard Set(docs.map(\.name)).count == docs.count else { return false }
+            return docs.allSatisfy { doc in
+                guard identities[doc.id]?.count == 1, doc.version >= 0,
+                      let bytes = try? LocalImport.read(registry.file(doc.id),limit:2097152) else { return false }
+                return LocalImport.digest(bytes) == doc.digest
+            }
+        }
+        // Existing detached and prototype sets never gain an active grant.
+        // Quarantine bad membership or bytes. Retry verification on next launch.
+        for (key,set) in components.datasets where set.definition == ComponentDataset.documents {
+            try Task.checkCancellation()
+            let docs = grouped[key] ?? []
+            let complete = docs.count == set.documentIDs.count && Set(docs.map(\.id)) == Set(set.documentIDs)
+                && docs.allSatisfy { identities[$0.id]?.count == 1 }
+            components.datasets[key]?.copiesVerified = complete && (set.copiesVerified == true || valid(docs))
+        }
         for (key,docs) in grouped {
             try Task.checkCancellation()
             let matches = (bindings ?? []).filter { $0.id == key && $0.kind == .connector }
@@ -158,13 +176,10 @@ extension ServerState {
                   let definition = installed?[binding.component]?.definition(binding),
                   components.settings[key]?["slots"] == nil else { continue }
             let resources = definition["resources"]?.list.filter { $0["type"]?.text == "documents" } ?? []
-            let verified = docs.allSatisfy { doc in
-                guard identities[doc.id]?.count == 1, doc.version >= 0,
-                      let bytes = try? LocalImport.read(registry.file(doc.id),limit:2097152) else { return false }
-                return LocalImport.digest(bytes) == doc.digest
-            }
+            let verified = valid(docs)
             var set = ComponentDataset(id:key,area:binding.area,name:components.settings[key]?["name"]?.text ?? binding.entry,
                                        definition:ComponentDataset.documents,documentIDs:docs.map(\.id),source:UUID(uuidString:binding.component))
+            set.copiesVerified = verified
             if verified, resources.count == 1, let slot = resources.first?["id"]?.stringValue {
                 set.manager = set.source
                 var fields = components.settings[key]?.objectValue ?? [:]

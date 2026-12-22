@@ -10,7 +10,7 @@ struct ComponentResourceSlot: View {
     private var key: String { spec.fieldID }
     private var slots: ComponentJSON { binding["slots"] ?? .object([:]) }
     private var grant: ComponentJSON { slots[key] ?? .object([:]) }
-    private var choices: [ComponentJSON] { datasets.filter { $0.flag("documents") == documents } }
+    private var choices: [ComponentJSON] { datasets.filter { !$0.flag("quarantined") && $0.flag("documents") == documents } }
     private var selected: ComponentJSON? {
         choices.first(where: { $0.fieldID == grant.text("dataset") })
     }

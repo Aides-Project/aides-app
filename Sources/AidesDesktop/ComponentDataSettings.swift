@@ -56,7 +56,11 @@ struct ComponentDataSettings: View {
                             }
                         }
                     }
-                    if dataset.flag("documents") { copies(dataset) }
+                    .disabled(dataset.flag("quarantined"))
+                    if dataset.flag("quarantined") {
+                        Text(L10n.text("Copy verification failed. Access is paused until the collection can be verified on restart."))
+                            .desktopUIFont(.callout).foregroundStyle(.secondary)
+                    } else if dataset.flag("documents") { copies(dataset) }
                 }
             }
             Button(L10n.text("Restore from JSON…")) { restore() }

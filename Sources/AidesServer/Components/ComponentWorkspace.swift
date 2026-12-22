@@ -31,6 +31,7 @@ struct ComponentDataset: Codable, Sendable {
     var externalRecords: Int?
     var recordRow: Data? { get throws { try _records.row(id:id,revision:revision) } }
     var documentIDs: [UUID] = []
+    var copiesVerified: Bool?
     var created = Date()
     var source: UUID?
     static let documents = CJ.object(["id":.string("documents"),"version":.number(1),"collections":.array([])])
