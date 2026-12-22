@@ -2,6 +2,10 @@ import AidesCore
 import Foundation
 
 enum FileSaveHost {
+    #if DEBUG
+    @TaskLocal static var failure: (@Sendable (Int, String) throws -> Void)?
+    #endif
+
     static func compare(_ request: HostRequest, scope: HostFileScope) async throws -> CJ {
         guard let a = request.input["handle"]?.stringValue, let b = request.input["other"]?.stringValue,
               Set(request.input.objectValue?.keys.map { $0 } ?? []).isSubset(of: ["handle","other","resource"]) else {
@@ -94,6 +98,9 @@ enum FileSaveHost {
                 }
                 draft = file
                 let hash = try await HostFiles.stream(request, handle: token, limit: 256 << 20) { data in
+                    #if DEBUG
+                    try failure?(i, "write")
+                    #endif
                     try file.write(data)
                 }
                 digest = hash
@@ -123,6 +130,9 @@ enum FileSaveHost {
                     try FileSaveDisk.mkdir(fd, name: name)
                 }
             }
+            #if DEBUG
+            try failure?(i, "installed")
+            #endif
             items[i] = row(i, "ok", digest: digest)
             try await record(request, scope: key, items: items)
         }
