@@ -74,6 +74,36 @@ class Handler(http.server.BaseHTTPRequestHandler):
             print(op, path, file=f)
         if path.startswith("accounts/") and path.count("/") == 1:
             return self.ok(dict(id=account))
+        records = "zones/"+zone+"/dns_records"
+        record_id = "e"*32
+        if path == "zones/"+zone+"/purge_cache":
+            assert op == "POST" and json.loads(body) == dict(files=["https://www.test.example/asset.js"])
+            return self.ok(dict(id=zone))
+        if path == records or path == records + "/" + record_id:
+            file = pathlib.Path("record")
+            item = json.loads(file.read_text()) if file.exists() else None
+            if op == "GET":
+                if path == records:
+                    if "name.exact" in query:
+                        assert query["name.exact"] == ["www.test.example"]
+                    return self.ok([item] if item else [], result_info=dict(total_count=int(bool(item))))
+                if pathlib.Path("concurrent").exists():
+                    pathlib.Path("concurrent").unlink()
+                    item["content"] = "192.0.2.8"
+                    file.write_text(json.dumps(item))
+                return self.ok(item)
+            if op == "DELETE":
+                file.unlink()
+                return self.ok(dict(id=record_id))
+            assert (op == "POST" and not item) or (op == "PATCH" and item)
+            item = json.loads(body)
+            assert set(item) == {"type", "name", "content", "ttl", "proxied"}
+            item.update(id=record_id, modified_on="2026-12-20T10:00:00Z")
+            file.write_text(json.dumps(item))
+            if item["content"] == "192.0.2.6":
+                self.close_connection = True
+                return
+            return self.ok(item)
         if path == "graphql":
             query = json.loads(body)
             variables, document = query["variables"], query["query"]
