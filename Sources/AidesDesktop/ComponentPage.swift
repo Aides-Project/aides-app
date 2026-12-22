@@ -36,12 +36,23 @@ struct ComponentActionForm {
     }
     var result: ComponentJSON?
     private(set) var actionID: String?
+    private(set) var submittedRow: ComponentJSON?
+    private(set) var submittedFields: ComponentJSON?
 
     mutating func begin(_ action: ComponentJSON, row: ComponentJSON,
-                        data: [String: ComponentJSON]) throws -> ComponentJSON {
+                        data: [String: ComponentJSON], page: ComponentPage? = nil) throws -> ComponentJSON {
+        let prior = actionID.flatMap { page?.action($0) }
+        let sameRow = submittedRow == row
+        submittedFields = fields
+        submittedRow = row
         actionID = action.fieldID
         let previous = result
         result = nil
+        if let editor = page?.editor {
+            guard sameRow || Self.ready(action,result:nil),
+                  editor.canUse(action,row:row,previous:prior,result:previous,state:fields,data:data)
+            else { throw ComponentPage.Invalid.missingValue }
+        }
         guard Self.ready(action, result: previous, data:data) else { throw ComponentPage.Invalid.missingValue }
         return try ComponentPage.parameters(action, state: fields, row: row, data: data, result: previous)
     }
