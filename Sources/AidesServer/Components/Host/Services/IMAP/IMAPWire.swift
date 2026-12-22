@@ -178,3 +178,121 @@ final class IMAPWire {
         return result
     }
 }
+
+extension IMAPWire {
+    @discardableResult
+    func select(_ folder: String, validity: UInt32? = nil, writing: Bool = false) async throws -> UInt32 {
+        let mode = writing ? "SELECT" : "EXAMINE"
+        let rows = try await command("\(mode) \(quote(folder, utf8: rev2))")
+        let values = rows.compactMap { $0.code("UIDVALIDITY") }
+        guard values.count == 1, values[0].count == 1, let current = UInt32(values[0][0]), current > 0,
+              !rows.contains(where: { $0.line.uppercased().hasPrefix("* NO [UIDNOTSTICKY]") })
+        else { throw ComponentAdapterError.unavailable }
+        guard validity == nil || validity == current else { throw ComponentAdapterError.conflict }
+        if writing, rows.last?.code("READ-WRITE") == nil { throw ComponentAdapterError.denied }
+        return current
+    }
+
+    func search(_ query: IMAPSearch) async throws -> [UInt32] {
+        var terms = ["UNDELETED"]
+        if query.unread { terms.append("UNSEEN") }
+        if let bound = query.beforeUID {
+            guard bound > 1 else { return [] }
+            terms.append("UID 1:\(bound - 1)")
+        }
+        let format = IMAPSearch.formatter("dd-MMM-yyyy")
+        if let start = query.after { terms.append("SINCE " + format.string(from: start.addingTimeInterval(-86400))) }
+        if let end = query.before { terms.append("BEFORE " + format.string(from: end.addingTimeInterval(86400))) }
+        // IMAP4rev1 needs a literal for non-ASCII strings. A synchronized
+        // continuation may contain further quoted terms but never raw input.
+        var literal: Data?
+        var suffix = ""
+        for (key, value) in [("FROM", query.sender), ("SUBJECT", query.keyword)] {
+            guard let value else { continue }
+            let quoted = try quote(value, utf8: true)
+            if !rev2, !value.utf8.allSatisfy({ $0 < 128 }) {
+                guard literal == nil else { throw ComponentAdapterError.unavailable }
+                literal = Data(value.utf8)
+                terms.append("\(key) {\(value.utf8.count)}")
+            } else if literal == nil {
+                terms.append(key + " " + quoted)
+            } else {
+                suffix += " " + key + " " + quoted
+            }
+        }
+        if literal != nil { terms.insert("CHARSET UTF-8", at: 0) }
+        return try await search(terms.joined(separator: " "), before: query.beforeUID,
+                                payload: literal.map { $0 + Data(suffix.utf8) })
+    }
+
+    private func search(_ criteria: String, before: UInt32? = nil, payload: Data? = nil) async throws -> [UInt32] {
+        let rows = try await command("UID SEARCH " + criteria, continuation: payload, lineLimit: 1 << 20)
+        let found = rows.map { $0.line.uppercased() }.filter {
+            $0 == "* SEARCH" || $0.hasPrefix("* SEARCH ") || $0.hasPrefix("* ESEARCH ")
+        }
+        guard found.count == 1 else { throw ComponentAdapterError.invalid }
+        var uids = Set<UInt32>()
+        func add(_ value: UInt32) throws {
+            guard value > 0, before == nil || value < (before ?? 0), uids.insert(value).inserted
+            else { throw ComponentAdapterError.invalid }
+            guard uids.count <= 100_000 else { throw ComponentAdapterError.limit }
+        }
+        let extended = "* ESEARCH (TAG \"A\(sequence)\") UID"
+        let line = found[0]
+        if line == extended { return [] }
+        if line.hasPrefix(extended + " ALL ") {
+            for part in line.dropFirst(extended.count + 5).split(separator: ",") {
+                let ends = part.split(separator: ":", omittingEmptySubsequences: false)
+                guard (1...2).contains(ends.count), let a = UInt32(ends[0]), let b = UInt32(ends[ends.count - 1])
+                else { throw ComponentAdapterError.invalid }
+                for value in min(a,b)...max(a,b) { try add(value) }
+            }
+        } else {
+            guard line.hasPrefix("* SEARCH") else { throw ComponentAdapterError.invalid }
+            for token in line.split(separator: " ").dropFirst(2) {
+                guard let number = UInt32(token) else { throw ComponentAdapterError.invalid }
+                try add(number)
+            }
+        }
+        return uids.sorted(by: >)
+    }
+
+    func fetch(_ refs: [IMAPReference], namespace: String) async throws -> [IMAPMessage] {
+        if refs.isEmpty { return [] }
+        guard refs.count <= 50, refs.allSatisfy({ $0.uid > 0 }) else { throw ComponentAdapterError.invalid }
+        let ids = refs.map { String($0.uid) }.joined(separator: ",")
+        let fields = "FROM TO CC REPLY-TO SUBJECT MESSAGE-ID IN-REPLY-TO REFERENCES DATE"
+        let rows = try await command("UID FETCH \(ids) (UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER.FIELDS (\(fields))])",
+                                     literalLimit: 65536)
+        var items = [UInt32:IMAPMessage]()
+        for row in rows where row.literal != nil {
+            let item = try row.fetched(refs: refs, namespace: namespace, body: false)
+            guard items.updateValue(item, forKey: item.ref.uid) == nil else { throw ComponentAdapterError.invalid }
+        }
+        return refs.compactMap { items[$0.uid] }
+    }
+
+    func checked(_ ref: IMAPReference, namespace: String, version: String? = nil) async throws -> IMAPMessage {
+        guard let item = try await fetch([ref], namespace: namespace).first,
+              version == nil || version == item.version else { throw ComponentAdapterError.conflict }
+        return item
+    }
+
+    func body(_ item: IMAPMessage, namespace: String) async throws -> Data {
+        guard (1...(12 << 20)).contains(item.size) else { throw ComponentAdapterError.limit }
+        let rows = try await command("UID FETCH \(item.ref.uid) (UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[])",
+                                     literalLimit: item.size)
+        let found = rows.filter { $0.literal != nil }
+        guard found.count == 1, let bytes = found[0].literal, bytes.count == item.size,
+              try found[0].fetched(refs: [item.ref], namespace: namespace, body: true).version == item.version
+        else { throw ComponentAdapterError.conflict }
+        return bytes
+    }
+}
+
+extension IMAPWire {
+    func related(to messageID: String) async throws -> [UInt32] {
+        let key = try quote(messageID)
+        return try await search("UNDELETED OR HEADER MESSAGE-ID \(key) OR HEADER REFERENCES \(key) HEADER IN-REPLY-TO \(key)")
+    }
+}

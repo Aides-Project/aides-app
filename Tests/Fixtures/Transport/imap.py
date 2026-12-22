@@ -71,6 +71,53 @@ class Peer(socketserver.StreamRequestHandler):
                 self.reply('* LIST (\\Noselect) "/" Hidden')
                 self.reply('* LIST () "/" {8}')
                 self.reply('&Ti1lhw-')
+            elif command.startswith(("EXAMINE ", "SELECT ")):
+                folder = command.split('"')[1]
+                writable = command.startswith("SELECT ")
+                validity = 17 if folder == "INBOX" else 21
+                if mode == "reset":
+                    validity += 1
+                self.reply("* OK [UIDVALIDITY %d] ready" % validity)
+                self.reply("* 3 EXISTS")
+                self.reply(tag + (" OK [READ-WRITE]" if writable else " OK [READ-ONLY]") + " done")
+                continue
+            elif command.startswith("UID SEARCH "):
+                if command.endswith("}"):
+                    self.reply("+ literal")
+                    data = self.rfile.read(int(command.split("{")[-1][:-1]))
+                    assert data.decode() == "测试"
+                    self.rfile.readline()
+                if mode == "badid":
+                    self.reply("* SEARCH 42 42")
+                elif mode == "extended":
+                    self.reply('* ESEARCH (TAG "%s") UID ALL 41:43' % tag)
+                elif "UID 1:41" in command:
+                    self.reply("* SEARCH 40")
+                elif "HEADER MESSAGE-ID" in command:
+                    self.reply("* SEARCH 42")
+                elif "UNSEEN" in command:
+                    self.reply("* SEARCH 40 42")
+                else:
+                    self.reply("* SEARCH 40 42 44")
+            elif command.startswith("UID FETCH "):
+                assert "BODY.PEEK[" in command
+                section = command.split("BODY.PEEK")[1][:-1]
+                for uid in command.split()[2].split(","):
+                    if mode == "vanished":
+                        continue
+                    flags = "\\Seen" if uid == "44" else ""
+                    if mode == "deleted":
+                        flags = "\\Deleted"
+                    if mode == "wrong":
+                        uid = "1"
+                    fields = b"From: Mail <mail@test.invalid>\r\nMessage-ID: <m@test.invalid>\r\n\r\n"
+                    mime = fields + b"\r\nA6 OK fake\r\n* BYE\r\n"
+                    value = mime if section == "[]" else fields
+                    size = 999999999 if mode == "oversize" else len(value)
+                    self.reply('* 1 FETCH (FLAGS (%s) INTERNALDATE "22-Dec-2026 00:15:12 +0200" RFC822.SIZE %d BODY%s {%d}' %
+                               (flags, len(mime), section, size))
+                    self.wfile.write(value)
+                    self.reply(" UID " + uid + ")")
             else:
                 self.reply(tag + " BAD unsupported")
                 return

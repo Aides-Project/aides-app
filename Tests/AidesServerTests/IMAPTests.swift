@@ -134,5 +134,63 @@ struct IMAPTests {
             #expect(!peer.calls.contains("LIST"))
         }
     }
+
+    @Test func nonMutatingReadAndPaging() async throws {
+        try await loopback { peer in
+            let client = try await peer.client("inbox", scopes: ["mail.list","mail.body"])
+            let page = try await client.page(folder: "INBOX", limit: 2)
+            #expect(page.messages.map(\.ref.uid) == [44,42])
+            #expect(page.validity == 17 && page.next == 42)
+            #expect(page.messages.first?.seen == true && page.messages.last?.seen == false)
+            let second = try await client.page(folder: "INBOX", validity: page.validity, beforeUID: page.next)
+            #expect(second.next == nil && second.messages.map(\.ref.uid) == [40])
+            let dates = try await client.page(folder: "INBOX", unread: true, sender: "example", keyword: "测试",
+                                              after: "2026-12-21", before: "2026-12-22")
+            #expect(dates.messages.map(\.ref.uid) == [42,40])
+            #expect(try await client.page(folder: "INBOX", after: "2026-12-22").messages.isEmpty)
+            #expect(try await client.unread(folder: "INBOX") == 2)
+            let item = try #require(page.messages.last)
+            let body = try await client.content(item.ref, version: item.version)
+            #expect(body.starts(with: item.headers))
+            #expect(try await client.thread(item.ref, version: item.version).map(\.ref.uid) == [42])
+            let other = try await peer.client("open", scopes: ["mail.body"])
+            await #expect(throws: ComponentAdapterError.conflict) { try await other.content(item.ref, version: item.version) }
+            await #expect(throws: ComponentAdapterError.denied) { try await other.page(folder: "INBOX") }
+            await #expect(throws: ComponentAdapterError.denied) {
+                try await peer.client().content(item.ref, version: item.version)
+            }
+            try peer.mode("extended")
+            #expect(try await client.page(folder: "INBOX").messages.map(\.ref.uid) == [43,42,41])
+            #expect(!peer.calls.contains("SELECT"))
+        }
+    }
+
+    @Test func rejectsInjectionAndStaleUIDs() async throws {
+        try await loopback { peer in
+            let client = try await peer.client()
+            for value in ["evil\r\nA2 EXPUNGE", "bad\0", "bad\nUID STORE 1"] {
+                await #expect(throws: ComponentAdapterError.invalid) { try await client.page(folder: value) }
+                await #expect(throws: ComponentAdapterError.invalid) { try await client.page(folder: "INBOX", keyword: value) }
+            }
+            await #expect(throws: ComponentAdapterError.invalid) {
+                try await client.page(folder: "INBOX", beforeUID: 0)
+            }
+            await #expect(throws: ComponentAdapterError.invalid) {
+                try await client.page(folder: "INBOX", after: "2026-02-29")
+            }
+            let ref = IMAPReference(folder: "INBOX", validity: 17, uid: 42)
+            for mode in ["reset", "vanished", "deleted"] {
+                try peer.mode(mode)
+                await #expect(throws: ComponentAdapterError.conflict) { try await client.message(ref) }
+            }
+            for mode in ["wrong", "badid"] {
+                try peer.mode(mode)
+                await #expect(throws: ComponentAdapterError.invalid) { try await client.page(folder: "INBOX") }
+            }
+            try peer.mode("oversize")
+            await #expect(throws: ComponentAdapterError.limit) { try await client.message(ref) }
+            #expect(!peer.calls.contains("EXPUNGE"))
+        }
+    }
 }
 #endif
