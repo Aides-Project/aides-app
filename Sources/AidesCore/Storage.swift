@@ -74,6 +74,8 @@ public actor StateStore<State: Codable & Sendable> {
                     if migrated {
                         try Self.execute("CREATE TABLE IF NOT EXISTS migration_backup AS SELECT * FROM state", on:database)
                         _ = try Self.save(existing, on: database)
+                        var ignored: StoreWriteTraffic?
+                        try Self.writeRows(existing, previous: nil, on: database, traffic: &ignored)
                     }
                     try (existing as? any WorkspaceLedger)?.persist(after: nil, in: tx)
                     return existing
@@ -198,7 +200,7 @@ public actor StateStore<State: Codable & Sendable> {
     }
 
     private static func save(_ state: State, on database: OpaquePointer) throws -> Int {
-        let payload = try AppJSON.encoder().encode(state)
+        let payload = try (state as? any WorkspaceRows)?.workspaceSnapshot() ?? AppJSON.encoder().encode(state)
         try statement(
             "INSERT INTO state VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload", on: database
         ) { query in

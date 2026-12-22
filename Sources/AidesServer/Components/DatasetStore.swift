@@ -24,10 +24,14 @@ enum ComponentSchema {
                 guard text.wholeMatch(of:/-?(0|[1-9][0-9]{0,23})(\.[0-9]{1,8})?/) != nil,
                       (text.split(separator:".").dropFirst().first?.count ?? 0) <= (schema["scale"]?.intValue ?? 8) else { throw error }
             case "date":
-                let f = DateFormatter()
-                f.locale = Locale(identifier:"en_US_POSIX")
-                f.dateFormat = "yyyy-MM-dd"
-                guard let date = f.date(from:text), f.string(from:date) == text else { throw error }
+                let bytes = Array(text.utf8)
+                guard bytes.count == 10, bytes[4] == 45, bytes[7] == 45,
+                      bytes.indices.allSatisfy({ $0 == 4 || $0 == 7 || (48...57).contains(bytes[$0]) }),
+                      let year = Int(text.prefix(4)), year > 0, let month = Int(text.dropFirst(5).prefix(2)),
+                      (1...12).contains(month), let day = Int(text.suffix(2)) else { throw error }
+                // Calendar dates are not instants. Validate even in zones skipping an entire civil day.
+                let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+                guard (1...[31,leap ? 29 : 28,31,30,31,30,31,31,30,31,30,31][month-1]).contains(day) else { throw error }
             case "date-time": guard ISO8601DateFormatter().date(from:text) != nil else { throw error }
             case "uuid": guard value.uuid != nil else { throw error }
             default: break
@@ -44,23 +48,31 @@ enum ComponentSchema {
 }
 
 extension ComponentDataset {
-    func validate() throws {
+    func validate(changed: [String:Set<String>]? = nil) throws {
         let collections = try definition.entries("collections","dataset")
         guard records.keys.allSatisfy({ key in collections.contains(where: { $0["id"]?.text == key }) }) else { throw ComponentAdapterError.invalid }
+        let indices = records.mapValues { Set($0.compactMap { $0["id"]?.stringValue }) }
         for collection in collections {
             let key = try collection.field("id")
             guard let schema = collection["schema"] else { throw ComponentAdapterError.invalid }
-            var ids = Set<String>()
+            guard (indices[key]?.count ?? 0) == (records[key]?.count ?? 0) else { throw ComponentAdapterError.conflict }
+            let constraints = try CivilTimeFields.rules(for:definition).filter { $0.collection == key }
             var unique = Set<String>()
             for record in records[key] ?? [] {
-                guard ids.insert(try record.field("id")).inserted, var values = record.objectValue else { throw ComponentAdapterError.conflict }
-                values.removeValue(forKey:"version")
-                try ComponentSchema.check(.object(values),schema)
-                for field in collection["unique"]?.strings ?? [] {
+                guard let id = record["id"]?.stringValue, var values = record.objectValue else { throw ComponentAdapterError.conflict }
+                // Edits preserve immutable rows. Only validate changed row bodies;
+                // uniqueness and referential integrity still span the full snapshot.
+                if changed == nil || changed?[key]?.contains(id) == true {
+                    _ = try record.field("id")
+                    values.removeValue(forKey:"version")
+                    try ComponentSchema.check(.object(values),schema)
+                    for rule in constraints { try rule.validate(record) }
+                }
+                for field in collection["unique"]?.strings ?? [] where field != "id" {
                     guard let value = values[field], unique.insert(field+":"+(try TaskBasis.fingerprint(value))).inserted else { throw ComponentAdapterError.conflict }
                 }
                 for (field,target) in collection["references"]?.objectValue ?? [:] {
-                    guard let ref = values[field], records[target.text]?.contains(where: { $0["id"] == ref }) == true else { throw ComponentAdapterError.conflict }
+                    guard let ref = values[field]?.stringValue, indices[target.text]?.contains(ref) == true else { throw ComponentAdapterError.conflict }
                 }
             }
         }
@@ -72,33 +84,11 @@ extension ComponentDataset {
         var rows = records[key] ?? []
         switch try execution.field("action") {
         case "list","summary","get":
-            if let filter = input["filter"]?.objectValue {
-                rows = rows.filter { row in filter.allSatisfy { row[$0.key] == $0.value } }
-            }
-            if execution["action"] == .string("get") {
-                guard let item = rows.first(where: { $0["id"] == input["id"] }) else { throw ComponentAdapterError.invalid }
-                return .object(["item":item,"revision":.int(revision)])
-            }
-            if execution["action"] == .string("summary") {
-                let field = try execution.field("field")
-                var sum = Decimal.zero
-                for row in rows {
-                    var number: Decimal
-                    if let text = row[field]?.stringValue, let n = Decimal(string:text,locale:Locale(identifier:"en_US_POSIX")) { number = n }
-                    else if let n = row[field]?.intValue { number = Decimal(n) }
-                    else { throw ComponentAdapterError.invalid }
-                    var next = Decimal.zero
-                    guard NSDecimalAdd(&next,&sum,&number,.plain) == .noError else { throw ComponentAdapterError.limit }
-                    sum = next
-                }
-                return .object(["total":.int(rows.count),"sum":.string(NSDecimalNumber(decimal:sum).stringValue),"revision":.int(revision)])
-            }
-            if let sort = input["sort"]?.stringValue { rows.sort { ($0[sort]?.text ?? "") < ($1[sort]?.text ?? "") } }
-            let items = rows.dropFirst(max(0,input["offset"]?.intValue ?? 0)).prefix(min(500,max(1,input["limit"]?.intValue ?? 100)))
-            return .object(["items":.array(Array(items)),"total":.int(rows.count),"revision":.int(revision)])
+            return try query(execution,input:input)
         case "commit","delete":
             guard manager == installation, input["revision"]?.intValue == revision, revision < Int.max else { throw ComponentAdapterError.conflict }
             var changed = 0
+            var changedIDs = Set<String>()
             if execution["action"] == .string("delete") {
                 guard effects.contains("delete"), let index = rows.firstIndex(where:{ $0["id"] == input["id"] }),
                       rows[index]["version"] == input["version"] else { throw ComponentAdapterError.conflict }
@@ -106,14 +96,20 @@ extension ComponentDataset {
                 changed += 1
             } else {
                 guard let batch = input["records"]?.arrayValue, (1...1000).contains(batch.count) else { throw ComponentAdapterError.invalid }
+                var indices = [String:Int]()
+                for (index,row) in rows.enumerated() { indices[try row.field("id")] = index }
+                var seen = Set<String>()
                 for record in batch {
                     let id = try record.field("id")
-                    guard var values = record.objectValue else { throw ComponentAdapterError.invalid }
-                    if let i = rows.firstIndex(where:{ $0["id"] == .string(id) }) {
+                    guard seen.insert(id).inserted, var values = record.objectValue else { throw ComponentAdapterError.invalid }
+                    if let i = indices[id] {
                         var old = rows[i].objectValue ?? [:]
                         let version = old.removeValue(forKey:"version")?.intValue ?? 0
                         let expected = values.removeValue(forKey:"version")?.intValue
-                        if values == old { continue }
+                        if values == old {
+                            guard expected == nil || expected == version else { throw ComponentAdapterError.conflict }
+                            continue
+                        }
                         guard effects.contains("update"), expected == version, version < Int.max else { throw ComponentAdapterError.conflict }
                         values["version"] = .int(version+1)
                         rows[i] = .object(values)
@@ -123,12 +119,13 @@ extension ComponentDataset {
                         rows.append(.object(values))
                     }
                     changed += 1
+                    changedIDs.insert(id)
                 }
             }
             if changed > 0 {
                 var copy = self
                 copy.records[key] = rows
-                try copy.validate()
+                try copy.validate(changed:[key:changedIDs])
                 copy.revision += 1
                 self = copy
             }

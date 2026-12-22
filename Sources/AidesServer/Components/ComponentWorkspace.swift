@@ -27,7 +27,9 @@ struct ComponentDataset: Codable, Sendable {
     var definition: CJ
     var manager: UUID?
     var revision = 0
-    var records = [String:[CJ]]()
+    @DatasetRecords var records = [String:[CJ]]()
+    var externalRecords: Int?
+    var recordRow: Data? { get throws { try _records.row(id:id,revision:revision) } }
     var documentIDs: [UUID] = []
     var created = Date()
     var source: UUID?

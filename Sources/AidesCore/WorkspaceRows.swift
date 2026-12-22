@@ -5,6 +5,13 @@ import SQLite3
 public protocol WorkspaceRows {
     mutating func restoreRows(_ rows: [String: Data]) throws
     func workspaceRows() throws -> [String: Data]
+    func workspaceSnapshot() throws -> Data
+    var needsRowMigration: Bool { get }
+}
+
+public extension WorkspaceRows where Self: Encodable {
+    func workspaceSnapshot() throws -> Data { try AppJSON.encoder().encode(self) }
+    var needsRowMigration: Bool { false }
 }
 
 /// A format conversion is only committed after the complete workspace has
@@ -19,9 +26,10 @@ extension StateStore {
         let upgraded = try (State.self as? any WorkspaceMigration.Type)?.migrate(payload, rows: rows)
         let snapshot = try AppJSON.decoder().decode(State.self, from: upgraded ?? payload)
         guard var extended = snapshot as? any WorkspaceRows else { return (snapshot, upgraded != nil) }
+        let split = extended.needsRowMigration
         try extended.restoreRows(rows)
         guard let restored = extended as? State else { throw StorageError("Invalid workspace context") }
-        return (restored, upgraded != nil)
+        return (restored, upgraded != nil || split)
     }
 
     private static func readRows(on db: OpaquePointer, readOnly: Bool) throws -> [String: Data] {

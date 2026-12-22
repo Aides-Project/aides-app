@@ -37,6 +37,22 @@ struct ContextRows: Sendable {
 }
 
 extension ServerState: WorkspaceRows {
+    var needsRowMigration: Bool {
+        $installed.large || components.datasets.values.contains { $0.records.values.reduce(0, { $0 + $1.count }) > 4000 }
+    }
+    func workspaceSnapshot() throws -> Data {
+        var snapshot = self
+        if workspaceID != nil, let split = try $installed.split() {
+            snapshot.installed = nil
+            snapshot.externalCatalog = split.digest
+        }
+        for (id,set) in components.datasets where try set.recordRow != nil {
+            snapshot.components.datasets[id]?.records = [:]
+            snapshot.components.datasets[id]?.externalRecords = set.revision
+        }
+        return try AppJSON.encoder().encode(snapshot)
+    }
+
     func workspaceRows() throws -> [String: Data] {
         var result: [String: Data] = [:]
         let encoder = AppJSON.encoder()
@@ -44,6 +60,10 @@ extension ServerState: WorkspaceRows {
         func put<T: Encodable>(_ key: String, _ rows: [UUID: T]) throws {
             for (id, value) in rows { result[key + ":" + id.uuidString] = try encoder.encode(value) }
         }
+        for (id,set) in components.datasets {
+            result["dataset:" + id.uuidString] = try set.recordRow
+        }
+        if let workspaceID { result["catalog:" + workspaceID.uuidString] = try $installed.split()?.bytes }
         try put("request", context.requests)
         try put("call", context.calls)
         try put("note", context.notes)
@@ -59,6 +79,26 @@ extension ServerState: WorkspaceRows {
             let parts = key.split(separator: ":")
             guard parts.count == 2, let id = UUID(uuidString: String(parts[1])) else { throw StorageError("Invalid context row") }
             switch parts[0] {
+            case "catalog":
+                guard id == workspaceID, installed == nil, externalCatalog == LocalImport.digest(data) else {
+                    throw StorageError("Mismatched component catalog.")
+                }
+                let packages = try decoder.decode(InstalledCatalog.Value.self, from: data)
+                guard packages.allSatisfy({ $0.key == $0.value.storageKey }) else {
+                    throw StorageError("Invalid component installation identity.")
+                }
+                installed = packages
+                externalCatalog = nil
+            case "dataset":
+                guard var set = components.datasets[id], set.externalRecords == set.revision, set.records.isEmpty else {
+                    throw StorageError("Conflicting dataset stores.")
+                }
+                let row = try decoder.decode(DatasetRecords.Row.self,from:data)
+                guard row.id == id, row.revision == set.revision else { throw StorageError("Mismatched dataset row.") }
+                set.records = row.records
+                set.externalRecords = nil
+                try set.validate()
+                components.datasets[id] = set
             case "request":
                 let request = try decoder.decode(ContextRequest.self, from: data)
                 guard request.taskID == id else { throw StorageError("Mismatched context request identity.") }
@@ -77,6 +117,8 @@ extension ServerState: WorkspaceRows {
             default: throw StorageError("Unsupported context schema")
             }
         }
+        guard externalCatalog == nil else { throw StorageError("Missing component catalog.") }
+        guard !components.datasets.values.contains(where: { $0.externalRecords != nil }) else { throw StorageError("Missing dataset row.") }
         try validateReviewCalls()
         try validateRuns()
         var consumed: [UUID: Int] = [:]

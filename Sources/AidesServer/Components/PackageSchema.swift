@@ -71,6 +71,7 @@ enum PackageSchema {
             let at = path + "/datasets/\(i)"
             guard let version = set["version"]?.intValue, (1...9_007_199_254_740_991).contains(version),
                   set["collections"]?.arrayValue != nil else { throw StorageError("dataset: " + at) }
+            _ = try CivilTimeFields.rules(for:set)
             for (j,item) in try set.entries("collections",at).enumerated() {
                 try validate(item["schema"],path:at+"/collections/\(j)/schema")
             }

@@ -16,7 +16,8 @@ struct ServerState: Codable, Sendable {
     var legacy = LegacyArchive()
     var workspaceID: UUID?
     var devices: DeviceBoard?
-    var installed: [String: InstalledComponent]?
+    @InstalledCatalog var installed: [String: InstalledComponent]? = nil
+    var externalCatalog: String?
     var checkFolders: [UUID: ProjectGrant]?
     var bindings: [ComponentBinding]?
     var documents: [LibraryDocument]?
