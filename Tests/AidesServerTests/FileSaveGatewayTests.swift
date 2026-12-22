@@ -175,8 +175,16 @@ struct FileSaveGatewayTests {
             "params":.object(["text":.string("new")])]),delivery:runner)
         let staged = try #require(reply["data"]?["file"]?["handle"])
         await #expect(throws:ComponentAdapterError.denied) { try await f.call("update", .object(["handle":a,"staged":staged])) }
+        let file = try #require(reply["data"]?["file"])
+        for (key,value) in [("handle",a),("digest",CJ.string("fake")),("name",CJ.string("fake.txt")),
+                            ("size",CJ.int(100)),("path",CJ.string("fake"))] {
+            var changed = try #require(file.objectValue)
+            changed[key] = value
+            let forgery = CJ.object(["directory":dir,"handle":.object(changed),"name":.string("fresh.txt")])
+            await #expect(throws:ComponentAdapterError.denied) { try await f.call("create",forgery) }
+        }
         let create = UUID()
-        _ = try await f.call("create", .object(["directory":dir,"handle":staged,"name":.string("fresh.txt")]), id:create)
+        _ = try await f.call("create", .object(["directory":dir,"handle":file,"name":.string("fresh.txt")]), id:create)
         _ = try await f.call("approve",id:create)
         #expect(try Data(contentsOf:f.output.appending(path:"fresh.txt")) == Data("new".utf8))
         // Synthetic worker for an edit. TextFormat itself only creates new files.
@@ -185,7 +193,12 @@ struct FileSaveGatewayTests {
         })
         let result = try await f.call("transform", .object(["handle":a,"attachments":.array([b])]),delivery:editor)
         let edited = try #require(result["data"]?["handle"])
-        let update = CJ.object(["handle":a,"staged":edited])
+        let editedFile = try #require(result["data"])
+        var altered = try #require(editedFile.objectValue)
+        altered["digest"] = .string("changed")
+        let invalidUpdate = CJ.object(["handle":a,"staged":.object(altered)])
+        await #expect(throws:ComponentAdapterError.denied) { try await f.call("update", invalidUpdate) }
+        let update = CJ.object(["handle":a,"staged":editedFile])
         await #expect(throws:ComponentAdapterError.denied) { try await f.call("update", .object(["handle":b,"staged":edited])) }
         let id = UUID(), stale = UUID()
         _ = try await f.call("update", update,id:id)
