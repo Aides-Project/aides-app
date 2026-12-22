@@ -15,21 +15,44 @@ struct InboxReview {
     private(set) var verified = 0
     private(set) var submitted = false
 
-    init?(epoch:UUID, account:InboxAccount, rows:[ComponentJSON], actions:[ComponentJSON]) {
+    private static let marks = ["read","unread","star","unstar"]
+
+    /// Expand only the row-bound action with its exact required picker. The
+    /// entries are menu choices, never replacement actions sent to the host.
+    private static func expanded(_ action: ComponentJSON, controls:[ComponentJSON]) -> [ComponentJSON] {
+        guard action == .object(["id":.string("mark"),"name":.string("@l10n:operation.mark"),"operation":.string("change"),
+            "input":.object(["id":.string("$row.id"),"version":.string("$row.version"),"change":.string("$state.marking")])])
+        else { return [] }
+        func hasPicker(_ nodes:[ComponentJSON]) -> Bool {
+            nodes.contains { node in
+                node == .object(["id":.string("marking"),"type":.string("picker"),"title":.string("@l10n:field.marking"),
+                    "required":.bool(true),"options":.array(marks.map(ComponentJSON.string)),
+                    "optionLabels":.array(marks.map { .string("@l10n:operation." + $0) })]) ||
+                    hasPicker(node.items("children"))
+            }
+        }
+        guard hasPicker(controls) else { return [] }
+        return marks.map { action.updating("name",.string("@l10n:operation." + $0)).updating("marking",.string($0)) }
+    }
+
+    init?(epoch:UUID, account:InboxAccount, rows:[ComponentJSON], actions:[ComponentJSON], controls:[ComponentJSON] = []) {
         guard (1...50).contains(rows.count), Set(rows.map(\.fieldID)).count == rows.count,
               rows.allSatisfy({ !$0.fieldID.isEmpty && !$0.text("version").isEmpty }) else { return nil }
         self.epoch = epoch
         self.binding = account.binding
         self.rows = rows
-        self.actions = actions.filter { action in
+        self.actions = actions.flatMap { action -> [ComponentJSON] in
+            if account.operations.contains("change"), action.fieldID == "mark" {
+                return Self.expanded(action, controls:controls)
+            }
             let id = action.fieldID
             let operation = id == "trash" ? "trash" : "change"
             guard ["read","unread","star","unstar","archive","restore","move","trash"].contains(id),
-                  account.operations.contains(operation), action.text("operation") == operation else { return false }
+                  account.operations.contains(operation), action.text("operation") == operation else { return [] }
             var input: [String:ComponentJSON] = ["id":.string("$row.id"),"version":.string("$row.version")]
             if operation == "change" { input["change"] = .string(id) }
             if id == "move" { input["destination"] = .string("$state.destination") }
-            return action["input"] == .object(input)
+            return action["input"] == .object(input) ? [action] : []
         }
         guard !self.actions.isEmpty else { return nil }
     }
@@ -40,6 +63,14 @@ struct InboxReview {
         else { return }
         targets = rows.filter { selected.contains($0.fieldID) }
         if !targets.isEmpty { action = chosen }
+    }
+
+    func fields(for state: ComponentJSON) -> ComponentJSON {
+        switch action?.fieldID {
+        case "mark": state.updating("marking",action?["marking"])
+        case "move": state.updating("destination",.string(destination))
+        default: state
+        }
     }
 
     mutating func take(epoch:UUID, binding:ComponentJSON) -> ComponentJSON? {
@@ -109,7 +140,8 @@ struct InboxReviewView: View {
                     }.desktopSelectionControl()
                 }
                 Menu {
-                    ForEach(review.actions,id:\.fieldID) { action in
+                    ForEach(review.actions.indices,id:\.self) { index in
+                        let action = review.actions[index]
                         Button(page.localize(action.fieldName)) { review.prepare(action,folders:choices) }
                             .disabled(action.fieldID == "move" && review.destination.isEmpty)
                     }

@@ -455,7 +455,7 @@ struct ComponentPanel: View {
     private var selectMessages: (() -> Void)? {
         guard let inbox, let page,
               let draft = InboxReview(epoch:client.epoch,account:inbox,rows:data["inbox"]?.items("items") ?? [],
-                                      actions:page.content.items("actions")) else { return nil }
+                                      actions:page.content.items("actions"),controls:page.controls) else { return nil }
         return { form.result = nil; review = draft }
     }
 
@@ -474,9 +474,7 @@ struct ComponentPanel: View {
     private func submitReviewed() {
         guard !busy, work == nil, waiting == nil, !uncertain,
               let action = review?.action, let row = review?.take(epoch:client.epoch,binding:binding) else { return }
-        if action.fieldID == "move" {
-            form.fields = form.fields.updating("destination",.string(review?.destination ?? ""))
-        }
+        if let review { form.fields = review.fields(for:form.fields) }
         perform(action.fieldID,row:row)
     }
 

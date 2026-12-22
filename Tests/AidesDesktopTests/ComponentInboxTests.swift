@@ -165,3 +165,50 @@ extension ComponentInboxTests {
         #expect(InboxAccount.filterControls(unrelated,result:nil) == unrelated)
     }
 }
+
+extension ComponentInboxTests {
+    @Test func batchMarkRequiresExactPickerAndUsesTheOriginalRowBoundOperation() throws {
+        let binding = try json(#"{"id":"view","version":1}"#)
+        let account = InboxAccount(binding:binding,account:"a",label:"A",operations:["change","trash"])
+        let rows = try json(#"[{"id":"x","version":"1"},{"id":"y","version":"2"}]"#).arrayValue ?? []
+        let mark = try json(#"""
+        {"id":"mark","name":"@l10n:operation.mark","operation":"change",
+         "input":{"id":"$row.id","version":"$row.version","change":"$state.marking"}}
+        """#)
+        let picker = try json(#"""
+        {"type":"picker","id":"marking","title":"@l10n:field.marking","options":["read","unread","star","unstar"],
+         "optionLabels":["@l10n:operation.read","@l10n:operation.unread","@l10n:operation.star","@l10n:operation.unstar"],"required":true}
+        """#)
+        let epoch = UUID()
+        func batch(_ action:ComponentJSON, _ control:ComponentJSON) -> InboxReview? {
+            InboxReview(epoch:epoch,account:account,rows:rows,actions:[action],controls:[control])
+        }
+        for invalid in [picker.updating("required",nil),picker.updating("optionLabels",nil),picker.updating("options",.array([]))] {
+            #expect(batch(mark,invalid) == nil)
+        }
+        for invalid in [mark.updating("name",nil),mark.updating("operation",.string("delete")),
+                        mark.updating("input",mark["input"]?.updating("version",.string("fixed")))] {
+            #expect(batch(invalid,picker) == nil)
+        }
+        let draft = try #require(batch(mark,picker))
+        let changes = ["read","unread","star","unstar"]
+        #expect(draft.actions.map(\.fieldName) == changes.map { "@l10n:operation." + $0 })
+        for (entry,change) in zip(draft.actions,changes) {
+            var review = draft
+            review.selected = ["x","y"]
+            review.prepare(entry,folders:[])
+            #expect(review.action?.fieldID == "mark")
+            for row in rows {
+                let target = review.take(epoch:epoch,binding:binding)
+                let next = try #require(target)
+                let state = review.fields(for:try json(#"{"marking":"","destination":"elsewhere"}"#))
+                let parameters = try ComponentPage.parameters(mark,state:state,row:next)
+                #expect(parameters == row.updating("change",.string(change)))
+                #expect(review.take(epoch:epoch,binding:binding) == nil)
+                #expect(review.acknowledge(.object(["status":.string("verified")])) == true)
+            }
+        }
+        let legacy = changes.map { mark.updating("id",.string($0)).updating("input",mark["input"]?.updating("change",.string($0))) }
+        #expect(InboxReview(epoch:epoch,account:account,rows:rows,actions:legacy)?.actions == legacy)
+    }
+}
