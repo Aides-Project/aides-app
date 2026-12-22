@@ -176,8 +176,10 @@ extension ServerState {
             }
         }
         let scopedAccounts = Set(rows.compactMap { $0["connection"]?.uuid })
-        let connections = components.connections.compactMap { id,row in
-            project == nil || scopedAccounts.contains(id) ? row : nil
+        let connections = components.connections.compactMap { id,row -> CJ? in
+            guard project == nil || scopedAccounts.contains(id) else { return nil }
+            if row["generation"] != nil { return try? HostAccount.decode(row).projection }
+            return row
         }
         return .object(["hostCapabilities":HostCapability.advertisement,
                         "workspaceID":workspaceID.map(CJ.id) ?? .null, "memberships":.bool(true),"backgroundUpdates":.bool(true),
@@ -258,6 +260,11 @@ extension ServerState {
             if let connection = raw["connection"]?.uuid {
                 guard let owner = components.connections[connection], owner["installation"]?.uuid == installation,
                       owner["entry"]?.text == entry else { throw Abort(.forbidden) }
+                if b.enabled, let definition {
+                    for op in definition["operations"]?.list ?? [] where raw["operations"]?.strings.contains(op["id"]?.text ?? "") == true {
+                        try checkConnection(owner,id:connection,operation:op,definition:definition)
+                    }
+                }
             }
             if raw["fileTokens"] != nil || components.settings[b.id]?["fileGrants"] != nil {
                 guard definition?["operations"]?.list.contains(where: {

@@ -48,6 +48,11 @@ final class RecordEvidence: @unchecked Sendable {
             if let key = config["connection"]?.uuid {
                 guard let account = state.components.connections[key], account["installation"]?.text == active.component,
                       account["entry"]?.text == active.entry, try TaskBasis.fingerprint(account) == accountStamp else { throw error }
+                if account["generation"] != nil {
+                    let principal = try HostAccount.decode(account)
+                    try principal.validateOwner(in:state)
+                    guard !principal.expired else { throw error }
+                }
             }
             if execution["adapter"]?.text == "storage" {
                 guard let version, let collection = execution["collection"]?.text else { throw error }

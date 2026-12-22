@@ -54,10 +54,9 @@ extension ComponentInvocation {
         try ComponentExecutionContract.validate(op,in:definition,path:"host",minimum:minimum)
         try ComponentSchema.check(input,schema)
         if let connection = op["connection"] {
-            guard let declaration = definition["connections"]?.list.first(where: { $0["id"] == connection }),
-                  let key = settings["connection"]?.uuid, let account = state.components.connections[key],
-                  account["origin"] == declaration["origin"], account["origin"]?.stringValue != nil
-            else { throw ComponentAdapterError.denied }
+            guard let key = settings["connection"]?.uuid, let account = state.components.connections[key],
+                  connection.stringValue != nil else { throw ComponentAdapterError.denied }
+            try state.checkConnection(account,id:key,operation:op,definition:definition)
         }
         _ = try hostSelector(op)
         var pins = [workspace.uuidString, generation.uuidString, package.manifest.version, package.digest ?? "",
@@ -115,8 +114,8 @@ extension ComponentInvocation {
             check:check, credential:{
                 try await check()
                 guard op["connection"] != nil else { return nil }
-                guard let host, let key = settings["connection"]?.uuid else { throw ComponentAdapterError.denied }
-                return try host.apiKey(for:key)
+                // Host adapters must request explicit scopes via accountSecret.
+                throw ComponentAdapterError.denied
             })
     }
 

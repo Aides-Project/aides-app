@@ -182,7 +182,8 @@ extension ServerState {
         var pins = [try TaskBasis.fingerprint(binding), try TaskBasis.fingerprint(settings), generation.uuidString,
                     try TaskBasis.fingerprint(op), try TaskBasis.fingerprint(input), device.uuidString]
         if let account = settings["connection"]?.uuid {
-            guard let connection = components.connections[account] else { throw Abort(.forbidden) }
+            guard let connection = components.connections[account], let definition = package.definition(binding) else { throw Abort(.forbidden) }
+            try checkConnection(connection,id:account,operation:op,definition:definition)
             pins.append(try TaskBasis.fingerprint(connection))
         }
         if let model {
