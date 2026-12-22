@@ -104,3 +104,28 @@ extension ServiceResponse {
         }
     }
 }
+
+extension ServiceSession {
+    /// Never reconstruct opaque next links. In addition to the endpoint's
+    /// same-path check, require the service to validate the new query scope.
+    func next(_ link: String, pages: inout ServicePagination, headers: [String: String] = [:],
+              validate: ([URLQueryItem]) -> Bool) async throws -> ServiceResponse {
+        let endpoint = try endpoint()
+        let url = try pages.next(link, on: endpoint)
+        guard let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+              !items.isEmpty, Set(items.map(\.name)).count == items.count, validate(items)
+        else { throw ServiceTransportError.pagination }
+        let plan = try ServiceCommand.get.prepare(on: endpoint, path: [], action: route.action, headers: headers)
+        return try await deliver(plan, url: url, limit: 2_097_152)
+    }
+}
+
+extension ServiceResponse {
+    func chunk(range: Range<Int>, total: Int) throws -> Data {
+        guard status == 206, !range.isEmpty, range.lowerBound >= 0, range.upperBound <= total,
+              body.count == range.count,
+              headers["content-range"] == "bytes \(range.lowerBound)-\(range.upperBound - 1)/\(total)"
+        else { throw ComponentAdapterError.invalid }
+        return body
+    }
+}
