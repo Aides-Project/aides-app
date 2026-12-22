@@ -173,7 +173,57 @@ extension ComponentApprovalSheet {
     }
 }
 
+/// Refresh related sources together. Suppress stale results, but invalidate a
+/// denied source immediately, even when the next source has a slow response.
+struct PageReadBatch {
+    var data = [String:ComponentJSON]()
+    var offers = [String:[ComponentJSON]]()
+    var failures = [String]()
+
+    @MainActor
+    static func load(_ page: ComponentPage, fields: ComponentJSON,
+                     invoke: (ComponentJSON) async throws -> ComponentJSON,
+                     accept: (ComponentJSON) throws -> Bool,
+                     purge: (String) -> Void) async throws -> Self {
+        var batch = Self()
+        for source in page.sources {
+            try Task.checkCancellation()
+            let id = source.fieldID
+            if let path = source["input"]?["query"]?.stringValue, path.hasPrefix("$state."),
+               fields.text(String(path.dropFirst(7))).trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
+                batch.data[id] = .object(["items":.array([])])
+                continue
+            }
+            do {
+                let response = try await invoke(source)
+                try Task.checkCancellation()
+                if response.text("status") == "denied" {
+                    throw ServerError.response(status:403,message:L10n.text("Permission denied."))
+                }
+                guard try accept(response) else { break }
+                batch.data[id] = response["data"] ?? .null
+                batch.offers[id] = response.items("recordOffers")
+            } catch {
+                try Task.checkCancellation()
+                if error is CancellationError { throw error }
+                var reason = L10n.error(error.localizedDescription)
+                if case let ServerError.response(status,_) = error {
+                    if status == 401 || status == 404 { throw error }
+                    if status == 403 {
+                        purge(id)
+                        reason = L10n.text("Permission denied.")
+                    }
+                }
+                batch.failures.append(page.localize(source.fieldName) + " · " + reason)
+            }
+        }
+        try Task.checkCancellation()
+        return batch
+    }
+}
+
 private struct ComponentPanel: View {
+    @ViewState private var inViewport = false
     let client: ComponentClient
     let binding: ComponentJSON
     let alias: String
@@ -182,6 +232,7 @@ private struct ComponentPanel: View {
     @ViewState private var page: ComponentPage?
     @ViewState private var form = ComponentActionForm()
     @ViewState private var data = [String: ComponentJSON]()
+    @ViewState private var offers = [String: [ComponentJSON]]()
     @ViewState private var message: String?
     @ViewState private var waiting: ComponentJSON?
     @ViewState private var busy = false
@@ -243,7 +294,9 @@ private struct ComponentPanel: View {
                 ComponentRenderer(page: page, data: data, state: $form.fields, result: form.result,
                                   resultAction: form.actionID, perform: perform, navigate: open, binding: binding,
                                   connector: client.bindings.first { $0.fieldID == binding.text("connector") },
-                                  documents: client.documents)
+                                  documents: client.documents,offers:offers,
+                                  refresh: { launch { form.result = nil; await refresh() } },
+                                  highlightedRecord:client.highlightedRecord)
                     .disabled(busy || waiting != nil || uncertain)
                 if let output = form.result, !page.rendersResult {
                     ComponentResult(output: output)
@@ -265,12 +318,16 @@ private struct ComponentPanel: View {
                     .interactiveDismissDisabled()
             }
         }
-        .task {
+        .onScrollVisibilityChange(threshold: 0.01) { visible in
+            if isWidget { inViewport = visible }
+        }
+        .task(id: !isWidget || inViewport) {
+            guard !isWidget || inViewport else { return }
             await refresh()
             guard binding.text("kind") == "widget", let seconds = page?.content["refresh"]?.intValue, seconds > 0 else { return }
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(min(86400, max(60, seconds)))) } catch { break }
-                if phase == .active, !busy, waiting == nil { await refresh() }
+                if inViewport, phase == .active, !busy, waiting == nil { await refresh() }
             }
         }
         .onDisappear { work?.cancel(); work = nil }
@@ -307,23 +364,37 @@ private struct ComponentPanel: View {
             }
             page = loaded
             if !uncertain { message = nil }
-            var fresh = [String: ComponentJSON]()
-            for source in loaded.sources {
-                let response = try await invoke(source, row: .null, readOnly: true)
-                guard try process(response) else { data = [:]; form.result = nil; return }
-                fresh[source.fieldID] = response["data"] ?? .null
-            }
-            data = fresh
-            if fresh.values.contains(where: { $0.flag("partial") }) {
-                message = L10n.text("Some results are incomplete.")
+            let batch = try await PageReadBatch.load(loaded, fields: form.fields, invoke: { source in
+                try await invoke(source,row:.null,readOnly:true)
+            }, accept: process, purge: { id in
+                data[id] = nil
+                offers[id] = nil
+                form.result = nil
+            })
+            try Task.checkCancellation()
+            data = batch.data
+            offers = batch.offers
+            if !uncertain && (!batch.failures.isEmpty || data.values.contains(where: { $0.flag("partial") })) {
+                let summary = data.isEmpty ? (page?.errorMessage ?? L10n.text("Could not load data.")) : L10n.text("Some results are incomplete.")
+                message = ([summary]+batch.failures).joined(separator:"\n")
             }
         } catch {
             guard !Task.isCancelled else { return }
-            data = [:]
-            form.result = nil
+            if case let ServerError.response(status,_) = error, [401,403,404].contains(status) { await revoke(); return }
+            if error is CancellationError { return }
             message = [page?.errorMessage, L10n.error(error.localizedDescription)]
                 .compactMap { $0 }.joined(separator: "\n")
         }
+    }
+
+    private func revoke() async {
+        data = [:]
+        offers = [:]
+        form = ComponentActionForm()
+        page = nil
+        waiting = nil
+        message = L10n.text("Permission denied.")
+        await client.refresh(force:true)
     }
 
     private func invoke(_ action: ComponentJSON, row: ComponentJSON, readOnly: Bool) async throws -> ComponentJSON {
@@ -331,7 +402,7 @@ private struct ComponentPanel: View {
             : form.begin(action, row: row, data: data)
         return try await client.pageRequest("invoke", binding: binding, fields: [
             "operation": .string(action.text("operation")),
-            "input": input,
+            "input": input, "source": .string(action.fieldID),
             "requestID": .string(UUID().uuidString), "readOnly": .bool(readOnly)
         ])
     }
@@ -357,6 +428,7 @@ private struct ComponentPanel: View {
             let response = try await operation()
             busy = false
             form.result = nil
+            if response.text("status") == "denied" { await revoke(); return }
             if try process(response) {
                 if submitted == form.fields { form.result = response["data"] }
                 await refresh()
@@ -366,9 +438,12 @@ private struct ComponentPanel: View {
             form.result = nil
             guard !Task.isCancelled else { return }
             if case let ServerError.response(status, _) = error, [401, 403, 404].contains(status) {
-                data = [:]
-                page = nil
-                await client.refresh(force: true)
+                await revoke()
+                return
+            }
+            if case ServerError.response(409,_) = error {
+                message = L10n.text("Reload before saving.")
+                return
             }
             if let approval {
                 client.activityChanged()

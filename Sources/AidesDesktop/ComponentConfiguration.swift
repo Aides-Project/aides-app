@@ -48,15 +48,15 @@ struct ComponentConfiguration: View {
                 ForEach(field.items("enum"), id: \.printable) { Text($0.printable).tag($0.printable) }
             }.desktopSelectionControl()
         } else if format == "date" || format == "date-time" {
-            let style = Date.ISO8601FormatStyle().year().month().day()
+            let style = PageField.formatter()
             DatePicker(title, selection: Binding(get: {
                 if let raw = value[key]?.stringValue {
-                    if format == "date" { return (try? Date(raw, strategy: style)) ?? Date() }
+                    if format == "date" { return style.date(from:raw) ?? Date() }
                     return (try? Date(raw, strategy: .iso8601)) ?? Date()
                 }
                 return Date()
             }, set: {
-                value = value.updating(key, .string(format == "date" ? $0.formatted(style) : $0.ISO8601Format()))
+                value = value.updating(key, .string(format == "date" ? style.string(from:$0) : $0.ISO8601Format()))
             }), displayedComponents: format == "date" ? .date : [.date, .hourAndMinute]).desktopSelectionControl()
         } else {
             switch field.text("type") {

@@ -14,6 +14,7 @@ final class ComponentClient {
     // Live clients read the local observable setting when rendering.
     var componentPreferences: [String]?
     var includeLegacyIcons = false
+    var highlightedRecord: String?
     private(set) var catalog: ComponentJSON?
     private(set) var message: String?
     private(set) var busy = false
@@ -203,10 +204,12 @@ final class ComponentClient {
         body["binding"] = id
         body["version"] = version
         body["area"] = .string(area.uuidString)
+        body["timeZone"] = .string(TimeZone.current.identifier)
+        body["locale"] = .string(Locale.current.identifier(.bcp47))
         let item = installations.first { $0.fieldID == binding.text("installation") }
         let required = item?["presentations"]?[binding.text("kind") + "." + binding.text("entry")]?.intValue
-        guard required == nil || [NativePresentation.version,NativePresentation.localizedVersion].contains(required) else {
-            throw ComponentPage.Invalid.unsupported
+        if let required, !NativePresentation.supported.contains(required) {
+            throw ComponentPage.Invalid.upgrade
         }
         body["presentationVersion"] = .number(Double(required ?? NativePresentation.version))
         let result = try await request(action, body)

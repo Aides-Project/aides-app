@@ -2,11 +2,18 @@ import AidesCore
 import AppKit
 import SwiftUI
 
+private struct RecordOfferKey: EnvironmentKey {
+    static let defaultValue: (@MainActor (ComponentJSON) -> Void)? = nil
+}
 private struct ComponentReferenceKey: EnvironmentKey {
     static let defaultValue: (@MainActor (UUID, Int) -> Void)? = nil
 }
 
 extension EnvironmentValues {
+    var recordOffer: (@MainActor (ComponentJSON) -> Void)? {
+        get { self[RecordOfferKey.self] }
+        set { self[RecordOfferKey.self] = newValue }
+    }
     var componentReference: (@MainActor (UUID, Int) -> Void)? {
         get { self[ComponentReferenceKey.self] }
         set { self[ComponentReferenceKey.self] = newValue }
@@ -27,6 +34,10 @@ struct ComponentRenderer: View {
     var connector: ComponentJSON? = nil
     var documents: [ComponentJSON] = []
     var preview = false
+    var offers: [String:[ComponentJSON]] = [:]
+    var refresh: (() -> Void)?
+    var highlightedRecord: String?
+    @Environment(\.recordOffer) private var offer
 
     @ViewState private var editing: ComponentJSON?
     @ViewState private var submittedRow: ComponentJSON?
@@ -55,6 +66,7 @@ struct ComponentRenderer: View {
         .frame(maxWidth:.infinity,alignment:.leading)
         .environment(\.componentMessages, page.localized ? page.copy : nil)
         .environment(\.layoutDirection, page.copy.direction)
+        .environment(\.locale, page.copy.languages.first.map { Locale(identifier:$0) } ?? L10n.locale)
         .environment(\.openURL, OpenURLAction { _ in .discarded })
         .accessibilityElement(children: .contain)
         .accessibilityLabel(page.content["accessibility"]?.stringValue.map(page.localize) ?? page.title)
@@ -95,12 +107,27 @@ struct ComponentRenderer: View {
         } else {
             raw = node["text"]?.stringValue.map(page.localize) ?? title
         }
-        let text = columns.first.map { $0.display(response?[$0.key] ?? rows.first?[$0.key]) } ?? raw
+        let text = columns.first.map { $0.display(response?[$0.key] ?? rows.first?[$0.key] ?? row[$0.key]) } ?? raw
         let key = node.fieldID
         let action = node.text("action")
         let children = node.items("children")
         let kind = node.text("type")
+        if kind == "search" && action.isEmpty, let refresh {
+            return AnyView(PageSearch(title:title,label:L10n.text("Search"),text:value(key),search:refresh))
+        }
+        if page.content["presentationVersion"]?.intValue == 4 && NativePresentation.inputs.contains(kind) &&
+            kind != "toggle" && !(["input","search"].contains(kind) && !action.isEmpty) {
+            return AnyView(PresentationField(node:node,label:title,
+                choices:PageField.options(node,page:page,data:data,documents:allowedDocuments),
+                documents:allowedDocuments,state:$state))
+        }
         switch kind {
+        case "badge","tag":
+            return AnyView(Text(text).desktopUIFont(.callout,weight:.medium)
+                .padding(.horizontal,8).padding(.vertical,4).background(.quaternary,in:Capsule()))
+        case "progress":
+            let fraction = fields.first.flatMap { Double((response?[$0] ?? rows.first?[$0])?.printable ?? "") }
+            return AnyView(ProgressView(title,value:fraction.map { min(1,max(0,$0)) }))
         case "row":
             return AnyView(ViewThatFits(in:.horizontal) {
                 HStack(alignment:.top,spacing:16) { controls(children,row:row) }.fixedSize(horizontal:true,vertical:false)
@@ -125,6 +152,9 @@ struct ComponentRenderer: View {
                 binding?["configuration"]?[key]?.stringValue
             return AnyView(HStack(alignment:.firstTextBaseline) {
                 Text(title).foregroundStyle(.secondary)
+                if key.isEmpty, let host = page.assets["$workspaceHost"]?.stringValue, !host.isEmpty {
+                    Text(verbatim: host + " ·").foregroundStyle(.secondary)
+                }
                 Text(context ?? (preview ? L10n.text("Configured on the host") : L10n.text("Check the binding"))).fontWeight(.medium).textSelection(.enabled)
             })
         case "text": return AnyView(Text(text).textSelection(.enabled))
@@ -135,10 +165,10 @@ struct ComponentRenderer: View {
                 Text(text).desktopUIFont(.largeTitle,weight:.semibold).monospacedDigit()
                     .lineLimit(1).minimumScaleFactor(0.65).textSelection(.enabled).help(text)
             }.padding(.trailing,12))
-        case "input":
+        case "input","search":
             if let entry = page.action(action) {
                 return AnyView(PageSearch(title:title, label:page.localize(entry.fieldName), text:value(key)) {
-                    perform(action,row)
+                    if valid(action) { perform(action,row) }
                 })
             }
             if editing != nil {
@@ -158,9 +188,10 @@ struct ComponentRenderer: View {
             }.desktopSelectionControl().fixedSize())
         case "button":
             let ready = page.action(action).map { ComponentActionForm.ready($0,result:result) } ?? false
+            let review = page.action(action).map { !ComponentActionForm.ready($0,result:nil) } ?? false
             return AnyView(Button(title) { submittedRow = row; perform(action,row) }
                 .buttonStyle(.desktopFlat)
-                .disabled(!ready || (row != .null && result != nil && resultAction == action && submittedRow == row))
+                .disabled(!ready || !valid(action) || (review && submittedRow != row) || (row != .null && result != nil && resultAction == action && submittedRow == row))
                 .accessibilityIdentifier("component-action-"+action))
         case "navigation":
             return AnyView(Button { navigate(node.text("target")) } label: {
@@ -170,9 +201,9 @@ struct ComponentRenderer: View {
             let entry = page.action(action)
             return AnyView(PresentationRows(table:kind == "table",title:title,columns:columns,rows:rows,
                 action:entry.map { page.localize($0.fieldName) },perform:{perform(action,$0)},
-                reference:useReference(node), reset:{
+                reference:useReference(node), highlightedRecord:highlightedRecord, reset:{ item in
                     submittedRow = nil
-                    state = ComponentPage.reset(children, in:state, defaults:page.content["state"])
+                    state = ComponentPage.reset(children, in:state, defaults:page.content["state"],row:item)
                 }, editor:{ item in
                     AnyView(VStack(alignment:.leading,spacing:10) { controls(children,row:item) })
                 }))
@@ -219,7 +250,45 @@ struct ComponentRenderer: View {
         }
     }
 
+    private var allowedDocuments: [ComponentJSON] {
+        guard let connector, connector.flag("enabled"), connector["id"] == binding?["connector"],
+              connector["version"] == binding?["connectorVersion"] else { return [] }
+        return documents.filter { $0.text("binding") == connector.fieldID && $0["version"]?.intValue != nil }
+    }
+
+    private func valid(_ action: String) -> Bool {
+        guard page.content["presentationVersion"]?.intValue == 4, let entry = page.action(action) else { return true }
+        var required = Set<String>()
+        func collect(_ value: ComponentJSON) {
+            if let key = value.stringValue, key.hasPrefix("$state.") { required.insert(String(key.dropFirst(7))) }
+            value.objectValue?.values.forEach(collect)
+            value.arrayValue?.forEach(collect)
+        }
+        collect(entry["input"] ?? .null)
+        func ready(_ node: ComponentJSON) -> Bool {
+            if NativePresentation.inputs.contains(node.text("type")), required.contains(node.fieldID) {
+                let options = PageField.options(node,page:page,data:data,documents:allowedDocuments)
+                let current = state[node.fieldID]
+                if node.text("type") == "file", current != .object([:]), !allowedDocuments.contains(where: {
+                    $0["id"] == current?["id"] && $0["version"] == current?["version"]
+                }) { return false }
+                if !PageField.valid(node,value:current,choices:options.map(\.0)) { return false }
+            }
+            return node.items("children").allSatisfy(ready)
+        }
+        return page.controls.allSatisfy(ready)
+    }
+
     private func useReference(_ node: ComponentJSON) -> ((ComponentJSON) -> (() -> Void)?)? {
+        if let keys = node["reference"], let offer, let proposals = offers[node.text("source")] {
+            let rows = ComponentPage.rows(data[node.text("source")])
+            return { row in
+                guard let index = rows.firstIndex(of:row), let evidence = proposals.first(where: {
+                    $0["fields"] == keys && $0["index"]?.intValue == index
+                }) else { return nil }
+                return { offer(evidence) }
+            }
+        }
         guard node.flag("documents"), let reference, let connector, connector.flag("enabled"),
               connector["id"] == binding?["connector"], connector["installation"] == binding?["installation"],
               connector["version"] == binding?["connectorVersion"], connector["area"] == binding?["area"] else { return nil }

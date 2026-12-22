@@ -63,9 +63,10 @@ struct ComponentActionForm {
 /// Validate the complete tree before rendering **or requesting any data source**.
 struct ComponentPage {
     enum Invalid: LocalizedError {
-        case unsupported, missingValue
+        case unsupported, missingValue, upgrade
         var errorDescription: String? {
             switch self {
+            case .upgrade: L10n.text("This page requires a newer Aides client.")
             case .unsupported: L10n.text("Unsupported component page.")
             case .missingValue: L10n.text("Complete the required fields first.")
             }
@@ -80,7 +81,7 @@ struct ComponentPage {
     var emptyMessage: String? { content["emptyState"]?.stringValue.map(localize) }
     var errorMessage: String? { content["errorState"]?.stringValue.map(localize) }
     let copy: ComponentCopy
-    var localized: Bool { content["presentationVersion"]?.intValue == 3 }
+    var localized: Bool { NativePresentation.localized(content) }
     var rendersResult: Bool { content["presentationVersion"] != nil }
     func localize(_ key: String) -> String {
         localized ? copy.resolve(key) : (copy.message(key) ?? key)
@@ -114,7 +115,7 @@ struct ComponentPage {
             for child in node.items("children") { try validate(child) }
         }
         for node in content.items("layout") { try validate(node) }
-        if content["presentationVersion"]?.intValue == 3 {
+        if NativePresentation.localized(content) {
             try ComponentMessages(tables).validate(pages: [content])
             copy = ComponentCopy(tables: tables, preferences: preferences)
         } else {
@@ -142,6 +143,7 @@ struct ComponentPage {
                            data: [String: ComponentJSON] = [:], result: ComponentJSON? = nil) throws -> ComponentJSON {
         // Resolve only a single explicit reference. Payload strings returned by a service
         // are values and cannot become a second template, executable code or an operation.
+        let newID = UUID().uuidString
         func resolve(_ value: ComponentJSON) throws -> ComponentJSON {
             if let object = value.objectValue { return try .object(object.mapValues(resolve)) }
             if let array = value.arrayValue { return try .array(array.map(resolve)) }
@@ -149,13 +151,14 @@ struct ComponentPage {
             let parts = key.components(separatedBy: ".")
             let resolved: ComponentJSON?
             switch parts.first {
+            case "$new" where key == "$new.id": resolved = .string(newID)
             case "$row" where parts.count == 2: resolved = row[parts[1]]
             case "$state" where parts.count == 2: resolved = state[parts[1]]
             case "$result" where parts.count == 2: resolved = result?[parts[1]]
             case "$data" where parts.count == 3: resolved = data[parts[1]]?[parts[2]]
             default: throw Invalid.unsupported
             }
-            guard let resolved else { throw Invalid.missingValue }
+            guard let resolved, resolved != .null else { throw Invalid.missingValue }
             return resolved
         }
         return try resolve(operation["input"] ?? .object([:]))
@@ -192,11 +195,12 @@ extension ComponentPage {
     }
 
     /// Changing the selected row discards that editor's draft, never the page configuration.
-    static func reset(_ nodes: [ComponentJSON], in state: ComponentJSON, defaults: ComponentJSON?) -> ComponentJSON {
+    static func reset(_ nodes: [ComponentJSON], in state: ComponentJSON, defaults: ComponentJSON?, row: ComponentJSON? = nil) -> ComponentJSON {
         nodes.reduce(state) { value,node in
-            let editable = ["input","toggle","picker"].contains(node.text("type"))
-            let restored = editable ? value.updating(node.fieldID,defaults?[node.fieldID]) : value
-            return reset(node.items("children"), in:restored, defaults:defaults)
+            let editable = NativePresentation.inputs.contains(node.text("type"))
+            let initial = node["initialField"]?.stringValue.flatMap { row?[$0] }
+            let restored = editable ? value.updating(node.fieldID,initial ?? defaults?[node.fieldID]) : value
+            return reset(node.items("children"), in:restored, defaults:defaults, row:row)
         }
     }
 }

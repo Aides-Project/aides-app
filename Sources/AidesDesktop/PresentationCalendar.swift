@@ -106,7 +106,8 @@ struct PresentationCalendar: View {
                 ForEach(rows.indices,id:\.self) { index in
                     let item = rows[index]
                     if item.text("date") == key {
-                        let label = Text(item.text("title")).padding(.vertical,4).padding(.horizontal,8)
+                        let heading = [item.text("time"),item.text("title")].filter { !$0.isEmpty }.joined(separator:" · ")
+                        let label = Text(verbatim:heading).help(item.text("timeZone")).padding(.vertical,4).padding(.horizontal,8)
                             .background(palette.selection.background,in:RoundedRectangle(cornerRadius:6))
                         if writable {
                             Button { edit(day,item:item) } label: { label }.buttonStyle(.plain)
@@ -165,7 +166,13 @@ struct PresentationCalendar: View {
             if adding {
                 TextField((messages?.message("ui.event_title") ?? L10n.text("Event title")),text:binding.title).desktopInput()
             } else { Text(current.title).desktopUIFont(.headline) }
-            DatePicker((messages?.message("ui.all_day_date") ?? L10n.text("All-day date")),selection:binding.day,displayedComponents:.date).desktopSelectionControl()
+            let timed = current.original?.text("time").isEmpty == false
+            let label = timed ? (messages?.message("ui.start_date") ?? L10n.text("Start date"))
+                : (messages?.message("ui.all_day_date") ?? L10n.text("All-day date"))
+            DatePicker(label,selection:binding.day,displayedComponents:.date).desktopSelectionControl()
+            if timed, let item = current.original {
+                Text(verbatim:item.text("time") + " · " + item.text("timeZone")).desktopUIFont(.callout)
+            }
             HStack {
                 Button((messages?.message("ui.cancel") ?? L10n.text("Cancel"))) { draft = nil; pending = false }.buttonStyle(.desktopFlat)
                     .keyboardShortcut(.cancelAction)

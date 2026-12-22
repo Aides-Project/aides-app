@@ -25,7 +25,7 @@ struct ComponentPreview: View {
             guard ["normal", "empty", "error", "denied"].contains(mode) else { throw ComponentPage.Invalid.unsupported }
             let content = try read(path)
             var tables = [String:ComponentJSON]()
-            if content["presentationVersion"]?.intValue == 3 {
+            if NativePresentation.localized(content) {
                 var root = URL(fileURLWithPath: path).deletingLastPathComponent()
                 for _ in 0..<7 {
                     if ["views","widgets"].contains(root.lastPathComponent) { break }

@@ -14,5 +14,9 @@
   "All-day date": "全天日期",
   "This page requires a newer Aides client.": "此页面需要更新版本的 Aides 客户端。",
   "Configured on the host": "在主机上配置",
-  "Check the binding": "请检查绑定"
+  "Check the binding": "请检查绑定",
+  "Send this record to the cloud model once": "仅本轮将这条记录发送给云端模型",
+  "Selected record": "已选记录",
+  "Sort": "排序",
+  "End date": "结束日期"
 }

@@ -7,6 +7,7 @@ struct PageColumn {
     let label: String
     let unit: String?
     let unitOne: String?
+    private let choices: [String:String]
     private let messages: ComponentCopy?
     var detailOnly: Bool { spec.flag("detail") }
     var format: String { spec.text("format") }
@@ -17,6 +18,15 @@ struct PageColumn {
         spec = node["columns"]?[key] ?? .null
         label = page.localize(spec["label"]?.stringValue ?? key)
         messages = page.localized ? page.copy : nil
+        // An explicit editor mapping translates only fixed option labels.
+        // Identifiers and raw data remain unchanged for operations and review.
+        var lookup = [String:String]()
+        if let editor = node.items("children").first(where:{ $0.text("initialField") == key }) {
+            for (value, label) in zip(editor.strings("options"),editor.strings("optionLabels")) {
+                lookup[value] = page.localize(label)
+            }
+        }
+        choices = lookup
         unit = spec["unit"]?.stringValue.map(page.localize)
         unitOne = spec["unitOne"]?.stringValue.map(page.localize)
     }
@@ -24,6 +34,7 @@ struct PageColumn {
     func display(_ value: ComponentJSON?, locale: Locale = L10n.locale) -> String {
         guard let value, value != .null else { return "—" }
         let text = value.printable
+        if let label = choices[text] { return label }
         if numeric {
             guard text.utf8.count <= 40, text.wholeMatch(of: /-?[0-9]{1,28}(?:\.[0-9]{1,8})?/) != nil,
                   let amount = Decimal(string: text, locale: Locale(identifier:"en_US_POSIX")) else { return text }

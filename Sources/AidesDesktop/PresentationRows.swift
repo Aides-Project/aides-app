@@ -4,6 +4,7 @@ import SwiftUI
 
 struct PresentationRows: View {
     @Environment(\.componentMessages) private var messages
+    @Environment(\.desktopTypography) private var typography
     @FocusState private var searchFocused: Bool
     let table: Bool
     let title: String
@@ -12,34 +13,81 @@ struct PresentationRows: View {
     let action: String?
     let perform: (ComponentJSON) -> Void
     let reference: ((ComponentJSON) -> (() -> Void)?)?
-    let reset: () -> Void
+    var highlightedRecord: String? = nil
+    let reset: (ComponentJSON?) -> Void
     let editor: (ComponentJSON) -> AnyView
     @ViewState private var search = ""
     @ViewState private var selection: Int?
+    @ViewState private var sort = ""
+    @ViewState private var descending = false
+    @ViewState private var page = 0
+    private let pageSize = 25
     @ViewState private var width: CGFloat = 0
 
     private var visible: [PageColumn] { columns.filter { !$0.detailOnly } }
-    private var wide: Bool { table && width >= CGFloat(visible.count * 126 + (action == nil ? 20 : 115)) }
+    private var wide: Bool {
+        table && width >= CGFloat(visible.count * 126 + (action == nil ? 20 : 115)) * typography.uiSize / 13
+    }
 
     private func choose(_ index: Int?) {
         guard selection != index else { return }
-        reset()
+        reset(index.flatMap { rows.indices.contains($0) ? rows[$0] : nil })
         selection = index
     }
 
-    var body: some View {
+    private var matching: [Int] {
         let matches = rows.indices.filter { index in
-            search.isEmpty || columns.contains { rows[index][$0.key]?.printable.localizedCaseInsensitiveContains(search) == true }
+            search.isEmpty || columns.contains { $0.display(rows[index][$0.key]).localizedCaseInsensitiveContains(search) }
         }
+        guard !sort.isEmpty else { return matches }
+        return matches.sorted { a,b in
+            let x = rows[a][sort]?.printable ?? "", y = rows[b][sort]?.printable ?? ""
+            let comparison: ComparisonResult
+            if let column = columns.first(where: { $0.key == sort }), column.numeric,
+               let amount = Decimal(string:x), let other = Decimal(string:y) {
+                comparison = NSDecimalNumber(decimal:amount).compare(NSDecimalNumber(decimal:other))
+            } else { comparison = x.localizedStandardCompare(y) }
+            return comparison == (descending ? .orderedDescending : .orderedAscending)
+        }
+    }
+
+    var body: some View {
+        let filtered = matching
+        let matches = filtered.dropFirst(page * pageSize).prefix(pageSize)
         VStack(alignment:.leading,spacing:8) {
             if !title.isEmpty { Text(title).desktopUIFont(.headline) }
-            if rows.count > 6 || !search.isEmpty {
+            if rows.count > 6 || (table && rows.count > 1) || !search.isEmpty {
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
                     TextField((messages?.message("ui.filter") ?? L10n.text("Filter")), text: $search).focused($searchFocused)
                     DesktopClearSearch(text: $search) { searchFocused = true }
                 }.desktopInput(.search)
-                    .onChange(of:search) { choose(nil) }
+                    .onChange(of:search) { page = 0; choose(nil) }
+                HStack {
+                    Menu {
+                        ForEach(columns,id:\.key) { field in
+                            Button(field.label) {
+                                descending = sort == field.key && !descending
+                                sort = field.key
+                                page = 0
+                                choose(nil)
+                            }
+                        }
+                    } label: {
+                        Label(columns.first { $0.key == sort }?.label ?? L10n.text("Sort"),
+                              systemImage:descending ? "arrow.down" : "arrow.up")
+                    }.fixedSize()
+                    Spacer()
+                    if filtered.count > pageSize {
+                        Button { page -= 1; choose(nil) } label: {
+                            Label(L10n.text("Previous page"),systemImage:"chevron.left")
+                        }.labelStyle(.iconOnly).disabled(page == 0)
+                        Text("\(page+1) / \((filtered.count + pageSize - 1) / pageSize)").monospacedDigit()
+                        Button { page += 1; choose(nil) } label: {
+                            Label(L10n.text("Next page"),systemImage:"chevron.right")
+                        }.labelStyle(.iconOnly).disabled((page+1)*pageSize >= filtered.count)
+                    }
+                }.buttonStyle(.desktopFlat)
             }
             if wide && !rows.isEmpty {
                 HStack(spacing:10) {
@@ -96,7 +144,16 @@ struct PresentationRows: View {
             }
         }
         .onGeometryChange(for:CGFloat.self) { $0.size.width } action:{ width = $0 }
-        .onChange(of:rows) { choose(nil) }
+        .onChange(of:rows,initial:true) { page = 0; choose(nil); highlight() }
+        .onChange(of:highlightedRecord) { highlight() }
+    }
+
+    private func highlight() {
+        guard let id = highlightedRecord, let index = rows.firstIndex(where:{ $0.fieldID == id }) else { return }
+        search = ""
+        sort = ""
+        page = index / pageSize
+        choose(index)
     }
 
     @ViewBuilder private func cells(_ item: ComponentJSON) -> some View {
