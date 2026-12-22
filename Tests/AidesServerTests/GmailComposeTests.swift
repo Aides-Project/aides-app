@@ -47,6 +47,14 @@ extension GmailTests {
         #expect(reply["to"] == .string("reply@example.net"))
         #expect(reply["bcc"] == .string(""))
         #expect(reply["body"]?.text.contains("evil") == false)
+        for mode in ["reply","forward"] {
+            let template = try await run("compose",["mode":.string(mode),"from":.string("me@example.net"),
+                "id":try #require(row["id"]),"version":try #require(row["version"])])
+            #expect(template["to"] == .string(mode == "reply" ? "reply@example.net" : ""))
+            #expect(template["subject"] == .string(mode == "reply" ? "Re: Agenda" : "Fwd: Agenda"))
+            #expect(template["bcc"] == .string("") && template["attachments"] == .string(""))
+            #expect(template["body"]?.text.contains("hidden@example.net") == false)
+        }
         var fields = try #require(reply.objectValue)
         fields.removeValue(forKey:"status")
         fields["body"] = .string("final body")
@@ -132,6 +140,11 @@ extension GmailTests {
         let snapshot = await current.store.snapshot()
         let connection = try #require(snapshot.components.connections.keys.first)
         let account = try HostAccount.decode(#require(snapshot.components.connections[connection]))
+        var untouched = try #require(snapshot.components.mail)
+        let beforeOther = (untouched.drafts.count,untouched.remote.count,untouched.submissions.count)
+        untouched.forgetGmail(UUID())
+        #expect(untouched.drafts.count == beforeOther.0 && untouched.remote.count == beforeOther.1)
+        #expect(untouched.submissions.count == beforeOther.2)
         var uninstall = snapshot
         uninstall.uninstallComponent(account.installation.uuidString)
         #expect(uninstall.components.mail?.drafts.isEmpty == true)
