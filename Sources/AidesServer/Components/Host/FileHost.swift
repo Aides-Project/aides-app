@@ -10,6 +10,7 @@ enum FileHost {
         case "read" where request.profile == "scope": result = try await FileMetadataHost.scope(request, scope: scope)
         case "list": result = try await list(request, scope: scope)
         case "read" where request.profile == "rename": result = try await FileRuleHost.rename(request, scope: scope)
+        case "read" where request.profile == "duplicates": result = try await FileRuleHost.duplicates(request, scope: scope)
         case "read" where request.profile == "plan": result = try await FileSavePlan.make(request, preview: true).report
         case "read" where request.profile == "compare": result = try await FileSaveHost.compare(request, scope: scope)
         case "read" where request.profile == "receipt": result = try await FileSaveHost.receipt(request, scope: scope)
