@@ -31,7 +31,17 @@ struct AreaDashboard: View {
                                   feed: AreaRunFeed(workspace: workspace, area: area.id), openChat: openChat)
             } else if case let .component(id) = selection,
                       let selected = client.pages("view").first(where: { $0.fieldID == id }) {
-                ScrollView { panel(selected) }
+                ScrollView {
+                    let accounts = client.inboxAccounts(for:selected)
+                    if accounts.isEmpty {
+                        panel(selected)
+                    } else if workspace.isConnected && workspace.connectionError == nil && !workspace.hasPendingTransition {
+                        InboxGroup(accounts:accounts) { panel($0.binding, inbox:$0) }
+                            .id(client.epoch)
+                    } else {
+                        Text(L10n.text("Offline")).foregroundStyle(.secondary)
+                    }
+                }
                     .id(id)
             } else {
                 dashboard
@@ -140,10 +150,10 @@ struct AreaDashboard: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func panel(_ item: ComponentJSON) -> some View {
+    private func panel(_ item: ComponentJSON, inbox: InboxAccount? = nil) -> some View {
         let title = client.destinations(item.text("kind")).first { $0.id == item.fieldID }?.name ?? item.fieldName
         return ComponentPanel(workspace: workspace, client: client, binding: item, alias: title,
-                              label: client.pagePresentation(item).label) { target in
+                              label: client.pagePresentation(item).label, inbox:inbox) { target in
             guard let id = ComponentPage.destination(target, from: item, in: client.pages("view")) else { return false }
             show(.component(id))
             return true
@@ -234,6 +244,7 @@ private struct ComponentPanel: View {
     let binding: ComponentJSON
     let alias: String
     let label: String
+    let inbox: InboxAccount?
     let navigate: (String) -> Bool
     @ViewState private var page: ComponentPage?
     @ViewState private var form = ComponentActionForm()
@@ -321,13 +332,18 @@ private struct ComponentPanel: View {
                     Label(L10n.text("Reload"), systemImage: "arrow.clockwise")
                 }.labelStyle(.iconOnly).help(L10n.text("Reload")).disabled(busy || waiting != nil || (isMetric && !canRead))
             }.buttonStyle(.plain)
+            if let inbox {
+                Label(inbox.label,systemImage:"person.crop.circle").desktopUIFont(.headline)
+                    .textSelection(.enabled)
+            }
             if let message { Text(message).foregroundStyle(DesktopWarning()).textSelection(.enabled) }
             if let page, !isMetric || canRead {
                 if !page.sources.isEmpty && !busy && message == nil &&
                     data.values.allSatisfy({ ComponentPage.rows($0).isEmpty }) {
                     Text(page.emptyMessage ?? L10n.text("No results")).foregroundStyle(.secondary)
                 }
-                ComponentRenderer(page: page, data: data, state: Binding(get:{form.fields},set:updateFields), result: form.result,
+                ComponentRenderer(page: page, data: displayData, state: Binding(get:{form.fields},set:updateFields),
+                                  result: form.actionID == "thread" ? inbox?.labeled(form.result) ?? form.result : form.result,
                                   resultAction: form.actionID, fileReceipt:fileReceipt, perform: perform, navigate: open, binding: binding,
                                   connector: client.bindings.first { $0.fieldID == binding.text("connector") },
                                   documents: client.documents,offers:offers,
@@ -418,6 +434,13 @@ private struct ComponentPanel: View {
         }
     }
 
+    private var displayData: [String:ComponentJSON] {
+        guard let inbox else { return data }
+        var shown = data
+        shown["inbox"] = inbox.labeled(data["inbox"])
+        return shown
+    }
+
     private func launch(_ operation: @escaping @MainActor () async -> Void) {
         // Claim the launch synchronously, before SwiftUI can deliver a second click.
         guard !busy, work == nil else { return }
@@ -496,6 +519,8 @@ private struct ComponentPanel: View {
             let item = client.installations.first { $0.fieldID == binding.text("installation") }
             let loaded = try ComponentPage(result["page"] ?? .null, assets: result["assets"]?.objectValue ?? [:],
                                            tables: item?["locales"]?.objectValue ?? [:], preferences: client.componentPreferences)
+            try Task.checkCancellation()
+            guard inbox == nil || InboxAccount.accepts(loaded) else { throw ComponentPage.Invalid.unsupported }
             let files = PageFileSources(loaded) { client.nativeDocumentExecution($0,page:binding) }
             fileSources = files
             if page == nil {
@@ -532,7 +557,7 @@ private struct ComponentPanel: View {
                 if !batch.data.isEmpty { metricLease = UUID() }
             }
             data = batch.data
-            offers = batch.offers
+            offers = inbox == nil ? batch.offers : [:]
             highlight = nil
             if let notice, pendingSelection == notice {
                 if let target, let result = data[target], notice.matches(result) {
@@ -549,6 +574,11 @@ private struct ComponentPanel: View {
             guard !Task.isCancelled else { return }
             if case let ServerError.response(status,_) = error, [401,403,404].contains(status) { await revoke(); return }
             if error is CancellationError { return }
+            if inbox != nil {
+                data = [:]
+                form.result = nil
+                contentPreview = nil
+            }
             message = [page?.errorMessage, L10n.error(error.localizedDescription)]
                 .compactMap { $0 }.joined(separator: "\n")
         }
