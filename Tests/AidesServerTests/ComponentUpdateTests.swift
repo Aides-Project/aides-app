@@ -386,7 +386,7 @@ struct ComponentUpdateTests {
     /// Set AIDES_VERIFY_REGISTRY to "production" for a public readback or to
     /// an isolated published mirror (test-keyring.json, v1/index.json, packages/).
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_VERIFY_REGISTRY"] != nil))
-    func verifyFiveOfficialPackages() async throws {
+    func verifyRegisteredOfficialPackages() async throws {
         let location = try #require(ProcessInfo.processInfo.environment["AIDES_VERIFY_REGISTRY"])
         let f = try await Fixture()
         defer { f.dispose() }
@@ -402,7 +402,12 @@ struct ComponentUpdateTests {
                 return try Data(contentsOf: folder.appending(path: String(path.dropFirst(root.count))))
             }
         }
-        for id in ["library","finance","calendar","github","terminal"] {
+        let initial = try await f.gateway.manage(.object(["action":.string("index")]), device: f.device.id,
+            service: f.service, distribution: source)
+        let entries = try #require(initial["entries"]?.list)
+        try #require(!entries.isEmpty)
+        for item in entries {
+            let id = try #require(item["id"]?.text)
             let index = try await f.gateway.manage(.object(["action":.string("index")]), device: f.device.id,
                 service: f.service, distribution: source)
             #expect(index["cached"] == .bool(false))
@@ -419,6 +424,66 @@ struct ComponentUpdateTests {
             print("Validated", id, record.manifest.version, entry["digest"]?.text ?? "")
         }
         let state = await f.service.store.snapshot()
-        #expect(state.installed?.count == 5)
+        #expect(state.installed?.count == entries.count)
+    }
+}
+
+extension ComponentUpdateTests {
+    /// Test fixtures use the same ephemeral key for a series of increasing revisions.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_STAGED_CATALOGS"] != nil))
+    func stagedOfficialLifecycle() async throws {
+        let folder = URL(fileURLWithPath:try #require(ProcessInfo.processInfo.environment["AIDES_STAGED_CATALOGS"]))
+        let keys = try JSONDecoder().decode([String:String].self,from:Data(contentsOf:folder.appending(path:"test-keyring.json")))
+        let f = try await Fixture()
+        defer { f.dispose() }
+        var prior = [String:String]()
+        for stage in ["published","prior","index","patch"] {
+            let distribution = ComponentDistribution(keys:keys) { url in
+                let prefix = "https://registry.aides.dev/"
+                guard url.hasPrefix(prefix), !url.contains("..") else { throw URLError(.badURL) }
+                let relative = String(url.dropFirst(prefix.count))
+                return try Data(contentsOf:folder.appending(path:relative == "v1/index.json" ? "v1/"+stage+".json" : relative))
+            }
+            func manage(_ payload:[String:CJ]) async throws -> CJ {
+                try await f.gateway.manage(.object(payload),device:f.device.id,service:f.service,distribution:distribution)
+            }
+            func index() async throws -> CJ { try await manage(["action":.string("index")]) }
+            let entries = try #require(try await index()["entries"]?.list)
+            try #require(!entries.isEmpty)
+            for entry in entries {
+                let id = try entry.field("id")
+                func install(_ expected:String) async throws -> InstalledComponent {
+                    let catalog = try await index()
+                    let target = try #require(catalog["selections"]?[id])
+                    try #require(target["status"]?.text == expected)
+                    var payload:[String:CJ] = ["action":.string("install"),"delivery":.string("registry"),"catalogEntry":entry]
+                    for key in ["catalogRevision","deviceID","workspaceID","revision"] { payload[key] = catalog[key] }
+                    for key in ["installation","generation"] { payload[key] = target[key] }
+                    let result = try await manage(payload)
+                    let key = try result.field("installation")
+                    let installed = try #require(await f.service.store.snapshot().installed?[key])
+                    #expect(installed.github?.official == true && installed.digest == entry["digest"]?.text)
+                    try f.gateway.registry.verifyContents(installed)
+                    return installed
+                }
+                let item = try await install(prior[id] == nil ? "installable" : "available")
+                if let key = prior[id] { #expect(item.storageKey == key && item.updatePolicy == "manual") }
+                else {
+                    try await f.join(item)
+                    try await f.perform("policy",["installation":.string(item.storageKey),"updatePolicy":.string("manual")])
+                }
+                prior[id] = item.storageKey
+                if stage == "index" {
+                    let root = f.gateway.registry.root.appending(path:item.directoryName)
+                    try Data("damaged".utf8).write(to:root.appending(path:"component.json"))
+                    let repaired = try await install("repair")
+                    #expect(repaired.generation != item.generation && repaired.storageKey == item.storageKey)
+                }
+                print("Verified",stage,id,item.manifest.version)
+            }
+            #expect(await f.service.store.snapshot().installed?.count == entries.count)
+        }
+        for key in prior.values { try await f.perform("uninstall",["installation":.string(key)]) }
+        #expect(await f.service.store.snapshot().installed?.isEmpty != false)
     }
 }
