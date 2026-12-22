@@ -176,6 +176,23 @@ internal sealed partial class Xlsx
                     Fields(edit, "op", "sheet", "rows");
                     Append(Writable(name), edit.GetProperty("rows"));
                     break;
+                case "trim":
+                    Fields(edit, "op", "sheet", "range");
+                    Trim(Writable(name), Area.Parse(Text(edit, "range")));
+                    break;
+                case "sort":
+                    Fields(edit, "op", "sheet", "range", "column", "descending");
+                    Sort(Writable(name), Area.Parse(Text(edit, "range")), Column(Text(edit, "column")),
+                        edit.TryGetProperty("descending", out var desc) && desc.GetBoolean());
+                    break;
+                case "summary":
+                    Fields(edit, "op", "sheet", "sources", "date", "category", "amount");
+                    Summary(name, edit);
+                    break;
+                case "chart":
+                    Fields(edit, "op", "sheet", "range", "title");
+                    Chart(Writable(name), Area.Parse(Text(edit, "range")), Text(edit, "title"));
+                    break;
                 default: throw new InvalidDataException();
             }
         }
