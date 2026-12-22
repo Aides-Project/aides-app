@@ -60,3 +60,35 @@ struct ContentUseTests {
         #expect(throws:ComponentAdapterError.denied) { try ContentUse.projection(raw,operation:"inbox") }
     }
 }
+
+extension ContentUseTests {
+    @Test func transientEvidence() throws {
+        var state = ServerState()
+        let binding = ComponentBinding(area:UUID(),component:"mail",kind:.connector,entry:"fastmail")
+        let scope = ResolvedScope(workspaceID:UUID(),areaID:binding.area,projectID:nil,chatID:UUID(),revision:0)
+        let request = ContextRequest(scope:scope,deviceID:UUID(),taskID:UUID(),origin:UUID(),modelID:UUID(),
+                                     connectionID:nil,credentialRevision:nil,preferenceRevision:0,cutoff:0)
+        var turn = try MailTurn(binding,request:request,state:state)
+        let selection: CJ = .object(["id":.string("opaque-handle"),"version":.string("exact-version")])
+        #expect(!turn.permits(binding.id,operation:"extract",input:selection))
+        turn.evidence[UUID()] = .object(["items":.array([selection])])
+        #expect(turn.permits(binding.id,operation:"extract",input:selection))
+        #expect(!turn.permits(UUID(),operation:"extract",input:selection))
+        #expect(!turn.permits(binding.id,operation:"find",input:selection))
+        #expect(!turn.permits(binding.id,operation:"send",input:selection))
+        #expect(!turn.permits(binding.id,operation:"extract",input:.object(["id":.string("opaque-handle"),
+                                                                           "version":.string("wrong")])))
+        turn.reply = "private-reply"
+        state.context.mail[request.taskID] = turn
+        let bytes = try [state.workspaceSnapshot()] + Array(state.workspaceRows().values)
+        for data in bytes {
+            let value = String(decoding:data,as:UTF8.self)
+            #expect(!value.contains("opaque-handle") && !value.contains("private-reply"))
+        }
+        state.revise()
+        #expect(state.context.mail.isEmpty)
+        state.context.mail[request.taskID] = turn
+        state.cancelComponentReviews([binding.id])
+        #expect(state.context.mail.isEmpty)
+    }
+}

@@ -73,7 +73,7 @@ actor AgentRuntime {
             let result: CallResult
             do {
                 result = try await gateway.invoke(policy) { [weak self] delta in
-                    await self?.append(delta, stream: stream)
+                    if !policy.plan.dependencies.mail { await self?.append(delta, stream: stream) }
                 }
             } catch MLXRuntimeError.contextExceeded {
                 streamID = nil

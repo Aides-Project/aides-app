@@ -159,7 +159,7 @@ private extension ServerState {
                     invalidate = true
                     continue
                 }
-                body = message
+                body = mailDisplay(message)
             }
             patches.append(.init(task: summary, chatID: change.chatID, originMessageID: change.origin,
                                  message: body, title: change.title, modelID: change.modelID))

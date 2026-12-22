@@ -60,6 +60,13 @@ struct ServerState: Codable, Sendable {
             return result
         }
         chat.tasks = runs.map { $0.summary() }
+        if !context.mail.isEmpty {
+            for i in chat.chats.indices {
+                for j in chat.chats[i].messages.indices where context.mail[chat.chats[i].messages[j].id] != nil {
+                    chat.chats[i].messages[j] = mailDisplay(chat.chats[i].messages[j])
+                }
+            }
+        }
         return chat
     }
 
@@ -122,13 +129,20 @@ struct ServerState: Codable, Sendable {
     mutating func transitionRun(at index: Int, to status: WorkStatus) {
         guard runs[index].status != status else { return }
         runs[index].status = status
-        if status.isTerminal { finishAgentReceipts(runs[index].id) }
+        if status.isTerminal {
+            let task = runs[index].id
+            finishAgentReceipts(task)
+            if status != .completed { context.mail[task] = nil }
+            context.mail[task]?.pending.removeAll()
+            context.mail[task]?.evidence.removeAll()
+        }
         let revision = app.revision + 1
         if context.transitions?.revision != revision { context.transitions = (revision, []) }
         context.transitions?.indices.insert(index)
     }
 
     mutating func revise() {
+        if !context.mail.isEmpty { pruneMail() }
         app.revision += 1
     }
 }
