@@ -191,3 +191,18 @@ extension JMAPClient {
         return JMAPSubmission(id: id, filed: filed)
     }
 }
+
+extension JMAPClient {
+    func upload(_ data: Data) async throws -> CJ {
+        guard scopes.contains("mail.attachment"), action == "create" else { throw ComponentAdapterError.denied }
+        guard data.count <= min(ServiceTransport.maximum, service.limits["maxSizeUpload"]?.intValue ?? ServiceTransport.maximum)
+        else { throw ComponentAdapterError.limit }
+        return try await mutate(url: service.upload, body: data, type: "application/octet-stream") { result in
+            guard result["accountId"] == .string(service.accountID), result["size"]?.intValue == data.count,
+                  let blob = result["blobId"]?.stringValue, JMAPSession.validID(blob),
+                  result["type"] == .string("application/octet-stream")
+            else { throw ComponentAdapterError.unknown }
+            return result
+        }
+    }
+}

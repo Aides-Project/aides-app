@@ -16,6 +16,7 @@ enum JMAPKind: String, Sendable {
 /// Session document does not inherit this connection's approval.
 struct JMAPSession: Sendable {
     static let core = "urn:ietf:params:jmap:core"
+    static let blob = "urn:ietf:params:jmap:blob"
     static let mail = "urn:ietf:params:jmap:mail"
     static let submission = "urn:ietf:params:jmap:submission"
     static let origin = "https://api.fastmail.com"
@@ -27,6 +28,7 @@ struct JMAPSession: Sendable {
     let accountID: String
     let writable: Bool
     let canSubmit: Bool
+    let blobGet: Bool
     let limits: CJ
 
     static func discover(access: String, transport: ServiceTransport, submission required: Bool) async throws -> Self {
@@ -58,7 +60,9 @@ struct JMAPSession: Sendable {
         return try Self(endpoint: endpoint, api: endpoint.validate(api),
                         upload: endpoint.validate(upload.replacingOccurrences(of: "{accountId}", with: id)),
                         download: root == base + "/download" ? ServiceEndpoint(official: root) : nil, typeKey: key, accountID: id,
-                        writable: !readOnly, canSubmit: canSubmit, limits: limits)
+                        writable: !readOnly, canSubmit: canSubmit,
+                        blobGet: capabilities[blob] == .object([:]) && available[blob]?.objectValue != nil,
+                        limits: limits)
     }
 
     static func validID(_ id: String) -> Bool {

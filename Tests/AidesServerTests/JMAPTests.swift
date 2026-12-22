@@ -231,5 +231,50 @@ struct JMAPTests {
             }
         }
     }
+
+    @Test func attachmentScopeAndOrigin() async throws {
+        try await loopback { peer in
+            let payload = Data("test".utf8)
+            let (reader, _) = try await writer(peer, action: "read", scopes: ["mail.attachment"])
+            await #expect(throws: ComponentAdapterError.denied) { try await reader.upload(payload) }
+            await #expect(throws: ComponentAdapterError.denied) {
+                try await reader.download(blobID: "../escape", limit: 4)
+            }
+            let downloaded = try await reader.download(blobID: "blob", limit: 4)
+            #expect(downloaded == payload)
+            let (client, _) = try await writer(peer, action: "create", scopes: ["mail.attachment"])
+            let uploaded = try await client.upload(payload)
+            #expect(uploaded["blobId"] == .string("blob"))
+            try peer.scenario("account")
+            let (bad, _) = try await writer(peer, action: "create", scopes: ["mail.attachment"])
+            await #expect(throws: ComponentAdapterError.unknown) { try await bad.upload(payload) }
+            for mode in ["cross", "scopeblob"] {
+                try peer.scenario(mode)
+                let scoped = try await JMAPClient.fixture(subject: "A", action: "read",
+                    scopes: ["mail.attachment"], transport: peer.transport)
+                let log = peer.root.appending(path: "hits")
+                let before = try Data(contentsOf: log)
+                await #expect(throws: ComponentAdapterError.unavailable) {
+                    try await scoped.download(blobID: "blob", limit: 4)
+                }
+                #expect(try Data(contentsOf: log) == before)
+            }
+        }
+    }
+
+    @Test func blobExtension() async throws {
+        try await loopback { peer in
+            try peer.scenario("blob")
+            let reader = try await JMAPClient.fixture(subject: "A", action: "read",
+                scopes: ["mail.attachment"], transport: peer.transport)
+            let file = try await reader.download(blobID: "blob", limit: 2 << 20)
+            #expect(file.count == (1 << 20) + 4 && file.suffix(4) == Data("tail".utf8))
+            #expect(peer.posts == 2)
+            try peer.scenario("short")
+            await #expect(throws: ComponentAdapterError.invalid) {
+                try await reader.download(blobID: "blob", limit: 2 << 20)
+            }
+        }
+    }
 }
 #endif
