@@ -4,6 +4,7 @@ import Foundation
 /// Static compatibility checks only. A well-formed descriptor is not a grant.
 enum ComponentExecutionContract {
     private static let fields = [
+        "host":"capability action version profile",
         "http":"method url query body select resultKey ifMatch resourceFields pagination bind fixed map errors refresh retries",
         "javascript":"script reads proposes", "cli":"program arguments",
         "mcp":"program url tool schemaDigest arguments",
@@ -17,7 +18,7 @@ enum ComponentExecutionContract {
         }
     }
 
-    static func validate(_ operation: CJ, in connector: CJ, path: String) throws {
+    static func validate(_ operation: CJ, in connector: CJ, path: String, minimum: String = "0.5.0") throws {
         let at = path + "/execution"
         func require(_ condition: Bool, _ field: String) throws {
             guard condition else { throw StorageError("operation: " + field) }
@@ -58,6 +59,7 @@ enum ComponentExecutionContract {
                         effects.contains("outbound"), at + "/url")
         }
         switch adapter {
+        case "host": try HostContract.validate(operation, minimum:minimum, path:path)
         case "http":
             if let check = operation["verification"] { try ComponentDelivery.checkDescriptor(check) }
             let method = e["method"]?.text ?? ""

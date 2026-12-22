@@ -118,8 +118,11 @@ struct OfficialCatalog: Sendable {
             let operation = try op.field("operation")
             guard names.contains("connector:" + connector), PackageContract.validID(operation),
                   operations.insert(connector + ":" + operation).inserted,
-                  ["http","files","storage","javascript","cli","mcp","browser"].contains(try op.field("adapter"))
+                  ["http","files","storage","javascript","cli","mcp","browser","host"].contains(try op.field("adapter"))
             else { throw invalid }
+            if op["adapter"] == .string("host"), try PackageContract.precedes(item.field("minAidesVersion"), HostCapability.minimum) {
+                throw invalid
+            }
             _ = try op.packageArray("effects", id, choices: ["read","create","update","delete","execute","outbound"])
             _ = try op.packageArray("availability", id, choices: ["agent","view","widget","automation","script"])
             _ = try op.packageArray("resources", id)
