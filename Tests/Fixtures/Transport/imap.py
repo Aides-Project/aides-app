@@ -54,7 +54,13 @@ class Peer(socketserver.StreamRequestHandler):
                 log.write(verb + "\n")
             if command == "CAPABILITY":
                 auth = "LOGINDISABLED" if mode == "disabled" else "AUTH=PLAIN"
+                if mode == "google":
+                    auth = "X-GM-EXT-1"
+                elif mode == "login":
+                    auth = "IDLE"
                 self.reply("* CAPABILITY IMAP4rev1 " + auth + (" UIDPLUS" if mode == "nomove" else " MOVE UIDPLUS"))
+            elif mode == "login" and command == 'LOGIN "user" "fixture"':
+                authorized = True
             elif command == "AUTHENTICATE PLAIN":
                 self.reply("+ ")
                 authorized = base64.b64decode(self.rfile.readline()) == b"\x00user\x00fixture"
@@ -82,12 +88,14 @@ class Peer(socketserver.StreamRequestHandler):
                 self.reply(tag + (" OK [READ-WRITE]" if writable else " OK [READ-ONLY]") + " done")
                 continue
             elif command.startswith("UID SEARCH "):
-                if command.endswith("}"):
+                while command.endswith("}"):
                     self.reply("+ literal")
                     data = self.rfile.read(int(command.split("{")[-1][:-1]))
                     assert data.decode() == "测试"
-                    self.rfile.readline()
-                if mode == "badid":
+                    command = self.rfile.readline().decode().rstrip()
+                if command == "UID SEARCH UID 42":
+                    self.reply("* SEARCH 42" if mode == "retained" else "* SEARCH")
+                elif mode == "badid":
                     self.reply("* SEARCH 42 42")
                 elif mode == "extended":
                     self.reply('* ESEARCH (TAG "%s") UID ALL 41:43' % tag)
@@ -134,6 +142,8 @@ class Peer(socketserver.StreamRequestHandler):
                 self.reply("* OK [COPYUID 21 %s 99] moved" % ("10" if mode == "wrongmap" else "42"))
                 self.reply("* 1 EXPUNGE")
             elif command.startswith("UID FETCH "):
+                if mode == "midreset":
+                    self.reply("* OK [UIDVALIDITY 18] changed")
                 assert "BODY.PEEK[" in command
                 section = command.split("BODY.PEEK")[1][:-1]
                 for uid in command.split()[2].split(","):

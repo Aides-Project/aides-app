@@ -13,7 +13,13 @@ struct IMAPClient: Sendable {
     init(_ session: ServiceSession) throws {
         let account = try session.principal()
         let route = session.route
+        let request = session.request
+        let domain = account.subject.split(separator: "@").last.map { String($0).lowercased() } ?? ""
+        let apple = ["icloud.com","me.com","mac.com"]
         guard case .specialized = route.endpoint, account.method == "appPassword",
+              route.action == request.action, request.operation["id"] == .string(route.operation),
+              route.callers.contains(request.caller), request.selector == nil,
+              request.capability == (route.action == "refresh" ? "sync" : "service"),
               route.profile == account.declaration, account.entry == account.declaration,
               account.origin == route.origin, route.profile == session.request.profile,
               session.request.target == account.owner, !account.expired,
@@ -23,6 +29,7 @@ struct IMAPClient: Sendable {
         case "icloud":
             let preset = "imaps://imap.mail.me.com:993"
             guard route.origin == "https://imap.mail.me.com", !account.privateNetwork,
+                  !account.subject.contains("@") || apple.contains(domain),
                   account.endpoint == nil || account.endpoint == preset else { throw ComponentAdapterError.denied }
             endpoint = try ServiceEndpoint(official: preset)
         case "imap":
@@ -30,9 +37,9 @@ struct IMAPClient: Sendable {
             else { throw ComponentAdapterError.denied }
             endpoint = try ServiceEndpoint(bound: address, privateNetwork: account.privateNetwork)
             let host = endpoint.host
-            let blocked = ["gmail.com","googlemail.com","google.com","googleapis.com"]
+            let blocked = apple + ["gmail.com","googlemail.com","google.com","googleapis.com","googleusercontent.com"]
             guard endpoint.scheme == "imaps", !blocked.contains(where: {
-                host == $0 || host.hasSuffix("." + $0)
+                host == $0 || host.hasSuffix("." + $0) || domain == $0 || domain.hasSuffix("." + $0)
             }) else { throw ComponentAdapterError.denied }
         default: throw ComponentAdapterError.denied
         }

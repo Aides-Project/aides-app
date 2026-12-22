@@ -61,7 +61,7 @@ extension IMAPClient {
         let confirm: @Sendable (IMAPWire) async throws -> IMAPMessage? = { wire in
             guard let (original, target) = proof.withLock({ $0 }) else { return nil }
             try await wire.select(ref.folder, validity: ref.validity)
-            guard try await wire.fetch([ref], namespace: namespace).isEmpty else { return nil }
+            guard try await wire.absent(ref) else { return nil }
             try await wire.select(target.folder, validity: target.validity)
             let item = try await wire.checked(target, namespace: namespace)
             guard item.size == original.size, item.headers == original.headers else { return nil }

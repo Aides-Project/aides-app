@@ -18,7 +18,7 @@ struct IMAPTests {
 
         func client(_ operation: String = "folders", action: String = "read", scopes: Set<String> = ["mail.list"],
                     profile: String = "imap", endpoint: String? = "imaps://origin.test:993",
-                    wrongDevice: Bool = false, password: String = "fixture") async throws -> IMAPClient {
+                    wrongDevice: Bool = false, subject: String = "user", password: String = "fixture") async throws -> IMAPClient {
             let host = try Host(environment: ["AIDES_DATA_DIR": root.appending(path: UUID().uuidString).path])
             let store = try await AidesService(host: host).store
             let registry = ComponentRegistry(workspace: host.directory)
@@ -58,14 +58,14 @@ struct IMAPTests {
                     "id":.id(id), "generation":.id(UUID()), "workspace":.id(try #require(state.workspaceID)),
                     "owner":.id(owner.id), "installation":.id(installation), "entry":.string(profile),
                     "declaration":.string(profile), "origin":.string(origin), "name":.string("Test"),
-                    "subject":.string("user"), "method":.string("appPassword"),
+                    "subject":.string(subject), "method":.string("appPassword"),
                     "endpoint":endpoint.map(CJ.string) ?? .null, "privateNetwork":.bool(false),
                     "permissions":.array(scopes.map(CJ.string))]))
                 state.components.connections[id] = try CJ.encoding(account)
                 return (binding, account)
             }
             try HostAccountVault(host: host).stage(HostAccountSecret(access: password), for: account)
-            let request = HostRequest(input: .object([:]), operation: .object(["connection":.string(profile)]),
+            let request = HostRequest(input: .object([:]), operation: .object(["connection":.string(profile),"id":.string(operation)]),
                 execution: .null, settings: settings, action: action, capability: "service", caller: "view",
                 profile: profile, binding: binding, device: UUID(), id: UUID(), target: wrongDevice ? UUID() : owner.id,
                 directory: nil, host: host, store: store, selector: nil, localModel: nil, conditional: nil,
@@ -105,6 +105,8 @@ struct IMAPTests {
             }
             await #expect(throws: ComponentAdapterError.denied) { try await peer.client(profile: "icloud") }
             await #expect(throws: ComponentAdapterError.denied) { try await peer.client(wrongDevice: true) }
+            await #expect(throws: ComponentAdapterError.denied) { try await peer.client(subject: "test@gmail.com") }
+            await #expect(throws: ComponentAdapterError.denied) { try await peer.client(subject: "test@icloud.com") }
             await #expect(throws: ServiceTransportError.connection) {
                 try await peer.client(endpoint: "imaps://wrong.test:993").folders()
             }
@@ -128,10 +130,15 @@ struct IMAPTests {
             await #expect(throws: ComponentAdapterError.denied) { try await peer.client().folders() }
             try peer.mode("disabled")
             await #expect(throws: ComponentAdapterError.unavailable) { try await peer.client().folders() }
-            #expect(peer.calls == ["CAPABILITY"])
+            try peer.mode("google")
+            await #expect(throws: ComponentAdapterError.denied) { try await peer.client().folders() }
+            #expect(peer.calls == ["CAPABILITY","CAPABILITY"])
             try peer.mode("normal")
             await #expect(throws: IMAPError.rejected) { try await peer.client(password: "wrong").folders() }
             #expect(!peer.calls.contains("LIST"))
+            try peer.mode("login")
+            #expect(try await peer.client().folders().count == 5)
+            #expect(peer.calls.filter { $0 == "LOGIN" }.count == 1)
         }
     }
 
@@ -147,6 +154,7 @@ struct IMAPTests {
             let dates = try await client.page(folder: "INBOX", unread: true, sender: "example", keyword: "测试",
                                               after: "2026-12-21", before: "2026-12-22")
             #expect(dates.messages.map(\.ref.uid) == [42,40])
+            #expect(try await client.page(folder: "INBOX", sender: "测试", keyword: "测试").messages.count == 3)
             #expect(try await client.page(folder: "INBOX", after: "2026-12-22").messages.isEmpty)
             #expect(try await client.unread(folder: "INBOX") == 2)
             let item = try #require(page.messages.last)
@@ -179,7 +187,7 @@ struct IMAPTests {
                 try await client.page(folder: "INBOX", after: "2026-02-29")
             }
             let ref = IMAPReference(folder: "INBOX", validity: 17, uid: 42)
-            for mode in ["reset", "vanished", "deleted"] {
+            for mode in ["reset", "vanished", "deleted", "midreset"] {
                 try peer.mode(mode)
                 await #expect(throws: ComponentAdapterError.conflict) { try await client.message(ref) }
             }
@@ -250,7 +258,14 @@ struct IMAPTests {
             await #expect(throws: ComponentAdapterError.unknown) {
                 try await trash.move(ref, version: original.version, destination: "Trash")
             }
-            #expect(peer.calls.filter { $0 == "MOVE" }.count == 2)
+            try FileManager.default.removeItem(at: peer.root.appending(path: "moved"))
+            let retry = try await peer.client("trash", action: "update", scopes: ["mail.trash"])
+            let source = try await retry.message(ref)
+            try peer.mode("retained")
+            await #expect(throws: ComponentAdapterError.unknown) {
+                try await retry.move(ref, version: source.version, destination: "Trash")
+            }
+            #expect(peer.calls.filter { $0 == "MOVE" }.count == 3)
             #expect(Set(peer.calls).isDisjoint(with: ["EXPUNGE","COPY","DELETE","CLOSE","STORE"]))
         }
     }
