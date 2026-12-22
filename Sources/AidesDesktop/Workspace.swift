@@ -48,6 +48,7 @@ final class Workspace {
     var isLocalMode: Bool { connection.mode.isLocal }
     var hasPendingTransition: Bool { connection.transition != nil }
 
+    private var serviceReviews: [UUID: ServiceApprovalReview] = [:]
     private var drafts = ReplyDrafts()
     private(set) var taskProgress: [UUID: TaskProgress]?
     private(set) var replyOrigins: [UUID: UUID]?
@@ -465,6 +466,8 @@ final class Workspace {
     }
 
     private func replaceSession(_ service: ServerClient, with initial: WorkspaceSubscriptions.Baseline) {
+        serviceReviews.values.forEach { $0.discard() }
+        serviceReviews.removeAll()
         client?.requests?.invalidate()
         var next = service
         next.requests = ConnectionRequests { [weak self] in self?.receive(.revoked) }
@@ -493,6 +496,8 @@ final class Workspace {
         chatGPTStatusTask = nil
         cloudError = nil
         subscriptions.stop()
+        serviceReviews.values.forEach { $0.discard() }
+        serviceReviews.removeAll()
         client?.requests?.invalidate()
         client = nil
         drafts = ReplyDrafts()
@@ -550,6 +555,7 @@ final class Workspace {
         case .draft(let preview):
             drafts.receive(preview)
         case .interrupted:
+            serviceReviews.values.forEach { $0.discard() }
             connectionError = "Connection interrupted. Reconnecting to the server…"
         case .revoked:
             disconnect()
@@ -576,6 +582,12 @@ final class Workspace {
 
     private func apply(_ newState: AppState) {
         guard newState.revision >= state.revision else { return }
+        if !serviceReviews.isEmpty {
+            for (id, review) in serviceReviews where !newState.tasks.contains(where: { $0.id == id && $0.isPendingReply }) {
+                review.discard()
+                serviceReviews[id] = nil
+            }
+        }
         drafts.discardStopped(in: newState)
         state = newState
     }
@@ -998,10 +1010,26 @@ final class Workspace {
               run.hasOperations == true || taskProgress?[id]?.operation != nil else { return }
         if let approve {
             guard let decision = details.decision(approve: approve, at: .now) else { return }
-            await perform { try await update(["tasks", id.uuidString, "operations", "decision"], decision) }
+            await perform {
+                try await update(["tasks", id.uuidString, "operations", "decision"], decision)
+                guard approve, details.componentReview != nil, let chat = run.chatID,
+                      state.tasks.contains(where: { $0.id == id && $0.isPendingReply }),
+                      let session = ChatSession(self) else { return }
+                serviceReviews[id] = ServiceApprovalReview(task: id, operationID: decision.id,
+                                                          client: try authenticated()) { [weak self] in
+                    guard let self, ChatSession(self) == session else { return false }
+                    return serviceReview(for: chat)?.operationID == decision.id
+                }
+            }
         } else if [.resume, .verify].contains(details.control(at: .now)), let sequence = details.sequence {
             await resumeWaiting(id, after: sequence)
         }
+    }
+
+    func serviceReview(for chat: UUID) -> ServiceApprovalReview? {
+        guard !serviceReviews.isEmpty, ChatSession(self) != nil,
+              let running = state.tasks.first(where: { $0.isReply(in: chat) && $0.status == .running }) else { return nil }
+        return serviceReviews[running.id]
     }
 
     func resume(_ id: UUID, after sequence: Int? = nil) async {
