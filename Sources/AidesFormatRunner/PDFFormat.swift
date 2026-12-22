@@ -10,6 +10,10 @@ enum PDFFormat {
             guard job.files.count == 1, job.extensionName == nil,
                   Set(params.keys).isSubset(of: ["pages","query"]) else { throw FormatFailure.invalid }
             return try inspect(job.files[0], params)
+        case "transform":
+            guard job.extensionName == "pdf", params.count == 1, let pages = params["pages"]?.arrayValue
+            else { throw FormatFailure.invalid }
+            return try assemble(job.files, pages)
         default: throw FormatFailure.unavailable
         }
     }
