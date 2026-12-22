@@ -273,6 +273,7 @@ extension OperationGateway {
             guard NativePresentation.accepts(definition, capability:p["presentationVersion"]) else {
                 throw StorageError("This page requires a newer Aides client.")
             }
+            try package.requireClient(p)
             try state.checkPageDependencies(page,definition:definition)
             var assets = [String:CJ]()
             if definition["presentationVersion"] != nil, let connector = try? state.pageConnector(page),
@@ -350,7 +351,10 @@ extension OperationGateway {
                 guard let raw = p["binding"] else { throw Abort(.badRequest) }
                 try current.requireMember(raw.identifier("installation").uuidString, in: raw.identifier("area"))
                 if raw["enabled"]?.boolValue != false, let key = raw["installation"]?.uuid,
-                   let package = current.installed?[key.uuidString] { try registry.verifyContents(package) }
+                   let package = current.installed?[key.uuidString] {
+                    try package.requireClient(p)
+                    try registry.verifyContents(package)
+                }
                 try current.saveBinding(raw,registry:registry)
             case "remove":
                 let id = try p.identifier("binding")
@@ -378,7 +382,12 @@ extension OperationGateway {
                         current.bindings?[i].generation = UUID()
                     }
                 }
-            case "automate","pauseRule","removeRule": try current.editAutomation(p,device:device)
+            case "automate","pauseRule","removeRule":
+                if action == "automate" {
+                    let binding = try current.activeBinding(p.identifier("binding"))
+                    try current.installed?[binding.component]?.requireClient(p)
+                }
+                try current.editAutomation(p,device:device)
             default: return try current.editDataset(p,in:registry)
             }
             return .object([:])

@@ -153,6 +153,9 @@ final class ComponentClient {
         try Task.checkCancellation()
         var payload = fields
         payload["action"] = .string(action)
+        if ["catalog","bind","page","invoke","approve","automate"].contains(action) {
+            payload["hostCapabilities"] = HostCapability.advertisement
+        }
         let value = try await transport(payload)
         try Task.checkCancellation()
         guard start == epoch else { throw CancellationError() }
@@ -211,6 +214,12 @@ final class ComponentClient {
             body["locale"] = .string(Locale.current.identifier(.bcp47))
         }
         let item = installations.first { $0.fieldID == binding.text("installation") }
+        if let requirements = item?["hostRequirements"] {
+            guard HostCapability.accepts(requirements,advertised:HostCapability.advertisement),
+                  HostCapability.accepts(requirements,advertised:catalog?["hostCapabilities"]) else {
+                throw ComponentPage.Invalid.upgrade
+            }
+        }
         let required = item?["presentations"]?[binding.text("kind") + "." + binding.text("entry")]?.intValue
         if let required, !NativePresentation.supported.contains(required) {
             throw ComponentPage.Invalid.upgrade

@@ -58,6 +58,7 @@ struct ComponentInvocation: Sendable {
                   try state.pageConnector(page).id == binding.id,
                   let definition = package.definition(page),
                   NativePresentation.accepts(definition, capability: payload["presentationVersion"]) else { throw invalid }
+            try package.requireClient(payload)
             let key = payload["readOnly"] == .bool(true) ? "dataSources" : "actions"
             if !child && definition[key]?.list.contains(where: { $0["operation"]?.text == name }) != true { throw invalid }
         case .agent(let request):
@@ -454,6 +455,7 @@ extension AidesService {
               NativePresentation.accepts(definition, capability: p["presentationVersion"]) else {
             throw StorageError("This page requires a newer Aides client.")
         }
+        try state.installed?[page.component]?.requireClient(p)
         if p["action"]?.text == "approve" {
             guard let key = p["approval"]?.uuid, let original = state.components.receipts[key]?["payload"],
                   original["binding"]?.uuid == page.id, original["requestID"]?.uuid == key,

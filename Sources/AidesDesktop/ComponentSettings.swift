@@ -210,7 +210,7 @@ struct ComponentSources: View {
                         .accessibilityIdentifier("setup-installation-" + item.fieldID)
                 }
                 if item.flag("incompatible") {
-                    Text(L10n.text("Update the App Server to use this component.")).foregroundStyle(DesktopWarning())
+                    Text(item.componentSummary).foregroundStyle(DesktopWarning())
                 } else if item.flag("invalid") {
                     Text(item.isOfficial ? L10n.text("Invalid package. Reinstall it.") :
                          L10n.text("This package is unavailable. Your data stays in the workspace.")).foregroundStyle(DesktopWarning())
