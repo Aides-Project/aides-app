@@ -265,7 +265,8 @@ extension ServerState {
                         ["file","format"].contains($0["execution"]?["capability"]?.text ?? "")
                 }) == true else { throw ComponentAdapterError.denied }
                 try HostFileSelection.edit(raw, prior: components.settings[b.id] ?? .object([:]), binding: b,
-                                           registry: registry, fields: &fields)
+                                           registry: registry, fields: &fields,
+                                           metricResource: ComponentCellMetric.resource(in: definition), target: devices?.host)
             }
             if raw["revokeDirectory"] == .bool(true) {
                 guard raw["directoryToken"] == nil else { throw Abort(.badRequest) }

@@ -43,6 +43,18 @@ struct FormatInvocation: Sendable {
     let extensionName: String?
     let discovery: Bool
 
+    // A host-pinned snapshot. No component-visible handle exists for it.
+    init(metric: ComponentCellMetric) {
+        registration = .xlsx
+        action = "inspect"
+        handles = []
+        hasSource = true
+        params = .object(["sheet":.string(metric.sheet), "range":.string(metric.cell)])
+        name = nil
+        extensionName = nil
+        discovery = false
+    }
+
     // Internal rasterizer only. Deliberately absent from connector profiles.
     init(previewHandle: String, type: String, page: Int) {
         registration = .init(id:"preview", engine:.native, extensions:[], actions:["inspect"], enabled:true)
@@ -101,7 +113,7 @@ struct FormatInvocation: Sendable {
 
     func run(_ files: [Data], directory: URL, timeout: Duration = .seconds(15),
              check: @escaping @Sendable () async throws -> Void) async throws -> Output {
-        guard !discovery, files.count == handles.count,
+        guard !discovery, files.count == (hasSource && handles.isEmpty ? 1 : handles.count),
               files.reduce(0, { $0 + $1.count }) <= FormatRegistration.maxBytes else { throw ComponentAdapterError.limit }
         let metadata = CJ.object(["profile":.string(registration.id), "action":.string(action),
             "hasSource":.bool(hasSource), "params":params, "extensionName":extensionName.map(CJ.string) ?? .null,
@@ -229,6 +241,9 @@ enum FormatHost {
     }
 
     static func execute(_ request: HostRequest, directory: URL) async throws -> CJ {
+        if request.caller == "widget" {
+            return try await WorkbookMetric.execute(request, directory: directory)
+        }
         let scope = try await HostFiles.scope(request)
         let projection = try FormatViewProjection(caller:request.caller, operation:request.operation, input:request.input)
         let job = try FormatInvocation(profile:request.profile, action:request.action, input:projection.input)

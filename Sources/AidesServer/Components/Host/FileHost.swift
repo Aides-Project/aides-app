@@ -35,7 +35,7 @@ enum FileHost {
         var items = [HostFile](), more = false, directory: String?
         if let source = grants["source"], source.resource == scope.resource {
             let pin = source.pin
-            guard source.actions.contains("list") || pin.name != nil else { throw ComponentAdapterError.denied }
+            guard source.metric == nil, source.actions.contains("list") || pin.name != nil else { throw ComponentAdapterError.denied }
             if let name = pin.name {
                 try pin.withParent { _ in }
                 if offset == 0 {
