@@ -65,6 +65,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             assert "code_verifier" in params and "client_secret" not in params
             return self.respond(200, dict(access_token="fixture", token_type="Bearer", expires_in=3600,
                                           scope="account.read offline_access"))
+        if self.headers.get("Authorization") == "Bearer readonly":
+            assert self.command == "GET"
+            base = "/client/v4/zones/" + "c"*32
+            if url.path == base:
+                return self.ok(dict(site, id="c"*32, account=dict(id="d"*32)))
+            assert url.path == base + "/dns_records"
+            return self.ok([])
         assert self.headers.get("Authorization") == "Bearer fixture"
         assert url.path.startswith("/client/v4/")
         path = url.path[len("/client/v4/"):]
