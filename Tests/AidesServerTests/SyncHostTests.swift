@@ -248,7 +248,7 @@ struct SyncHostTests {
         server.standardOutput = pipe
         server.standardError = FileHandle.nullDevice
         try server.run()
-        defer { server.terminate(); server.waitUntilExit() }
+        defer { stopLoopbackServer(server) }
         let line = String(decoding:pipe.fileHandleForReading.availableData,as:UTF8.self)
         let port = try #require(Int(line.trimmingCharacters(in:.whitespacesAndNewlines)))
         let anchor = try Data(contentsOf:root.appending(path:"ca.der"))
