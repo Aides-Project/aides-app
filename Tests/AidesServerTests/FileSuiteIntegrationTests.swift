@@ -108,6 +108,11 @@ struct FileSuiteIntegrationTests {
         func save(_ key:String, _ operation:String, _ output:String, _ message:String,
                   source:String? = nil, attachment:String? = nil, fault:Fault = .none, params:String) async throws {
             let data = try JSONDecoder().decode(CJ.self, from:Data(params.utf8))
+            let folder = try #require(bindings[key]?.folder)
+            let originals = try [source, attachment].compactMap { $0 }.map { name in
+                let url = folder.appending(path:name)
+                return (url, try Data(contentsOf:url))
+            }
             try await turn(key, "\(message) Save a reviewed copy as \(output).", outputs:[output], fault:fault) { c,n in
                 if n == 2 {
                     var args: [String:CJ] = ["name":.string(output),"params":data]
@@ -119,6 +124,10 @@ struct FileSuiteIntegrationTests {
                     "directory":try #require(c.result("List selected files")["directory"]),
                     "handle":try #require(c.result(operation)["file"])])]
             }
+            for (url,before) in originals where fault != .replace || url.lastPathComponent != source {
+                #expect(try Data(contentsOf:url) == before)
+            }
+            if fault != .none { print("I1 blocked", fault, output) }
         }
 
         func inspect(_ key:String, _ operation:String, _ source:String, _ params:String) async throws -> CJ {
@@ -238,7 +247,6 @@ struct FileSuiteIntegrationTests {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let w = try await Workspace.setup(f,root)
-        try await checkPDF(w,root)
         try await w.save("documents","Stage a styled DOCX","Report.docx","Draft a DOCX with title Alpha.",
             params:#"{"blocks":[{"type":"paragraph","style":"Title","text":"Alpha"}]}"#)
         let doc = try await w.inspect("documents","Read DOCX","Report.docx",#"{"structure":true}"#)
@@ -272,6 +280,17 @@ struct FileSuiteIntegrationTests {
             params:#"{"edits":[{"op":"text","slide":\#(slideID),"shape":\#(shapeID),"text":"Beta"}]}"#)
         let edited = try await w.inspect("presentations","Read PPTX","Edited.pptx","{}")
         #expect(edited["slides"]?.list.first?["title"] == .string("Beta"))
+        try await checkPDF(w,root)
+        // Optional independent readers only consume these synthetic exports.
+        if let folder = ProcessInfo.processInfo.environment["AIDES_FILE_TEST_OUTPUT"] {
+            let destination = URL(fileURLWithPath:folder)
+            for (key, access) in w.bindings {
+                let names = try FileManager.default.contentsOfDirectory(atPath:access.folder.path)
+                for name in names where key != "pdf" || !["A.pdf","B.pdf"].contains(name) {
+                    try FileManager.default.copyItem(at:access.folder.appending(path:name), to:destination.appending(path:name))
+                }
+            }
+        }
     }
 
     private func checkPDF(_ w: Workspace, _ root:URL) async throws {
@@ -297,6 +316,7 @@ struct FileSuiteIntegrationTests {
                 return []
             }
             #expect(confidence > 0 && confidence <= 1)
+            print("I1 PDF page 2 OCR confidence",confidence)
             return []
         }
         let merge = #"{"pages":[{"source":1,"page":2,"rotate":90},{"source":2,"page":1}]}"#
