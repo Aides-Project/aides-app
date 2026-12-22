@@ -1,8 +1,122 @@
 import AidesCore
 import Foundation
 
+/// A read-only projection, never a path, staged document or transfer grant.
 enum FilePreviewHost {
     static func execute(_ request: HostRequest) async throws -> CJ {
-        throw ComponentAdapterError.unavailable
+        guard request.caller == "view", request.action == "preview", request.capability == "file"
+        else { throw ComponentAdapterError.denied }
+        guard let input = request.input.objectValue, Set(input.keys).isSubset(of:["handle","resource","compare","page"]),
+              let token = input["handle"]?.stringValue,
+              input["compare"] == nil || input["compare"]?.stringValue != nil,
+              let page = (input["page"] ?? .int(1)).intValue, page > 0
+        else { throw ComponentAdapterError.invalid }
+        let scope = try await HostFiles.scope(request)
+        let file = try await HostFileVault.shared.resolve(token,scope:scope,action:"read")
+        let ext = (file.name as NSString).pathExtension.lowercased()
+        let old = input["compare"]?.stringValue
+        let projection: CJ
+        if ["png","jpg","jpeg","pdf"].contains(ext) {
+            guard old == nil, page == 1 || ext == "pdf",
+                  let server = Bundle.main.executableURL else { throw ComponentAdapterError.invalid }
+            projection = try await FormatCapacity.shared.withSlot {
+                let data = try await HostFiles.read(request,handle:token,limit:FormatRegistration.maxBytes)
+                let job = FormatInvocation(previewHandle:token,type:ext == "jpg" ? "jpeg" : ext,page:page)
+                let directory = server.resolvingSymlinksInPath().deletingLastPathComponent()
+                return try await job.run([data],directory:directory,check:request.check).result
+            }
+        } else {
+            guard page == 1 else { throw ComponentAdapterError.invalid }
+            let text = try await readText(request,token:token,name:file.name)
+            if let old {
+                let previous = try await HostFileVault.shared.resolve(old,scope:scope,action:"read")
+                let before = try await readText(request,token:old,name:previous.name)
+                projection = try difference(before,text,original:previous.name)
+            } else if ["csv","tsv"].contains(ext) {
+                projection = try table(text,separator:ext == "csv" ? "," : "\t")
+            } else {
+                projection = .object(["type":.string("text"),"text":.string(text)])
+            }
+        }
+        // Check pins again after parsing and before returning any pixels/text.
+        for key in [token, old].compactMap({ $0 }) {
+            _ = try await HostFiles.stream(request,handle:key,limit:0,range:0..<0) { _ in }
+        }
+        var fields = file.metadata(token).objectValue ?? [:]
+        fields.removeValue(forKey:"handle")
+        fields["preview"] = projection
+        try await request.check()
+        return .object(fields)
+    }
+
+    private static func readText(_ request: HostRequest, token:String, name:String) async throws -> String {
+        let ext = (name as NSString).pathExtension.lowercased()
+        guard ["txt","md","csv","tsv","json","xml","log","yaml","yml","diff","patch"].contains(ext)
+        else { throw ComponentAdapterError.unavailable }
+        let bytes = try await HostFiles.read(request,handle:token,limit:128 << 10)
+        return try plainText(bytes)
+    }
+
+    static func plainText(_ bytes:Data) throws -> String {
+        guard let raw = String(data:bytes,encoding:.utf8), raw.unicodeScalars.allSatisfy({
+            [9,10,13].contains($0.value) || (!CharacterSet.controlCharacters.contains($0) &&
+                !(0x202a...0x202e).contains($0.value) && !(0x2066...0x2069).contains($0.value))
+        }) else { throw ComponentAdapterError.invalid }
+        return raw.replacingOccurrences(of:"\r\n",with:"\n").replacingOccurrences(of:"\r",with:"\n")
+    }
+
+    static func difference(_ before:String, _ after:String, original:String) throws -> CJ {
+        func lines(_ text:String) throws -> [String] {
+            let parts = text.split(separator:"\n",maxSplits:512,omittingEmptySubsequences:false)
+            guard parts.count <= 512 else { throw ComponentAdapterError.limit }
+            return parts.map(String.init)
+        }
+        let changes = try lines(after).difference(from:lines(before))
+        let rows = changes.map { change -> CJ in
+            switch change {
+            case let .insert(offset,value,_):
+                .object(["op":.string("+"),"line":.int(offset+1),"text":.string(value)])
+            case let .remove(offset,value,_):
+                .object(["op":.string("-"),"line":.int(offset+1),"text":.string(value)])
+            }
+        }
+        return .object(["type":.string("diff"),"original":.string(original),"changes":.array(rows)])
+    }
+
+    /// Strict CSV records with embedded line breaks and doubled quotes.
+    /// Reject over-limit or malformed data instead of silently clipping cells.
+    static func table(_ text:String, separator:Character) throws -> CJ {
+        var rows = [CJ](), cells = [CJ](), cell = ""
+        var quoted = false, closed = false
+        func finish(_ newline:Bool) throws {
+            guard cells.count < 24, cell.utf8.count <= 4096 else { throw ComponentAdapterError.limit }
+            cells.append(.string(cell))
+            cell = ""
+            closed = false
+            if newline {
+                guard rows.count < 100 else { throw ComponentAdapterError.limit }
+                rows.append(.array(cells))
+                cells = []
+            }
+        }
+        for ch in text {
+            if quoted {
+                if ch == "\"" { closed = true; quoted = false }
+                else { cell.append(ch) }
+            } else if ch == "\"" {
+                guard closed || cell.isEmpty else { throw ComponentAdapterError.invalid }
+                if closed { cell.append(ch) }
+                closed = false
+                quoted = true
+            } else if ch == "\n" || ch == separator {
+                try finish(ch == "\n")
+            } else {
+                guard !closed else { throw ComponentAdapterError.invalid }
+                cell.append(ch)
+            }
+        }
+        guard !quoted else { throw ComponentAdapterError.invalid }
+        if !text.isEmpty && !text.hasSuffix("\n") { try finish(true) }
+        return .object(["type":.string("table"),"rows":.array(rows)])
     }
 }
