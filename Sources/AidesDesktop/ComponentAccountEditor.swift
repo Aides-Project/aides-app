@@ -37,6 +37,7 @@ struct ComponentAccountDraft {
     var scopeText = ""
     var endpoint = ""
     var privateNetwork = false
+    var mailServer = ComponentMailProfile.Server()
     var limited = false
     var expiry = Date.now.addingTimeInterval(3600)
 
@@ -56,6 +57,10 @@ struct ComponentAccountDraft {
             guard replacing.text("installation") == installation, replacing.text("entry") == entry,
                   ["token","appPassword"].contains(replacing.text("method")),
                   Set(scopes).isSubset(of:replacing.strings("scopes")) else { return nil }
+            if let mail = ComponentMailProfile(rawValue: replacing.text("declaration")) {
+                guard ComponentMailProfile.account(replacing) == mail, method == "appPassword",
+                      mail.allows(scopes) else { return nil }
+            }
             payload["connection"] = .string(replacing.fieldID)
         } else {
             guard !name.trimmed.isEmpty else { return nil }
@@ -74,7 +79,13 @@ struct ComponentAccountDraft {
             payload["method"] = .string(method)
             payload["origin"] = choice["origin"]
             payload["declaration"] = choice["id"]
-            if !endpoint.trimmed.isEmpty {
+            if let mail = ComponentMailProfile(rawValue: declaration) {
+                guard entry == declaration, choice.text("origin") == mail.origin, method == "appPassword",
+                      endpoint.isEmpty, mail.acceptsLogin(subject.trimmed), mail.allows(scopes),
+                      let address = mail.endpoint(mailServer, privateNetwork: privateNetwork) else { return nil }
+                payload["endpoint"] = .string(address)
+                payload["privateNetwork"] = .bool(privateNetwork)
+            } else if !endpoint.trimmed.isEmpty {
                 payload["endpoint"] = .string(endpoint.trimmed)
                 payload["privateNetwork"] = .bool(privateNetwork)
             }
@@ -104,9 +115,15 @@ struct ComponentAccountEditor: View {
     private var choices: [ComponentJSON] {
         ComponentAccountDraft.declarations(item["connectors"]?[entry.fieldID])
     }
+    private var mail: ComponentMailProfile? {
+        if let replacing { return ComponentMailProfile.account(replacing) }
+        guard choices.count == 1, let profile = ComponentMailProfile(rawValue:entry.fieldID),
+              choices[0].fieldID == entry.fieldID, choices[0].text("origin") == profile.origin else { return nil }
+        return profile
+    }
     private var dirty: Bool {
         !secret.isEmpty || !draft.name.isEmpty || !draft.origin.isEmpty || !draft.subject.isEmpty ||
-            !draft.endpoint.isEmpty || draft.limited || draft.scopeText != (replacing?.strings("scopes").joined(separator:", ") ?? "")
+            !draft.endpoint.isEmpty || !draft.mailServer.host.isEmpty || draft.limited || draft.scopeText != (replacing?.strings("scopes").joined(separator:", ") ?? "")
     }
     private var oauthScopes: [String] {
         guard let choice = choices.first(where:{ $0.fieldID == draft.declaration }) else { return [] }
@@ -121,41 +138,11 @@ struct ComponentAccountEditor: View {
             Text(replacing == nil ? L10n.text("Connect account") : L10n.text("Replace credential")).desktopUIFont(.title2)
             Label(item.packageLabel, systemImage:item.componentSymbol).desktopUIFont(.caption).foregroundStyle(.secondary)
             Form {
-                if let replacing {
-                    Text(verbatim: replacing.fieldName + " · " + String(replacing.fieldID.prefix(8)))
-                    Text(verbatim: replacing.accountDetail).desktopUIFont(.callout)
-                    Text(L10n.text("Use the same account and keep or reduce its scopes. Review bindings in every Area before using them again."))
-                        .desktopUIFont(.callout)
+                if let mail {
+                    ComponentMailForm(profile:mail,replacing:replacing,draft:$draft,secret:$secret)
+                    expiration
                 } else {
-                    HStack {
-                        TextField("",text:$draft.name).desktopInput(label:L10n.text("Account name"))
-                        if !choices.isEmpty {
-                            TextField("",text:$draft.subject).desktopInput(label:L10n.text("Account ID or username"))
-                        }
-                    }
-                    if choices.isEmpty {
-                        TextField("", text:$draft.origin, prompt:Text(verbatim:"https://api.example.com"))
-                            .desktopInput(label:L10n.text("Service origin"))
-                    } else { service }
-                }
-                if draft.method == "oauth" {
-                    Text(L10n.text("Choose permissions for this account. Sign in on the host Mac using your browser."))
-                        .desktopUIFont(.callout)
-                    ForEach(oauthScopes,id:\.self) { scope in
-                        Toggle(isOn:Binding(get:{ draft.scopes.contains(scope) },set:{ enabled in
-                            var selected = Set(draft.scopes)
-                            if enabled { selected.insert(scope) } else { selected.remove(scope) }
-                            draft.scopeText = selected.sorted().joined(separator:", ")
-                        })) { Text(verbatim:scope) }.toggleStyle(.switch)
-                    }
-                } else if !choices.isEmpty || replacing != nil {
-                    TextField("",text:$draft.scopeText).desktopInput(label:L10n.text("Scopes, separated by commas"))
-                    Toggle(L10n.text("Limit access time"),isOn:$draft.limited).toggleStyle(.switch)
-                    if draft.limited { DatePicker(L10n.text("Expires"),selection:$draft.expiry).desktopSelectionControl() }
-                }
-                if draft.method != "oauth" {
-                    SecureField("",text:$secret).desktopInput(label:draft.method == "token" ?
-                        L10n.text("Access token") : L10n.text("App-specific password"))
+                    genericAccount
                 }
             }.formStyle(.grouped).disabled(client.busy)
             if signIn != nil {
@@ -189,15 +176,64 @@ struct ComponentAccountEditor: View {
             if let replacing {
                 draft.scopeText = replacing.strings("scopes").joined(separator:", ")
                 draft.method = replacing.text("method")
-            } else if choices.count == 1 { draft.declaration = choices[0].fieldID }
+            } else if choices.count == 1 && draft.declaration.isEmpty {
+                draft.declaration = choices[0].fieldID
+                if let mail {
+                    draft.method = "appPassword"
+                    if !mail.preset { draft.mailServer.port = mail.sending ? "465" : "993" }
+                }
+            }
         }
         .task {
-            guard replacing == nil, !choices.isEmpty, workspace.isLocalMode,
+            guard mail == nil, replacing == nil, !choices.isEmpty, workspace.isLocalMode,
                   (try? workspace.authenticated().endpoint.isLoopback) == true, let id = client.catalog?["workspaceID"]
             else { return }
             profiles = (try? await client.request("oauthProfiles",["workspaceID":id]).items("profiles")) ?? []
         }
         .onDisappear { signIn?.cancel(); secret = "" }
+    }
+
+    @ViewBuilder private var expiration: some View {
+        Toggle(L10n.text("Limit access time"),isOn:$draft.limited).toggleStyle(.switch)
+        if draft.limited { DatePicker(L10n.text("Expires"),selection:$draft.expiry).desktopSelectionControl() }
+    }
+
+    @ViewBuilder private var genericAccount: some View {
+        if let replacing {
+            Text(verbatim: replacing.fieldName + " · " + String(replacing.fieldID.prefix(8)))
+            Text(verbatim: replacing.accountDetail).desktopUIFont(.callout)
+            Text(L10n.text("Use the same account and keep or reduce its scopes. Review bindings in every Area before using them again."))
+                .desktopUIFont(.callout)
+        } else {
+            HStack {
+                TextField("",text:$draft.name).desktopInput(label:L10n.text("Account name"))
+                if !choices.isEmpty {
+                    TextField("",text:$draft.subject).desktopInput(label:L10n.text("Account ID or username"))
+                }
+            }
+            if choices.isEmpty {
+                TextField("", text:$draft.origin, prompt:Text(verbatim:"https://api.example.com"))
+                    .desktopInput(label:L10n.text("Service origin"))
+            } else { service }
+        }
+        if draft.method == "oauth" {
+            Text(L10n.text("Choose permissions for this account. Sign in on the host Mac using your browser."))
+                .desktopUIFont(.callout)
+            ForEach(oauthScopes,id:\.self) { scope in
+                Toggle(isOn:Binding(get:{ draft.scopes.contains(scope) },set:{ enabled in
+                    var selected = Set(draft.scopes)
+                    if enabled { selected.insert(scope) } else { selected.remove(scope) }
+                    draft.scopeText = selected.sorted().joined(separator:", ")
+                })) { Text(verbatim:scope) }.toggleStyle(.switch)
+            }
+        } else if !choices.isEmpty || replacing != nil {
+            TextField("",text:$draft.scopeText).desktopInput(label:L10n.text("Scopes, separated by commas"))
+            expiration
+        }
+        if draft.method != "oauth" {
+            SecureField("",text:$secret).desktopInput(label:draft.method == "token" ?
+                L10n.text("Access token") : L10n.text("App-specific password"))
+        }
     }
 
     @ViewBuilder private var service: some View {
