@@ -78,10 +78,8 @@ enum SMTPClient {
         do {
             try await session.check()
             try await session.transport.mail(target, timeout:120) { stream in
-                let wire = SMTPWire(stream:stream, session:session, evidence:evidence)
+                let wire = SMTPWire(stream:stream, session:session, reservation:reserved, evidence:evidence)
                 try await wire.authenticate(auth, greeting:target.scheme == "smtps")
-                guard await request.store.snapshot().components.mail?.remote[key]?.digest == draft.digest
-                else { throw ComponentAdapterError.conflict }
                 try await session.beginSpecializedMutation()
                 try await wire.send(message)
                 // A failed QUIT or close cannot erase a definitive DATA reply.
@@ -102,6 +100,7 @@ enum SMTPClient {
         case .accepted: break
         }
         try await result.save(reserved, request)
+        if result.status == .unknown { throw ComponentAdapterError.unknown }
         try await session.check()
         return result
     }
@@ -110,10 +109,21 @@ enum SMTPClient {
 private struct SMTPWire {
     let stream: ServiceMailStream
     let session: ServiceSession
+    let reservation: MailSubmission
     let evidence: OSAllocatedUnfairLock<SMTPReceipt>
 
-    private func command(_ line: String) async throws -> Int {
+    private func check() async throws {
         try await session.check()
+        let state = await session.request.store.snapshot()
+        guard try !session.principal().expired,
+              let draft = state.components.mail?.remote[reservation.key],
+              draft.scope == reservation.scope, draft.digest == reservation.baseline,
+              state.components.mail?.submissions[reservation.operation]?.sequence == reservation.sequence
+        else { throw ComponentAdapterError.conflict }
+    }
+
+    private func command(_ line: String) async throws -> Int {
+        try await check()
         try await stream.write(Data((line + "\r\n").utf8))
         return try await reply().code
     }
@@ -183,8 +193,12 @@ private struct SMTPWire {
         let ready = try await command("DATA")
         if ready >= 400 { return finish(.rejected,ready) }
         guard ready == 354 else { throw ServiceTransportError.response }
-        try await session.check()
-        try await stream.write(message.data)
+        // Bound how much can be queued between revocation checks. Never
+        // transmit the terminator after losing the lease or draft revision.
+        for offset in stride(from:0, to:message.data.count, by:1 << 20) {
+            try await check()
+            try await stream.write(message.data[offset..<min(offset + (1 << 20), message.data.count)])
+        }
         let final = try await command(".")
         if final == 250 { finish(.accepted,final) }
         else if final >= 400 { finish(.rejected,final) }

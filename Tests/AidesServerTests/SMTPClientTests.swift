@@ -50,7 +50,7 @@ struct SMTPClientTests {
         let transport = ServiceTransport(loopbackTestAnchor:anchor,port:port)
 
         for name in ["ok","drop","negative","wrong","malformed","all","deny","mismatch",
-                     "upgrade","upgrade-no","upgrade-stale"] {
+                     "revoked","replaced","upgrade","upgrade-no","upgrade-stale"] {
             try Data(name.utf8).write(to:root.appending(path:"scenario"))
             let host = try Host(environment:["AIDES_DATA_DIR":root.appending(path:name).path])
             let service = try await AidesService(host:host)
@@ -63,14 +63,15 @@ struct SMTPClientTests {
             let pin = MailAttachment(blob:"hidden",name:"好.txt",size:data.count,digest:ComponentAdapterHost.digest(data))
             let files = [SMTPAttachment(token:"id",pin:pin,data:data)]
             let operation = UUID()
-            let session = try await prepare(service,host:host,binding:binding,transport:transport,id:operation,input:approved)
+            let session = try await prepare(service,host:host,binding:binding,transport:transport,id:operation,input:approved,
+                                            gate:root.appending(path:name + ".stop"))
             switch name {
             case "deny","mismatch","upgrade-no","upgrade-stale":
                 await #expect(throws:(any Error).self) {
                     try await SMTPClient.submit(session,mail:mail,files:files,key:"draft")
                 }
                 #expect(!session.possibleMutation)
-            case "wrong","malformed","drop":
+            case "wrong","malformed","drop","revoked","replaced":
                 await #expect(throws:ComponentAdapterError.unknown) {
                     try await SMTPClient.submit(session,mail:mail,files:files,key:"draft")
                 }
@@ -85,7 +86,7 @@ struct SMTPClientTests {
             let receipt = try #require(SMTPReceipt.read(saved))
             let encoded = String(decoding:try JSONEncoder().encode(saved),as:UTF8.self)
             for hidden in ["example.test","icloud.com","smtp-only","好.txt","邮件"] { #expect(!encoded.contains(hidden)) }
-            if ["wrong","malformed","drop"].contains(name) {
+            if ["wrong","malformed","drop","revoked","replaced"].contains(name) {
                 #expect(receipt.status == .unknown && receipt.recipients == [250,550,251])
             }
             if ["drop","ok"].contains(name) {
@@ -97,9 +98,9 @@ struct SMTPClientTests {
         }
         let events = try String(contentsOf:root.appending(path:"events"),encoding:.utf8).split(separator:"\n")
         #expect(!events.contains("invalid"))
-        #expect(events.filter { $0 == "connection" }.count == 11)
-        #expect(events.filter { $0 == "auth" }.count == 8)
-        #expect(events.filter { $0 == "mail" }.count == 7)
+        #expect(events.filter { $0 == "connection" }.count == 13)
+        #expect(events.filter { $0 == "auth" }.count == 10)
+        #expect(events.filter { $0 == "mail" }.count == 9)
         #expect(events.filter { $0 == "data" }.count == 6)
     }
 
@@ -152,7 +153,7 @@ struct SMTPClientTests {
     }
 
     private func prepare(_ service:AidesService, host:AidesServer.Host, binding:ComponentBinding, transport:ServiceTransport,
-                         id:UUID, input:CJ) async throws -> ServiceSession {
+                         id:UUID, input:CJ, gate:URL? = nil) async throws -> ServiceSession {
         let state = await service.store.snapshot()
         let owner = try #require(state.devices?.host)
         let op = try #require(state.installed?[binding.component]?.definition(binding)?["operations"]?.list.first)
@@ -160,7 +161,15 @@ struct SMTPClientTests {
         let request = HostRequest(input:input,operation:op,execution:try #require(op["execution"]),settings:settings,
             action:"send",capability:"service",caller:"view",profile:binding.entry,binding:binding,device:owner,
             id:id,target:owner,directory:nil,host:host,store:service.store,selector:nil,localModel:nil,conditional:nil,
-            check:{ try Task.checkCancellation() },credential:{ nil })
+            check:{
+                try Task.checkCancellation()
+                if let gate, FileManager.default.fileExists(atPath:gate.path) {
+                    if gate.lastPathComponent == "revoked.stop" { throw ComponentAdapterError.denied }
+                    try await service.store.update { state in
+                        state.components.mail?.remote["draft"] = nil
+                    }
+                }
+            },credential:{ nil })
         let route = ServiceRoute(profile:binding.entry,operation:"send",action:"send",
             origin:binding.entry == "smtp" ? "https://smtp.invalid" : "https://smtp.mail.me.com",
             endpoint:.specialized,methods:["appPassword"],scopes:["mail.send","mail.attachment"],
