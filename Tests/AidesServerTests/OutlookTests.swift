@@ -121,6 +121,12 @@ struct OutlookTests {
                 }
                 return try await OutlookService.attachmentRows(session)
             }
+            let falseSave = OutlookService.route("attachmentsave",["mail.attachment"],["id","version","attachment"])
+            let readOnly = try ServiceSession(session.request,route:falseSave,transport:session.transport,
+                account:session.principal(),endpoint:session.endpoint())
+            await #expect(throws:ComponentAdapterError.denied) {
+                try await OutlookService.attachmentBytes(readOnly)
+            }
             let file = try await OutlookService.attachmentBytes(session)
             #expect(file.name == "sample.txt" && file.data == Data("attachment".utf8))
             return .object(["status":.string("ok")])
@@ -137,7 +143,17 @@ struct OutlookTests {
         }
     }
 
-    private func exercise(_ peer: Peer, compose: Bool = false, incoming: Bool = false) async throws {
+    @Test(arguments:[false,true]) func restrictedOutlookAgent(_ revoke: Bool) async throws {
+        try await loopback { peer in
+            try peer.scenario("workspace")
+            let provider = try OutlookOAuth.profile(Self.client)
+            try await OAuthCoordinator.$current.withValue(OAuthCoordinator(providers:[provider],transport:peer.transport)) {
+                try await exercise(peer,revoke:revoke)
+            }
+        }
+    }
+
+    private func exercise(_ peer: Peer, compose: Bool = false, incoming: Bool = false, revoke: Bool? = nil) async throws {
         let delivery = ComponentDelivery(testHostHandler: {
             if $0.capability == "file" { return try await FileHost.execute($0) }
             if $0.capability == "sync" { return try await SyncHost.execute($0, transport:peer.transport) }
@@ -174,12 +190,12 @@ struct OutlookTests {
         let initial = await service.store.snapshot()
         let workspace = try #require(initial.workspaceID)
         let names = routes.map(\.operation) + (compose ? ["filelist","fileinspect"] : [])
-        let permissions = Set(routes.flatMap(\.scopes))
+        let permissions = Set(routes.flatMap(\.scopes)).union(revoke == nil ? [] : ["mail.cloud"])
         let start = try await gateway.manage(.object(["action":.string("oauthBegin"),
             "workspaceID":.id(workspace), "revision":.int(initial.contextRevision ?? 0),
             "hostCapabilities":HostCapability.advertisement,"installation":.id(installation),
             "entry":.string("outlook"),"origin":.string(OutlookOAuth.origin),
-            "declaration":.string("outlook"),"name":.string("Work"),"method":.string("oauth"),
+            "declaration":.string("outlook"),"name":.string(revoke == nil ? "Work" : "Hidden mailbox alias"),"method":.string("oauth"),
             "subject":.string(Self.subject),"scopes":.array(permissions.map(CJ.string))]), device:owner.id,service:service)
         let items = try #require(URLComponents(string:start.field("authorization"))?.queryItems)
         let redirect = try #require(items.first(where: { $0.name == "redirect_uri" })?.value)
@@ -193,6 +209,7 @@ struct OutlookTests {
         let (source,page) = try await service.store.update { state in
             var options: [String:CJ] = ["installation":.id(installation),"area":.id(area.id),"kind":.string("connector"),
                 "entry":.string("outlook"), "connection":.id(id), "operations":.array(names.map(CJ.string))]
+            if revoke != nil { options["eligible"] = .bool(true) }
             if compose {
                 let folder = peer.root.appending(path:"selected")
                 try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false)
@@ -211,6 +228,13 @@ struct OutlookTests {
             return (source, try #require(state.bindings?.last))
         }
         let account = try HostAccount.decode(#require(await service.store.snapshot().components.connections[id]))
+        if let revoke {
+            try peer.scenario("agent")
+            // The cross-provider H9 harness checks the actual outgoing model
+            // body, review, revocation, history and replay without a network.
+            return try await FastmailTests().verifyMailBoundary(service,registry:registry,source:source,
+                device:remote.id,account:account,delivery:delivery,revoke:revoke)
+        }
         if compose {
             return try await exerciseCompose(peer,host:host,service:service,page:page,device:remote.id,delivery:delivery)
         }
@@ -342,6 +366,21 @@ struct OutlookTests {
         let failed = try await refresh()
         #expect(failed.syncIssue != nil)
         #expect(try await service.store.snapshot().components.checkpoint(rule)?.committed?.rows == complete?.rows)
+        if ProcessInfo.processInfo.environment["AIDES_TEST_OUTLOOK_ARCHIVE"] != nil {
+            let widget = try await service.store.update { state in
+                try state.saveBinding(.object(["installation":.id(installation),"area":.id(area.id),
+                    "kind":.string("widget"),"entry":.string("outlook"),"connector":.id(source.id)]),registry:registry)
+                return try #require(state.bindings?.last)
+            }
+            let previous = try Data(contentsOf:calls)
+            let snapshot = try await service.invokePage(.object(["action":.string("invoke"),"area":.id(area.id),
+                "binding":.id(widget.id),"version":.int(widget.version),"operation":.string("snapshot"),"requestID":.id(UUID()),
+                "hostCapabilities":HostCapability.advertisement,"presentationVersion":.int(4),"readOnly":.bool(true),
+                "input":.object([:])]),device:remote.id,delivery:delivery)
+            #expect(snapshot["data"]?["unread"] == .int(7))
+            #expect(snapshot["data"]?["stale"] == .bool(true))
+            #expect(try Data(contentsOf:calls) == previous)
+        }
         let revoked = try await gateway.manage(.object(["action":.string("disconnect"), "connection":.id(id),
             "revision":.int(await service.store.snapshot().contextRevision ?? 0)]),device:owner.id,service:service)
         #expect(revoked["local"] == .string("disconnected"))

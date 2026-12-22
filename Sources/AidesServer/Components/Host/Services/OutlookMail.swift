@@ -21,12 +21,15 @@ struct OutlookMail: Sendable {
         let request = session.request
         guard account.declaration == "outlook", account.entry == "outlook", account.origin == OutlookOAuth.origin,
               account.method == "oauth", request.profile == "outlook" else { throw ComponentAdapterError.denied }
+        var purpose = ""
         if request.caller == "agent" {
+            guard let basis = request.mailBasis else { throw ComponentAdapterError.denied }
+            purpose = try TaskBasis.fingerprint(basis)
             guard let local = request.localModel, account.scopes.contains("mail.agent"),
                   account.scopes.contains(local ? "mail.local" : "mail.cloud") else { throw ComponentAdapterError.denied }
         }
         scope = try MailStorage.scope(session)
-        let context = try JSONEncoder().encode(["Graph v1", scope, request.device.uuidString, request.caller,
+        let context = try JSONEncoder().encode(["Graph v1", scope, request.device.uuidString, request.caller, purpose,
                                                  request.localModel == true ? "local" : "other"])
         key = HKDF<SHA256>.deriveKey(inputKeyMaterial:Self.master,info:context,outputByteCount:32)
     }

@@ -107,7 +107,8 @@ extension OutlookMail {
 extension OutlookService {
     static func attachmentRows(_ session: ServiceSession) async throws -> CJ {
         let mail = try OutlookMail(session)
-        guard session.request.caller == "view", session.route.operation == "attachments" else {
+        guard session.request.caller == "view", session.route.operation == "attachments",
+              session.route.action == "read", session.request.selector == nil else {
             throw ComponentAdapterError.denied
         }
         let files = try await mail.remoteFiles(mail.selected())
@@ -121,7 +122,11 @@ extension OutlookService {
     static func attachmentBytes(_ session: ServiceSession) async throws -> (name:String, data:Data) {
         let mail = try OutlookMail(session)
         let pin: OutlookAttachment = try mail.resolve("incoming",mail.input.field("attachment"))
-        guard session.request.caller == "view", ["attachmentpreview","attachmentsave"].contains(session.route.operation),
+        let preview = session.route.operation == "attachmentpreview" && session.route.action == "read"
+            && session.request.selector == nil
+        let save = session.route.operation == "attachmentsave" && session.route.action == "create"
+            && session.route.requiresResource && session.request.selector != nil
+        guard session.request.caller == "view", preview || save,
               pin.revision == mail.input["version"]?.stringValue,
               pin.message == (try mail.resolve("message",mail.input.field("id")) as String) else {
             throw ComponentAdapterError.denied

@@ -128,6 +128,8 @@ class Peer(http.server.BaseHTTPRequestHandler):
         with open("calls", "a") as log:
             log.write(self.command + " " + "/".join(path) + "\n")
 
+        if scenario == "agent":
+            self.item["subject"] = "Agenda m0"
         if path == ["mailFolders"]:
             return self.reply(dict(value=[box(name) for name in self.boxes]))
         if len(path) == 2 and path[0] == "mailFolders":
