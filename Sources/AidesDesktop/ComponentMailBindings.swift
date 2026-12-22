@@ -1,0 +1,70 @@
+import AidesCore
+import SwiftUI
+
+extension ComponentMailProfile {
+    static func connector(entry: String, choices: [ComponentJSON]) -> Self? {
+        guard choices.count == 1, let profile = Self(rawValue:entry),
+              choices[0].fieldID == entry, choices[0].text("origin") == profile.origin else { return nil }
+        return profile
+    }
+
+    func accounts(in rows: [ComponentJSON], installation: String) -> [ComponentJSON] {
+        rows.filter { $0.text("installation") == installation && Self.account($0) == self }
+    }
+
+    /// Account scopes are a ceiling. Choosing an account never selects any
+    /// operations. The host checks every request and attachment independently.
+    func permitted(_ operations: [ComponentJSON], account: ComponentJSON?) -> Set<String> {
+        guard let account, Self.account(account) == self else { return [] }
+        let scopes = Set(account.strings("scopes"))
+        var result = InboxAccount.authorized(Set(operations.map(\.fieldID)),scopes:Array(scopes))
+        if !scopes.contains("mail.draft") { result.remove("send") }
+        if !scopes.contains("mail.attachment") { result.subtract(["attachments","attachmentpreview","attachmentsave"]) }
+        if !scopes.isSuperset(of:["mail.list","mail.sync"]) { result.subtract(["refresh","snapshot"]) }
+        if !scopes.contains("mail.agent") || scopes.isDisjoint(with:["mail.local","mail.cloud"]) {
+            result.subtract(["find","extract"])
+        }
+        if !scopes.contains("mail.list") { result.remove("find") }
+        if !scopes.contains("mail.body") { result.remove("extract") }
+        return result
+    }
+
+    @MainActor @ViewBuilder var managePassword: some View {
+        if preset, let url = URL(string:"https://account.apple.com/") {
+            Link(L10n.text("Manage app-specific passwords"), destination:url).desktopLink()
+        }
+    }
+}
+
+extension BindingDraft {
+    /// Re-selecting the same alias on another account must not silently
+    /// transfer authority to old attachments, outputs or model actions.
+    mutating func selectMailAccount(_ id: String, files: inout ComponentFileChoices) {
+        guard value.text("connection") != id else { return }
+        files = ComponentFileChoices()
+        files.removed = Set(value["fileSelections"]?.objectValue?.keys.map { $0 } ?? [])
+        value = value.updating("connection", id.isEmpty ? nil : .string(id))
+            .updating("operations",.array([])).updating("eligible",.bool(false))
+    }
+}
+
+extension ComponentJSON {
+    var disconnectSummary: String {
+        let note: String
+        if ComponentMailProfile.account(self) != nil {
+            note = L10n.text("This removes only this connection across all Areas. Other connections stay active. Revoke its app-specific password separately with the provider.")
+        } else if text("method") == "oauth" {
+            note = L10n.text("This disconnects all Areas. Aides will also request revocation if the provider supports it.")
+        } else {
+            note = L10n.text("This disconnects all Areas. Revoke the credential separately with the provider.")
+        }
+        return [fieldName,accountDetail,fieldID,note].joined(separator:"\n")
+    }
+}
+
+extension ComponentClient {
+    func disconnectAccount(_ account: ComponentJSON, at revision: Int) async throws -> ComponentJSON {
+        guard connections.contains(account) else { throw ServerError.invalidResponse }
+        return try await change("disconnect",["connection":.string(account.fieldID)],at:revision)
+    }
+}

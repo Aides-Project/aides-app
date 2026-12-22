@@ -4,7 +4,8 @@ import AppKit
 
 extension ComponentJSON {
     var accountDetail: String {
-        [text("origin"), text("declaration"), strings("scopes").joined(separator:", ")]
+        let service = ComponentMailProfile.account(self).map { [$0.title] } ?? [text("origin"), text("declaration")]
+        return (service + [strings("scopes").joined(separator:", ")])
             .filter { !$0.isEmpty }.joined(separator:" · ")
     }
 }
@@ -117,9 +118,7 @@ struct ComponentAccountEditor: View {
     }
     private var mail: ComponentMailProfile? {
         if let replacing { return ComponentMailProfile.account(replacing) }
-        guard choices.count == 1, let profile = ComponentMailProfile(rawValue:entry.fieldID),
-              choices[0].fieldID == entry.fieldID, choices[0].text("origin") == profile.origin else { return nil }
-        return profile
+        return ComponentMailProfile.connector(entry:entry.fieldID,choices:choices)
     }
     private var dirty: Bool {
         !secret.isEmpty || !draft.name.isEmpty || !draft.origin.isEmpty || !draft.subject.isEmpty ||

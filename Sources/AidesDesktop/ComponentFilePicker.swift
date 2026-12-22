@@ -46,10 +46,14 @@ struct ComponentFilePicker: View {
     let current: ComponentJSON
     @Binding var choices: ComponentFileChoices
     @Binding var error: String?
+    var attachmentOperations: Set<String>? = nil
 
     var body: some View {
-        Text(L10n.text("Files on the workspace host")).desktopUIFont(.headline)
-        if metricOnly { metricPicker } else { filePicker }
+        if attachmentOperations == nil || attachmentOperations?.isDisjoint(with:["attach","attachmentsave"]) == false ||
+            current["source"] != nil || current["output"] != nil {
+            Text(L10n.text("Files on the workspace host")).desktopUIFont(.headline)
+            if metricOnly { metricPicker } else { filePicker }
+        }
     }
 
     @ViewBuilder private var metricPicker: some View {
@@ -84,13 +88,16 @@ struct ComponentFilePicker: View {
     }
 
     @ViewBuilder private var filePicker: some View {
-        HStack {
-            Button(L10n.text("Choose file")) { choose("source", folder: false) }
-            Button(L10n.text("Choose folder…")) { choose("source", folder: true) }
-        }.disabled(!local)
+        if attachmentOperations?.contains("attach") != false {
+            HStack {
+                Button(L10n.text("Choose file")) { choose("source", folder: false) }
+                Button(L10n.text("Choose folder…")) { choose("source", folder: true) }
+            }.disabled(!local)
+        }
         selection("source")
         if choices.pins["source"] != nil {
-            ForEach(["list","read","transfer","update","move","delete"], id: \.self) { action in
+            let actions = attachmentOperations == nil ? ["list","read","transfer","update","move","delete"] : ["list","read"]
+            ForEach(actions, id: \.self) { action in
                 Toggle(L10n.lookup(title(action)), isOn: Binding(get: { choices.actions.contains(action) }, set: {
                     if $0 { choices.actions.insert(action) } else { choices.actions.remove(action) }
                     if !choices.actions.contains("read") { choices.actions.remove("transfer") }
@@ -98,8 +105,10 @@ struct ComponentFilePicker: View {
                     .disabled(action == "transfer" && !choices.actions.contains("read"))
             }
         }
-        Button(L10n.text("Choose output folder for new files…")) { choose("output", folder: true) }
-            .disabled(!local)
+        if attachmentOperations?.contains("attachmentsave") != false {
+            Button(L10n.text("Choose output folder for new files…")) { choose("output", folder: true) }
+                .disabled(!local)
+        }
         selection("output")
     }
 

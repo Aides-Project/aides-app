@@ -212,6 +212,24 @@ private struct ComponentBindingEditor: View {
 
     private var kind: String { draft.value.text("kind") }
     private var connector: ComponentJSON? { item["connectors"]?[entry.fieldID] }
+    private var mail: ComponentMailProfile? {
+        guard kind == "connector" else { return nil }
+        return ComponentMailProfile.connector(entry:entry.fieldID,choices:ComponentAccountDraft.declarations(connector))
+    }
+    private var accounts: [ComponentJSON] {
+        if let mail { return mail.accounts(in:client.connections,installation:item.fieldID) }
+        return client.connections.filter { $0.text("installation") == item.fieldID && $0.text("entry") == entry.fieldID }
+    }
+    private var selectedAccount: ComponentJSON? {
+        accounts.first { $0.fieldID == draft.value.text("connection") }
+    }
+    private var permitted: Set<String>? {
+        mail?.permitted(connector?.items("operations") ?? [],account:selectedAccount)
+    }
+    private var invalidMailSelection: Bool {
+        guard let permitted else { return false }
+        return selectedAccount == nil || !Set(draft.value.strings("operations")).isSubset(of:permitted)
+    }
     private var requiresConnector: Bool { entry.strings("requires").contains { $0.hasPrefix("connector:") } }
     private var dependencies: [ComponentJSON] { draft.candidates(for: entry, in: client.bindings) }
     private var missing: Bool {
@@ -280,7 +298,7 @@ private struct ComponentBindingEditor: View {
                 }.keyboardShortcut(.cancelAction).disabled(client.busy)
                 Spacer()
                 Button(L10n.text("Save")) { save() }.buttonStyle(.desktopFlatProminent)
-                    .disabled(client.busy || draft.value.text("name").trimmed.isEmpty || fileChoices.metric?.isValid == false || (missing && draft.value.flag("enabled")))
+                    .disabled(client.busy || draft.value.text("name").trimmed.isEmpty || fileChoices.metric?.isValid == false || ((missing || invalidMailSelection) && draft.value.flag("enabled")))
             }
         }.padding(18).frame(width: 540, height: 500)
         .onAppear { if original == nil { original = draft.value } }
@@ -294,9 +312,16 @@ private struct ComponentBindingEditor: View {
     @ViewBuilder private func access(_ connector: ComponentJSON) -> some View {
         Section {
             if !connector.items("connections").isEmpty {
-                link("connection", L10n.text("Account"), client.connections.filter {
-                    $0.text("installation") == item.fieldID && $0.text("entry") == entry.fieldID
-                })
+                link("connection", L10n.text("Account"), accounts)
+                if let mail {
+                    Text(mail.title).desktopUIFont(.headline)
+                    Text(L10n.text("Changing accounts clears operation, file and cloud approval choices for this binding."))
+                        .desktopUIFont(.caption).foregroundStyle(.secondary)
+                    if invalidMailSelection {
+                        Text(L10n.text("Select the matching account and turn off operations outside its permissions."))
+                            .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                    }
+                }
             }
             if !connector.items("datasets").isEmpty || connector.items("resources").contains(where: { $0.text("type") == "documents" }) {
                 let slots = connector.items("datasets") + connector.items("resources").filter { $0.text("type") == "documents" }
@@ -319,7 +344,7 @@ private struct ComponentBindingEditor: View {
             if offersFilePicker {
                 ComponentFilePicker(local: workspace.isLocalMode, metricOnly: metricOnly,
                                     current: draft.value["fileSelections"] ?? .object([:]),
-                                    choices: $fileChoices, error: $error)
+                                    choices: $fileChoices, error: $error, attachmentOperations: permitted)
             }
             if !offersFilePicker && connector.items("resources").contains(where: { $0.text("type") != "documents" }) {
                 TextField("", text: Binding(
@@ -350,8 +375,10 @@ private struct ComponentBindingEditor: View {
             DesktopSectionHeader(L10n.text("Resources"))
         }
         Section {
+            let allowed = permitted
             ForEach(connector.items("operations"), id: \.fieldID) { operation in
                 Toggle(operation.permissionLabel, isOn: includes("operations", operation.fieldID)).toggleStyle(.switch)
+                    .disabled(allowed?.contains(operation.fieldID) == false && !draft.value.strings("operations").contains(operation.fieldID))
             }
         } header: {
             DesktopSectionHeader(L10n.text("Allowed operations"))
@@ -359,9 +386,6 @@ private struct ComponentBindingEditor: View {
     }
 
     private var references: [String:[ComponentJSON]] {
-        let accounts = client.connections.filter {
-            $0.text("installation") == item.fieldID && $0.text("entry") == entry.fieldID
-        }
         let provider = dependencies.first { $0.fieldID == draft.value.text("connector") }
         let resources = (provider ?? draft.value).strings("resources").map { ComponentJSON.object(["id": .string($0)]) }
         return ["account": accounts, "credential": accounts, "connection": accounts,
@@ -377,7 +401,7 @@ private struct ComponentBindingEditor: View {
             ForEach(choices, id: \.fieldID) { item in
                 let name = key == "connector" ? client.entryTitle(item) : item.fieldName
                 let source = key == "connector" ? client.bindingSource(item) :
-                    (key == "connection" ? item.accountDetail : "")
+                    (key == "connection" ? (ComponentMailProfile.account(item)?.title ?? item.accountDetail) : "")
                 Text(verbatim: [name, source, String(item.fieldID.prefix(8))].filter { !$0.isEmpty }.joined(separator: " · ")).tag(item.fieldID)
             }
         }.desktopSelectionControl()
@@ -389,6 +413,10 @@ private struct ComponentBindingEditor: View {
     }
     private func string(_ key: String, fallback: String = "", optional: Bool = false) -> Binding<String> {
         Binding(get: { draft.value[key]?.stringValue ?? fallback }, set: { value in
+            if key == "connection", mail != nil {
+                draft.selectMailAccount(value,files:&fileChoices)
+                return
+            }
             if key == "connector", value != draft.value.text(key) {
                 put("configuration", .object([:]))
             }
@@ -406,6 +434,7 @@ private struct ComponentBindingEditor: View {
     private func save() {
         Task {
             do {
+                guard !invalidMailSelection || !draft.value.flag("enabled") else { throw ServerError.invalidResponse }
                 var binding = draft.value
                 var resources = binding.strings("resources").map(\.trimmed).filter { !$0.isEmpty }
                 if offersFilePicker && resources.isEmpty {
@@ -450,7 +479,11 @@ extension ComponentClient {
         let slots = row["slots"]?.objectValue ?? [:]
         let ids = Set(slots.values.map { $0.text("dataset") } + [row.text("dataset")])
         let names = datasets.filter { ids.contains($0.fieldID) }.map(\.fieldName).sorted().joined(separator:" · ")
-        return [account?.fieldName, names.isEmpty ? nil : names, row["directoryName"]?.stringValue]
+        let accountName = account.map { account in
+            guard let mail = ComponentMailProfile.account(account) else { return account.fieldName }
+            return account.fieldName + " · " + mail.title + " · " + String(account.fieldID.prefix(8))
+        }
+        return [accountName, names.isEmpty ? nil : names, row["directoryName"]?.stringValue]
             .compactMap { $0 }.joined(separator: " · ")
     }
 }

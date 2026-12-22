@@ -168,6 +168,7 @@ struct ComponentSources: View {
     @Environment(\.reviewOfficialComponent) private var reviewOfficialComponent
     @Environment(\.componentSetupNavigation) private var setupNavigation
     @ViewState private var setup: ComponentSetupTarget?
+    @ViewState private var disconnectedMail: ComponentJSON?
     @ViewState private var notices: [ComponentJSON] = []
     @Environment(DesktopUpdates.self) private var updates: DesktopUpdates?
 
@@ -286,6 +287,15 @@ struct ComponentSources: View {
                 ComponentSectionHeader(item: item, title: item.componentName)
             }
         }
+        if let account = disconnectedMail, let mail = ComponentMailProfile.account(account) {
+            Section {
+                Text(verbatim:account.fieldName + " · " + mail.title + " · " + String(account.fieldID.prefix(8)))
+                Text(L10n.text("Disconnected on the workspace host. Revoke this app-specific password with the provider."))
+                    .desktopUIFont(.callout)
+                mail.managePassword
+                Button(L10n.text("Done")) { disconnectedMail = nil }
+            }
+        }
         if !client.connections.isEmpty {
             Section {
                 ForEach(client.connections, id: \.fieldID) { connection in
@@ -301,12 +311,12 @@ struct ComponentSources: View {
                         }
                         Button(L10n.text("Disconnect"), role: .destructive) {
                             confirmation = ComponentConfirmation(title: L10n.text("Disconnect account?"),
-                                summary: [connection.fieldName,connection.accountDetail,connection.fieldID,
-                                    connection.text("method") == "oauth" ?
-                                        L10n.text("This disconnects all Areas. Aides will also request revocation if the provider supports it.") :
-                                        L10n.text("This disconnects all Areas. Revoke the credential separately with the provider.")].joined(separator:"\n"),
+                                summary: connection.disconnectSummary,
                                 button: L10n.text("Disconnect"), destructive: true) {
-                                let result = try await client.change("disconnect", ["connection": .string(connection.fieldID)], at: revision)
+                                let result = try await client.disconnectAccount(connection, at:revision)
+                                if ComponentMailProfile.account(connection) != nil, result.text("local") == "disconnected" {
+                                    disconnectedMail = connection
+                                }
                                 if connection.text("method") == "oauth", result.text("provider") != "accepted" {
                                     error = L10n.text("Disconnected locally. Revocation was not confirmed. Revoke access with the provider.")
                                 }
