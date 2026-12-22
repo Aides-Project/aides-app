@@ -89,6 +89,11 @@ def serve(conn, scenario):
             assert lines.readline() in (b"", b"QUIT\r\n")
             return
         assert lines.readline() == b"DATA\r\n"
+        if scenario in ("revoked", "replaced"):
+            pathlib.Path(scenario + ".stop").touch()
+            peer.sendall(b"354 proceed\r\n")
+            assert not lines.readline()
+            return
         peer.sendall(b"354 proceed\r\n")
         raw = bytearray()
         while True:
