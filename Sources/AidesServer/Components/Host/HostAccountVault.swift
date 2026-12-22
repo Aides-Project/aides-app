@@ -1,0 +1,101 @@
+import AidesCore
+import Darwin
+import Foundation
+
+/// Workspace-local, private files. A different namespace from legacy API keys.
+/// The row publishes an immutable generation only after staging its secret.
+/// Same-grant refresh replaces one whole file while serialized by StateStore.
+struct HostAccountVault: Sendable {
+    let host: Host
+
+    private struct Envelope: Codable {
+        let account: HostAccount
+        let secret: HostAccountSecret
+    }
+
+    private func directory(create: Bool = false) throws -> Int32 {
+        var fd = open(host.directory.path,O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
+        guard fd >= 0 else { throw ComponentAdapterError.unavailable }
+        for name in ["credentials","host-accounts"] {
+            if create { _ = mkdirat(fd,name,0o700) }
+            let child = openat(fd,name,O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
+            close(fd)
+            var info = stat()
+            guard child >= 0, fstat(child,&info) == 0, info.st_uid == getuid(), info.st_mode & 0o077 == 0 else {
+                if child >= 0 { close(child) }
+                throw ComponentAdapterError.unavailable
+            }
+            fd = child
+        }
+        return fd
+    }
+
+    func read(_ account: HostAccount) throws -> HostAccountSecret {
+        let dir = try directory()
+        defer { close(dir) }
+        let fd = openat(dir,account.generation.uuidString,O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { throw ComponentAdapterError.unavailable }
+        let handle = FileHandle(fileDescriptor:fd,closeOnDealloc:true)
+        defer { try? handle.close() }
+        var info = stat()
+        guard fstat(fd,&info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == getuid(),
+              info.st_nlink == 1, info.st_mode & 0o077 == 0, (1...200_000).contains(info.st_size),
+              let bytes = try? handle.read(upToCount:200_000), bytes.count == info.st_size,
+              let record = try? JSONDecoder().decode(Envelope.self,from:bytes), record.account == account
+        else { throw ComponentAdapterError.unavailable }
+        return record.secret
+    }
+
+    func stage(_ secret: HostAccountSecret, for account: HostAccount) throws {
+        try write(secret,for:account,replacing:false)
+    }
+
+    private func write(_ secret: HostAccountSecret, for account: HostAccount, replacing: Bool) throws {
+        let dir = try directory(create:true)
+        defer { close(dir) }
+        let pending = UUID().uuidString + ".pending"
+        let fd = openat(dir,pending,O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW,0o600)
+        guard fd >= 0 else { throw ComponentAdapterError.unavailable }
+        defer { close(fd); unlinkat(dir,pending,0) }
+        let bytes = try JSONEncoder().encode(Envelope(account:account,secret:secret))
+        guard bytes.count <= 200_000, bytes.withUnsafeBytes({ Darwin.write(fd,$0.baseAddress,$0.count) }) == bytes.count,
+              fsync(fd) == 0, renameatx_np(dir,pending,dir,account.generation.uuidString,replacing ? 0 : UInt32(RENAME_EXCL)) == 0
+        else { throw ComponentAdapterError.unavailable }
+    }
+
+    /// Use after validating the OAuth provider reply (including exact subject
+    /// and scopes). A stale refresh cannot resurrect a disconnected account.
+    func replace(_ secret: HostAccountSecret, for account: HostAccount, expected: UUID,
+                 store: StateStore<ServerState>) async throws {
+        try await store.inspect { state,_ in
+            try account.validateOwner(in:state)
+            guard account.method == "oauth", state.components.connections[account.id] == (try CJ.encoding(account)),
+                  try read(account).version == expected else { throw ComponentAdapterError.denied }
+            try write(secret,for:account,replacing:true)
+        }
+    }
+
+    func remove(_ generation: UUID) throws {
+        let dir = try directory()
+        defer { close(dir) }
+        guard unlinkat(dir,generation.uuidString,0) == 0 || errno == ENOENT else { throw ComponentAdapterError.unavailable }
+    }
+
+    /// Recover interruptions before publication or after disconnect. Never
+    /// traverse symlinks or touch the sibling credentials of another subsystem.
+    func reconcile(_ state: ServerState) throws {
+        guard let dir = try? directory() else { return }
+        guard let stream = fdopendir(dir) else { close(dir); throw ComponentAdapterError.unavailable }
+        defer { closedir(stream) }
+        let live = Set(state.components.connections.values.compactMap { $0["generation"]?.uuid })
+        while let item = readdir(stream) {
+            let name = withUnsafePointer(to:&item.pointee.d_name) { p in
+                p.withMemoryRebound(to:CChar.self,capacity:1024) { String(cString:$0) }
+            }
+            let pending = name.hasSuffix(".pending")
+            guard let id = UUID(uuidString:pending ? String(name.dropLast(8)) : name),
+                  pending || !live.contains(id) else { continue }
+            guard unlinkat(dir,name,0) == 0 || errno == ENOENT else { throw ComponentAdapterError.unavailable }
+        }
+    }
+}
