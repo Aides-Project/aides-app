@@ -257,6 +257,26 @@ private struct ComponentPanel: View {
     }
 
     private var isWidget: Bool { binding.text("kind") == "widget" }
+    private var isMetric: Bool { isWidget && client.usesCellMetric(binding) }
+    private var canRead: Bool {
+        guard isMetric else { return !isWidget || inViewport }
+        return inViewport && phase == .active && workspace.isConnected &&
+            workspace.connectionError == nil && !workspace.hasPendingTransition && workspace.files.board.host != nil
+    }
+    @ViewState private var metricLease: UUID?
+    private func clearMetric() {
+        metricLease = nil
+        data = [:]
+        offers = [:]
+        form.result = nil
+    }
+
+    private func expireMetric(_ lease: UUID) {
+        guard !Task.isCancelled, metricLease == lease else { return }
+        clearMetric()
+        message = L10n.text("This cell is no longer available. Check the workbook and access, then reload.")
+    }
+
     private var destination: String? {
         guard isWidget, let target = page?.content["target"]?.stringValue,
               ComponentPage.destination(target, from: binding, in: client.pages("view")) != nil else { return nil }
@@ -298,10 +318,10 @@ private struct ComponentPanel: View {
                 }
                 Button { launch { form.result = nil; await refresh() } } label: {
                     Label(L10n.text("Reload"), systemImage: "arrow.clockwise")
-                }.labelStyle(.iconOnly).help(L10n.text("Reload")).disabled(busy || waiting != nil)
+                }.labelStyle(.iconOnly).help(L10n.text("Reload")).disabled(busy || waiting != nil || (isMetric && !canRead))
             }.buttonStyle(.plain)
             if let message { Text(message).foregroundStyle(DesktopWarning()).textSelection(.enabled) }
-            if let page {
+            if let page, !isMetric || canRead {
                 if !page.sources.isEmpty && !busy && message == nil &&
                     data.values.allSatisfy({ ComponentPage.rows($0).isEmpty }) {
                     Text(page.emptyMessage ?? L10n.text("No results")).foregroundStyle(.secondary)
@@ -340,13 +360,34 @@ private struct ComponentPanel: View {
                 server:try? workspace.authenticated())
         }
         .onChange(of:workspace.workspaceResetRevision) { filePreview = nil }
-        .onChange(of:workspace.files.board.host) { filePreview = nil }
+        .onChange(of:workspace.files.board.host) {
+            filePreview = nil
+            if isMetric { clearMetric() }
+        }
         .onChange(of:client.epoch) { filePreview = nil }
         .onScrollVisibilityChange(threshold: 0.01) { visible in
             if isWidget { inViewport = visible }
         }
-        .task(id: !isWidget || inViewport) {
-            guard !isWidget || inViewport else { return }
+        .onChange(of:canRead) {
+            if isMetric && !canRead { work?.cancel(); clearMetric() }
+        }
+        .task(id: metricLease) {
+            guard let lease = metricLease else { return }
+            do {
+                try await Task.sleep(for:.seconds(2))
+                try await client.checkCellMetric(binding)
+                guard !Task.isCancelled, metricLease == lease, canRead else { return }
+                metricLease = UUID()
+            } catch { expireMetric(lease) }
+        }
+        .task(id: metricLease) {
+            // A stalled network cannot leave a previously granted number on screen.
+            guard let lease = metricLease else { return }
+            do { try await Task.sleep(for:.seconds(5)) } catch { return }
+            expireMetric(lease)
+        }
+        .task(id: canRead) {
+            guard canRead else { return }
             await refresh()
             guard binding.text("kind") == "widget", let seconds = page?.content["refresh"]?.intValue, seconds > 0 else { return }
             while !Task.isCancelled {
@@ -359,7 +400,13 @@ private struct ComponentPanel: View {
                 launch { await refresh() }
             }
         }
-        .onDisappear { filePreview = nil; stopReading(); work?.cancel(); work = nil }
+        .onDisappear {
+            filePreview = nil
+            if isMetric { clearMetric() }
+            stopReading()
+            work?.cancel()
+            work = nil
+        }
     }
 
     private func launch(_ operation: @escaping @MainActor () async -> Void) {
@@ -425,7 +472,8 @@ private struct ComponentPanel: View {
     }
 
     private func refresh() async {
-        guard !busy else { return }
+        guard !busy, !isMetric || canRead else { return }
+        if isMetric { clearMetric() }
         stopReading()
         busy = true
         let notice = pendingSelection
@@ -469,6 +517,10 @@ private struct ComponentPanel: View {
                 form.result = nil
             })
             try Task.checkCancellation()
+            if isMetric {
+                guard canRead else { return }
+                if !batch.data.isEmpty { metricLease = UUID() }
+            }
             data = batch.data
             offers = batch.offers
             highlight = nil

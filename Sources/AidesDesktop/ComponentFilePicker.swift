@@ -1,23 +1,31 @@
 import AidesCore
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct ComponentFileChoices {
     var pins: [String:ComponentFilePin] = [:]
     var actions: Set<String> = ["list"]
     var removed = Set<String>()
+    var metricSheet = ""
+    var metricCell = ""
+    var metric: ComponentCellMetric? {
+        guard actions == ["metric"], pins["source"] != nil else { return nil }
+        return ComponentCellMetric(sheet:metricSheet, cell:metricCell)
+    }
     var changed: Bool { !pins.isEmpty || !removed.isEmpty }
 
     func stage(_ value: ComponentJSON, in root: URL) throws -> (ComponentJSON, [URL]) {
         guard let area = UUID(uuidString: value.text("area")), let resource = value.strings("resources").first,
-              pins["source"] == nil || !actions.isEmpty else { throw ServerError.invalidResponse }
+              pins["source"] == nil || !actions.isEmpty, metric?.isValid != false else { throw ServerError.invalidResponse }
         var files = [URL](), tokens = [String:ComponentJSON]()
         do {
             try LocalImport.makeDirectory(root)
             for (role,pin) in pins {
                 let grant = ComponentFileGrant(pin: pin, actions: role == "output" ? ["create"] : actions,
                     resource: resource, installation: value.text("installation"), area: area,
-                    entry: value.text("entry"), binding: UUID(uuidString: value.text("id")))
+                    entry: value.text("entry"), binding: UUID(uuidString: value.text("id")),
+                    metric: role == "source" ? metric : nil)
                 let token = UUID().uuidString
                 let file = root.appending(path: token + ".file-grant")
                 try JSONEncoder().encode(grant).write(to: file, options: .withoutOverwriting)
@@ -34,12 +42,48 @@ struct ComponentFileChoices {
 
 struct ComponentFilePicker: View {
     let local: Bool
+    let metricOnly: Bool
     let current: ComponentJSON
     @Binding var choices: ComponentFileChoices
     @Binding var error: String?
 
     var body: some View {
         Text(L10n.text("Files on the workspace host")).desktopUIFont(.headline)
+        if metricOnly { metricPicker } else { filePicker }
+    }
+
+    @ViewBuilder private var metricPicker: some View {
+        Text(L10n.text("Share one numeric cell with this widget. If the file changes, choose it again and save the widget again."))
+            .desktopUIFont(.caption).foregroundStyle(.secondary)
+        Button(L10n.text("Choose XLSX workbook…")) { choose("source", folder: false) }
+            .disabled(!local)
+        if !local {
+            Text(L10n.text("Choose the workbook and cell on the host Mac.")).desktopUIFont(.caption)
+        }
+        if let pin = choices.pins["source"] {
+            Text(verbatim: pin.name ?? "").desktopUIFont(.callout).textSelection(.enabled)
+            TextField("", text: $choices.metricSheet).accessibilityLabel(L10n.text("Worksheet name"))
+                .desktopInput(label: L10n.text("Worksheet name"))
+            TextField("", text: $choices.metricCell).accessibilityLabel(L10n.text("Cell address (for example, A3)"))
+                .desktopInput(label: L10n.text("Cell address (for example, A3)"))
+            if choices.metric?.isValid == false {
+                Text(L10n.text("Enter the exact worksheet name and one uppercase cell address."))
+                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+            }
+        } else if !choices.removed.contains("source"), current["source"]?.strings("actions") == ["metric"] {
+            Text(L10n.text("One cell is authorized.")).desktopUIFont(.callout)
+        }
+        if !choices.removed.contains("source"), choices.pins["source"] != nil || current["source"] != nil {
+            Button(L10n.text("Revoke access"), role: .destructive) {
+                choices.pins["source"] = nil
+                choices.removed.insert("source")
+                choices.metricSheet = ""
+                choices.metricCell = ""
+            }
+        }
+    }
+
+    @ViewBuilder private var filePicker: some View {
         HStack {
             Button(L10n.text("Choose file")) { choose("source", folder: false) }
             Button(L10n.text("Choose folder…")) { choose("source", folder: true) }
@@ -92,12 +136,20 @@ struct ComponentFilePicker: View {
         panel.resolvesAliases = false
         panel.canChooseFiles = !folder
         panel.canChooseDirectories = folder
+        if metricOnly, let type = UTType(filenameExtension:"xlsx") {
+            panel.allowedContentTypes = [type]
+            panel.allowsOtherFileTypes = false
+        }
         panel.begin { response in
             guard response == .OK, let url = panel.url else { return }
             do {
                 choices.pins[role] = try ComponentFilePin.choose(url, directory: folder)
                 choices.removed.remove(role)
-                if role == "source" { choices.actions = ["list"] }
+                if metricOnly {
+                    choices.actions = ["metric"]
+                    choices.metricSheet = ""
+                    choices.metricCell = ""
+                } else if role == "source" { choices.actions = ["list"] }
                 error = nil
             } catch { self.error = L10n.error(error.localizedDescription) }
         }
