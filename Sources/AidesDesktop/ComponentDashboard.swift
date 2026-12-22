@@ -142,7 +142,7 @@ struct AreaDashboard: View {
 
     private func panel(_ item: ComponentJSON) -> some View {
         let title = client.destinations(item.text("kind")).first { $0.id == item.fieldID }?.name ?? item.fieldName
-        return ComponentPanel(client: client, binding: item, alias: title,
+        return ComponentPanel(workspace: workspace, client: client, binding: item, alias: title,
                               label: client.pagePresentation(item).label) { target in
             guard let id = ComponentPage.destination(target, from: item, in: client.pages("view")) else { return false }
             show(.component(id))
@@ -223,6 +223,9 @@ struct PageReadBatch {
 }
 
 private struct ComponentPanel: View {
+    let workspace: Workspace
+    @ViewState private var filePreview: ComponentFilePreview?
+
     @ViewState private var inViewport = false
     let client: ComponentClient
     let binding: ComponentJSON
@@ -324,6 +327,15 @@ private struct ComponentPanel: View {
                     .interactiveDismissDisabled()
             }
         }
+        .sheet(item:$filePreview) { item in
+            ComponentFilePreviewSheet(item:item, host:workspace.deviceLabel(workspace.files.board.host),
+                active:item.epoch == client.epoch && client.bindings.contains(binding) &&
+                    workspace.isConnected && workspace.connectionError == nil && !workspace.hasPendingTransition,
+                server:try? workspace.authenticated())
+        }
+        .onChange(of:workspace.workspaceResetRevision) { filePreview = nil }
+        .onChange(of:workspace.files.board.host) { filePreview = nil }
+        .onChange(of:client.epoch) { filePreview = nil }
         .onScrollVisibilityChange(threshold: 0.01) { visible in
             if isWidget { inViewport = visible }
         }
@@ -341,7 +353,7 @@ private struct ComponentPanel: View {
                 launch { await refresh() }
             }
         }
-        .onDisappear { work?.cancel(); work = nil }
+        .onDisappear { filePreview = nil; work?.cancel(); work = nil }
     }
 
     private func launch(_ operation: @escaping @MainActor () async -> Void) {
@@ -420,6 +432,7 @@ private struct ComponentPanel: View {
     }
 
     private func revoke() async {
+        filePreview = nil
         data = [:]
         offers = [:]
         form = ComponentActionForm()
@@ -433,11 +446,24 @@ private struct ComponentPanel: View {
                         readInput: ComponentJSON? = nil) async throws -> ComponentJSON {
         let input = try readOnly ? readInput ?? ComponentPage.parameters(action, state: form.fields, row: row)
             : form.begin(action, row: row, data: data)
-        return try await client.pageRequest("invoke", binding: binding, fields: [
+        let fileAction = client.nativeFileAction(action,page:binding)
+        let interactive = fileAction == "preview" || (fileAction == "read" && input.flag("transfer"))
+        guard !interactive || !readOnly else { throw ComponentPage.Invalid.unsupported }
+        let response = try await client.pageRequest("invoke", binding: binding, fields: [
             "operation": .string(action.text("operation")),
             "input": input, "source": .string(action.fieldID),
             "requestID": .string(UUID().uuidString), "readOnly": .bool(readOnly)
         ])
+        guard interactive, response.text("status") == "ok", let fileAction, let value = response["data"] else {
+            return response
+        }
+        // Never make pixels, private text or a transfer continuation available
+        // to declarative $result expressions, clipboard controls or a second action.
+        do { filePreview = try ComponentFilePreview(value,action:fileAction,epoch:client.epoch) }
+        catch {
+            throw ServerError.response(status:400,message:L10n.text("File preview unavailable. Reload and try again."))
+        }
+        return response.updating("data",value.updating("preview",nil).updating("transfer",nil))
     }
 
     private func perform(_ id: String, row: ComponentJSON) {
@@ -464,7 +490,9 @@ private struct ComponentPanel: View {
             if response.text("status") == "denied" { await revoke(); return }
             if try process(response) {
                 if submitted == form.fields { form.result = response["data"] }
-                await refresh()
+                // A preview cannot change data. Re-listing would invalidate the
+                // user's selected handles, including the next PDF page control.
+                if filePreview == nil { await refresh() }
             }
         } catch {
             defer { busy = false }
