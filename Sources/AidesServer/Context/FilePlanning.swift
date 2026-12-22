@@ -28,13 +28,14 @@ struct FilePlanning: Sendable {
         let scope: Scope
         let role: Role
         let value: CJ
+        let stagedMetadata: CJ?
     }
 
     private var references = [String:Reference]()
 
-    private mutating func issue(_ value: CJ, _ role: Role, _ scope: Scope) -> CJ {
+    private mutating func issue(_ value: CJ, _ role: Role, _ scope: Scope, stagedMetadata: CJ? = nil) -> CJ {
         let alias = "f" + String(references.count + 1) + "-" + String(UUID().uuidString.prefix(8))
-        references[alias] = Reference(scope: scope, role: role, value: value)
+        references[alias] = Reference(scope: scope, role: role, value: value, stagedMetadata: stagedMetadata)
         return .string(alias)
     }
 
@@ -51,7 +52,20 @@ struct FilePlanning: Sendable {
         }
         func resolveFields(_ row: inout [String:CJ]) throws {
             for key in ["handle", "other", "compare", "staged", "directory"] {
-                if let value = row[key] { row[key] = try lookup(value, key == "directory" ? .directory : .file) }
+                guard let value = row[key] else { continue }
+                if var metadata = value.objectValue {
+                    // The native save schema carries the whole staged file. Match the
+                    // original projection before restoring only its opaque handle.
+                    guard execution["capability"] == .string("file"),
+                          (key == "handle" && execution["action"] == .string("create")) ||
+                          (key == "staged" && execution["action"] == .string("update")),
+                          let alias = metadata.removeValue(forKey: "handle"), let id = alias.stringValue,
+                          references[id]?.stagedMetadata == .object(metadata) else { throw denied }
+                    metadata["handle"] = try lookup(alias, .file)
+                    row[key] = .object(metadata)
+                } else {
+                    row[key] = try lookup(value, key == "directory" ? .directory : .file)
+                }
             }
         }
         try resolveFields(&fields)
@@ -101,7 +115,7 @@ struct FilePlanning: Sendable {
         if let staged { fields["file"] = .object(staged) }
         var plan = fields
         if let stagedHandle, execution["capability"] == .string("format") {
-            staged?["handle"] = issue(stagedHandle, .file, scope)
+            staged?["handle"] = issue(stagedHandle, .file, scope, stagedMetadata: fields["file"])
             plan["file"] = staged.map(CJ.object)
         }
         if isList, let items = fields["items"]?.arrayValue {

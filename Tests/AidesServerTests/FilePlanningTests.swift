@@ -18,6 +18,33 @@ struct FilePlanningTests {
         }), "more":.bool(false), "offset":.int(count)])
     }
 
+    @Test func saveRestoresOnlyTheUnchangedStagedFile() throws {
+        var session = FilePlanning()
+        let file = CJ.object(["kind":.string("staged"), "name":.string("Copy.pdf"), "size":.int(26),
+                              "digest":.string(Host.token()), "mediaType":.string("application/pdf"),
+                              "handle":.string(Host.token())])
+        let format = CJ.object(["adapter":.string("host"), "capability":.string("format"), "action":.string("transform")])
+        let output = try session.project(.object(["file":file]), input:.object([:]), scope:scope, execution:format)
+        let copy = try #require(output.planning["file"])
+        #expect(copy["handle"] != file["handle"])
+        #expect(output.evidence["file"]?["handle"] == nil)
+        for (action, key) in [("create","handle"), ("update","staged")] {
+            let input = CJ.object([key:copy])
+            #expect(try session.resolve(input, scope:scope, execution:operation(action))[key] == file)
+            var changed = try #require(copy.objectValue)
+            changed["size"] = .int(27)
+            #expect(throws:ComponentAdapterError.denied) {
+                try session.resolve(.object([key:.object(changed)]), scope:scope, execution:operation(action))
+            }
+            #expect(throws:ComponentAdapterError.denied) {
+                try session.resolve(input, scope:scope, execution:operation("read"))
+            }
+            #expect(throws:ComponentAdapterError.denied) {
+                try session.resolve(input, scope:.init(binding:scope.binding,version:2,resource:"grant"), execution:operation(action))
+            }
+        }
+    }
+
     @Test func referencesAreLocalToAttemptBindingResourceAndRole() throws {
         var current = FilePlanning()
         let list = listing(2)
