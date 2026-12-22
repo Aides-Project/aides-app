@@ -69,7 +69,9 @@ extension JMAPClient {
             return .object(object.filter { fields.contains($0.key) })
         }
         if let missing = page["notFound"], missing != .null {
-            for id in try Self.ids(missing) where !found.insert(id).inserted { throw ComponentAdapterError.invalid }
+            let absent = try Self.ids(missing)
+            guard ids != nil || absent.isEmpty else { throw ComponentAdapterError.invalid }
+            for id in absent where !found.insert(id).inserted { throw ComponentAdapterError.invalid }
         }
         guard var result = page.objectValue, ids == nil || found == Set(ids ?? []) else { throw ComponentAdapterError.invalid }
         result["list"] = .array(projected)
@@ -77,6 +79,9 @@ extension JMAPClient {
     }
 
     private func queryArguments(filter: [String:CJ], position: Int, limit: Int) throws -> [String:CJ] {
+        guard !scopes.isDisjoint(with: ["mail.list","mail.draft","mail.send"]) else {
+            throw ComponentAdapterError.denied
+        }
         guard (0...1_000_000).contains(position), (1...100).contains(limit) else { throw ComponentAdapterError.limit }
         for (key, item) in filter {
             guard let value = item.stringValue, (1...1024).contains(value.utf8.count),

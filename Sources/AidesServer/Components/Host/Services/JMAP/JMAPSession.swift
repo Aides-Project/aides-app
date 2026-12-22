@@ -42,6 +42,10 @@ struct JMAPSession: Sendable {
               let readOnly = account["isReadOnly"]?.boolValue,
               let available = account["accountCapabilities"], available[mail]?.objectValue != nil
         else { throw ComponentAdapterError.denied }
+        for key in ["maxCallsInRequest","maxSizeRequest","maxObjectsInGet","maxObjectsInSet","maxSizeUpload"]
+            where limits[key] != nil {
+            guard let value = limits[key]?.intValue, value > 0 else { throw ComponentAdapterError.invalid }
+        }
         let canSubmit = capabilities[submission]?.objectValue != nil &&
             available[submission]?.objectValue != nil && doc["primaryAccounts"]?[submission] == .string(id)
         guard !required || canSubmit else { throw ComponentAdapterError.denied }
