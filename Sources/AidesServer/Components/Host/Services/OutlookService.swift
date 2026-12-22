@@ -21,10 +21,13 @@ enum OutlookService: ServiceAdapter {
         route("extract",["mail.body","mail.agent"],["id","version"],callers:["agent"]),
         route("refresh",["mail.list","mail.sync"],[],action:"refresh",callers:["automation"]),
         route("snapshot",["mail.list","mail.sync"],[],callers:["widget"])
-    ]
+    ] + composeRoutes
 
     static func execute(_ session: ServiceSession) async throws -> CJ {
         let mail = try OutlookMail(session)
+        if composeRoutes.contains(where:{ $0.operation == session.route.operation }) {
+            return try await mail.composeAction()
+        }
         guard session.request.selector == nil else { throw ComponentAdapterError.denied }
         switch session.route.operation {
         case "folders": return try await mail.folders()
