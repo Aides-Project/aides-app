@@ -120,7 +120,12 @@ extension ComponentInvocation {
     }
 
     func fileReview(_ op: CJ, state: ServerState, grant: String?) async throws -> String? {
-        guard let grant, op["execution"]?["capability"] == .string("file") else { return nil }
+        guard let grant else { return nil }
+        if op["execution"]?["capability"] == .string("service"),
+           op["execution"]?["profile"]?["id"] == .string("fastmail") {
+            return try await FastmailComposeService.review(hostRequest(op,state:state,grant:grant,reviewing:true))
+        }
+        guard op["execution"]?["capability"] == .string("file") else { return nil }
         #if DEBUG
         if delivery.testHostHandler != nil { return nil }
         #endif

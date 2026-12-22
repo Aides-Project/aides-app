@@ -21,10 +21,11 @@ struct ServiceRoute: Sendable {
     let origin: String
     let endpoint: Endpoint
     let methods: Set<String>
-    let scopes: Set<String>
+    var scopes: Set<String>
     let callers: Set<String>
     let inputs: Set<String>
     var requiresResource = true
+    var optionalScopes: Set<String> = []
 
     func authorize(_ request: HostRequest, transport: ServiceTransport) async throws -> ServiceSession {
         let denied = ComponentAdapterError.denied
@@ -54,7 +55,9 @@ struct ServiceRoute: Sendable {
         case .anonymous: throw denied
         }
         if let target, target.scheme != "https" { throw denied }
-        return ServiceSession(request, route: self, transport: transport, account: account, endpoint: target)
+        var authorized = self
+        authorized.scopes.formUnion(optionalScopes.intersection(account.scopes))
+        return ServiceSession(request, route: authorized, transport: transport, account: account, endpoint: target)
     }
 }
 

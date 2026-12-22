@@ -2,6 +2,7 @@
 import http.server
 import urllib.parse
 import json
+import runpy
 import pathlib
 import ssl
 import subprocess
@@ -41,6 +42,9 @@ tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 tls.load_cert_chain("server.pem", "server.key")
 
 
+compose = runpy.run_path(str(pathlib.Path(__file__).with_name("fastmail_compose.py")))
+
+
 class Peer(http.server.BaseHTTPRequestHandler):
     keywords = {}
     membership = {"Inbox": True}
@@ -59,6 +63,8 @@ class Peer(http.server.BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
+        if self.path.startswith("/jmap/download/"):
+            return compose["download"](self)
         assert self.path == "/jmap/session"
         assert self.headers["Authorization"] == "Bearer fixture"
         self.reply(dict(capabilities={core: {}, mail: {}, submission: {}},
@@ -99,11 +105,13 @@ class Peer(http.server.BaseHTTPRequestHandler):
                 assert form["redirect_uri"][0].endswith("/oauth/fastmail")
                 assert len(form["code_verifier"][0]) >= 43
             scope = core + " " + mail
-            if scenario == "extra":
+            if scenario in ("extra","compose"):
                 scope += " " + submission
             self.reply(dict(token_type="bearer", access_token="fixture", scope=scope,
                             expires_in=3600 if refresh else 45, refresh_token="updated" if refresh else "first"))
             return
+        if scenario.startswith("compose"):
+            return compose["handle"](self, raw, scenario, [core, mail], submission)
         self.api(json.loads(raw), scenario)
 
 

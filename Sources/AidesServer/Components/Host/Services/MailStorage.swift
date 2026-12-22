@@ -17,6 +17,14 @@ struct MailStorage: Codable, Sendable {
 
     var drafts: [UUID:Local] = [:]
 
+    struct Remote: Codable, Sendable {
+        let scope: String
+        let origin: MailOrigin?
+        let digest: String
+    }
+    var remote = [String:Remote]()
+    var submissions = [UUID:MailSubmission]()
+
     static func scope(_ session: ServiceSession) throws -> String {
         let account = try session.principal(), binding = session.request.binding
         guard let generation = binding.generation else { throw ComponentAdapterError.denied }

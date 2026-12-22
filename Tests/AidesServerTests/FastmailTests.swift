@@ -6,7 +6,7 @@ import Testing
 @testable import AidesServer
 
 struct FastmailTests {
-    private struct Peer {
+    struct Peer {
         let root: URL
         let transport: ServiceTransport
 
@@ -96,8 +96,18 @@ struct FastmailTests {
         }
     }
 
-    private func exercise(_ peer: Peer) async throws {
+    @Test func composeWorkspace() async throws {
+        try await loopback { peer in
+            try peer.scenario("compose")
+            try await OAuthCoordinator.$current.withValue(OAuthCoordinator(transport:peer.transport)) {
+                try await exercise(peer, compose:true)
+            }
+        }
+    }
+
+    private func exercise(_ peer: Peer, compose: Bool = false) async throws {
         let delivery = ComponentDelivery(testHostHandler: {
+            if $0.capability == "file" { return try await FileHost.execute($0) }
             if $0.capability == "sync" { return try await SyncHost.execute($0, transport:peer.transport) }
             return try await ServiceHost.execute($0, transport:peer.transport)
         })
@@ -105,12 +115,12 @@ struct FastmailTests {
         let service = try await AidesService(host:host)
         let owner = PairedDevice(name:"Host"), remote = PairedDevice(name:"Remote")
         let area = Area(name:"Mail",icon:.book,sortOrder:0)
-        let routes = FastmailService.routes
+        let routes = FastmailService.routes + (compose ? FastmailComposeService.routes : [])
         let archive: LocalImport
-        if let path = ProcessInfo.processInfo.environment["AIDES_TEST_EMAIL_ARCHIVE"] {
+        if let path = ProcessInfo.processInfo.environment[compose ? "AIDES_TEST_COMPOSE_ARCHIVE" : "AIDES_TEST_EMAIL_ARCHIVE"] {
             archive = try ComponentArchive.unpack(Data(contentsOf:URL(filePath:path)))
         } else {
-            archive = try fixture(routes)
+            archive = try fixture(routes, compose:compose)
         }
         let registry = ComponentRegistry(workspace:host.directory)
         let installation = try await service.store.update { state in
@@ -129,7 +139,7 @@ struct FastmailTests {
         let gateway = OperationGateway(registry:registry)
         let initial = await service.store.snapshot()
         let workspace = try #require(initial.workspaceID)
-        let names = routes.map(\.operation)
+        let names = routes.map(\.operation) + (compose ? ["filelist","fileinspect"] : [])
         let permissions = Set(routes.flatMap(\.scopes))
         let start = try await gateway.manage(.object(["action":.string("oauthBegin"),
             "workspaceID":.id(workspace), "revision":.int(initial.contextRevision ?? 0),
@@ -147,8 +157,20 @@ struct FastmailTests {
             "workspaceID":.id(workspace), "flow":try #require(start["flow"])]),device:owner.id,service:service)
         let id = try linked.identifier("connection")
         let (source,page) = try await service.store.update { state in
-            try state.saveBinding(.object(["installation":.id(installation),"area":.id(area.id),"kind":.string("connector"),
-                "entry":.string("fastmail"), "connection":.id(id), "operations":.array(names.map(CJ.string))]),registry:registry)
+            var options: [String:CJ] = ["installation":.id(installation),"area":.id(area.id),"kind":.string("connector"),
+                "entry":.string("fastmail"), "connection":.id(id), "operations":.array(names.map(CJ.string))]
+            if compose {
+                let folder = peer.root.appending(path:"selected")
+                try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false)
+                try Data("safe bytes".utf8).write(to:folder.appending(path:"Agenda.txt"))
+                let grant = ComponentFileGrant(pin:try ComponentFilePin.choose(folder,directory:true),actions:["list","read"],
+                    resource:"attachments",installation:installation.uuidString,area:area.id,entry:"fastmail",binding:nil)
+                let token = UUID()
+                try JSONEncoder().encode(grant).write(to: registry.data.appending(path:token.uuidString + ".file-grant"))
+                options["resources"] = .array([.string("attachments")])
+                options["fileTokens"] = .object(["source":.id(token)])
+            }
+            try state.saveBinding(.object(options),registry:registry)
             let source = try #require(state.bindings?.last)
             try state.saveBinding(.object(["installation":.id(installation),"area":.id(area.id),"kind":.string("view"),
                 "entry":.string("fastmail"),"connector":.id(source.id)]),registry:registry)
@@ -165,6 +187,10 @@ struct FastmailTests {
         }
         #expect(try String(contentsOf:peer.root.appending(path:"renewals"),encoding:.utf8) == "1")
         #expect(source.id != page.id)
+        if compose {
+            try await exerciseCompose(peer,host:host,service:service,page:page,device:remote.id,delivery:delivery)
+            return
+        }
         func call(_ op: String, _ input: [String:CJ] = [:], key: UUID = UUID(), allow: Bool = true) async throws -> CJ {
             let reply = try await service.invokePage(.object(["action":.string(op == "approve" ? "approve" : "invoke"),
                 "hostCapabilities":HostCapability.advertisement,"binding":.id(page.id),"version":.int(page.version),
@@ -314,29 +340,42 @@ struct FastmailTests {
         }
     }
 
-    private func fixture(_ routes: [ServiceRoute]) throws -> LocalImport {
+    private func fixture(_ routes: [ServiceRoute], compose: Bool) throws -> LocalImport {
         let manifest = #"""
         {"id":"demo","name":"Demo","schemaVersion":1,"minAidesVersion":"0.8.0","version":"1.0.0",
          "connectors":[{"id":"fastmail","name":"Source","entry":"connector/source.json"}],
          "views":[{"id":"fastmail","name":"Panel","entry":"views/panel.json","requires":["connector:fastmail"]}]}
         """#
-        let operations = routes.map { route in
-            let method = route.action == "refresh" ? "read" : route.action
+        var operations = routes.map { route in
+            let method = route.action == "refresh" ? "read" : route.action == "send" ? "create" : route.action
+            let resource = route.operation == "attach" ? #""resources":["attachments"],"# : ""
             let capability = route.action == "refresh" ? "sync" : "service"
             let output = route.operation == "open" ? #""properties":{"title":{"type":"string"},"status":{"type":"string"},"contentPreview":{"type":"object","additionalProperties":true}},"# : ""
             return #"""
-            {"id":"\#(route.operation)","name":"Test","effects":["\#(method)","outbound"],"availability":["\#(route.callers.sorted().last!)"],
+            {\#(resource)"id":"\#(route.operation)","name":"Test","effects":["\#(method)","outbound"],"availability":["\#(route.callers.sorted().last!)"],
             "connection":"fastmail","input":{"type":"object","additionalProperties":true},
             "output":{"type":"object",\#(output)"additionalProperties":true},
             "execution":{"adapter":"host","capability":"\#(capability)","action":"\#(route.action)","version":1,"profile":{"id":"fastmail"}}}
             """#
         }
+        let resources = compose ? #""resources":[{"id":"attachments","type":"directory"}],"# : ""
+        if compose {
+            for (id,action) in [("filelist","list"),("fileinspect","read")] {
+                operations.append(#"""
+                {"id":"\#(id)","name":"File","resources":["attachments"],"effects":["read"],"availability":["view"],
+                 "input":{"type":"object","additionalProperties":true},"output":{"type":"object","additionalProperties":true},
+                 "execution":{"adapter":"host","version":1,"capability":"file","action":"\#(action)"}}
+                """#)
+            }
+        }
         let body = #"""
-        {"connections":[{"id":"fastmail","origin":"https://api.fastmail.com"}],"operations":[\#(operations.joined(separator:","))]}
+        {\#(resources)"connections":[{"id":"fastmail","origin":"https://api.fastmail.com"}],"operations":[\#(operations.joined(separator:","))]}
         """#
-        let sources = ["folders","inbox"].map { #"{"id":"\#($0)","operation":"\#($0)"}"# }
-        let actions = routes.filter { $0.callers.contains("view") && !["folders","inbox"].contains($0.operation) }
+        let reads = ["folders","inbox"] + (compose ? ["filelist","localdrafts","identities"] : [])
+        let sources = reads.map { #"{"id":"\#($0)","operation":"\#($0)"}"# }
+        var actions = routes.filter { $0.callers.contains("view") && !reads.contains($0.operation) }
             .map { #"{"id":"\#($0.operation)","operation":"\#($0.operation)"}"# }
+        if compose { actions.append(#"{"id":"fileinspect","operation":"fileinspect"}"#) }
         let view = #"""
         {"title":"Panel","dataSources":[\#(sources.joined(separator:","))],"actions":[\#(actions.joined(separator:","))],
          "layout":[{"type":"text","text":"Mail"}]}

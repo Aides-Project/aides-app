@@ -15,7 +15,10 @@ enum HostFiles {
               let package = state.installed?[binding.component], let build = package.generation,
               let target = request.target, state.devices?.host == target,
               let resource = request.selector, request.settings["resources"]?.strings.contains(resource) == true,
-              ["file","format","system"].contains(request.capability),
+              ["file","format","system"].contains(request.capability) ||
+                (request.capability == "service" && request.action == "create" && request.caller == "view"
+                 && request.profile == "fastmail" && request.operation["id"] == .string("attach")
+                 && resource == "attachments"),
               request.capability != "system" || request.action == "ocr",
               request.caller == "view" || request.caller == "agent" && request.localModel == true ||
                 request.caller == "widget" && request.capability == "file" && request.action == "list"
