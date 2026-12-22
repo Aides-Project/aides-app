@@ -325,3 +325,26 @@ extension IMAPWire {
         return IMAPReference(folder: destination, validity: validity, uid: uid)
     }
 }
+
+extension IMAPWire {
+    func draftFolder(_ folder: String, validity: UInt32? = nil) async throws -> UInt32 {
+        let boxes = try await folders()
+        guard boxes.contains(where: { $0.name.utf8.elementsEqual(folder.utf8) && $0.role == "drafts" })
+        else { throw ComponentAdapterError.denied }
+        return try await select(folder, validity: validity)
+    }
+
+    func matches(_ id: String) async throws -> [UInt32] {
+        try await search("HEADER MESSAGE-ID " + quote(id))
+    }
+
+    func append(_ folder: String, validity: UInt32, mime: Data) async throws -> IMAPReference {
+        guard rev2 || capabilities.contains("UIDPLUS") else { throw ComponentAdapterError.unavailable }
+        let name = try quote(folder, utf8: rev2)
+        let rows = try await write("APPEND \(name) (\\Draft \\Seen) {\(mime.count)}", continuation: mime)
+        guard let receipt = rows.last?.code("APPENDUID"), receipt.count == 2,
+              UInt32(receipt[0]) == validity, let uid = UInt32(receipt[1]), uid > 0
+        else { throw ComponentAdapterError.unknown }
+        return IMAPReference(folder: folder, validity: validity, uid: uid)
+    }
+}

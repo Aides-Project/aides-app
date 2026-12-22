@@ -93,12 +93,30 @@ class Peer(socketserver.StreamRequestHandler):
                     self.reply('* ESEARCH (TAG "%s") UID ALL 41:43' % tag)
                 elif "UID 1:41" in command:
                     self.reply("* SEARCH 40")
+                elif folder == "Drafts" and "HEADER MESSAGE-ID" in command:
+                    ids = " 80 81" if mode == "ambiguous" else " 80"
+                    self.reply("* SEARCH" + (ids if pathlib.Path("draft").exists() else ""))
                 elif "HEADER MESSAGE-ID" in command:
                     self.reply("* SEARCH 42")
                 elif "UNSEEN" in command:
                     self.reply("* SEARCH 40 42")
                 else:
                     self.reply("* SEARCH 40 42 44")
+            elif command.startswith("APPEND "):
+                assert command.startswith('APPEND "Drafts" (\\Draft \\Seen) {')
+                if mode == "reject":
+                    self.reply(tag + " NO rejected")
+                    continue
+                self.reply("+ bytes")
+                draft = self.rfile.read(int(command.split("{")[-1][:-1]))
+                assert self.rfile.read(2) == b"\r\n"
+                if mode == "lost":
+                    return
+                pathlib.Path("draft").write_bytes(draft)
+                if mode in ("drop", "ambiguous"):
+                    return
+                self.reply(tag + " OK [APPENDUID 21 80] appended")
+                continue
             elif command.startswith("UID STORE "):
                 assert command in [f"UID STORE 42 {op}FLAGS.SILENT ({flag})"
                                    for op in "+-" for flag in ("\\Seen", "\\Flagged")]
@@ -130,6 +148,10 @@ class Peer(socketserver.StreamRequestHandler):
                         uid = "1"
                     fields = b"From: Mail <mail@test.invalid>\r\nMessage-ID: <m@test.invalid>\r\n\r\n"
                     mime = fields + b"\r\nA6 OK fake\r\n* BYE\r\n"
+                    if folder == "Drafts":
+                        flags = "\\Draft \\Seen"
+                        mime = pathlib.Path("draft").read_bytes()
+                        fields = mime.split(b"\r\n\r\n")[0] + b"\r\n\r\n"
                     value = mime if section == "[]" else fields
                     size = 999999999 if mode == "oversize" else len(value)
                     self.reply('* 1 FETCH (FLAGS (%s) INTERNALDATE "22-Dec-2026 00:15:12 +0200" RFC822.SIZE %d BODY%s {%d}' %

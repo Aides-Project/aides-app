@@ -254,5 +254,58 @@ struct IMAPTests {
             #expect(Set(peer.calls).isDisjoint(with: ["EXPUNGE","COPY","DELETE","CLOSE","STORE"]))
         }
     }
+
+    private let draft = Data("Message-ID: <operation@test.invalid>\r\nSubject: Fixture\r\n\r\nA4 EXPUNGE\r\n".utf8)
+
+    @Test func appendAndReconcile() async throws {
+        try await loopback { peer in
+            for mode in ["reject","lost","drop","normal","ambiguous"] {
+                try peer.mode(mode)
+                let client = try await peer.client("draft", action: "create", scopes: ["mail.draft"])
+                let before = peer.calls.filter { $0 == "APPEND" }.count
+                do {
+                    let item = try await client.appendDraft(folder: "Drafts", mime: draft)
+                    #expect(mode == "drop" || mode == "normal")
+                    #expect(item.draft && item.ref == IMAPReference(folder: "Drafts", validity: 21, uid: 80))
+                    #expect(try await client.content(item.ref, version: item.version) == draft)
+                    let reopened = try IMAPClient(client.session)
+                    #expect(try await reopened.reconcileDraft(folder: "Drafts", mime: draft)?.version == item.version)
+                    let changed = draft + Data("updated\r\n".utf8)
+                    #expect(try await reopened.reconcileDraft(folder: "Drafts", mime: changed) == nil)
+                    let duplicate = try await peer.client("draft", action: "create", scopes: ["mail.draft"])
+                    await #expect(throws: ComponentAdapterError.conflict) {
+                        try await duplicate.appendDraft(folder: "Drafts", mime: draft)
+                    }
+                } catch IMAPError.rejected {
+                    #expect(mode == "reject" && !client.session.possibleMutation)
+                } catch ComponentAdapterError.unknown {
+                    #expect(["lost", "ambiguous"].contains(mode) && client.session.possibleMutation)
+                }
+                #expect(peer.calls.filter { $0 == "APPEND" }.count == before + 1)
+                #expect(!peer.calls.contains("EXPUNGE"))
+                try? FileManager.default.removeItem(at: peer.root.appending(path: "draft"))
+            }
+        }
+    }
+
+    @Test func refuseUnscopedAndMalformedDrafts() async throws {
+        try await loopback { peer in
+            let client = try await peer.client("draft", action: "create", scopes: ["mail.draft"])
+            for mime in ["bad\r\n", "Message-ID: <a@test.invalid>\r\nMessage-ID: <b@test.invalid>\r\n\r\n",
+                         "Message-ID: <a@test.invalid>\r\n\r\nbad\n\r\n"] {
+                await #expect(throws: ComponentAdapterError.invalid) {
+                    try await client.appendDraft(folder: "Drafts", mime: Data(mime.utf8))
+                }
+            }
+            await #expect(throws: ComponentAdapterError.denied) { try await client.appendDraft(folder: "INBOX", mime: draft) }
+            await #expect(throws: ComponentAdapterError.denied) {
+                try await peer.client("reopen", scopes: ["mail.draft"]).appendDraft(folder: "Drafts", mime: draft)
+            }
+            await #expect(throws: ComponentAdapterError.denied) {
+                try await peer.client("draft", action: "create", scopes: ["mail.send"]).appendDraft(folder: "Drafts", mime: draft)
+            }
+            #expect(!client.session.possibleMutation && !peer.calls.contains("APPEND"))
+        }
+    }
 }
 #endif
