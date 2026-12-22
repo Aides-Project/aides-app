@@ -184,9 +184,34 @@ struct GmailMCPTests {
         }
     }
 
+    @Test func revokeWhileApprovalOpen() async throws {
+        try await loopback { peer in
+            let session = peer.session("trash")
+            await #expect(throws:ComponentAdapterError.denied) {
+                try await peer.call(session,.trash(id:"m")) { form in
+                    #expect(form.choices.map(\.id) == ["DENY_ONCE", "ALLOW_ONCE"])
+                    try Data().write(to:peer.root.appending(path:"revoked"))
+                    try await Task.sleep(for:.seconds(5))
+                    Issue.record("Revocation did not cancel the pending presenter")
+                    return "ALLOW_ONCE"
+                }
+            }
+            #expect(peer.calls == 1 && !session.possibleMutation)
+        }
+    }
+
     @Test func resultUncertainty() async throws {
         try await loopback { peer in
             let cmd = GmailMCPCommand.trash(id:"m")
+            try peer.scenario("persistentTrash")
+            await #expect(throws:ComponentAdapterError.unavailable) {
+                try await peer.call(peer.session("trash"),cmd) { _ in
+                    Issue.record("Trash may never be persistently approved")
+                    return nil
+                }
+            }
+            try peer.scenario("saved")
+            await #expect(throws:ComponentAdapterError.unknown) { try await peer.call(peer.session("trash"),cmd) }
             try peer.scenario("rate")
             let limited = peer.session("trash")
             await #expect(throws:GmailMCPError.rateLimited(17)) { try await peer.call(limited,cmd) }
@@ -201,7 +226,7 @@ struct GmailMCPTests {
             let lost = peer.session("trash")
             await #expect(throws:ComponentAdapterError.unknown) { try await peer.call(lost,cmd) }
             #expect(lost.possibleMutation)
-            #expect(peer.calls == 6)
+            #expect(peer.calls == 8)
         }
     }
 
@@ -213,7 +238,7 @@ struct GmailMCPTests {
             let inherited = GmailMCPMail(to:to,cc:[],bcc:[],subject:"",body:"example")
             let entries: [(String,String,GmailMCPCommand)] = [
                 ("find","read",.labels), ("change","update",.change(id:"m",change:.restore)),
-                ("trash","update",.trash(id:"m")), ("draft","read",.draft(id:"d")),
+                ("draft","read",.draft(id:"d")),
                 ("draft","create",.save(id:nil,mail:mail)), ("draft","update",.save(id:"d",mail:mail)),
                 ("send","send",.send(mail:mail)), ("send","send",.reply(id:"m",mail:inherited)),
                 ("send","send",.forward(id:"m",mail:inherited))]

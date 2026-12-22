@@ -77,6 +77,23 @@ struct GmailMCPClient: Sendable {
         }
     }
 
+    // The trusted presenter must honor task cancellation and dismiss the
+    // question. Never leave unattended approvals live across a grant change.
+    private func ask(_ form: GmailMCPForm, until deadline: ContinuousClock.Instant) async throws -> String? {
+        try await withThrowingTaskGroup(of: String?.self) { group in
+            group.addTask { try await configuration.ask(form) }
+            group.addTask {
+                while ContinuousClock.now < deadline && Date.now < form.expiresAt {
+                    try await Task.sleep(for:.seconds(1))
+                    try await check()
+                }
+                throw ComponentAdapterError.denied
+            }
+            defer { group.cancelAll() }
+            return try await group.next() ?? nil
+        }
+    }
+
     func call(_ command: GmailMCPCommand) async throws -> CJ {
         let route = session.route
         try command.authorize(operation:route.operation,action:route.action,scopes:route.scopes)
@@ -89,13 +106,14 @@ struct GmailMCPClient: Sendable {
         var paused = false
         do {
             var result = try await rpc("tools/call", original)
-            if result["resultType"] == .string("input_required") {
+            let prompted = result["resultType"] == .string("input_required")
+            if prompted {
                 paused = true
                 guard let state = result["requestState"]?.stringValue, (1...65_536).contains(state.utf8.count)
                 else { throw ComponentAdapterError.invalid }
                 let form = try GmailMCPForm(result,operationID:session.request.id,tool:command.name)
                 let deadline = ContinuousClock.now.advanced(by:.seconds(300))
-                let answer = try await configuration.ask(form)
+                let answer = try await ask(form,until:deadline)
                 try await check()
                 var continuation = original
                 continuation["requestState"] = .string(state)
@@ -128,6 +146,9 @@ struct GmailMCPClient: Sendable {
             guard result["isError"] == nil || result["isError"] == .bool(false),
                   result["_meta"]?["google.com/error"] == nil,
                   let content = result["structuredContent"] else { throw ComponentAdapterError.invalid }
+            // Google documents trash as requiring an individual decision.
+            // A contradictory success cannot be verified and must not be retried.
+            if case .trash = command, !prompted { throw ComponentAdapterError.unknown }
             let projected = try command.projection(content)
             try await check()
             return projected
