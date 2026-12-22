@@ -74,6 +74,33 @@ class Handler(http.server.BaseHTTPRequestHandler):
             print(op, path, file=f)
         if path.startswith("accounts/") and path.count("/") == 1:
             return self.ok(dict(id=account))
+        if path == "graphql":
+            query = json.loads(body)
+            variables, document = query["variables"], query["query"]
+            assert document.startswith("query ") and "mutation" not in document
+            assert variables["start"] < variables["end"]
+            if "httpRequestsAdaptiveGroups" in document:
+                assert variables["tag"] == zone and variables["source"] == "eyeball"
+                if pathlib.Path("missing").exists():
+                    pathlib.Path("missing").unlink()
+                    return self.respond(200, dict(errors=[dict(message="Not available for plan")]))
+                stats = [dict(count=n, dimensions=dict(edgeResponseStatus=code, cacheStatus=status),
+                              sum=dict(edgeResponseBytes=n*100)) for n, code, status in
+                         [(90, 200, "hit"), (8, 404, "miss"), (2, 503, "miss")]]
+                viewer = dict(zones=[dict(zoneTag=zone, httpRequestsAdaptiveGroups=stats)])
+            elif "workersInvocationsAdaptive" in document:
+                assert variables["tag"] == account and variables["name"] == "demo"
+                viewer = dict(accounts=[dict(accountTag=account,
+                               workersInvocationsAdaptive=[dict(sum=dict(requests=80, errors=3))])])
+            elif "r2StorageAdaptiveGroups" in document:
+                assert variables["tag"] == account and variables["name"] == "bucket"
+                viewer = dict(accounts=[dict(accountTag=account, r2StorageAdaptiveGroups=[
+                    dict(max=dict(objectCount=100, payloadSize=1024, metadataSize=128),
+                         dimensions=dict(datetime=variables["start"]))])])
+            else:
+                assert variables["tag"] == zone and "firewallEventsAdaptiveGroups" in document
+                viewer = dict(zones=[dict(zoneTag=zone, firewallEventsAdaptiveGroups=[dict(count=21)])])
+            return self.respond(200, dict(data=dict(viewer=viewer), errors=None))
         if path == "zones":
             assert query["account.id"] == [account]
             page = int(query["page"][0])

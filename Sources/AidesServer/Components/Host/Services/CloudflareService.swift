@@ -22,7 +22,7 @@ enum CloudflareService: ServiceAdapter {
     static let routes: [ServiceRoute] = [
         route("zones", ["zone.read"], inputs: ["cursor"]),
         route("zone", ["zone.read"], widget: true),
-    ] + CloudflareAPI.inventoryRoutes
+    ] + CloudflareAPI.inventoryRoutes + CloudflareAPI.analyticsRoutes
 
     static func execute(_ session: ServiceSession) async throws -> CJ {
         let api = try CloudflareAPI(session)
@@ -75,7 +75,7 @@ struct CloudflareAPI {
 
     func result(_ rows: [CJ], status: String? = nil, fields: [String:CJ] = [:]) -> CJ {
         var out = fields
-        out["source"] = .string("Cloudflare · " + operation)
+        out["source"] = fields["source"] ?? .string("Cloudflare · " + operation)
         out["resource"] = .string(resource)
         out["asOf"] = .string(now.ISO8601Format())
         out["items"] = .array(rows)
@@ -150,11 +150,18 @@ struct CloudflareAPI {
         if ["workers","versions","deployments","pages","pagedeployments","buckets"].contains(operation) {
             return try await inventory()
         }
+        if ["workerstats","usage"].contains(operation) || (operation == "refresh" && parts.count == 3) {
+            return try await analytics()
+        }
+        if operation == "refresh", try !session.principal().scopes.contains("zone.read") {
+            throw ComponentAdapterError.denied
+        }
         guard CloudflareService.validID(zoneID) else { throw ComponentAdapterError.denied }
         let response = try await rest(zones)
         let current = try zone(response["result"] ?? .null, expected: zoneID)
         let name = try current.field("name")
         switch operation {
+        case "traffic","security","refresh": return try await analytics()
         case "settings": return try await settings()
         case "certificates": return try await certificates()
         case "zone": return result([current], fields: ["zone":.string(name)])
