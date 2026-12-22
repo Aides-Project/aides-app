@@ -685,7 +685,10 @@ struct TurnSession: Sendable {
                 for item in related.filter({ $0.fileExecution != nil }).prefix(16) { expose(item) }
             }
         }
-        let empty = value["items"]?.arrayValue?.isEmpty == true || value == .null || value == .array([])
+        // Empty output folders still supply a usable local destination for an approved save.
+        let destination = local && operation.fileExecution?["capability"] == .string("file") &&
+            operation.fileExecution?["action"] == .string("list") && projection?.planning["directory"]?.stringValue != nil
+        let empty = !destination && (value["items"]?.arrayValue?.isEmpty == true || value == .null || value == .array([]))
         let text = partial ? excerpt + " [partial result]" : excerpt
         add(.reference, location, operation.title, text, use:operation.dependency, score:50)
         return Read(operation:.read_operation, target:target, fingerprint:key, outcome:empty ? .noMatch : partial ? .partial : .hit,
