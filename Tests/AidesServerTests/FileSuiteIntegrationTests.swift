@@ -67,9 +67,6 @@ struct FileSuiteIntegrationTests {
                             try FileManager.default.copyItem(at:root.appending(path:file), to:folder.appending(path:file))
                         }
                     }
-                    if name != "pdf" && name != "files" {
-                        try Data("template notes".utf8).write(to:folder.appending(path:"Notes.txt"))
-                    }
                     let package = try ComponentArchive.unpack(Data(contentsOf:root.appending(path:name + ".zip")))
                     func json(_ path: String) throws -> CJ {
                         try JSONDecoder().decode(CJ.self, from:#require(package.files[path]))
@@ -164,7 +161,6 @@ struct FileSuiteIntegrationTests {
                     #expect(!blocks.contains { $0.text.contains(access.folder.path) })
                     if let lookup = blocks.first(where:{ $0.label.contains("catalog") }) {
                         let index = calls.withLock { $0 += 1; return $0 }
-                        print(key, index, lookup.text.components(separatedBy:"\n").filter { $0.hasPrefix("read_operation ") })
                         let catalog = Catalog(key:key, lines:lookup.text.components(separatedBy:"\n"))
                         let ops = try index == 1 ? [catalog.invoke("List selected files",[:])] : plan(catalog,index)
                         let bytes = try JSONEncoder.sortedComponent(ops.isEmpty ? .object(["action":.string("answer")]) : .object(["requests":.array(ops)]))
