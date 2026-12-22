@@ -37,6 +37,10 @@ jobs:
       - name: Run package tests
         run: |
           swift build --product AidesComponentRunner
+          swift build --product AidesFormatRunner
+          if [[ "$(uname -m)" == arm64 ]]; then
+            bash scripts/macos/build-office.sh "$(swift build --show-bin-path)"
+          fi
           # Keep sandbox timing checks independent of concurrent load fixtures.
           swift test --no-parallel
       - name: Smoke-test the server with isolated local fixtures
@@ -62,6 +66,10 @@ jobs:
       - name: Run MLX-enabled package tests
         run: |
           swift build --product AidesComponentRunner
+          swift build --product AidesFormatRunner
+          if [[ "$(uname -m)" == arm64 ]]; then
+            bash scripts/macos/build-office.sh "$(swift build --show-bin-path)"
+          fi
           # Keep sandbox timing checks independent of concurrent load fixtures.
           swift test --no-parallel
 

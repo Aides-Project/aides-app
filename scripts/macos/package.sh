@@ -60,6 +60,7 @@ if [[ -z "$bin_dir" ]]; then
     swift build "${build_args[@]}" --product AidesDesktop
     swift build "${build_args[@]}" --product AidesServer
     swift build "${build_args[@]}" --product AidesComponentRunner
+    swift build "${build_args[@]}" --product AidesFormatRunner
     bin_dir="$(swift build "${build_args[@]}" --show-bin-path)"
 fi
 # Do not trust the label on a restored CI artifact or the invoking client.
@@ -77,6 +78,10 @@ plutil -insert CFBundleShortVersionString -string "$version" "$contents/Info.pli
 plutil -insert CFBundleVersion -string "$build_number" "$contents/Info.plist"
 install -m 755 "$bin_dir/AidesDesktop" "$contents/MacOS/AidesDesktop"
 install -m 755 "$bin_dir/AidesComponentRunner" "$contents/Helpers/AidesComponentRunner"
+install -m 755 "$bin_dir/AidesFormatRunner" "$contents/Helpers/AidesFormatRunner"
+bash "$script_dir/build-office.sh" "$stage/office"
+install -m 755 "$stage/office/AidesOffice" "$contents/Helpers/AidesOffice"
+ditto "$stage/office/AidesOffice-Licenses" "$contents/Resources/Licenses/AidesOffice"
 install -m 755 "$bin_dir/AidesServer" "$contents/Helpers/AidesServer"
 ditto "$bin_dir/swift-transformers_Hub.bundle" "$contents/Resources/swift-transformers_Hub.bundle"
 bash "$script_dir/prepare-mlx-metal.sh" "$swiftpm_dir/checkouts/mlx-swift" "$contents/Resources/mlx.metallib"
@@ -142,6 +147,8 @@ while IFS= read -r -d '' library; do
     "${sign[@]}" "$library"
 done < <(find "$contents/Frameworks" -maxdepth 1 -type f -name '*.dylib' -print0)
 "${sign[@]}" "$contents/Helpers/AidesComponentRunner"
+"${sign[@]}" "$contents/Helpers/AidesFormatRunner"
+"${sign[@]}" --entitlements "$repo/Helpers/AidesOffice/entitlements.plist" "$contents/Helpers/AidesOffice"
 "${sign[@]}" "$contents/Helpers/AidesServer"
 if [[ "${AIDES_ENABLE_LINUX_VM:-0}" == 1 ]]; then
     bash "$script_dir/install-linux-vm.sh" "$contents" "$identity"

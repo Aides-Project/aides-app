@@ -54,7 +54,7 @@ if [[ "$channel" == production ]]; then
 else
     team=adhoc
 fi
-for product in "$dmg" "$app" "$contents/Helpers/AidesServer" "$contents/Helpers/AidesComponentRunner" \
+for product in "$dmg" "$app" "$contents/Helpers/AidesServer" "$contents/Helpers/AidesComponentRunner" "$contents/Helpers/AidesFormatRunner" "$contents/Helpers/AidesOffice" \
                "$framework" "$framework/Versions/Current/Autoupdate" "$framework/Versions/Current/Updater.app" \
                "$framework/Versions/Current/XPCServices/"*.xpc; do
     # GitHub DMGs are authenticated by Sparkle. Check the ad hoc signature on every bundled product.
@@ -69,7 +69,7 @@ for product in "$dmg" "$app" "$contents/Helpers/AidesServer" "$contents/Helpers/
     grep -qx "TeamIdentifier=$team" <<< "$info"
     grep -q '^Timestamp=' <<< "$info"
 done
-for binary in "$contents/MacOS/AidesDesktop" "$contents/Helpers/AidesServer" "$contents/Helpers/AidesComponentRunner"; do
+for binary in "$contents/MacOS/AidesDesktop" "$contents/Helpers/AidesServer" "$contents/Helpers/AidesComponentRunner" "$contents/Helpers/AidesFormatRunner" "$contents/Helpers/AidesOffice"; do
     [[ "$(lipo -archs "$binary")" == arm64 ]]
 done
 [[ "$("$contents/Helpers/AidesServer" --version)" == "${2#v}" ]]
@@ -78,7 +78,7 @@ done
 for resource in "$script_dir"/../../Sources/AidesDesktop/Resources/*.json; do
     cmp "$resource" "$contents/Resources/Aides_AidesDesktop.bundle/$(basename "$resource")"
 done
-for notice in Aides.txt quickjs/LICENSE mlx-swift-lm/LICENSE Sparkle/LICENSE; do
+for notice in Aides.txt AidesOffice/OpenXML-LICENSE.txt AidesOffice/LICENSE.TXT quickjs/LICENSE mlx-swift-lm/LICENSE Sparkle/LICENSE; do
     [[ -s "$contents/Resources/Licenses/$notice" ]]
 done
 if [[ "${4:-}" == --record ]]; then
