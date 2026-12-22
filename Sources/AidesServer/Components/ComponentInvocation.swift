@@ -434,6 +434,7 @@ struct ComponentInvocation: Sendable {
                         var confirmation = try receipt("ok",result:data,grant:grant,fileJournal:state.components.receipts[id]?["fileJournal"])
                         if case .agent(let request) = source, let execution = op["execution"], ContentUse.mail(execution) {
                             var fields = confirmation.objectValue ?? [:]
+                            fields["serviceApprovals"] = state.components.receipts[id]?["serviceApprovals"]
                             fields["evidence"] = nil
                             fields["mail"] = .bool(true)
                             confirmation = .object(fields)
@@ -459,7 +460,13 @@ struct ComponentInvocation: Sendable {
                         let local = op["execution"]?["adapter"] == .string("storage")
                         let journal = state.components.receipts[id]?["fileJournal"]
                         let conflict = (error as? ComponentAdapterError) == .conflict && journal == nil
-                        state.components.receipts[id] = try receipt(local || conflict ? "failed" : "unknown",grant:grant,fileJournal:journal)
+                        let audit = state.components.receipts[id]?["serviceApprovals"]
+                        var terminal = try receipt(local || conflict ? "failed" : "unknown",grant:grant,fileJournal:journal)
+                        if let audit, var fields = terminal.objectValue {
+                            fields["serviceApprovals"] = audit
+                            terminal = .object(fields)
+                        }
+                        state.components.receipts[id] = terminal
                     }
                 }
             }

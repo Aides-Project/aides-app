@@ -49,7 +49,8 @@ struct GmailMCPClient: Sendable {
     private func check() async throws {
         try Task.checkCancellation()
         try configuration.validate()
-        try await session.check()
+        if let lease = configuration.lease { try await lease() }
+        else { try await session.check() }
     }
 
     private func verify(_ command: GmailMCPCommand) async throws {
@@ -185,8 +186,8 @@ struct GmailMCPClient: Sendable {
                        "Content-Type":"application/json", "MCP-Protocol-Version":Self.version, "Mcp-Method":method]
         headers["Mcp-Name"] = fields["name"]?.stringValue
         try await check()
-        if let expiresAt, Date.now >= expiresAt { throw ComponentAdapterError.denied }
         try await configuration.quota?.reserve()
+        if let expiresAt, Date.now >= expiresAt { throw ComponentAdapterError.denied }
         let response = try await session.transport.send(endpoint,url:endpoint.url(),method:"POST",
             headers:headers,body:body,limit:2 << 20,timeout:30)
         if response.status == 429 { await configuration.quota?.throttle(response.retryAfter) }
