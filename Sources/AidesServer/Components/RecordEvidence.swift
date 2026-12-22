@@ -29,7 +29,9 @@ final class RecordEvidence: @unchecked Sendable {
         let expires: Date
         var task: UUID?
 
-        func verify(_ request: ContextRequest, state: ServerState, local: Bool, now: Date) throws {
+        /// False means this exact task already changed the selected row.
+        /// Its old values must no longer enter any subsequent model request.
+        func verify(_ request: ContextRequest, state: ServerState, local: Bool, now: Date) throws -> Bool {
             let error = StorageError("A source or its authorization changed. Review the selection and send a new message.")
             try state.requirePairedDevice(device)
             guard now < expires, request.deviceID == device, request.scope.workspaceID == workspace,
@@ -49,10 +51,36 @@ final class RecordEvidence: @unchecked Sendable {
             }
             if execution["adapter"]?.text == "storage" {
                 guard let version, let collection = execution["collection"]?.text else { throw error }
+                if task == request.taskID, let receipt = state.agentReceipts(request.taskID).first(where:{
+                    $0.1["retiredRecord"]?.uuid == token
+                })?.1 {
+                    let set = try state.grantedDataset(active,execution:execution)
+                    guard receipt["status"] == .string("ok"), receipt["device"]?.uuid == device,
+                          receipt["binding"]?.uuid == connector.id, receipt["generation"]?.uuid == connector.generation,
+                          receipt["requestDigest"]?.text == (try state.actionStamp(request)),
+                          let result = receipt["evidence"], result["revision"]?.intValue == set.revision,
+                          result["changed"]?.intValue ?? 0 > 0,
+                          receipt["resultDigest"]?.text == (try TaskBasis.fingerprint(result)) else { throw error }
+                    return false
+                }
                 let row = try state.grantedRecord(active, slot:execution["slot"]?.stringValue,
                                                   collection:collection,id:rowID,version:version)
                 guard projected.objectValue?.allSatisfy({ row[$0.key] == $0.value }) == true else { throw error }
             }
+            return true
+        }
+
+        /// Called inside the approved mutation transaction, using the pre-write
+        /// snapshot. An unrelated record, connector, or slot cannot retire this pin.
+        func replaced(by write:CJ, input:CJ, binding:ComponentBinding, updated:ComponentDataset,
+                      before:ServerState) throws -> Bool {
+            guard connector.id == binding.id, execution["adapter"] == .string("storage"),
+                  let version, let collection = execution["collection"]?.stringValue,
+                  write["collection"]?.stringValue == collection,
+                  try before.grantedDataset(binding,execution:execution).id == updated.id else { return false }
+            let changes = write["action"]?.text == "delete" ? [input] : input["records"]?.list ?? []
+            guard changes.contains(where:{ $0["id"]?.text == rowID && $0["version"]?.intValue == version }) else { return false }
+            return updated.records[collection]?.first(where:{ $0["id"]?.text == rowID })?["version"]?.intValue != version
         }
     }
 
@@ -60,7 +88,7 @@ final class RecordEvidence: @unchecked Sendable {
         guard let token = request.selection?.record else { return nil }
         let invalid = StorageError("A source or its authorization changed. Review the selection and send a new message.")
         guard let item = lock.withLock({ entries[token] }) else { throw invalid }
-        try item.verify(request,state:state,local:local,now:now)
+        guard try item.verify(request,state:state,local:local,now:now) else { return nil }
         return try lock.withLock {
             guard var latest = entries[token], latest.task == request.taskID || (claim && latest.task == nil) else { throw invalid }
             latest.task = request.taskID

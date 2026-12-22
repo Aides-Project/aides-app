@@ -75,14 +75,17 @@ private struct PilotWorkspace {
             "operation":.string(op),"presentationVersion":.int(cap),"readOnly":.bool(auto),"input":input]),device:device ?? f.owner,delivery:delivery)
     }
 
-    func agent(_ binding:ComponentBinding, text:String, title:String, args:String) async throws {
+    func agent(_ binding:ComponentBinding, text:String, title:String, args:String, record:UUID? = nil) async throws {
         var choice = TurnSelection(revision:await store.snapshot().contextRevision ?? 0)
         choice.lookup = true
         choice.modelID = f.model.id
         choice.approved = [binding.id]
+        choice.record = record
+        let chat = Chat(title:"Review",role:.task,areaID:area)
+        try await store.update { $0.app.chats.append(chat) }
         let input = NewMessage(text:text,modelID:f.model.id,approveCloud:false,cloudPreferenceRevision:nil,
             computerObservation:nil,attachments:nil,toolkitResourceID:nil,toolkitMailAccountID:nil,selection:choice)
-        _ = try await f.service.message(in:f.chat.id,input:input,deviceID:f.owner)
+        _ = try await f.service.message(in:chat.id,input:input,deviceID:f.owner)
         let claim = try #require(try await store.claimQueuedReply())
         let latest: @Sendable () async -> ServerState = { await store.snapshot() }
         func session(_ recovering:Bool) async throws -> TurnSession {
@@ -95,6 +98,13 @@ private struct PilotWorkspace {
         }
         var turn = try await session(false)
         let prompt = try turn.plan(.lookup,model:f.model).input.reviewableText()
+        if record != nil {
+            let snapshot = await store.snapshot()
+            let request = try #require(snapshot.context.requests[claim.run.id])
+            let row = try #require(try RecordEvidence.shared.read(request,state:snapshot,local:true))
+            #expect(row.rowID == "item-5000")
+            #expect(throws:StorageError.self) { try RecordEvidence.shared.read(request,state:snapshot,local:false) }
+        }
         let line = try #require(prompt.components(separatedBy:"\n").first(where:{ $0.contains(title) }))
         let range = try #require(line.range(of:"o[0-9]+-[0-9A-Fa-f]{8}",options:.regularExpression))
         let command = #"{"requests":[{"op":"invoke_operation","handle":"\#(line[range])","input":\#(args)}]}"#
@@ -109,6 +119,28 @@ private struct PilotWorkspace {
         var resumed = try await session(true)
         try await resumed.continueActions(latest:latest)
         #expect(try resumed.plan(.reply,model:f.model).input.reviewableText().contains("changed"))
+        if let record {
+            let after = await store.snapshot()
+            let request = try #require(after.context.requests[claim.run.id])
+            #expect(!resumed.items.contains { $0.source.id == record })
+            #expect(try RecordEvidence.shared.read(request,state:after,local:true) == nil)
+            let proof = try #require(after.agentReceipts(claim.run.id).first { $0.1["retiredRecord"] == .id(record) })
+            for outcome in ["unknown","failed","denied"] {
+                var changed = after
+                var fields = proof.1.objectValue ?? [:]
+                fields["status"] = .string(outcome)
+                changed.components.receipts[proof.0] = .object(fields)
+                #expect(throws:(any Error).self) { try RecordEvidence.shared.read(request,state:changed,local:true) }
+            }
+            var differentTask = after
+            var fields = proof.1.objectValue ?? [:]
+            fields["task"] = .id(UUID())
+            differentTask.components.receipts[proof.0] = .object(fields)
+            #expect(throws:(any Error).self) { try RecordEvidence.shared.read(request,state:differentTask,local:true) }
+            var revoked = after
+            revoked.detach([binding.id])
+            #expect(throws:(any Error).self) { try RecordEvidence.shared.read(request,state:revoked,local:true) }
+        }
     }
 }
 
@@ -168,7 +200,9 @@ struct ResourcePilotTests {
             let csv = "id,date,amount,description,category\nitem-5000,2026-10-01,0.10,Synthetic,test"
             let duplicate = try await workspace.invoke(page,"preview",input:.object(["csv":.string(csv)]),auto:false)
             #expect(duplicate["data"]?["duplicates"] == .int(1))
-            try await workspace.agent(connector,text:"修改交易分类",title:"Change one transaction category",args:#"{"id":"item-5000","version":2,"category":"travel"}"#)
+            let chosen = try await workspace.invoke(page,"list",input:.object(["ids":.array([.string("item-5000")])]))
+            let offer = try #require(chosen["recordOffers"]?.list.first?["token"]?.uuid)
+            try await workspace.agent(connector,text:"修改交易分类",title:"Change one transaction category",args:#"{"id":"item-5000","version":2,"category":"travel"}"#,record:offer)
             let response = try await workspace.invoke(page,"list",input:.object(["ids":.array([.string("item-5000")])]))
             #expect(response["data"]?["items"]?.list.first?["category"] == .string("travel"))
             #expect(response["recordOffers"]?.list.isEmpty == false)

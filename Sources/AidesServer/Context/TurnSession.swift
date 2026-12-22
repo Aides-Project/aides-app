@@ -771,7 +771,10 @@ extension TurnSession {
         let written = Set(receipts.compactMap { row -> UUID? in
             row["status"] == .string("ok") && row["evidence"]?["changed"] != nil ? row["binding"]?.uuid : nil
         })
-        let uses = try Set(record.dependencies.map { try $0.resolve(in: access) }.filter { use in
+        let uses = try Set(record.dependencies.compactMap { dependency -> SourceUse? in
+            if case .record(let token) = dependency, token == request.selection?.record, access.record == nil { return nil }
+            return try dependency.resolve(in:access)
+        }.filter { use in
             if case let .operation(location, revision) = use, revision != nil, written.contains(location.id) { return false }
             return true
         })
@@ -919,6 +922,15 @@ extension TurnSession {
         let fresh = await latest()
         let renewed = try TurnAccess(request, state: fresh, registry: registry, local: local)
         catalog = renewed.catalog
+        if let token = request.selection?.record, renewed.record == nil {
+            // A committed change consumed its own one-turn record reference.
+            // Never present the previous values as evidence of the new state.
+            let source = SourceLocation(token,position:"record")
+            consulted.remove(.record(token))
+            displayed.remove(.record(token))
+            provenance[source] = nil
+            items.removeAll { $0.source == source }
+        }
         let rows = fresh.agentReceipts(request.taskID)
         for (id, row) in rows where row["status"] != .string("excerpt") {
             guard row["status"] == .string("ok"), row["device"]?.uuid == request.deviceID,

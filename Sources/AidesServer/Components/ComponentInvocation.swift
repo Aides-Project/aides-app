@@ -216,11 +216,18 @@ struct ComponentInvocation: Sendable {
                 guard current.components.receipts[id]?["status"]?.text == "dispatching" else { throw ComponentAdapterError.denied }
                 let result = try set.perform(execution,input:input,effects:effects,installation:owner)
                 try ComponentSchema.check(result,output,strict:false)
-                if case .agent = source {
+                var confirmation = try receipt("ok",result:result)
+                if case .agent(let request) = source {
                     try set.verifyAgentChange(execution, input: input, result: result)
+                    if let entry = try RecordEvidence.shared.read(request,state:current,local:request.basis?.target.provider.isLocal == true),
+                       try entry.replaced(by:execution,input:input,binding:binding,updated:set,before:current),
+                       var proof = confirmation.objectValue {
+                        proof["retiredRecord"] = .id(entry.token)
+                        confirmation = .object(proof)
+                    }
                 }
                 current.components.datasets[set.id] = set
-                current.components.receipts[id] = try receipt("ok",result:result)
+                current.components.receipts[id] = confirmation
                 current.contextRevision = (current.contextRevision ?? 0)+1
                 current.revise()
                 return result
