@@ -5,7 +5,7 @@ import Vapor
 /// A rule has its own origin. Neither a Chat nor a user Message is synthesized.
 /// Inputs are immutable and store only explicit configuration, never event payloads.
 struct AutomationRule: Codable, Sendable {
-    enum Trigger: String, Codable { case manual, schedule, data, external }
+    enum Trigger: String, Codable { case manual, schedule, data, external, record }
     enum Status: String, Codable { case ready, queued, running, completed, failed, interrupted, paused, exhausted, revoked }
     struct Event: Codable, Sendable {
         let id: UUID
@@ -30,6 +30,12 @@ struct AutomationRule: Codable, Sendable {
     let model: UUID?
     let lock: String
     let dataset: UUID?
+    var network: Bool?
+    var etag: String?
+    var lastRefresh: Int?
+    var retryAfter: Int?
+    var failures: Int?
+    var notification: NoticePlan?
     var dataRevision: Int?
     var next: Int?
     var version = 1
@@ -76,6 +82,17 @@ struct AutomationRule: Codable, Sendable {
                   payload["weekday"] == nil || (1...7).contains(weekday ?? 0) else { throw Abort(.badRequest) }
             next = try Self.nextTime(schedule, zone: timeZone, weekday: weekday, after: now)
         }
+        if let descriptor = state.installed?[granted.component]?.definition(granted)?["operations"]?.list.first(where: {$0["id"] == payload["operation"]}),
+           descriptor["execution"]?["refresh"] == .bool(true) {
+            guard payload["network"] == .bool(true), trigger == .schedule, model == nil,
+                  descriptor["execution"]?["method"]?.text == "GET" else { throw Abort(.forbidden) }
+            network = true
+        }
+        if trigger == .record {
+            guard model == nil, input == .object([:]), payload["target"]?.uuid == device else { throw Abort(.forbidden) }
+            notification = try NoticePlan(payload,grant:granted,state:state,now:now)
+            next = Int(now.timeIntervalSince1970)
+        }
         lock = try state.automationLock(binding: granted, operation: operation, input: input, device: device, model: model)
     }
 
@@ -117,6 +134,8 @@ struct AutomationRule: Codable, Sendable {
 
     func due(in state: ServerState, now: Int) -> Bool {
         guard enabled, state.componentsEnabled(area), current == nil, spent < budget else { return false }
+        if trigger == .record { return false }
+        if let retryAfter, now < retryAfter { return false }
         if !pending.isEmpty { return true }
         if trigger == .schedule, let next, next <= now { return true }
         if trigger == .data, let dataset { return dataRevision != state.components.datasets[dataset]?.revision }
@@ -144,7 +163,7 @@ struct AutomationRule: Codable, Sendable {
         status = .running
         current = event.id
         call = nil
-        result = nil
+        if network != true { result = nil }
         return event.id
     }
 }
@@ -157,7 +176,8 @@ extension ServerState {
               let settings = components.settings[binding.id], settings["operations"]?.strings.contains(operation) == true,
               let op = package.definition(binding)?["operations"]?.list.first(where: { $0["id"]?.text == operation }),
               op["availability"]?.strings.contains("automation") == true,
-              op["effects"]?.strings == ["read"], let schema = op["input"] else { throw Abort(.forbidden) }
+              OperationEligibility.permits(op,"automation"),
+              op["execution"]?["refresh"] != .bool(true) || model == nil, let schema = op["input"] else { throw Abort(.forbidden) }
         try ComponentSchema.check(input, schema)
         var pins = [try TaskBasis.fingerprint(binding), try TaskBasis.fingerprint(settings), generation.uuidString,
                     try TaskBasis.fingerprint(op), try TaskBasis.fingerprint(input), device.uuidString]
@@ -183,14 +203,21 @@ extension ServerState {
         guard let rule = try? automation(raw) else { return nil }
         var result = (raw.objectValue ?? [:]).filter { key, _ in
             ["id","name","binding","trigger","schedule","weekday","timeZone","operation","status","enabled",
-             "budget","spent","modelCalls","tokens"].contains(key)
+             "budget","spent","modelCalls","tokens","lastRefresh","retryAfter","network"].contains(key)
         }
         result["configuredEnabled"] = .bool(rule.enabled)
         if rule.enabled && !componentsEnabled(rule.area) {
             result["enabled"] = .bool(false)
             result["status"] = .string("paused")
         } else if rule.enabled {
-            do { try rule.validate(self); result["result"] = rule.result }
+            do {
+                try rule.validate(self)
+                result["result"] = rule.result
+                if let plan = rule.notification {
+                    result["delivery"] = .string(plan.summary)
+                    result["target"] = .id(rule.device)
+                }
+            }
             catch { result["status"] = .string("revoked"); result["enabled"] = .bool(false) }
         }
         return .object(result)
@@ -201,6 +228,7 @@ extension ServerState {
         if payload["action"]?.text == "automate" {
             guard components.rules.count < 128 else { throw Abort(.tooManyRequests) }
             let rule = try AutomationRule(payload, device: device, state: self, now: .now)
+            try preventDuplicatePlan(rule)
             components.rules[rule.id] = try .encoding(rule)
             return
         }
@@ -215,6 +243,8 @@ extension ServerState {
         if enabled {
             guard device == rule.device, rule.spent < rule.budget, !rule.enabled else { throw Abort(.forbidden) }
             rule.enabled = true
+            try preventDuplicatePlan(rule)
+            rule.notification?.reset(at:.now)
             try rule.validate(self)
             if let schedule = rule.schedule {
                 rule.next = try AutomationRule.nextTime(schedule, zone: rule.timeZone, weekday: rule.weekday, after: .now)
@@ -226,7 +256,22 @@ extension ServerState {
         rule.pending.removeAll()
         rule.current = nil
         rule.result = nil
+        rule.etag = nil
+        rule.notification?.reset(at:.now)
         rule.status = enabled ? .ready : .paused
         components.rules[id] = try .encoding(rule)
+    }
+}
+
+extension ServerState {
+    func networkCache(for binding:ComponentBinding, operation:String, input:CJ, device:UUID) -> CJ? {
+        for raw in components.rules.values where raw["network"] == .bool(true) && raw["binding"]?.uuid == binding.id {
+            guard let rule = try? automation(raw), rule.device == device, rule.input == input, rule.operation == operation,
+                  (try? rule.validate(self)) != nil, var data = rule.result?.objectValue, let time = rule.lastRefresh else { continue }
+            data["fetchedAt"] = .string(Date(timeIntervalSince1970:Double(time)).ISO8601Format())
+            data["cacheState"] = .string(rule.status == .failed ? "stale" : "cached")
+            return .object(data)
+        }
+        return nil
     }
 }

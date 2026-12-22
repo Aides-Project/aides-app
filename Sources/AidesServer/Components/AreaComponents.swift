@@ -116,6 +116,8 @@ extension ServerState {
             var rule = try automation(raw)
             guard rule.enabled else { continue }
             rule.pending.removeAll()
+            rule.notification?.reset(at:now)
+            if rule.network == true { rule.result = nil; rule.etag = nil }
             if rule.current != nil || rule.status == .queued { rule.status = .ready }
             rule.current = nil
             if enabled {

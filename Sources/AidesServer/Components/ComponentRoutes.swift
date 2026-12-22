@@ -277,6 +277,16 @@ extension OperationGateway {
             }
             return .object(["page":definition,"assets":.object(assets)])
         case "invoke","approve": return try await service.invokePage(p,device:device)
+        case "notices","noticeReceipt","openNotice":
+            let now = Int(Date().timeIntervalSince1970)
+            var snapshot = state
+            if action == "openNotice" || (action == "notices" && !state.components.rules.values.contains(where: {
+                $0["device"]?.uuid == device && $0["notification"]?["items"]?.list.contains(where: { $0["status"]?.text == "offline" }) == true
+            })) { return try snapshot.notices(p,device:device,now:now) }
+            return try await service.store.update { current in
+                guard try policy.page(device,in:current) == principal else { throw Abort(.forbidden) }
+                return try current.notices(p,device:device,now:now)
+            }
         case "runRule","event": return try await service.triggerAutomation(p,device:device)
         case "index":
             return try await officialIndex(service, scope: principal, distribution: distribution)

@@ -16,12 +16,16 @@ struct ComponentRules: View {
                     Text(rule.fieldName).desktopUIFont(.headline)
                     Text([L10n.lookup(rule.text("trigger").capitalized), rule.text("schedule"), rule.text("timeZone"),
                           L10n.lookup(rule.text("status").capitalized), (rule["spent"]?.printable ?? "0") + "/" + (rule["budget"]?.printable ?? "")].filter { !$0.isEmpty }.joined(separator: " · ")).foregroundStyle(.secondary)
+                    if let status = rule["delivery"]?.stringValue {
+                        Text(L10n.lookup(status.capitalized) + " · " + String(rule.text("target").prefix(8)))
+                            .desktopUIFont(.caption).foregroundStyle(.secondary)
+                    }
                     if let result = rule["result"] {
                         DisclosureGroup(L10n.text("Result")) { Text(result.printable).textSelection(.enabled) }
                     }
                     HStack {
                         Button(L10n.text("Run now")) { manage(rule, "runRule", L10n.text("Run now")) }
-                            .disabled(!rule.flag("enabled") || (rule["spent"]?.intValue ?? 0) >= (rule["budget"]?.intValue ?? 0))
+                            .disabled(rule.text("trigger") == "record" || !rule.flag("enabled") || (rule["spent"]?.intValue ?? 0) >= (rule["budget"]?.intValue ?? 0))
                         Toggle(L10n.text("Enabled"), isOn: Binding(
                             get: { rule["configuredEnabled"]?.boolValue ?? rule.flag("enabled") },
                             set: { enabled in
@@ -74,6 +78,9 @@ private struct ComponentRuleEditor: View {
     @ViewState private var model = ""
     @ViewState private var input = ComponentJSON.object([:])
     @ViewState private var budget = 1
+    @ViewState private var notice = ""
+    @ViewState private var showPreview = false
+    @ViewState private var network = false
     @ViewState private var error: String?
 
     private var choices: [ComponentJSON] {
@@ -86,8 +93,19 @@ private struct ComponentRuleEditor: View {
     }
     private var operations: [ComponentJSON] {
         (connector?.items("operations") ?? []).filter {
-            $0.strings("availability").contains("automation") && $0.strings("effects") == ["read"] && binding?.strings("operations").contains($0.fieldID) == true
+            $0.strings("availability").contains("automation") && ($0.strings("effects") == ["read"] || $0["execution"]?["refresh"] == .bool(true)) && binding?.strings("operations").contains($0.fieldID) == true
         }
+    }
+    private var notices:[ComponentJSON] {
+        guard let e = selected?["execution"], e.text("action") == "list" else { return [] }
+        return (connector?.items("notices") ?? []).filter {
+            $0["collection"] == e["collection"] && (e["slot"] == nil || $0["slot"] == e["slot"])
+        }
+    }
+    private var refresh: Bool { selected?["execution"]?["refresh"] == .bool(true) }
+    private var modes: [String] {
+        if refresh { return ["schedule"] }
+        return ["manual","schedule","data","external"] + (notices.isEmpty ? [] : ["record"])
     }
     private var selected: ComponentJSON? { operations.first { $0.fieldID == operation } }
 
@@ -116,10 +134,26 @@ private struct ComponentRuleEditor: View {
                     }.onChange(of: operation) {
                         if template?.text("operation") != operation { input = .object([:]) }
                         template = nil
+                        network = false
+                        if !modes.contains(trigger) { trigger = modes[0] }
+                        notice = notices.first?.fieldID ?? ""
                     }.desktopSelectionControl()
                     Picker(L10n.text("Trigger"), selection: $trigger) {
-                        ForEach(["manual","schedule","data","external"], id: \.self) { Text(L10n.lookup($0.capitalized)).tag($0) }
+                        ForEach(modes, id: \.self) { Text(L10n.lookup($0.capitalized)).tag($0) }
                     }.desktopSelectionControl()
+                    if refresh {
+                        Toggle(L10n.text("Allow background network reads"),isOn:$network).toggleStyle(.switch)
+                        Text(selected?["execution"]?.text("url") ?? "").desktopUIFont(.caption)
+                        Text(binding?.text("name") ?? "").desktopUIFont(.caption)
+                    }
+                    if trigger == "record" {
+                        Picker(L10n.text("Record"),selection:$notice) {
+                            ForEach(notices,id: \.fieldID) { Text($0.fieldID).tag($0.fieldID) }
+                        }.desktopSelectionControl()
+                        Text(L10n.text("Notify only on this device") + " · " + (workspace.deviceID.map {String($0.uuidString.prefix(8))} ?? ""))
+                        Toggle(L10n.text("Include record title in notifications"),isOn:$showPreview).toggleStyle(.switch)
+                        DatePicker(TimeZone.current.identifier,selection:$time,displayedComponents:.hourAndMinute)
+                    }
                     if trigger == "schedule" {
                         DatePicker(TimeZone.current.identifier, selection: $time, displayedComponents: .hourAndMinute).desktopSelectionControl()
                         Picker(L10n.text("Repeat"), selection: $weekday) {
@@ -130,14 +164,14 @@ private struct ComponentRuleEditor: View {
                         }.desktopSelectionControl()
                     }
                     Stepper(L10n.text("Run limit \(budget)"), value: $budget, in: 1...100)
-                    Picker(L10n.text("Model"), selection: $model) {
+                    if !refresh && trigger != "record" { Picker(L10n.text("Model"), selection: $model) {
                         Text(L10n.text("None")).tag("")
                         ForEach(workspace.state.models.filter { $0.kind.isLocal && workspace.state.canUse($0, interactively: false) }) {
                             Text($0.name).tag($0.id.uuidString)
                         }
-                    }.desktopSelectionControl()
+                    }.desktopSelectionControl() }
                 }
-                if let schema = selected?["input"] { ComponentConfiguration(schema: schema, value: $input).id(operation) }
+                if trigger != "record", let schema = selected?["input"] { ComponentConfiguration(schema: schema, value: $input).id(operation) }
                 Text(L10n.text("This permission applies to background runs, independently of your chats."))
                     .desktopUIFont(.caption).foregroundStyle(.secondary)
             }.formStyle(.grouped)
@@ -145,7 +179,7 @@ private struct ComponentRuleEditor: View {
                 Button(L10n.text("Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
                 Spacer()
                 Button(L10n.text("Authorize and enable")) { save() }
-                    .disabled(name.trimmed.isEmpty || selected == nil || client.busy)
+                    .disabled(name.trimmed.isEmpty || selected == nil || client.busy || (refresh && !network) || (trigger == "record" && notice.isEmpty))
             }
         }.padding().frame(width: 480, height: 500)
     }
@@ -178,10 +212,20 @@ private struct ComponentRuleEditor: View {
             body["schedule"] = .string(formatter.string(from: time))
             if weekday > 0 { body["weekday"] = .number(Double(weekday)) }
         }
-        if !model.isEmpty { body["model"] = .string(model) }
+        if refresh { body["network"] = .bool(network) }
+        else if trigger == "record", let target = workspace.deviceID {
+            let parts = Calendar.current.dateComponents([.hour,.minute],from:time)
+            body["input"] = .object([:])
+            body["notice"] = .string(notice)
+            body["time"] = .string(String(format:"%02d:%02d",parts.hour ?? 9,parts.minute ?? 0))
+            body["target"] = .string(target.uuidString)
+            body["preview"] = .bool(showPreview)
+        } else if !model.isEmpty { body["model"] = .string(model) }
         Task {
             do {
+                if trigger == "record" { await RecordNotifications.shared.authorize() }
                 try await client.change("automate", body, at: revision)
+                if trigger == "record" { NotificationCenter.default.post(name:RecordNotifications.enabled,object:nil) }
                 dismiss()
             } catch { self.error = L10n.error(error.localizedDescription) }
         }

@@ -9,7 +9,7 @@ extension ServerState {
         let id = try payload.identifier("rule")
         guard let raw = components.rules[id] else { throw Abort(.notFound) }
         var rule = try automation(raw)
-        guard rule.device == device else { throw Abort(.forbidden) }
+        guard rule.device == device, rule.notification == nil else { throw Abort(.forbidden) }
         try rule.validate(self)
         let key: String
         switch try payload.field("action") {
@@ -74,14 +74,29 @@ extension ServerState {
         return rule.current == nil ? nil : rule
     }
 
-    mutating func finishAutomation(_ id: UUID, event: UUID, result: CJ?) throws {
+    mutating func finishAutomation(_ id: UUID, event: UUID, result: CJ?, etag:String? = nil, now:Date = .now, denied:Bool = false) throws {
         guard let raw = components.rules[id] else { return }
         var rule = try automation(raw)
         guard rule.current == event else { return }
         do {
             try rule.validate(self)
             rule.status = result == nil ? .failed : .completed
-            rule.result = result
+            if rule.network == true {
+                guard !denied else { throw Abort(.forbidden) }
+                let seconds = Int(now.timeIntervalSince1970)
+                if let result {
+                    if rule.result != result { rule.result = result }
+                    rule.lastRefresh = seconds
+                    rule.etag = etag
+                    rule.failures = 0
+                    rule.retryAfter = nil
+                } else {
+                    let faults = min((rule.failures ?? 0)+1,7)
+                    rule.failures = faults
+                    rule.retryAfter = seconds + (30 << faults)
+                    rule.next = min(rule.next ?? Int.max,rule.retryAfter ?? Int.max)
+                }
+            } else { rule.result = result }
             if !rule.pending.isEmpty { rule.status = .queued }
         } catch {
             rule.result = nil
@@ -104,30 +119,41 @@ extension AidesService {
 
     /// Called from the existing serial dispatcher only when no chat is claimed.
     /// No background timer, task per rule or independent execution queue.
-    func automationTick(gateway: ModelGateway, now: Date = .now) async throws {
+    func automationTick(gateway: ModelGateway, now: Date = .now, delivery:ComponentDelivery = .init()) async throws {
         let state = await store.snapshot()
         guard !state.components.rules.isEmpty else { return }
         let seconds = Int(now.timeIntervalSince1970)
-        let due = state.components.rules.values.compactMap { try? state.automation($0) }
+        let rules = state.components.rules.values.compactMap { try? state.automation($0) }
+        for rule in rules where state.noticeDue(rule,now:seconds) {
+            try await store.update { try $0.advanceNotices(rule.id,now:seconds) }
+        }
+        let due = rules
             .filter { $0.due(in: state, now: seconds) }
             .min { ($0.pending.first?.accepted ?? $0.next ?? seconds) < ($1.pending.first?.accepted ?? $1.next ?? seconds) }
         guard let due, let rule = try await store.update({ try $0.claimAutomation(due.id, now: now) }),
               let event = rule.current else { return }
+        let conditional = rule.network == true ? ConditionalRead(rule.result,tag:rule.etag) : nil
         let value: CJ?
+        var denied = false
         do {
             try Task.checkCancellation()
             let payload = CJ.object(["binding": .id(rule.binding), "version": .int(rule.bindingVersion),
                 "area": .id(rule.area), "input": rule.input, "operation": .string(rule.operation),
                 "readOnly": .bool(true), "requestID": .id(event)])
-            let response = try await invokeAutomation(payload, device: rule.device, rule: rule.id)
+            let response = try await invokeAutomation(payload, device: rule.device, rule: rule.id, delivery:ComponentDelivery(conditional:conditional,transport:delivery.transport))
             guard response["status"]?.text == "ok", let data = response["data"],
                   try JSONEncoder().encode(data).count <= 32_768 else { throw Abort(.badRequest) }
             if rule.model != nil {
                 let summary = try await gateway.summarizeAutomation(data, rule: rule.id, event: event)
                 value = .string(summary)
             } else { value = data }
-        } catch { value = nil }
-        try await store.update { try $0.finishAutomation(rule.id, event: event, result: value) }
+        } catch {
+            value = nil
+            denied = error as? ComponentAdapterError == .denied
+        }
+        let tag = await conditional?.received
+        let revoked = denied
+        try await store.update { try $0.finishAutomation(rule.id, event: event, result: value, etag:tag, now:now, denied:revoked) }
     }
 }
 

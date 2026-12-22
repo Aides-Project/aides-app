@@ -73,7 +73,9 @@ struct ComponentInvocation: Sendable {
                   rule["binding"]?.uuid == binding.id, rule["bindingVersion"]?.intValue == binding.version,
                   rule["current"]?.uuid == id, rule["status"]?.text == "running",
                   rule["operation"] == payload["operation"], rule["input"] == input,
-                  effects == ["read"] else { throw invalid }
+                  (effects == ["read"] || (!child && execution["refresh"] == .bool(true) &&
+                      rule["network"] == .bool(true) && rule["model"] == nil && execution["method"]?.text == "GET"))
+            else { throw invalid }
         }
         return op
     }
@@ -222,6 +224,12 @@ struct ComponentInvocation: Sendable {
                 current.revise()
                 return result
             }
+        }
+        if execution["refresh"] == .bool(true), !child, case .page = source,
+           let cached = state.networkCache(for:binding,operation:name,input:args,device:device) {
+            try ComponentSchema.check(cached,output,strict:false)
+            _ = try resolve(await store.snapshot(),name:name)
+            return cached
         }
         let result = try await client.execute(operation:op,input:args)
         try ComponentSchema.check(result,output,strict:false)

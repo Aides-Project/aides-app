@@ -10,6 +10,8 @@ struct WorkspaceView: View {
     @Environment(\.desktopPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    @ViewState private var noticeSession = UUID()
+    @ViewState private var pendingNotice: (UUID,UUID,String,String)?
     @ViewState private var showsSettings: Bool
     @ViewState private var settingsPane = SettingsPane.models
     @ViewState private var setupDeparture: SettingsHistory.Departure?
@@ -86,6 +88,27 @@ struct WorkspaceView: View {
         navigation.show(page)
     }
 
+    private func openRecord(_ identifier:String) async {
+        guard let id = workspace.currentWorkspaceID, let device = workspace.deviceID,
+              identifier.hasPrefix("record.\(id).\(device)."), let event = identifier.split(separator:".").last else { return }
+        do {
+            let client = ComponentClient(workspace:workspace,area:nil)
+            let value = try await client.request("openNotice",["workspace":.string(id.uuidString),"event":.string(String(event))])
+            guard let area = UUID(uuidString:value.text("area")), id == workspace.currentWorkspaceID else { return }
+            pendingNotice = (id,area,value.text("view"),value.text("record"))
+            requestSetupPage(area,.component(value.text("view")))
+            highlightNotice()
+        } catch { workspace.error = L10n.text("This reminder is no longer available.") }
+    }
+
+    private func highlightNotice() {
+        guard let (id,area,view,record) = pendingNotice, workspace.currentWorkspaceID == id,
+              currentArea?.id == area, navigation.page == .component(view), let active,
+              active.client.pages("view").contains(where: { $0.fieldID == view }) else { return }
+        active.client.highlightedRecord = record
+        pendingNotice = nil
+    }
+
     private func openInstall(_ target: OfficialInstallRequest) {
         guard creationSheet == nil, !showsModelDialog, !workspace.isPreview else { return }
         if workspace.finishedInitialRestore && !readyForInstall {
@@ -97,6 +120,15 @@ struct WorkspaceView: View {
 
     var body: some View {
         layeredWorkspace
+            .task(id:noticeSession) { await RecordNotifications.shared.run(workspace) }
+            .onChange(of:workspace.deviceID) { noticeSession = UUID(); pendingNotice = nil }
+            .onChange(of:workspace.isConnected) { noticeSession = UUID() }
+            .onReceive(NotificationCenter.default.publisher(for:RecordNotifications.enabled)) { _ in noticeSession = UUID() }
+            .onReceive(NotificationCenter.default.publisher(for:RecordNotifications.selected)) { value in
+                if let identifier = value.object as? String { Task { await openRecord(identifier) } }
+            }
+            .onChange(of:areaSession?.client.revision) { highlightNotice() }
+            .onChange(of:navigation.page) { highlightNotice() }
             .focusedSceneValue(\.manageComponents, WorkspaceChatCommand {
                 guard NSApp.keyWindow?.attachedSheet == nil, NSApp.keyWindow?.sheetParent == nil else { return }
                 showsComponents = true
@@ -621,6 +653,15 @@ struct WorkspaceView: View {
                     selection: navigation.page, show: { navigation.show($0) }, openChat: selectChat,
                     openSettings: { showsComponents = true })
                     .id(active.scope.id)
+                    .environment(\.recordOffer, { offer in
+                        guard self.active === active, navigation.location.areaID == area.id,
+                              let id = UUID(uuidString:offer.text("token")) else { return }
+                        let location = DraftChatLocation(location:.area(area.id),projectID:nil)
+                        showComposer(at:location)
+                        if let chat = unsentChats[location] {
+                            documentRequest = ChatDocumentRequest(document:id,version:0,chatID:chat.id,offer:offer)
+                        }
+                    })
                     .environment(\.componentReference, { id, version in
                         guard self.active === active, navigation.location.areaID == area.id else { return }
                         let location = DraftChatLocation(location: .area(area.id), projectID: nil)
