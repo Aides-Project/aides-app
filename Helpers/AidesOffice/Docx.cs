@@ -9,7 +9,10 @@ internal static class Docx
     {
         if (action == "inspect" && OfficeJob.HasSource && files.Length == 1 && !parameters.EnumerateObject().Any())
         {
-            using var source = WordprocessingDocument.Open(new MemoryStream(files[0], writable: true), true, new OpenSettings { AutoSave = false });
+            using var streamCopy = new MemoryStream(files[0].Length + 65536);
+            streamCopy.Write(files[0]);
+            streamCopy.Position = 0;
+            using var source = WordprocessingDocument.Open(streamCopy, true, new OpenSettings { AutoSave = false });
             string text = source.MainDocumentPart?.Document?.Body?.InnerText ?? throw new InvalidDataException();
             return new OfficeResult(new { text });
         }

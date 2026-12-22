@@ -18,7 +18,12 @@ internal static class OfficeSafety
     internal static void Check(string profile, byte[] bytes, bool validate)
     {
         CheckPackage(profile, bytes, new Budget(), nested: false);
-        using var stream = new MemoryStream(bytes.ToArray(), writable: true);
+        // Packaging may rewrite the ZIP directory on Dispose, even with AutoSave off.
+        // An expandable, private copy prevents valid compressed inputs from failing
+        // when their recompressed entries grow. The copy is discarded, never returned.
+        using var stream = new MemoryStream(checked(bytes.Length + 65536));
+        stream.Write(bytes);
+        stream.Position = 0;
         var settings = new OpenSettings { AutoSave = false, MaxCharactersInPart = 16 << 20 };
         using OpenXmlPackage document = profile switch
         {
