@@ -102,7 +102,26 @@ class Peer(http.server.BaseHTTPRequestHandler):
                     result.append(["error", {"type": "stateMismatch"}, tag])
                     continue
                 row.update(oldState="S", newState="T")
-                if "destroy" in args:
+                if name == "EmailSubmission/set":
+                    assert args["create"] == {"send":{"emailId":"m", "identityId":"i"}}
+                    assert args["onSuccessUpdateEmail"] == {"#send": {"keywords/$draft": None,
+                                                           "mailboxIds/d":None,"mailboxIds/s":True}}
+                    if mode == "refused":
+                        row["notCreated"] = {"send": {"type": "forbiddenToSend"}}
+                    else:
+                        row["created"] = {"send": {"id": "sent"}}
+                        result.append([name, row, tag])
+                        filing = {"accountId":"A","oldState":"B","newState":"C"}
+                        if mode == "filing":
+                            filing["notUpdated"] = {"m": {"type": "forbidden"}}
+                        else:
+                            filing["updated"] = {"m": None}
+                        result.append(["Email/set", filing, tag])
+                        continue
+                elif "create" in args:
+                    assert name == "Email/set" and args["create"]["draft"]["keywords"]["$draft"]
+                    row["created"] = {"draft":{"id":"m"}}
+                elif "destroy" in args:
                     assert name == "Mailbox/set" and args["destroy"] == ["m"]
                     assert args["onDestroyRemoveEmails"] is False
                     assert "create" not in args
@@ -139,6 +158,7 @@ class Peer(http.server.BaseHTTPRequestHandler):
         if mode == "extra":
             result.append(["Email/set", {"accountId": "A"}, "c2"])
         self.reply(dict(methodResponses=result))
+
 
 
 
