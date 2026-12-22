@@ -25,6 +25,14 @@ struct ServiceApprovalViewTests {
     }
 
     #if DEBUG
+    private func waitUntil(_ ready: () -> Bool) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(20))
+        while !ready() && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        try #require(ready())
+    }
+
     private func click(in window: NSWindow, at hit: NSPoint) throws {
         // No CGEvent tap or system-wide events. Only this synthetic test window sees the click.
         for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
@@ -38,14 +46,23 @@ struct ServiceApprovalViewTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_SERVICE_APPROVAL_PREVIEWS"] != nil),
           arguments: [false, true])
     func mountedPrompt(escape: Bool) async throws {
-        let prompt = ServiceApprovalPrompt(
-            id: UUID(), operationID: UUID(), provider: "Synthetic", account: "Demo",
-            tool: "search", message: String(repeating: "Plain text\n", count: 120),
-            question: "Proceed?", choices: options, expiresAt: .now.addingTimeInterval(escape ? 30 : 2))
+        let operationID = UUID()
+        var issued: ServiceApprovalPrompt?
         var submissions = [ServiceApprovalAnswer]()
-        let review = ServiceApprovalReview(operationID: prompt.operationID, current: { true }) { answer in
-            if let answer { submissions.append(answer) }
-            return .init(prompt: answer == nil ? prompt : nil)
+        let review = ServiceApprovalReview(operationID: operationID, current: { true }) { answer in
+            if let answer {
+                submissions.append(answer)
+                return .init(prompt: nil)
+            }
+            // Concurrent native render tests can occupy the main actor before
+            // mounting. Start the real expiry clock only on the first GET.
+            if issued == nil {
+                issued = ServiceApprovalPrompt(
+                    id: UUID(), operationID: operationID, provider: "Synthetic", account: "Demo",
+                    tool: "search", message: String(repeating: "Plain text\n", count: 120),
+                    question: "Proceed?", choices: options, expiresAt: .now.addingTimeInterval(escape ? 60 : 10))
+            }
+            return .init(prompt: issued)
         }
         let root = ServiceApprovalView(review: review).frame(width: 320, height: 60)
         let view = NSHostingView(rootView: root)
@@ -57,20 +74,26 @@ struct ServiceApprovalViewTests {
         window.alphaValue = 0
         window.orderBack(nil)
         view.layoutSubtreeIfNeeded()
-        try await Task.sleep(for: .milliseconds(200))
-        #expect(review.prompt == prompt)
+        try await waitUntil { review.prompt != nil }
+        let prompt = try #require(issued)
+        try #require(review.prompt == prompt)
+        view.layoutSubtreeIfNeeded()
         try click(in: window, at: NSPoint(x: 60, y: 30))
-        try await Task.sleep(for: .milliseconds(500))
+        try await waitUntil { window.attachedSheet?.isVisible == true }
         let sheet = try #require(window.attachedSheet)
+        sheet.contentView?.layoutSubtreeIfNeeded()
+        #expect(review.prompt == prompt)
+        #expect(submissions.isEmpty)
         if escape {
             let key = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: sheet.windowNumber, context: nil,
                 characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53))
             sheet.sendEvent(key)
-            try await Task.sleep(for: .milliseconds(600))
+            try await waitUntil { !submissions.isEmpty && window.attachedSheet == nil }
             #expect(submissions == [.init(id: prompt.id, operationID: prompt.operationID, choice: nil)])
         } else {
-            try await Task.sleep(for: .seconds(2))
+            try await waitUntil { review.notice == .expired && window.attachedSheet == nil }
+            #expect(Date.now >= prompt.expiresAt)
             #expect(review.notice == .expired)
             #expect(submissions.isEmpty)
         }
