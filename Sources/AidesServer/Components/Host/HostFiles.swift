@@ -65,7 +65,23 @@ enum HostFiles {
             throw ComponentAdapterError.denied
         }
         let key = try await scope(request)
-        let file = try HostFile.stage(bytes, name: name)
+        var file = try HostFile.stage(bytes, name: name)
+        // FormatInvocation validates these inputs before opening the worker.
+        // Flatten dependencies, so a second transform cannot shed a template,
+        // an attachment or its expiry by wrapping it in another staged handle.
+        let main = request.input["handle"]?.stringValue
+        var dependencies = Set<String>()
+        for token in (main.map { [$0] } ?? []) + (request.input["attachments"]?.strings ?? []) {
+            let source = try await HostFileVault.shared.resolve(token, scope: key, action: "read")
+            try await check(request, file: source)
+            dependencies.insert(token)
+            dependencies.formUnion(source.dependencies)
+            guard dependencies.count <= 64 else { throw ComponentAdapterError.limit }
+            if request.action == "transform", main == token {
+                file.original = source.original ?? (source.kind == "external" ? token : nil)
+            }
+        }
+        file.dependencies = dependencies.sorted()
         guard case .staged(_, let digest) = file.source else { throw ComponentAdapterError.failed }
         try await request.check()
         return try await file.metadata(HostFileVault.shared.issue(file, scope: key), digest: digest)

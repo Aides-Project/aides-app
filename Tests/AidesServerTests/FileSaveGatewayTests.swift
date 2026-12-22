@@ -1,0 +1,199 @@
+#if DEBUG
+import AidesCore
+import Foundation
+import Testing
+@testable import AidesServer
+
+private final class FileSaveBundle {}
+
+private struct FileSaveFixture {
+    let service: AidesService
+    let folder: URL
+    let output: URL
+    let page: ComponentBinding
+    let first: UUID
+    let second: UUID
+
+    static func make(_ root: URL, sameFolder: Bool = false, grants: Set<String> = ["list","read","move","update","delete"]) async throws -> Self {
+        let host = try Host(environment:["AIDES_DATA_DIR":root.appending(path:"workspace").path])
+        let service = try await AidesService(host:host)
+        let registry = ComponentRegistry(workspace:host.directory)
+        let folder = root.appending(path:"folder"), output = sameFolder ? folder : root.appending(path:"output")
+        try LocalImport.makeDirectory(folder)
+        if !sameFolder { try LocalImport.makeDirectory(output) }
+        try LocalImport.makeDirectory(registry.data)
+        for name in ["a.txt","b.txt","c.txt"] {
+            try Data((name == "c.txt" ? "abc" : "abd").utf8).write(to: folder.appending(path: name))
+        }
+        let manifest = #"""
+        {"id":"demo","name":"Demo","schemaVersion":1,"minAidesVersion":"0.9.0","version":"1.0.0",
+        "connectors":[{"id":"source","name":"Source","entry":"connector/source.json"}],
+        "views":[{"id":"panel","name":"Panel","entry":"views/panel.json","requires":["connector:source"]}]}
+        """#
+        let reads = ["list","plan","receipt","compare","transform"], writes = ["create","move","update","delete"]
+        func descriptor(_ name: String) -> String {
+            let operation = ["plan","receipt","compare"].contains(name) ? "read" : name
+            let capability = name == "transform" ? "format" : "file"
+            let effect = reads.contains(name) ? "read" : (name == "move" ? "update" : name)
+            let profile = name == "transform" ? "text" : name
+            return #"""
+            {"id":"\#(name)","name":"Test","effects":["\#(effect)"],"availability":["view"],
+             "resources":["file"],"input":{"type":"object","additionalProperties":true},
+             "output":{"type":"object","additionalProperties":true},
+             "execution":{"adapter":"host","capability":"\#(capability)","action":"\#(operation)","version":1,"profile":{"id":"\#(profile)"}}}
+            """#
+        }
+        func controls(_ list: [String]) -> String {
+            list.map { #"{"id":"use-\#($0)","operation":"\#($0)"}"# }.joined(separator: ",")
+        }
+        let connector = #"""
+        {"resources":[{"id":"file","type":"directory"}],"operations":[\#((reads + writes).map(descriptor).joined(separator: ","))]}
+        """#
+        let view = #"""
+        {"title":"Panel","dataSources":[\#(controls(reads))],"actions":[\#(controls(writes))],"layout":[{"type":"text","text":"Files"}]}
+        """#
+        let archive = LocalImport(source:"test",files:["component.json":Data(manifest.utf8),
+            "connector/source.json":Data(connector.utf8),"views/panel.json":Data(view.utf8)])
+        let area = Area(name:"Area",icon:.book,sortOrder:0)
+        let first = PairedDevice(name:"One"), second = PairedDevice(name:"Two")
+        let page = try await service.store.update { state in
+            state.app.devices += [first,second]
+            var devices = DeviceBoard()
+            devices.host = first.id
+            state.devices = devices
+            state.app.areas.append(area)
+            try registry.install(archive,state:&state)
+            let id = try #require(state.installed?.keys.first)
+            func stage(_ root: URL, _ actions: Set<String>) throws -> CJ {
+                let grant = ComponentFileGrant(pin: try ComponentFilePin.choose(root, directory: true), actions: actions,
+                    resource: "file", installation: id, area: area.id, entry: "source", binding: nil)
+                let token = UUID()
+                try JSONEncoder().encode(grant).write(to: registry.data.appending(path: token.uuidString + ".file-grant"))
+                return .id(token)
+            }
+            try state.saveBinding(.object(["installation":.string(id),"area":.id(area.id),"kind":.string("connector"),
+                "entry":.string("source"),"resources":.array([.string("file")]),
+                "fileTokens":.object(["source":try stage(folder, grants), "output":try stage(output, ["create"])]),
+                "operations":.array((reads + writes).map(CJ.string))]),registry:registry)
+            let source = try #require(state.bindings?.last)
+            try state.saveBinding(.object(["installation":.string(id),"area":.id(area.id),"kind":.string("view"),
+                "entry":.string("panel"),"connector":.id(source.id)]),registry:registry)
+            return try #require(state.bindings?.last)
+        }
+        return Self(service: service, folder: folder, output: output, page: page, first: first.id, second: second.id)
+    }
+
+    func call(_ name: String, _ input: CJ = .object([:]), id: UUID = UUID(), device: UUID? = nil,
+              delivery: ComponentDelivery = .init(), allow: Bool = true) async throws -> CJ {
+        try await service.invokePage(.object(["action":.string(name == "approve" ? "approve" : "invoke"),
+            "hostCapabilities":HostCapability.advertisement, "binding":.id(page.id),"version":.int(page.version),
+            "area":.id(page.area),"operation":.string(name), "requestID":.id(id), "approval":.id(id),"allow":.bool(allow),
+            "readOnly":.bool(["list","plan","receipt","compare","transform"].contains(name)),"input":input]),
+            device:device ?? second, delivery:delivery)
+    }
+
+    func listing() async throws -> (CJ,CJ,CJ,CJ) {
+        let page = try await call("list")
+        let rows = try #require(page["data"]?["items"]?.list)
+        try #require(rows.count == 3)
+        return try (#require(rows[0]["handle"]),#require(rows[1]["handle"]),#require(rows[2]["handle"]),#require(page["data"]?["directory"]))
+    }
+}
+
+struct FileSaveGatewayTests {
+    @Test func preflightApprovalAndReceipt() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let f = try await FileSaveFixture.make(root)
+        let (a,b,c,dir) = try await f.listing()
+        for (other,equal) in [(b,true),(c,false)] {
+            let response = try await f.call("compare",.object(["handle":a,"other":other]))
+            #expect(response["data"]?["equal"] == .bool(equal))
+        }
+        let external = root.appending(path: "outside")
+        try Data("untouched".utf8).write(to: external)
+        try FileManager.default.createSymbolicLink(at: f.output.appending(path:"c.txt"), withDestinationURL: external)
+        try Data("different".utf8).write(to: f.output.appending(path:"b.txt"))
+        func item(_ handle: CJ, _ name: String) -> CJ { .object(["handle":handle,"directory":dir,"name":.string(name)]) }
+        let batch = [item(a,"a.txt"), item(b,"B.txt"), item(c,"c.txt"), item(c,"../escape.txt"),item(.string("fake"),"d.txt")]
+        let report = try await f.call("plan",.object(["action":.string("move"), "items":.array(batch)]))
+        #expect(report["data"]?["items"]?.list.map { $0["status"]?.text } == ["ready","conflict","conflict","invalid","denied"])
+        await #expect(throws:ComponentAdapterError.conflict) { try await f.call("move",.object(["items":.array(batch)])) }
+        let id = UUID()
+        let review = try await f.call("move",batch[0],id:id)
+        #expect(review["status"] == .string("waiting"))
+        #expect(review["review"]?["arguments"]?.text.contains("output/a.txt") == true)
+        #expect(review["review"]?["arguments"]?.text.contains(a.text) == false)
+        #expect(!FileManager.default.fileExists(atPath:f.output.appending(path:"a.txt").path))
+        await #expect(throws:(any Error).self) { try await f.call("approve",id:id,device:f.first) }
+        let committed = try await f.call("approve",id:id)
+        #expect(committed["data"]?["items"]?.list.first?["status"] == .string("ok"))
+        let receipt = try await f.call("receipt", .object(["receipt":.id(id)]))
+        #expect(receipt["data"] == committed["data"])
+        await #expect(throws:ComponentAdapterError.denied) { try await f.call("receipt", .object(["receipt":.id(id)]),device:f.first) }
+        #expect(try await f.call("move",batch[0],id:id)["status"] == .string("ok"))
+        #expect(!FileManager.default.fileExists(atPath:f.folder.appending(path:"a.txt").path))
+        #expect(try Data(contentsOf:f.output.appending(path:"a.txt")) == Data("abd".utf8))
+        #expect(try Data(contentsOf:f.output.appending(path:"b.txt")) == Data("different".utf8))
+        #expect(try Data(contentsOf:f.folder.appending(path:"b.txt")) == Data("abd".utf8))
+        #expect(try Data(contentsOf:external) == Data("untouched".utf8))
+    }
+
+    @Test func batchCopyAndCollisionRecheck() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let f = try await FileSaveFixture.make(root, sameFolder: true)
+        let (a,b,_,dir) = try await f.listing()
+        func item(_ handle: CJ, _ name: String) -> CJ { .object(["handle":handle,"directory":dir,"name":.string(name)]) }
+        let ring = try await f.call("plan", .object(["action":.string("move"),"items":.array([item(a,"b.txt"),item(b,"a.txt")])]))
+        #expect(ring["data"]?["items"]?.list.map { $0["status"]?.text } == ["conflict","conflict"])
+        await #expect(throws:ComponentAdapterError.conflict) {
+            try await f.call("create",.object(["items":.array([item(a,"D.txt"),item(b,"d.txt")])]))
+        }
+        let batch = CJ.object(["items":.array([item(a,"d.txt"),.object(["directory":dir,"name":.string("folder"),"folder":.bool(true)])])])
+        let id = UUID(), race = UUID()
+        _ = try await f.call("create",batch,id:id)
+        _ = try await f.call("create",batch,id:race)
+        let response = try await f.call("approve",id:id)
+        #expect(response["data"]?["items"]?.list.count == 2)
+        #expect(try Data(contentsOf:f.folder.appending(path:"d.txt")) == Data("abd".utf8))
+        await #expect(throws:ComponentAdapterError.conflict) { try await f.call("approve",id:race) }
+        let single = UUID()
+        _ = try await f.call("delete",.object(["handle":a]),id:single)
+        _ = try await f.call("approve",id:single)
+        #expect(try Data(contentsOf:f.folder.appending(path:FileSaveStep.recovery(single))) == Data("abd".utf8))
+    }
+
+    @Test func formatOutputAndApprovalTimeReplacement() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let f = try await FileSaveFixture.make(root)
+        let (a,b,_,dir) = try await f.listing()
+        let workers = Bundle(for:FileSaveBundle.self).bundleURL.deletingLastPathComponent()
+        let runner = ComponentDelivery(testHostHandler:{ try await FormatHost.execute($0,directory:workers) })
+        let reply = try await f.call("transform",.object(["name":.string("new.txt"),
+            "params":.object(["text":.string("new")])]),delivery:runner)
+        let staged = try #require(reply["data"]?["file"]?["handle"])
+        await #expect(throws:ComponentAdapterError.denied) { try await f.call("update", .object(["handle":a,"staged":staged])) }
+        let create = UUID()
+        _ = try await f.call("create", .object(["directory":dir,"handle":staged,"name":.string("fresh.txt")]), id:create)
+        _ = try await f.call("approve",id:create)
+        #expect(try Data(contentsOf:f.output.appending(path:"fresh.txt")) == Data("new".utf8))
+        // Synthetic worker for an edit. TextFormat itself only creates new files.
+        let editor = ComponentDelivery(testHostHandler:{ request in
+            try await HostFiles.stage(request,name:"edited.txt",bytes:Data("edited".utf8))
+        })
+        let result = try await f.call("transform", .object(["handle":a,"attachments":.array([b])]),delivery:editor)
+        let edited = try #require(result["data"]?["handle"])
+        let update = CJ.object(["handle":a,"staged":edited])
+        await #expect(throws:ComponentAdapterError.denied) { try await f.call("update", .object(["handle":b,"staged":edited])) }
+        let id = UUID(), stale = UUID()
+        _ = try await f.call("update", update,id:id)
+        _ = try await f.call("create",.object(["directory":dir,"handle":edited,"name":.string("stale.txt")]),id:stale)
+        _ = try await f.call("approve",id:id)
+        #expect(try Data(contentsOf:f.folder.appending(path:"a.txt")) == Data("edited".utf8))
+        await #expect(throws:ComponentAdapterError.conflict) { try await f.call("approve",id:stale) }
+        #expect(!FileManager.default.fileExists(atPath:f.output.appending(path:"stale.txt").path))
+    }
+}
+#endif

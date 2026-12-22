@@ -253,7 +253,7 @@ struct ComponentInvocation: Sendable {
         return result
     }
 
-    func receipt(_ status:String, result:CJ? = nil, grant:String? = nil) throws -> CJ {
+    func receipt(_ status:String, result:CJ? = nil, grant:String? = nil, fileJournal:CJ? = nil) throws -> CJ {
         var row:[String:CJ] = ["status":.string(status),"device":.id(device),"binding":.id(binding.id),
             "version":.int(binding.version),"digest":.string(try TaskBasis.fingerprint(payload)),
             "generation":binding.generation.map(CJ.id) ?? .null, "source":.string(source.name),
@@ -277,6 +277,7 @@ struct ComponentInvocation: Sendable {
         }
         if let result { row["resultDigest"] = .string(try TaskBasis.fingerprint(result)) }
         row["hostGrant"] = grant.map(CJ.string)
+        row["fileJournal"] = fileJournal
         if status == "waiting" { row["payload"] = payload }
         return .object(row)
     }
@@ -296,6 +297,8 @@ struct ComponentInvocation: Sendable {
         let sensitive = Self.needsApproval(op,payload:payload)
         if !sensitive && approval != nil { throw Abort(.conflict) }
         if sensitive {
+            let fileDetails = approval == nil && initial.components.receipts[id] == nil
+                ? try await fileReview(op, state:initial, grant:grant) : nil
             let decision: CJ? = try await store.update { state in
                 guard try resolve(state,name:name) == op else { throw Abort(.conflict) }
                 if let grant, try hostGrant(op,in:state) != grant { throw Abort(.conflict) }
@@ -320,7 +323,10 @@ struct ComponentInvocation: Sendable {
                 let bytes = try JSONEncoder().encode(input)
                 guard bytes.count <= 524288 else { throw ComponentAdapterError.limit }
                 let fields: String
-                if bytes.count > 8192, op["execution"]?["adapter"] == .string("storage"),
+                if let fileDetails {
+                    guard fileDetails.utf8.count <= 32768 else { throw ComponentAdapterError.limit }
+                    fields = fileDetails
+                } else if bytes.count > 8192, op["execution"]?["adapter"] == .string("storage"),
                    let batch = input["records"]?.arrayValue {
                     fields = "\(batch.count) records · SHA-256 " + (try TaskBasis.fingerprint(input))
                 } else {
@@ -391,7 +397,7 @@ struct ComponentInvocation: Sendable {
                 try await store.update { state in
                     // A completed effect is final even if authority changed during delivery.
                     if state.components.receipts[id]?["status"] == .string("dispatching") {
-                        state.components.receipts[id] = try receipt("ok",result:data,grant:grant)
+                        state.components.receipts[id] = try receipt("ok",result:data,grant:grant,fileJournal:state.components.receipts[id]?["fileJournal"])
                     }
                 }
             }
@@ -406,8 +412,9 @@ struct ComponentInvocation: Sendable {
                         // A transaction that failed before commit did not mutate
                         // the local dataset. External delivery is conservative.
                         let local = op["execution"]?["adapter"] == .string("storage")
-                        let conflict = (error as? ComponentAdapterError) == .conflict
-                        state.components.receipts[id] = try receipt(local || conflict ? "failed" : "unknown",grant:grant)
+                        let journal = state.components.receipts[id]?["fileJournal"]
+                        let conflict = (error as? ComponentAdapterError) == .conflict && journal == nil
+                        state.components.receipts[id] = try receipt(local || conflict ? "failed" : "unknown",grant:grant,fileJournal:journal)
                     }
                 }
             }

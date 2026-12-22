@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 
 /// Process-local handles. A restart cannot resurrect a selected object or a
 /// partially completed transfer. The caller must also recheck the live grant.
-struct HostFileScope: Equatable, Sendable {
+struct HostFileScope: Equatable, Sendable, Encodable {
     var workspace: UUID
     var installation: String
     var package: String
@@ -30,6 +30,9 @@ struct HostFile: Sendable {
     let name: String
     let size: Int
     let actions: Set<String>
+    // Host-only provenance. Never accept this list from a save operation.
+    var dependencies: [String] = []
+    var original: String?
     var kind: String {
         switch source {
         case .external(let pin): pin.name == nil ? "directory" : "external"
