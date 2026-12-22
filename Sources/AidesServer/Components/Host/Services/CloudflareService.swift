@@ -22,7 +22,7 @@ enum CloudflareService: ServiceAdapter {
     static let routes: [ServiceRoute] = [
         route("zones", ["zone.read"], inputs: ["cursor"]),
         route("zone", ["zone.read"], widget: true),
-    ]
+    ] + CloudflareAPI.inventoryRoutes
 
     static func execute(_ session: ServiceSession) async throws -> CJ {
         let api = try CloudflareAPI(session)
@@ -147,11 +147,16 @@ struct CloudflareAPI {
             guard resource == account else { throw ComponentAdapterError.denied }
             return try await page(["zones"], query: [.init(name: "account.id", value: account)]) { try zone($0) }
         }
+        if ["workers","versions","deployments","pages","pagedeployments","buckets"].contains(operation) {
+            return try await inventory()
+        }
         guard CloudflareService.validID(zoneID) else { throw ComponentAdapterError.denied }
         let response = try await rest(zones)
         let current = try zone(response["result"] ?? .null, expected: zoneID)
         let name = try current.field("name")
         switch operation {
+        case "settings": return try await settings()
+        case "certificates": return try await certificates()
         case "zone": return result([current], fields: ["zone":.string(name)])
         default: throw ComponentAdapterError.denied
         }

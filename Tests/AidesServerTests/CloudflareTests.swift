@@ -114,6 +114,15 @@ struct CloudflareTests {
         #expect(try await call("zones", ["resource":.string(account)])["data"]?["next"] == .string("2"))
         #expect(try await call("zones", ["resource":.string(account), "cursor":.string("2")])["data"]?["next"] == nil)
         #expect(try await call("zones", ["resource":.string(account), "cursor":.string("3")])["data"]?["retryAfter"] == .int(21))
+        for (name, index, title) in [("workers",0,"demo"), ("versions",4,"v1"), ("deployments",4,"prod"),
+                                     ("pages",0,"site"), ("pagedeployments",5,"preview"), ("buckets",0,"bucket"),
+                                     ("certificates",1,"cert")] {
+            let result = try await call(name, ["resource":.string(resources[index])])["data"]
+            #expect(result?["items"]?.list.first?["title"] == .string(title))
+            #expect(!String(decoding:try JSONEncoder().encode(result),as:UTF8.self).contains("never"))
+        }
+        #expect(try await call("settings",selection)["data"]?["status"] == .string("partial"))
+        await #expect(throws: ComponentAdapterError.denied) { try await call("versions",selection) }
         let profile = try #require(try CloudflareOAuth.profile(.init(clientID: "fixture", remoteScopes: ["account.read":["account.read"]])))
         let callback = try await OAuthCallback(provider:profile,expiry:.now + .seconds(30))
         defer { callback.close() }

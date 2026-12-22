@@ -84,6 +84,25 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.ok(site)
         if path == "zones/" + "c"*32:
             return self.ok(dict(site, id="c"*32, account=dict(id="d"*32)))
+        if path.startswith("zones/"+zone+"/settings/"):
+            key = path.split("/")[-1]
+            if key == "security_level":
+                return self.respond(403, {})
+            return self.ok(dict(id=key, value=300 if key == "browser_cache_ttl" else "on"))
+        if path == "zones/"+zone+"/ssl/certificate_packs":
+            return self.ok([dict(id="cert", status="active")])
+        data = {
+            "workers/scripts": [dict(id="demo", secret="never")],
+            "workers/scripts/demo/versions": dict(items=[dict(id="v1")]),
+            "workers/scripts/demo/deployments": dict(deployments=[dict(id="prod", versions=[dict(version_id="v1")])]),
+            "pages/projects": [dict(name="site", deployment_configs=dict(secret="never"))],
+            "pages/projects/site/deployments": [dict(id="preview", project_name="site")],
+            "r2/buckets": dict(buckets=[dict(name="bucket")]),
+        }
+        if path.startswith("accounts/"+account+"/"):
+            key = path.split("/", 2)[2]
+            if key in data:
+                return self.ok(data[key])
         return self.respond(403, {})
 
     do_POST = do_GET = do_PATCH = do_DELETE = request
