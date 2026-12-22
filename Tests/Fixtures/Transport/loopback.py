@@ -28,6 +28,10 @@ subjectAltName = DNS:origin.test,DNS:download.test
 openssl("req", "-new", "-newkey", "rsa:2048", "-nodes", "-x509", "-days", "2",
         "-config", "config", "-extensions", "root", "-subj", "/CN=Fixture CA",
         "-keyout", "ca.key", "-out", "ca.pem")
+if sys.argv[1] == "untrusted":
+    openssl("req", "-new", "-newkey", "rsa:2048", "-nodes", "-x509", "-days", "2",
+            "-config", "config", "-extensions", "root", "-subj", "/CN=Other CA",
+            "-keyout", "other.key", "-outform", "DER", "-out", "other.der")
 openssl("x509", "-in", "ca.pem", "-outform", "DER", "-out", "ca.der")
 openssl("req", "-new", "-newkey", "rsa:2048", "-nodes", "-config", "config",
         "-subj", "/CN=origin.test", "-keyout", "server.key", "-out", "server.csr")
@@ -99,7 +103,7 @@ class Server(socketserver.ThreadingTCPServer):
                     return
                 sock.sendall(b"220 secure\r\n")
         with tls.wrap_socket(sock, server_side=True) as secured:
-            if mode == "http":
+            if mode in ("http", "untrusted"):
                 Handler(secured, address, self)
             elif mode == "imaps":
                 secured.sendall(b"* OK ready\r\n")

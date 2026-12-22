@@ -1,5 +1,6 @@
 import Foundation
 import NIOCore
+import os
 
 enum ServiceTransportError: Error, Equatable {
     case endpoint, address, redirect, limit, pagination, request, response, timeout, connection
@@ -15,6 +16,23 @@ struct ServiceEndpoint: Sendable {
     let authority: String
     private let base: URLComponents
     private let root: [String]
+    private let privatePeer = OSAllocatedUnfairLock<SocketAddress?>(initialState: nil)
+
+    /// Reuse this endpoint across a sequence of pages/requests. A private DNS
+    /// name must resolve to one unambiguous peer throughout the operation.
+    func select(_ addresses: [SocketAddress]) throws -> SocketAddress {
+        try ServiceAddress.verify(addresses, privateNetwork: privateNetwork)
+        guard let selected = addresses.first, addresses.allSatisfy({ $0.port == port })
+        else { throw ServiceTransportError.address }
+        if privateNetwork {
+            try privatePeer.withLock { pin in
+                guard addresses.allSatisfy({ $0 == selected }), pin == nil || pin == selected
+                else { throw ServiceTransportError.address }
+                pin = selected
+            }
+        }
+        return selected
+    }
 
     init(official: String) throws {
         try self.init(bound: official, privateNetwork: false)
