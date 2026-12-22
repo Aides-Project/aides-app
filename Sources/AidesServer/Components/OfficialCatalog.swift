@@ -5,7 +5,11 @@ import Foundation
 /// The registry signs the original UTF-8 payload. No re-encoding or key supplied by
 /// the network can influence which bytes or which public key we verify.
 struct OfficialCatalog: Sendable {
-    static let url = "https://registry.aides.dev/v1/index.json"
+    // The URL and expected signed schema are selected locally, never by the
+    // envelope, a paired client, or a failed fetch. v1 is for legacy verification.
+    enum Channel: Int, Codable, Sendable { case v1 = 1, v2 = 2 }
+    static let channel = Channel.v2
+    static let url = "https://registry.aides.dev/v\(channel.rawValue)/index.json"
     static let ownerID = 368857922
     static let trustedKeys = [
         "aides-registry-2026": "kCjR8wjSNyD4E8KI+aypMH0Xlb+mKs235qofB3L7pu0="
@@ -15,12 +19,28 @@ struct OfficialCatalog: Sendable {
     static let clockError = StorageError("The official catalog is expired or the system clock is incorrect.")
 
     struct Stamp: Codable, Equatable, Sendable {
+        let schemaVersion: Channel
         let revision: Int
         let digest: String
 
+        init(schemaVersion: Channel, revision: Int, digest: String) {
+            self.schemaVersion = schemaVersion
+            self.revision = revision
+            self.digest = digest
+        }
+
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            // Only stamps written before channel separation omitted the version.
+            schemaVersion = values.contains(.schemaVersion) ? try values.decode(Channel.self, forKey: .schemaVersion) : .v1
+            revision = try values.decode(Int.self, forKey: .revision)
+            digest = try values.decode(String.self, forKey: .digest)
+        }
+
         func validate(after previous: Stamp?) throws {
             guard let previous else { return }
-            guard OfficialCatalog.positive(previous.revision), previous.digest.wholeMatch(of: /[a-f0-9]{64}/) != nil,
+            guard schemaVersion == previous.schemaVersion, OfficialCatalog.positive(previous.revision),
+                  previous.digest.wholeMatch(of: /[a-f0-9]{64}/) != nil,
                   revision > previous.revision || self == previous else { throw OfficialCatalog.changed }
         }
     }
@@ -30,7 +50,7 @@ struct OfficialCatalog: Sendable {
     let expiresAt: Date
     let entries: [CJ]
 
-    init(_ document: Data, keys: [String: String]) throws {
+    init(_ document: Data, keys: [String: String], expected: Channel = Self.channel) throws {
         let invalid = Self.invalid
         func parse(_ bytes: Data) throws -> CJ {
             guard bytes.count <= 5_242_880, !bytes.starts(with: [0xef, 0xbb, 0xbf]),
@@ -52,10 +72,10 @@ struct OfficialCatalog: Sendable {
         let signature = try base64(envelope["signature"]?.stringValue)
         guard signature.count == 64, key.isValidSignature(signature, for: bytes) else { throw invalid }
         let payload = try parse(bytes)
-        guard payload.objectValue?.count == 5, payload["schemaVersion"] == .int(1),
+        guard payload.objectValue?.count == 5, payload["schemaVersion"] == .int(expected.rawValue),
               let revision = payload["revision"]?.intValue, Self.positive(revision),
               let items = payload["entries"]?.arrayValue else { throw invalid }
-        stamp = Stamp(revision: revision, digest: LocalImport.digest(bytes))
+        stamp = Stamp(schemaVersion: expected, revision: revision, digest: LocalImport.digest(bytes))
         let formatter = ISO8601DateFormatter()
         func time(_ field: String) throws -> Date {
             guard let string = payload[field]?.stringValue, string.utf8.count == 20,
@@ -72,7 +92,7 @@ struct OfficialCatalog: Sendable {
             let id = try item.field("id")
             guard last < id, let number = item["repositoryID"]?.intValue, Self.positive(number),
                   ids.insert(number).inserted else { throw invalid }
-            try Self.validate(item, id: id)
+            try Self.validate(item, id: id, channel: expected)
             last = id
         }
         entries = items
@@ -84,7 +104,7 @@ struct OfficialCatalog: Sendable {
 
     private static func positive(_ n: Int) -> Bool { (1...9_007_199_254_740_991).contains(n) }
 
-    private static func validate(_ item: CJ, id: String) throws {
+    private static func validate(_ item: CJ, id: String, channel: Channel) throws {
         try item.fields("id name description category repository ownerID repositoryID version minAidesVersion filename digest commit size license entries capabilities", id)
         for key in ["name", "license"] where key != "license" || item[key] != nil {
             _ = try item.field(key)
@@ -120,8 +140,10 @@ struct OfficialCatalog: Sendable {
                   operations.insert(connector + ":" + operation).inserted,
                   ["http","files","storage","javascript","cli","mcp","browser","host"].contains(try op.field("adapter"))
             else { throw invalid }
-            if op["adapter"] == .string("host"), try PackageContract.precedes(item.field("minAidesVersion"), HostCapability.minimum) {
-                throw invalid
+            if op["adapter"] == .string("host") {
+                guard channel == .v2,
+                      try !PackageContract.precedes(item.field("minAidesVersion"), HostCapability.minimum)
+                else { throw invalid }
             }
             _ = try op.packageArray("effects", id, choices: ["read","create","update","delete","execute","outbound"])
             _ = try op.packageArray("availability", id, choices: ["agent","view","widget","automation","script"])

@@ -5,13 +5,14 @@ import Foundation
 /// is atomic and never rewrites the transcript or changes the edit revision.
 extension OfficialCatalog {
     static func accepted(_ tx: StoreTransaction) throws -> Stamp? {
-        guard let bytes = try tx.rows("SELECT stamp FROM signed_catalog_v1 WHERE id = 1").first else { return nil }
+        guard let bytes = try tx.rows("SELECT stamp FROM signed_catalog_v2 WHERE id = 1").first else { return nil }
         return try JSONDecoder().decode(Stamp.self, from: bytes)
     }
 
     func accept(_ bytes: Data, in tx: StoreTransaction) throws {
+        guard stamp.schemaVersion == Self.channel else { throw Self.invalid }
         try tx.write("""
-            CREATE TABLE IF NOT EXISTS signed_catalog_v1 (
+            CREATE TABLE IF NOT EXISTS signed_catalog_v2 (
                 id INTEGER PRIMARY KEY CHECK (id = 1), stamp BLOB NOT NULL, envelope BLOB NOT NULL
             )
             """)
@@ -19,13 +20,13 @@ extension OfficialCatalog {
         try stamp.validate(after: previous)
         try checkTime()
         if previous == stamp,
-           try tx.rows("SELECT envelope FROM signed_catalog_v1 WHERE id = 1").first == bytes { return }
-        try tx.write("INSERT OR REPLACE INTO signed_catalog_v1(id, stamp, envelope) VALUES(1, ?, ?)",
+           try tx.rows("SELECT envelope FROM signed_catalog_v2 WHERE id = 1").first == bytes { return }
+        try tx.write("INSERT OR REPLACE INTO signed_catalog_v2(id, stamp, envelope) VALUES(1, ?, ?)",
                      [.blob(try JSONEncoder().encode(stamp)), .blob(bytes)])
     }
 
     static func cached(in tx: StoreTransaction, keys: [String:String]) throws -> OfficialCatalog {
-        guard let bytes = try tx.rows("SELECT envelope FROM signed_catalog_v1 WHERE id = 1").first else { throw invalid }
+        guard let bytes = try tx.rows("SELECT envelope FROM signed_catalog_v2 WHERE id = 1").first else { throw invalid }
         let catalog = try OfficialCatalog(bytes, keys: keys)
         guard try accepted(tx) == catalog.stamp else { throw changed }
         return catalog
