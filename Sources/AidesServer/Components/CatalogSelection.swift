@@ -14,7 +14,7 @@ struct ComponentInstallSource: Sendable {
         try catalog.checkTime()
         guard try OfficialCatalog.accepted(tx) == catalog.stamp,
               request["workspaceID"]?.uuid == state.workspaceID,
-              let entry = request["catalogEntry"] else { throw OfficialCatalog.changed }
+              let entry = request["catalogEntry"], catalog.entries.contains(entry) else { throw OfficialCatalog.changed }
         try CatalogSelection(entry: entry, in: state).checkTarget(request)
     }
 }
@@ -24,7 +24,7 @@ struct CatalogSelection: Sendable {
     let existing: InstalledComponent?
     let status: String
 
-    init(entry: CJ, in state: ServerState, damaged: Set<String> = []) {
+    init(entry: CJ, in state: ServerState, damaged: Set<String> = [], client: CJ? = nil) {
         self.entry = entry
         let matches = (state.installed ?? [:]).values.filter { item in
             guard let source = item.github else { return false }
@@ -32,7 +32,14 @@ struct CatalogSelection: Sendable {
                 (source.official && item.manifest.id == entry["id"]?.text)
         }
         existing = matches.first
-        if (try? PackageContract.supports(entry["minAidesVersion"]?.text ?? "")) != true {
+        // Old clients can still use entries without host adapters. The host
+        // update coordinator has no paired client and checks its own ABI.
+        let requiresHost = entry["capabilities"]?.list.contains { $0["adapter"] == .string("host") } == true
+        if requiresHost, let client, !HostCapability.allCases.contains(where: {
+            client["hostCapabilities"]?[$0.rawValue] == .int(HostCapability.version)
+        }) {
+            status = "incompatible"
+        } else if (try? PackageContract.supports(entry["minAidesVersion"]?.text ?? "")) != true {
             status = "incompatible"
         } else if let item = existing {
             guard matches.count == 1, let previous = item.github, previous.official,
@@ -69,14 +76,15 @@ extension OperationGateway {
         let common = "action revision installation"
         if request["installation"] != nil { _ = try request.identifier("installation") }
         if request["delivery"] == .string("registry") {
-            try request.fields(common + " delivery workspaceID deviceID generation catalogEntry catalogRevision", "registry")
-            guard request["workspaceID"]?.uuid == scope.workspace, request["deviceID"]?.uuid == scope.device,
+            try request.fields(common + " delivery workspaceID deviceID generation catalogEntry catalogRevision registryVersion hostCapabilities", "registry")
+            guard request["registryVersion"] == nil || request["registryVersion"] == .int(OfficialCatalog.channel.rawValue),
+                  request["workspaceID"]?.uuid == scope.workspace, request["deviceID"]?.uuid == scope.device,
                   let reviewed = request["catalogEntry"], let revision = request["catalogRevision"]?.intValue, revision > 0
             else { throw OfficialCatalog.changed }
             let first = try await currentCatalog(service, scope: scope, distribution: distribution)
             guard first.stamp.revision >= revision, let entry = first.entries.first(where: { $0 == reviewed }) else { throw OfficialCatalog.changed }
-            try CatalogSelection(entry: entry, in: state).checkTarget(request)
-            let (package, origin) = try await distribution.download(entry)
+            try CatalogSelection(entry: entry, in: state, client: request).checkTarget(request)
+            let (package, origin) = try await distribution.download(entry, advertised: request["hostCapabilities"])
             // The entry may be withdrawn while the archive is in flight. A renewal
             // or a change to another entry is fine if this exact choice remains.
             let current = try await currentCatalog(service, scope: scope, distribution: distribution)

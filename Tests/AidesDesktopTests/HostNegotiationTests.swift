@@ -5,6 +5,15 @@ import Testing
 
 @MainActor
 struct HostNegotiationTests {
+    @Test func registryReviewAndConfirmationAdvertiseLocalCapabilities() async throws {
+        let client = ComponentClient(area:nil) { fields in
+            #expect(fields["hostCapabilities"] == HostCapability.advertisement)
+            return .object([:])
+        }
+        _ = try await client.request("index")
+        _ = try await client.request("install", ["delivery":.string("registry"), "hostCapabilities":.null])
+    }
+
     @Test func requiresBothSidesToUnderstandEveryHostCapability() async throws {
         let area = UUID()
         let page = ComponentJSON.object(["id":.string("page"),"version":.number(1),"enabled":.bool(true),

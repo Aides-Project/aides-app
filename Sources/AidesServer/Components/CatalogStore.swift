@@ -49,7 +49,7 @@ extension OperationGateway {
         return catalog
     }
 
-    func officialIndex(_ service: AidesService, scope: OperationScope, distribution: ComponentDistribution) async throws -> CJ {
+    func officialIndex(_ service: AidesService, scope: OperationScope, distribution: ComponentDistribution, client: CJ) async throws -> CJ {
         guard let device = scope.device else { throw OperationGateway.Denied() }
         let catalog: OfficialCatalog
         let reason: String?
@@ -71,13 +71,14 @@ extension OperationGateway {
         let damaged = Set(try inventory(current, device: device).invalid)
         var selections = [String:CJ]()
         for entry in catalog.entries {
-            let selection = CatalogSelection(entry: entry, in: current, damaged: damaged)
+            let selection = CatalogSelection(entry: entry, in: current, damaged: damaged, client: client)
             selections[try entry.field("id")] = selection.projection
         }
         let formatter = ISO8601DateFormatter()
         return .object([
             "workspaceID": .id(scope.workspace), "deviceID": .id(device),
-            "schemaVersion": .int(1), "catalogRevision": .int(catalog.stamp.revision),
+            "schemaVersion": .int(1), "registryVersion": .int(catalog.stamp.schemaVersion.rawValue),
+            "catalogRevision": .int(catalog.stamp.revision),
             "revision": .int(current.contextRevision ?? 0),
             "issuedAt": .string(formatter.string(from: catalog.issuedAt)),
             "expiresAt": .string(formatter.string(from: catalog.expiresAt)),
