@@ -44,9 +44,11 @@ internal sealed partial class Pptx
         foreach (var master in main.Element(P + "sldMasterIdLst")!.Elements(P + "sldMasterId"))
         {
             var path = Target(Main, master, "slideMaster");
+            CheckPart(path, "sldMaster", "slideMaster");
             foreach (var item in Part(path).Element(P + "sldLayoutIdLst")!.Elements(P + "sldLayoutId"))
             {
                 var layout = Target(path, item, "slideLayout");
+                CheckPart(layout, "sldLayout", "slideLayout");
                 if (Single(layout, "slideMaster") != path) throw new InvalidDataException();
                 layouts.Add(Id(item), layout);
                 if (layouts.Count > 512) throw new FormatLimitException();
@@ -54,11 +56,36 @@ internal sealed partial class Pptx
         }
         foreach (var item in main.Element(P + "sldIdLst")?.Elements(P + "sldId") ?? [])
         {
-            slides.Add(Id(item), Target(Main, item, "slide"));
+            string path = Target(Main, item, "slide");
+            CheckPart(path, "sld", "slide");
+            if (Single(path, "notesSlide") is { } notesPath)
+            {
+                CheckPart(notesPath, "notes", "notesSlide");
+                if (Single(notesPath, "slide") != path) throw new InvalidDataException();
+            }
+            slides.Add(Id(item), path);
             if (slides.Count > 200) throw new FormatLimitException();
         }
         if (slides.Values.Distinct().Count() != slides.Count || layouts.Values.Distinct().Count() != layouts.Count)
             throw new InvalidDataException();
+    }
+
+    // A relationship type alone cannot authorize interpreting a notes slide as
+    // a visible slide. Verify the content type, XML role and notes backlink too.
+    private void CheckPart(string path, string tag, string role)
+    {
+        if (ContentType(path) != Presentation + role + "+xml" || Part(path).Name != P + tag)
+            throw new InvalidDataException();
+        foreach (var node in Part(path).Descendants().Where(e =>
+            e.Name == A + "hlinkClick" || e.Name == A + "hlinkMouseOver"))
+        {
+            if (node.Attribute("action") is { } action &&
+                action.Value is not ("ppaction://hlinksldjump" or "ppaction://noaction") &&
+                !action.Value.StartsWith("ppaction://hlinkshowjump?jump=", StringComparison.Ordinal))
+                throw new UnauthorizedAccessException();
+            if ((string?)node.Attribute(R + "id") is { Length: > 0 })
+                Target(path, node, "slide");
+        }
     }
 
     // Only ordinary text runs with a single style can safely be rewritten.
@@ -81,8 +108,8 @@ internal sealed partial class Pptx
     }
 
     private static bool Editable(XElement root, XElement shape) =>
-        !root.Descendants(P + "timing").Any() && !root.Descendants(P + "extLst").Any() &&
-        !shape.Descendants().Attributes().Any(a => a.Name.LocalName is "noTextEdit" or "noSelect" &&
+        !root.Descendants(P + "timing").Any() && !shape.Descendants(P + "extLst").Any() &&
+        !shape.Descendants().Attributes().Any(a => (a.Name.LocalName is "noTextEdit" or "noSelect" or "noChangeShapeType") &&
             a.Value is "1" or "true") &&
         (shape.Name == P + "sp" && Plain(shape.Element(P + "txBody")) ||
          shape.Name == P + "pic" && shape.Descendants(A + "blip").Count() == 1 &&
@@ -115,7 +142,9 @@ internal sealed partial class Pptx
         else if (shape.Name == P + "pic")
         {
             kind = "image";
-            Target(path, shape.Element(P + "blipFill")!.Element(A + "blip")!, "image", "embed");
+            var media = Target(path, shape.Element(P + "blipFill")!.Element(A + "blip")!, "image", "embed");
+            if (!ContentType(media).StartsWith("image/", StringComparison.Ordinal)) throw new InvalidDataException();
+            warnings.Add($"image-fit-unverified:{slide}:{id}");
         }
         else if (shape.Name == P + "graphicFrame" && shape.Descendants(A + "tbl").SingleOrDefault() is { } table)
         {
@@ -149,7 +178,8 @@ internal sealed partial class Pptx
     private object Page(uint id, string path)
     {
         var root = Part(path);
-        uint layout = layouts.Single(l => l.Value == Single(path, "slideLayout")).Key;
+        var selected = Single(path, "slideLayout");
+        uint layout = layouts.Single(l => l.Value == selected).Key;
         var nodes = Shapes(root).ToArray();
         if (nodes.Length > 512) throw new FormatLimitException();
         if (nodes.Select(s => Id(Info(s))).Distinct().Count() != nodes.Length) throw new InvalidDataException();

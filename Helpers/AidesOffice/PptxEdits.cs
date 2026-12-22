@@ -81,12 +81,12 @@ internal sealed partial class Pptx
     private void Apply(JsonElement edits, byte[][] images)
     {
         if (edits.GetArrayLength() is < 1 or > 128) throw new FormatLimitException();
-        if (Part(Main).Descendants(P + "modifyVerifier").Any()) throw new UnauthorizedAccessException();
+        if (Part(Main).Descendants().Any(e => e.Name.LocalName == "modifyVerifier")) throw new UnauthorizedAccessException();
         nextSlideId = checked(slides.Keys.DefaultIfEmpty(255u).Max() + 1);
         foreach (var e in edits.EnumerateArray())
         {
             var op = e.GetProperty("op").GetString();
-            if (op == "add") { Add(e, images); continue; }
+            if (op == "add") { CheckOrder(); Add(e, images); continue; }
             if (op == "order") { Order(e); continue; }
             uint id = e.GetProperty("slide").GetUInt32();
             string path = slides[id];
