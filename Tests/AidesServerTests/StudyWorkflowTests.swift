@@ -78,6 +78,11 @@ struct StudyWorkflowTests {
                 views[name] = state.bindings?.last
             }
             state.components.areaMembers = [area:bindings.values.map(\.component)]
+            let reminders = try #require(bindings["reminders"])
+            try state.editAutomation(.object(["action":.string("automate"),"binding":.id(reminders.id),
+                "name":.string("Study reminders"),"operation":.string("list"),"notice":.string("due"),
+                "target":.id(f.owner),"time":.string("09:00"),"trigger":.string("record"),
+                "timeZone":.string("Asia/Shanghai"),"budget":.int(8),"input":.object([:])]),device:f.owner)
             return (bindings,views)
         }
         let runner = Bundle(for:StudyBundle.self).bundleURL.deletingLastPathComponent().appending(path:"AidesComponentRunner")
@@ -132,7 +137,7 @@ struct StudyWorkflowTests {
         let prompt = try plan.input.reviewableText()
         #expect(prompt.contains("Refraction changes") && !prompt.contains("PRIVATE-SECTION"))
         try plan.dependencies.validate(turn.request,state:await store.snapshot(),registry:registry)
-        let day = CJ.string("2028-02-29")
+        let day = CJ.string("2040-02-29")
         let calendar = try #require(connectors["calendar"])
         let free = try await gateway.invokeAgent(store:store,request:turn.request,binding:calendar,operation:"list",
             input:.object(["filter":.object(["date":day])]),host:service.host,delivery:io)
@@ -164,6 +169,26 @@ struct StudyWorkflowTests {
         }
         let final = try await page("tasks","list",.object([:]))
         #expect(final["data"]?["items"]?.list.first?["title"] == .string("Review refraction"))
+        // Advance an isolated copy of the service clock. The record's UTC time
+        // must override the default time and zone of the notification rule.
+        var notices = await store.snapshot()
+        let rule = try #require(notices.components.rules.keys.first)
+        let workspace = try #require(notices.workspaceID)
+        let due = try #require(NoticePlan.date(day:day.text,time:"15:00",zone:"UTC"))
+        let poll = CJ.object(["action":.string("notices"),"workspace":.id(workspace)])
+        try notices.advanceNotices(rule,now:due-1)
+        #expect(try notices.notices(poll,device:f.owner,now:due-1)["items"]?.list.isEmpty == true)
+        try notices.advanceNotices(rule,now:due)
+        #expect(try notices.notices(poll,device:f.peer,now:due)["items"]?.list.isEmpty == true)
+        let items = try #require(try notices.notices(poll,device:f.owner,now:due)["items"]?.list)
+        #expect(items.count == (allowReminder ? 1 : 0))
+        if allowReminder {
+            let event = try #require(items.first?["event"])
+            let target = try notices.notices(.object(["action":.string("openNotice"),"event":event,
+                "workspace":.id(workspace)]),device:f.owner,now:due)
+            #expect(target["view"]?.uuid == pages["reminders"]?.id && target["record"] == .string("notice"))
+            #expect(try notices.notices(poll,device:f.owner,now:due)["items"]?.list.isEmpty == true)
+        }
     }
 }
 #endif

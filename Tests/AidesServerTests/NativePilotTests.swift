@@ -135,7 +135,48 @@ struct NativePilotTests {
             let due = try await call("due",auto:true,widget:widget)
             #expect(due["data"]?["items"]?.list.count == 0)
         }
-        _ = try await approved("delete",.object(["revision":.int(2),"version":.int(2),"id":.string("study")]))
+        if key == "flashcards" {
+            var clock = after
+            try clock.editAutomation(.object(["action":.string("automate"),"binding":.id(connector.id),
+                "name":.string("Review"),"operation":.string("list"),"notice":.string("due"),
+                "target":.id(user.id),"time":.string("08:15"),"trigger":.string("record"),
+                "timeZone":.string("Australia/Melbourne"),"budget":.int(8),"input":.object([:])]),device:user.id)
+            let rule = try #require(clock.components.rules.keys.first)
+            let day = try #require(row["nextDate"]?.text)
+            let due = try #require(NoticePlan.date(day:day,time:"08:15",zone:"Australia/Melbourne"))
+            let poll = CJ.object(["action":.string("notices"),"workspace":.id(scope.workspaceID)])
+            try clock.advanceNotices(rule,now:due-1)
+            #expect(try clock.notices(poll,device:user.id,now:due-1)["items"]?.list.isEmpty == true)
+            try clock.advanceNotices(rule,now:due)
+            #expect(try clock.notices(poll,device:user.id,now:due)["items"]?.list.count == 1)
+            try clock.editAutomation(.object(["action":.string("pauseRule"),"rule":.id(rule),"enabled":.bool(false)]),device:user.id)
+            #expect(try clock.notices(poll,device:user.id,now:due)["active"]?.list.isEmpty == true)
+        }
+        var revision = 2
+        if key == "tasks" || key == "reminders" {
+            let transitions = key == "tasks" ? ["open"] : ["pending","cancelled"]
+            for status in transitions {
+                row["version"] = .int(revision)
+                row["status"] = .string(status)
+                if key == "reminders" {
+                    row["date"] = .string("2028-11-07")
+                    row["time"] = .string("17:30")
+                    row["zone"] = .string("Asia/Shanghai")
+                }
+                _ = try await approved("save",.object(["revision":.int(revision),"records":.array([.object(row)])]))
+                revision += 1
+                let current = try await call("list",auto:true)
+                let item = try #require(current["data"]?["items"]?.list.first)
+                #expect(item["status"] == .string(status) && item["version"] == .int(revision))
+                if let widget {
+                    let due = try await call("due",auto:true,widget:widget)
+                    #expect(due["data"]?["items"]?.list.count == 1)
+                } else {
+                    #expect(item["zone"] == row["zone"] && item["time"] == row["time"] && item["date"] == row["date"])
+                }
+            }
+        }
+        _ = try await approved("delete",.object(["revision":.int(revision),"version":.int(revision),"id":.string("study")]))
         let deleted = try await call("list",auto:true)
         #expect(deleted["data"]?["items"]?.list.count == 0)
     }
