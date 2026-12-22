@@ -207,5 +207,36 @@ class TableTests(unittest.TestCase):
         invoke(workbook(), edits=[dict(op="sort", sheet="Work", column="A", range="A1:D3")], reject="denied")
 
 
+class IntegrityTests(unittest.TestCase):
+    def test_extension_on_edited_sheet(self):
+        extension = (b'<extLst><ext uri="{B120DE71-682B-4014-990F-9604A4CEE474}">'
+                     b'<sample xmlns="urn:fixture" mark="same">untouched</sample></ext></extLst>')
+        source = patch(workbook(), first, b"</worksheet>", extension + b"</worksheet>")
+        _, copy = invoke(source, edits=[write("A2", 7)])
+        self.assertIn(extension, parts(copy)[first])
+
+    def test_dates_and_currency_neutral_amount(self):
+        edits = [write("A1", "1900-02-28", "date", "Sheet1"),
+                 write("A2", "1900-03-01", "date", "Sheet1"),
+                 write("B1", -1.23, "money", "Sheet1")]
+        _, data = invoke(edits=edits)
+        cells = invoke(data)[0]["cells"]
+        self.assertEqual([(c["type"], c["value"]) for c in cells],
+                         [("date", "1900-02-28"), ("money", "-1.23"), ("date", "1900-03-01")])
+        self.assertNotIn("$", cells[1]["format"])
+        self.assertEqual(load_workbook(BytesIO(data)).active["A2"].value, datetime(1900, 3, 1))
+        _, data = invoke(data, edits=[write("A1", "=A2", "formula", "Sheet1")])
+        self.assertEqual(invoke(data, range="A1")[0]["cells"][0]["value"], "1900-03-01")
+
+    def test_formula_and_workbook_guards(self):
+        for formula in ["=cmd|'demo'!A1", "=HYPERLINK(A1)", "=RTD(1)", "=[1]Sheet!A1", "=_xlfn.IMAGE(A2)"]:
+            invoke(workbook(formula), reject="denied")
+        invoke(workbook(), edits=[write("A1", "1+" + "(" * 98 + "1" + ")" * 98, "formula")], reject="limit")
+        invoke(workbook(), edits=[write("A1", "x" * 32768, "text")], reject="limit")
+        locked = patch(workbook(), "xl/workbook.xml", b"<workbookProtection", b'<workbookProtection lockStructure="1"')
+        invoke(locked, edits=[write("A1", 8)], reject="denied")
+        invoke(workbook(), edits=[dict(write("A2", 4), path="/unapproved")], reject="invalid")
+
+
 if __name__ == "__main__":
     unittest.main()
