@@ -23,6 +23,15 @@ final class ComponentProcess: Sendable {
         (allow file-read-metadata (subpath (param "ROOT")))
         """
 
+    // CoreCLR resolves its own executable and queries the page size at startup.
+    // No directory content, process launch, Mach service or network grants.
+    private static let formatRuntime = """
+        (allow file-read-metadata (path-ancestors (param "PROGRAM")))
+        (allow sysctl-read (sysctl-name-prefix "hw.pagesize")
+               (sysctl-name "hw.ncpu" "hw.memsize" "hw.logicalcpu" "hw.physicalcpu" "hw.activecpu" "kern.osrelease"))
+        """
+
+    private let byteLimit: Int
     private let pid: pid_t
     private let input: FileHandle
     private let output: FileHandle
@@ -36,7 +45,10 @@ final class ComponentProcess: Sendable {
         var missedChecks = 0
     }
 
-    init(program: String, arguments: [String] = [], directory: Int32? = nil, timeout: Duration = .seconds(8)) throws {
+    init(program: String, arguments: [String] = [], directory: Int32? = nil, timeout: Duration = .seconds(8),
+         formatWorker: Bool = false) throws {
+        guard !formatWorker || directory == nil else { throw ComponentAdapterError.denied }
+        byteLimit = (formatWorker ? 66 : 4) << 20
         let feed = Pipe(), stream = Pipe()
         input = feed.fileHandleForWriting
         output = stream.fileHandleForReading
@@ -48,6 +60,7 @@ final class ComponentProcess: Sendable {
         let program = String(cString:canonical)
         var command = ["/usr/bin/sandbox-exec", "-D", "PROGRAM=" + program]
         var profile = Self.policy
+        if formatWorker { profile += "\n" + Self.formatRuntime }
         if let directory {
             var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
             guard fcntl(directory, F_GETPATH, &path) == 0 else { throw ComponentAdapterError.conflict }
@@ -57,13 +70,14 @@ final class ComponentProcess: Sendable {
         }
         command += ["-p", profile, program] + arguments
         pid = try Self.launch(command, directory, feed.fileHandleForReading.fileDescriptor,
-                              stream.fileHandleForWriting.fileDescriptor)
+                              stream.fileHandleForWriting.fileDescriptor, formatWorker)
         try? feed.fileHandleForReading.close()
         try? stream.fileHandleForWriting.close()
         let deadline = ContinuousClock.now + timeout
         var clock = mach_timebase_info_data_t()
         mach_timebase_info(&clock)
-        let cpu = 3_000_000_000 * UInt64(clock.denom) / UInt64(max(1, clock.numer))
+        let maxMemory: UInt64 = (formatWorker ? 384 : 96) << 20
+        let cpu = UInt64(formatWorker ? 8 : 3) * 1_000_000_000 * UInt64(clock.denom) / UInt64(max(1, clock.numer))
         timer.schedule(deadline: .now() + .milliseconds(10), repeating: .milliseconds(10))
         timer.setEventHandler { [weak self] in
             guard let self else { return }
@@ -82,7 +96,7 @@ final class ComponentProcess: Sendable {
                 let size = Int32(MemoryLayout.size(ofValue: info))
                 let known = proc_pidinfo(pid, PROC_PIDTASKINFO, 0, &info, size) == size
                 state.missedChecks = known ? 0 : state.missedChecks + 1
-                if .now >= deadline || info.pti_resident_size > 96 << 20 || info.pti_total_user + info.pti_total_system > cpu {
+                if .now >= deadline || info.pti_resident_size > maxMemory || info.pti_total_user + info.pti_total_system > cpu {
                     state.failure = .limit
                 }
                 else if state.missedChecks > 5 { state.failure = .unavailable }
@@ -104,7 +118,7 @@ final class ComponentProcess: Sendable {
         }
     }
 
-    private static func launch(_ command: [String], _ directory: Int32?, _ input: Int32, _ output: Int32) throws -> pid_t {
+    private static func launch(_ command: [String], _ directory: Int32?, _ input: Int32, _ output: Int32, _ formatWorker: Bool) throws -> pid_t {
         var actions: posix_spawn_file_actions_t?
         var attributes: posix_spawnattr_t?
         guard posix_spawn_file_actions_init(&actions) == 0 else { throw ComponentAdapterError.unavailable }
@@ -129,6 +143,9 @@ final class ComponentProcess: Sendable {
         }
         var args = command.map { strdup($0) }
         var env = [strdup("LC_ALL=C")]
+        if formatWorker {
+            env += [strdup("DOTNET_EnableDiagnostics=0"), strdup("DOTNET_GCHeapHardLimit=10000000")]
+        }
         defer { (args + env).forEach { free($0) } }
         guard !args.contains(nil), !env.contains(nil) else { throw ComponentAdapterError.unavailable }
         args.append(nil)
@@ -145,7 +162,7 @@ final class ComponentProcess: Sendable {
         try state.withLock { state in
             if let failure = state.failure { throw failure }
             state.bytes += n
-            guard state.bytes <= 4 << 20 else { throw ComponentAdapterError.limit }
+            guard state.bytes <= byteLimit else { throw ComponentAdapterError.limit }
         }
     }
 
@@ -153,6 +170,10 @@ final class ComponentProcess: Sendable {
         var data = try JSONEncoder().encode(value)
         guard data.count < 1 << 20 else { throw ComponentAdapterError.limit }
         data.append(10)
+        try await writeBytes(data)
+    }
+
+    func writeBytes(_ data: Data) async throws {
         var offset = 0
         try budget(data.count)
         while offset < data.count {
