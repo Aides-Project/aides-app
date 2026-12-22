@@ -1,7 +1,32 @@
 import AidesCore
 import Foundation
 
+private enum JMAPPrecondition: Error { case mismatch }
+
 extension JMAPClient {
+    func renameMailbox(id: String, state: String, name: String) async throws -> CJ {
+        guard action == "update", scopes.contains("mail.folderRename"), JMAPSession.validID(id),
+              (1...255).contains(name.utf8.count), !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              name.rangeOfCharacter(from: .controlCharacters) == nil else { throw ComponentAdapterError.denied }
+        return try await set(.mailbox, state: state, update: true, key: id, object: ["name": .string(name)]).0
+    }
+
+    func deleteMailbox(id: String, state: String) async throws -> CJ {
+        guard action == "delete", scopes.contains("mail.folderDelete"), JMAPSession.validID(id)
+        else { throw ComponentAdapterError.denied }
+        let result = try await get(.mailbox, ids: nil,
+            properties: ["id","parentId","role","totalEmails","myRights"])
+        guard result["state"] == .string(state) else { throw ComponentAdapterError.conflict }
+        guard let list = result["list"]?.arrayValue,
+              let folder = list.first(where: { $0["id"] == .string(id) }),
+              folder["role"] == .null, folder["totalEmails"] == .number(0),
+              folder["myRights"]?["mayDelete"] == .bool(true),
+              list.allSatisfy({ $0["parentId"] != nil && $0["parentId"] != .string(id) })
+        else { throw ComponentAdapterError.denied }
+        return try await set(.mailbox, state: state, update: false, key: id, object: [:], destroy: true).0
+    }
+
+
     /// A mutation always consists of one approved change to a single object.
     /// Never permit destroy, arbitrary PatchObject paths or creation references.
     func updateEmail(id: String, state: String, patch: [String:CJ]) async throws -> CJ {
@@ -45,7 +70,7 @@ extension JMAPClient {
             try await check()
             switch response.status {
             case 400, 401, 403, 404, 413, 415: throw JMAPError.rejected
-            case 409, 412: throw ComponentAdapterError.conflict
+            case 409, 412: throw JMAPPrecondition.mismatch
             case 429: throw JMAPError.rateLimited(response.retryAfter)
             default: break
             }
@@ -55,7 +80,7 @@ extension JMAPClient {
         } catch let error as JMAPError {
             session.rejectSpecializedMutation()
             throw error
-        } catch ComponentAdapterError.conflict {
+        } catch JMAPPrecondition.mismatch {
             session.rejectSpecializedMutation()
             throw ComponentAdapterError.conflict
         } catch {
@@ -65,7 +90,7 @@ extension JMAPClient {
     }
 
     fileprivate func set(_ kind: JMAPKind, state: String, update: Bool, key: String,
-                         object: [String:CJ], filing: [String:CJ]? = nil) async throws -> (CJ, Bool) {
+                         object: [String:CJ], destroy: Bool = false, filing: [String:CJ]? = nil) async throws -> (CJ, Bool) {
         guard Self.state(.string(state)), service.limits["maxObjectsInSet"]?.intValue ?? 1 > 0,
               service.limits["maxCallsInRequest"]?.intValue ?? 1 > 0 else { throw ComponentAdapterError.invalid }
         let method = CJ.string(kind.rawValue + "/set")
@@ -73,6 +98,12 @@ extension JMAPClient {
             "accountId": .string(service.accountID), "ifInState": .string(state),
             update ? "update" : "create": .object([key: .object(object)])
         ]
+        if destroy {
+            guard kind == .mailbox && !update else { throw ComponentAdapterError.denied }
+            args["create"] = nil
+            args["destroy"] = .array([.string(key)])
+            args["onDestroyRemoveEmails"] = .bool(false)
+        }
         if let filing { args["onSuccessUpdateEmail"] = .object(["#" + key: .object(filing)]) }
         let call = CJ.array([method, .object(args), .string("c0")])
         let data = try envelope([call], submission: kind.submission)
@@ -82,7 +113,7 @@ extension JMAPClient {
             else { throw ComponentAdapterError.unknown }
             if first[0] == .string("error"), rows.count == 1 {
                 switch first[1]["type"] {
-                case .string("stateMismatch"): throw ComponentAdapterError.conflict
+                case .string("stateMismatch"): throw JMAPPrecondition.mismatch
                 case .string("rateLimit"): throw JMAPError.rateLimited(nil)
                 case .string("invalidArguments"), .string("accountReadOnly"), .string("forbidden"),
                      .string("accountNotFound"), .string("unknownMethod"): throw JMAPError.rejected
@@ -91,7 +122,7 @@ extension JMAPClient {
             }
             guard first[0] == method, first[1]["accountId"] == .string(service.accountID)
             else { throw ComponentAdapterError.unknown }
-            let success = try Self.receipt(first[1], key: key, update: update)
+            let success = try Self.receipt(first[1], key: key, update: update, destroy: destroy)
             if !success {
                 guard rows.count == 1 else { throw ComponentAdapterError.unknown }
                 throw JMAPError.rejected
@@ -110,21 +141,22 @@ extension JMAPClient {
         }
     }
 
-    private static func receipt(_ row: CJ, key: String, update: Bool) throws -> Bool {
+    private static func receipt(_ row: CJ, key: String, update: Bool, destroy: Bool = false) throws -> Bool {
         let ok = update ? "updated" : "created"
-        let failure = update ? "notUpdated" : "notCreated"
+        let failure = destroy ? "notDestroyed" : update ? "notUpdated" : "notCreated"
         let fields = ["created","updated","destroyed","notCreated","notUpdated","notDestroyed"]
         let nonempty = fields.filter { field in
             guard let item = row[field] else { return false }
             return item != .null && item != .object([:]) && item != .array([])
         }
+        if destroy && nonempty == ["destroyed"] && row["destroyed"] == .array([.string(key)]) { return true }
         guard nonempty.count == 1, let name = nonempty.first, let map = row[name]?.objectValue,
               map.count == 1, let item = map[key] else { throw ComponentAdapterError.unknown }
         if name == failure, let error = item["type"]?.stringValue, !error.isEmpty {
             guard !error.hasPrefix("server") else { throw ComponentAdapterError.unknown }
             return false
         }
-        guard name == ok else { throw ComponentAdapterError.unknown }
+        guard !destroy && name == ok else { throw ComponentAdapterError.unknown }
         if update {
             guard item == .null || item.objectValue != nil else { throw ComponentAdapterError.unknown }
         } else {

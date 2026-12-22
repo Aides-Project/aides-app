@@ -166,5 +166,26 @@ struct JMAPTests {
             }
         }
     }
+
+    @Test func emptyCustomFolderOnly() async throws {
+        try await loopback { peer in
+            let (rename, _) = try await writer(peer, scopes: ["mail.folderRename"])
+            let renamed = try await rename.renameMailbox(id: "m", state: "S", name: "新名称")
+            #expect(renamed["newState"] == .string("T"))
+            let (delete, _) = try await writer(peer, action: "delete", scopes: ["mail.folderDelete"])
+            for mode in ["system","nonempty","child"] {
+                try peer.scenario(mode)
+                await #expect(throws: ComponentAdapterError.denied) {
+                    try await delete.deleteMailbox(id: "m", state: "S")
+                }
+            }
+            try peer.scenario("normal")
+            await #expect(throws: ComponentAdapterError.conflict) {
+                try await delete.deleteMailbox(id: "m", state: "stale")
+            }
+            let removed = try await delete.deleteMailbox(id: "m", state: "S")
+            #expect(removed["destroyed"] == .array([.string("m")]))
+        }
+    }
 }
 #endif
