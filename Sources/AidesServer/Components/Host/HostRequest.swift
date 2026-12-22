@@ -83,10 +83,10 @@ extension ComponentInvocation {
         return value
     }
 
-    func executeHost(_ op:CJ, state:ServerState, grant:String) async throws -> CJ {
+    private func hostRequest(_ op:CJ, state:ServerState, grant:String, reviewing:Bool) throws -> HostRequest {
         guard let execution = op["execution"], let kind = HostCapability(rawValue:execution["capability"]?.text ?? ""),
               let action = execution["action"]?.stringValue, let name = op["id"]?.stringValue,
-              let output = op["output"], let record = state.installed?[binding.component],
+              let record = state.installed?[binding.component],
               let entry = record.manifest.connectors?.first(where: { $0.id == binding.entry }),
               try JSONEncoder().encode(input).count <= 512 << 10 else { throw ComponentAdapterError.invalid }
         _ = try ComponentRead.entry(record,path:"component.json",registry:gateway.registry)
@@ -97,7 +97,7 @@ extension ComponentInvocation {
             guard try resolve(current,name:name) == op, try hostGrant(op,in:current) == grant else {
                 throw ComponentAdapterError.denied
             }
-            if Self.needsApproval(op, payload:payload) {
+            if !reviewing && Self.needsApproval(op, payload:payload) {
                 let row = current.components.receipts[id]
                 guard row?["status"] == .string("dispatching"), row?["hostGrant"] == .string(grant),
                       row?["digest"]?.text == (try TaskBasis.fingerprint(payload)) else { throw ComponentAdapterError.denied }
@@ -107,7 +107,7 @@ extension ComponentInvocation {
         let local: Bool?
         if case .agent(let request) = source { local = request.basis?.target.provider.isLocal == true }
         else { local = nil }
-        let request = HostRequest(input:input, operation:op, execution:execution, settings:settings,
+        return HostRequest(input:input, operation:op, execution:execution, settings:settings,
             action:action, capability:kind.rawValue, caller:source.name, profile:execution["profile"]?["id"]?.stringValue,
             binding:binding, device:device, id:id, target:state.devices?.host,
             directory:state.components.directories[binding.id].map { URL(fileURLWithPath:$0,isDirectory:true) },
@@ -118,7 +118,24 @@ extension ComponentInvocation {
                 guard let host, let key = settings["connection"]?.uuid else { throw ComponentAdapterError.denied }
                 return try host.apiKey(for:key)
             })
-        try await check()
+    }
+
+    func fileReview(_ op: CJ, state: ServerState, grant: String?) async throws -> String? {
+        guard let grant, op["execution"]?["capability"] == .string("file") else { return nil }
+        #if DEBUG
+        if delivery.testHostHandler != nil { return nil }
+        #endif
+        let request = try hostRequest(op, state: state, grant: grant, reviewing: true)
+        let plan = try await FileSavePlan.make(request)
+        return plan.steps.map { $0.review(id: id) }.joined(separator: "\n")
+    }
+
+    func executeHost(_ op:CJ, state:ServerState, grant:String) async throws -> CJ {
+        let request = try hostRequest(op, state: state, grant: grant, reviewing: false)
+        guard let kind = HostCapability(rawValue:request.capability), let output = op["output"] else {
+            throw ComponentAdapterError.invalid
+        }
+        try await request.check()
         let result:CJ
         do {
             #if DEBUG
@@ -132,7 +149,7 @@ extension ComponentInvocation {
         catch { throw ComponentAdapterError.failed }
         guard try JSONEncoder().encode(result).count <= 1 << 20 else { throw ComponentAdapterError.limit }
         try ComponentSchema.check(result,output)
-        try await check()
+        try await request.check()
         return result
     }
 }

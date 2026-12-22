@@ -7,6 +7,9 @@ enum FileHost {
         let result: CJ
         switch request.action {
         case "list": result = try await list(request, scope: scope)
+        case "read" where request.profile == "plan": result = try await FileSavePlan.make(request, preview: true).report
+        case "read" where request.profile == "compare": result = try await FileSaveHost.compare(request, scope: scope)
+        case "read" where request.profile == "receipt": result = try await FileSaveHost.receipt(request, scope: scope)
         case "read":
             guard let token = request.input["handle"]?.stringValue else { throw ComponentAdapterError.invalid }
             let file = try await HostFileVault.shared.resolve(token, scope: scope, action: "read")
