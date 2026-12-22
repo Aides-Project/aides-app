@@ -26,7 +26,8 @@ enum FileMetadataHost {
 
     static func scope(_ request: HostRequest, scope: HostFileScope) async throws -> CJ {
         guard request.caller == "view" else { throw ComponentAdapterError.denied }
-        guard let fields = request.input.objectValue, Set(fields.keys).isSubset(of: ["resource","offset","limit"]),
+        guard let fields = request.input.objectValue, Set(fields.keys).isSubset(of: ["resource","offset","limit","summaryOnly"]),
+              case let .bool(summaryOnly) = fields["summaryOnly"] ?? .bool(false),
               let offset = (fields["offset"] ?? .int(0)).intValue,
               let limit = (fields["limit"] ?? .int(100)).intValue else { throw ComponentAdapterError.invalid }
         guard (0...10_000).contains(offset), (1...200).contains(limit) else { throw ComponentAdapterError.limit }
@@ -42,10 +43,13 @@ enum FileMetadataHost {
             CJ.object(["name": .string($0), "status": .string("hardLink")])
         }
         var result: [String: CJ] = ["host": .string(host.alias), "source": .string(try label(pin)),
-            "items": .array(rows), "offset": .int(offset + rows.count), "more": .bool(offset + rows.count < names.count)]
+            "offset": .int(offset + rows.count), "more": .bool(offset + rows.count < names.count)]
         if let output = grants["output"], output.resource == scope.resource, output.actions.contains("create") {
             result["output"] = .string(try label(output.pin))
         }
+        // Native tables consume rows. Keep the device label separate from skipped file names.
+        if summaryOnly { return .object(["items": .array([.object(result)])]) }
+        result["items"] = .array(rows)
         return .object(result)
     }
 

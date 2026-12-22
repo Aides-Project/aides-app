@@ -23,6 +23,16 @@ struct FileMetadataHostTests {
             #expect(page["data"] == .object(["host": .string("Test Mac"), "source": .string("folder"),
                 "output": .string("output"), "items": .array([row]), "offset": .int(index + 1), "more": .bool(index == 0)]))
         }
+        let input = CJ.object(["summaryOnly": .bool(true), "limit": .int(1)])
+        let summary = try await f.call("scope", input)
+        #expect(summary["data"] == .object(["items": .array([.object([
+            "host": .string("Test Mac"), "source": .string("folder"), "output": .string("output"),
+            "offset": .int(1), "more": .bool(true)
+        ])])]))
+        await #expect(throws: ComponentAdapterError.invalid) {
+            try await f.call("scope", .object(["summaryOnly": .string("true")]))
+        }
+        await #expect(throws: ComponentAdapterError.denied) { try await f.call("scope", input, automatic: true) }
         await #expect(throws: ComponentAdapterError.denied) { try await f.call("scope", automatic: true) }
         await #expect(throws: ComponentAdapterError.invalid) { try await f.call("scope", .object(["path": .string("outside")])) }
         await #expect(throws: ComponentAdapterError.limit) { try await f.call("scope", .object(["limit": .int(201)])) }
