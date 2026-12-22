@@ -33,6 +33,12 @@ def invoke(params, source=None, images=(), action="transform", reject=False):
     return meta["result"], data
 
 
+def inspect(source):
+    result, _ = invoke({"structure": True}, source, action="inspect")
+    assert result["version"] == hashlib.sha256(source).hexdigest()
+    return result
+
+
 def parts(data):
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         assert archive.testzip() is None
@@ -47,6 +53,12 @@ def archive(contents):
     return output.getvalue()
 
 
+def apple_read(data):
+    raw = subprocess.check_output(["/usr/bin/textutil", "-convert", "txt", "-stdin", "-stdout"],
+                                  input=data, timeout=10)
+    return raw.decode().strip()
+
+
 class DocumentTests(unittest.TestCase):
     def test_recompressed_archive(self):
         _, data = invoke({"text": "Recompressed"})
@@ -56,6 +68,36 @@ class DocumentTests(unittest.TestCase):
         self.assertEqual(result, {"text": "Recompressed"})
         contents["word/document.xml"] += b" " * (2 << 20)
         invoke({}, archive(contents), action="inspect", reject=True)
+
+    def test_minimal(self):
+        line = "Quarterly 报告"
+        _, data = invoke({"text": line})
+        self.assertEqual(apple_read(data), line)
+        snapshot = inspect(data)
+        self.assertEqual(snapshot["paragraphs"], [
+            dict(anchor="p0", text=line, style="Normal", level=0, blocked=False, section=0)])
+        self.assertEqual(snapshot["sections"][0]["headerScope"], [])
+        invoke({"structure": True, "url": "x"}, data, action="inspect", reject=True)
+        contents = parts(data)
+        contents["_rels/.rels"] = contents["_rels/.rels"].replace(b"word/document.xml", b"word/no.xml")
+        invoke({"structure": True}, archive(contents), action="inspect", reject=True)
+
+    def test_outline(self):
+        _, data = invoke({"text": "a"})
+        contents = parts(data)
+        contents["word/document.xml"] = f'''
+        <w:document xmlns:w="{w[1:-1]}"><w:body>
+          <w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>Report</w:t></w:r></w:p>
+          <w:p><w:pPr><w:pStyle w:val="Part"/><w:outlineLvl w:val="1"/></w:pPr></w:p>
+          <w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r></w:p>
+          <w:p><w:r><w:t>Field</w:t></w:r></w:p>
+          <w:p><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>
+          <w:p><w:ins w:id="1" w:author="fixture"><w:r><w:t>Revision</w:t></w:r></w:ins></w:p>
+        </w:body></w:document>'''.encode()
+        view = inspect(archive(contents))
+        self.assertEqual(view["paragraphs"][0]["level"], 2)
+        self.assertEqual([p["blocked"] for p in view["paragraphs"]], [False, False, True, True, True, True])
+        self.assertCountEqual(view["warnings"], ["headingGap", "mixedStyles", "readOnlyParagraphs"])
 
 
 if __name__ == "__main__":
