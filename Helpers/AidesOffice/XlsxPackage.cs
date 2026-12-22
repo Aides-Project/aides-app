@@ -7,6 +7,7 @@ internal sealed partial class Xlsx
     private static readonly XNamespace Types = "http://schemas.openxmlformats.org/package/2006/content-types";
     private readonly Dictionary<string, XDocument> loaded = new();
     private ZipArchive? archive;
+    private bool hasDependentCaches;
 
     private XElement Part(string path)
     {
@@ -64,6 +65,9 @@ internal sealed partial class Xlsx
             // Also inspect formulas stored outside cells (names, table formulas, validation, charts).
             foreach (var e in Part(path).DescendantsAndSelf())
             {
+                if (e.Name == C + "numCache" || e.Name == C + "strCache" || e.Name == C + "multiLvlStrCache" ||
+                    e.Name == S + "pivotCacheDefinition" || e.Name == S + "pivotTableDefinition")
+                    hasDependentCaches = true;
                 if (e.Name.LocalName is "connection" or "queryTable" or "externalReference" or "ddeLink" or
                     "webPublishItem" or "webPublishObject" or "externalData" or "oleLink" or "webExtension")
                     throw new UnauthorizedAccessException();

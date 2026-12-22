@@ -21,7 +21,7 @@ internal sealed partial class Xlsx
         int id = 0;
         if (type is "date" or "money")
         {
-            string code = type == "date" ? "yyyy-mm-dd" : "\"$\"#,##0.00";
+            string code = type == "date" ? "yyyy-mm-dd" : AmountFormat;
             id = formats.FirstOrDefault(kv => kv.Value == code).Key;
             if (id == 0)
             {
@@ -69,16 +69,20 @@ internal sealed partial class Xlsx
         if (!sheet.Rows.TryGetValue(p.Row, out var row))
         {
             row = new XElement(S + "row", new XAttribute("r", p.Row));
-            var last = sheet.Data.Elements(S + "row").LastOrDefault();
-            if (last == null || (int)last.Attribute("r")! < p.Row) sheet.Data.Add(row);
-            else sheet.Data.Elements(S + "row").First(r => (int)r.Attribute("r")! > p.Row).AddBeforeSelf(row);
+            if (sheet.Data.LastNode is XElement last && last.Name == S + "row" && (int)last.Attribute("r")! < p.Row)
+                sheet.Data.Add(row);
+            else if (sheet.Data.Elements(S + "row").FirstOrDefault(r => (int)r.Attribute("r")! > p.Row) is { } nextRow)
+                nextRow.AddBeforeSelf(row);
+            else sheet.Data.Add(row);
             sheet.Rows.Add(p.Row, row);
         }
         row.Attribute("spans")?.Remove();
         cell = new XElement(S + "c", new XAttribute("r", p.ToString()));
-        var next = row.Elements().FirstOrDefault(e => e.Name != S + "c" || Point.Parse(Attr(e, "r")).Col > p.Col);
-        if (next == null) row.Add(cell);
-        else next.AddBeforeSelf(cell);
+        if (row.LastNode is XElement tail && tail.Name == S + "c" && Point.Parse(Attr(tail, "r")).Col < p.Col)
+            row.Add(cell);
+        else if (row.Elements().FirstOrDefault(e => e.Name != S + "c" || Point.Parse(Attr(e, "r")).Col > p.Col) is { } next)
+            next.AddBeforeSelf(cell);
+        else row.Add(cell);
         sheet.Cells.Add(p, cell);
         return cell;
     }
@@ -118,7 +122,7 @@ internal sealed partial class Xlsx
                 var date = DateTime.ParseExact(Text(edit, "value"), "yyyy-MM-dd", CultureInfo.InvariantCulture);
                 if (date.Year < 1900 || date < Epoch) throw new InvalidDataException();
                 var serial = (date - Epoch).Days;
-                if (!date1904 && serial <= 61 && date.Month < 3 && date.Year == 1900) serial--;
+                if (!date1904 && serial < 61) serial--;
                 cell.Add(new XElement(S + "v", serial));
                 break;
             case "number":
@@ -153,7 +157,9 @@ internal sealed partial class Xlsx
     {
         var edits = parameters.TryGetProperty("edits", out var array) ? array.EnumerateArray().ToList() : [];
         if (edits.Count > 128) throw new FormatLimitException();
-        if (locked || Optional("calcChain") != null ||
+        // This engine cannot update dependent chart/pivot caches or shared formula
+        // ranges. Never return a workbook that presents their old values as current.
+        if (locked || Optional("calcChain") != null || hasDependentCaches ||
             sheets.Values.Any(s => s.Cells.Values.Any(c => c.Element(S + "f")?.HasAttributes == true)))
             throw new UnauthorizedAccessException();
         if (sheets.Count == 0 && (edits.Count == 0 || Text(edits[0], "op") != "addSheet")) AddSheet("Sheet1");

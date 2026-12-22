@@ -117,7 +117,11 @@ internal sealed partial class Xlsx : IDisposable
         {
             var style = Part(stylePath);
             foreach (var format in style.Element(S + "numFmts")?.Elements(S + "numFmt") ?? [])
-                formats[int.Parse(Attr(format, "numFmtId"))] = Attr(format, "formatCode");
+            {
+                string code = Attr(format, "formatCode");
+                if (code.Length > 1024) throw new FormatLimitException();
+                formats[int.Parse(Attr(format, "numFmtId"))] = code;
+            }
             foreach (var xf in style.Element(S + "cellXfs")?.Elements(S + "xf") ?? [])
                 styles.Add((int?)xf.Attribute("numFmtId") ?? 0);
         }
@@ -128,7 +132,7 @@ internal sealed partial class Xlsx : IDisposable
         foreach (var tab in book.Element(S + "sheets")!.Elements(S + "sheet"))
         {
             string name = Attr(tab, "name"), path = Reference(Attr(tab, R + "id"), "worksheet");
-            if (sheets.Count >= 64) throw new FormatLimitException();
+            if (name.Length > 31 || sheets.Count >= 64) throw new FormatLimitException();
             if (!paths.Add(path) || sheets.Keys.Contains(name, StringComparer.OrdinalIgnoreCase))
                 throw new InvalidDataException();
             var sheet = new Sheet(name, path, Part(path));
@@ -160,6 +164,9 @@ internal sealed partial class Xlsx : IDisposable
     private static string Numeric(decimal value) => value.ToString("0.############################");
     private static decimal Number(string value) => decimal.Parse(value, NumberStyles.Float, CultureInfo.InvariantCulture);
 
+    // Give unlabelled amounts a distinct two-decimal format, without asserting a currency.
+    private const string AmountFormat = "#,##0.00;[Red](#,##0.00);0.00";
+
     private (string type, string format) Style(XElement cell)
     {
         int index = (int?)cell.Attribute("s") ?? 0;
@@ -167,12 +174,21 @@ internal sealed partial class Xlsx : IDisposable
         string format = formats.GetValueOrDefault(id, "builtin:" + id);
         if (id is >= 14 and <= 22 or >= 27 and <= 36 or >= 45 and <= 47 or >= 50 and <= 58 ||
             (id >= 164 && Regex.IsMatch(format, "(?i)(yy|dd|mm[/.-]|[/.-]mm)"))) return ("date", format);
-        if (id is >= 5 and <= 8 or >= 42 and <= 44 || format.IndexOfAny(['$', '€', '¥', '£', '￥']) >= 0)
+        if (format == AmountFormat || id is >= 5 and <= 8 or >= 42 and <= 44 || format.IndexOfAny(['$', '€', '¥', '£', '￥']) >= 0)
             return ("money", format);
         return ("number", format);
     }
 
     private DateTime Epoch => date1904 ? new DateTime(1904, 1, 1) : new DateTime(1899, 12, 30);
+
+    private Display NumericDisplay(string address, string type, decimal n, string format)
+    {
+        if (type != "date") return new(address, type, Numeric(n), format);
+        // Excel's fictional leap day has no Gregorian equivalent.
+        if (!date1904 && n is >= 60 and < 61) return new(address, "other", Numeric(n), format);
+        var date = Epoch.AddDays((double)(!date1904 && n < 60 ? n + 1 : n));
+        return new(address, type, date.ToString(n % 1 == 0 ? "yyyy-MM-dd" : "yyyy-MM-ddTHH:mm:ss"), format);
+    }
 
     private Display Read(Sheet sheet, Point p)
     {
@@ -182,8 +198,8 @@ internal sealed partial class Xlsx : IDisposable
         if (cell.Element(S + "f") is { } f)
         {
             var answer = sheet.Values[p];
-            return new(address, type, answer.HasValue ? Numeric(answer.Value) : "", format, f.Value,
-                       answer.HasValue ? "calculated" : "pending");
+            if (!answer.HasValue) return new(address, type, "", format, f.Value, "pending");
+            return NumericDisplay(address, type, answer.Value, format) with { formula = f.Value, status = "calculated" };
         }
         string? value = cell.Element(S + "v")?.Value;
         switch ((string?)cell.Attribute("t"))
@@ -191,17 +207,12 @@ internal sealed partial class Xlsx : IDisposable
             case "inlineStr": return new(address, "text", RichText(cell.Element(S + "is")!), format);
             case "s": return new(address, "text", strings[int.Parse(value!)], format);
             case "str": return new(address, "text", value ?? "", format);
-            case "b": return new(address, "boolean", value == "1" ? "TRUE" : "FALSE", format);
-            case "d": return new(address, "date", value!, format);
-            case "e": return new(address, "error", value!, format);
+            case "b": return new(address, "boolean", System.Xml.XmlConvert.ToBoolean(value!) ? "TRUE" : "FALSE", format);
+            case "d": return new(address, "date", value ?? throw new InvalidDataException(), format);
+            case "e": return new(address, "error", value ?? throw new InvalidDataException(), format);
             case null or "n":
                 if (string.IsNullOrEmpty(value)) return new(address, "blank", "", format);
-                var n = Number(value);
-                if (type != "date") return new(address, type, Numeric(n), format);
-                // Excel's fictional leap day has no Gregorian equivalent.
-                if (!date1904 && n is >= 60 and < 61) return new(address, "other", value, format);
-                var date = Epoch.AddDays((double)(!date1904 && n < 60 ? n + 1 : n));
-                return new(address, type, date.ToString(n % 1 == 0 ? "yyyy-MM-dd" : "yyyy-MM-ddTHH:mm:ss"), format);
+                return NumericDisplay(address, type, Number(value), format);
             default: throw new InvalidDataException();
         }
     }
