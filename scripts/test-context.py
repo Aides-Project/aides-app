@@ -292,6 +292,9 @@ def exercise(server, root, preview):
     require("断网恢复" in client.request("GET", path)["text"], "Missing citation target")
     require(ask(home, question)[2]["calls"] == 1, "Home used components")
     require("OTHER-AREA-83" in ask(course, question)[1], "Learning used the wrong resource")
+    # Legacy pause remains available after import. It cannot grant outbound access.
+    peer.post("/context/components", {"revision": revision, "change": {"bind": {
+        "_0": {**bindings[0], "enabled": False, "eligible": True}}}}, status=409)
     edit("bind", {**bindings[0], "enabled": False})
     client.request("GET", path, status=404)
     peer.post(preview_path, {"id": review}, status=409)

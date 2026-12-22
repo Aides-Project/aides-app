@@ -98,8 +98,23 @@ extension ComponentRegistry {
                 binding.component = match.storageKey
             }
             try state.requireMember(binding.component, in: binding.area)
+            // A legacy import now creates a managed collection using the old binding ID.
+            // Keep its pause switch usable without accepting edits to any resource grant.
+            if let collection = state.components.datasets[binding.id] {
+                guard binding.kind == .connector, collection.definition == ComponentDataset.documents,
+                      collection.area == binding.area, collection.manager?.uuidString == binding.component,
+                      let prior = state.bindings?.first(where: { $0.id == binding.id }),
+                      prior.enabled != binding.enabled, prior.projects == binding.projects,
+                      prior.manual == binding.manual, prior.eligible == binding.eligible,
+                      let settings = state.components.settings[binding.id]?.objectValue,
+                      settings.count == 1, let slots = settings["slots"]?.objectValue, slots.count == 1,
+                      slots.values.first?["dataset"]?.uuid == collection.id,
+                      !binding.enabled || collection.copiesVerified == true else { throw Abort(.conflict) }
+                if binding.enabled, let installed = state.installed?[binding.component] { try verifyContents(installed) }
+                try state.bind(binding)
+                break
+            }
             guard binding.kind == .skill || binding.kind == .connector, state.components.settings[binding.id] == nil,
-                  state.components.datasets[binding.id] == nil,
                   state.documents?.contains(where:{ $0.binding == binding.id }) != true || state.bindings?.contains(where:{$0.id == binding.id}) == true
             else { throw Abort(.conflict) }
             if binding.enabled, let installed = state.installed?[binding.component] { try verifyContents(installed) }
