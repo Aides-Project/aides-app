@@ -81,6 +81,7 @@ extension ServerState {
     /// Rotate and disconnect invalidate every dependent lease in the same
     /// commit. Preserve unrelated Areas, user datasets and delivery receipts.
     mutating func retireAccount(_ id: UUID) {
+        if components.connections[id]?["declaration"] == .string("gmail") { components.mail?.forgetGmail(id) }
         components.connections[id] = nil
         components.syncThrottle?[id] = nil
         let affected = Set((bindings ?? []).filter {

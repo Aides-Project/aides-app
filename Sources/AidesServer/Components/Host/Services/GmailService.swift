@@ -22,6 +22,25 @@ enum GmailService: ServiceAdapter {
         route("folderdelete",["mail.folderDelete"],["id","version"],action:"delete")
     ] + composeRoutes
 
+    // A REST mailbox binding must not double as a script, arbitrary file
+    // writer, storage, model action, or outbound bridge. Only list-style
+    // data sources are eligible for automatic loading on a human's page.
+    static func allows(_ op: CJ, account: CJ, automatic: Bool) -> Bool {
+        guard account["declaration"] == .string("gmail"), account["origin"] == .string(GmailOAuth.origin),
+              account["method"] == .string("oauth"), let execution = op["execution"],
+              execution["adapter"] == .string("host"), let id = op["id"]?.stringValue else { return false }
+        if execution["capability"] == .string("file") {
+            return op["connection"] == nil && op["resources"]?.strings == ["attachments"]
+                && ((id == "filelist" && execution["action"] == .string("list")) ||
+                    (id == "fileinspect" && execution["action"] == .string("read") && !automatic))
+        }
+        guard op["connection"] == .string("gmail") else { return false }
+        if execution["capability"] == .string("account") { return id == "status" && execution["action"] == .string("status") }
+        guard execution["capability"] == .string("service"),
+              execution["profile"]?["id"] == .string("gmail") else { return false }
+        return !automatic || ["folders","inbox","localdrafts","identities"].contains(id)
+    }
+
     static func execute(_ session: ServiceSession) async throws -> CJ {
         let mail = try GmailMail(session)
         if composeRoutes.contains(where:{ $0.operation == session.route.operation }) {

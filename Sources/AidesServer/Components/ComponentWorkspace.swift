@@ -53,6 +53,7 @@ extension ServerState {
         bindings?.removeAll { ids.contains($0.id) }
         installed?[key] = nil
         for (id, row) in components.connections where row["installation"]?.text == key {
+            if row["declaration"] == .string("gmail") { components.mail?.forgetGmail(id) }
             components.syncThrottle?[id] = nil
         }
         components.connections = components.connections.filter { $0.value["installation"]?.text != key }

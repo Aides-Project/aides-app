@@ -127,12 +127,28 @@ extension GmailTests {
         #expect(!journal.contains("@example.net") && !journal.contains("final body") && !journal.contains("Agenda.txt"))
         let localAgain = try await run("localopen",["local":try #require(local["local"]),"revision":try #require(local["revision"])])
         #expect(localAgain["bcc"] == fields["bcc"])
+        let pending = UUID()
+        _ = try await call("localdraft",fields.merging(["local":.string(""),"revision":.string("")]) { _,v in v },key:pending)
+        let snapshot = await current.store.snapshot()
+        let connection = try #require(snapshot.components.connections.keys.first)
+        let account = try HostAccount.decode(#require(snapshot.components.connections[connection]))
+        var uninstall = snapshot
+        uninstall.uninstallComponent(account.installation.uuidString)
+        #expect(uninstall.components.mail?.drafts.isEmpty == true)
+        #expect(uninstall.components.mail?.submissions.isEmpty == true)
+        #expect(uninstall.components.receipts[pending]?["payload"] == nil)
+        let receipt = try await OAuthCoordinator.current.disconnect(account,device:account.owner,service:current,
+                                                                    revision:snapshot.contextRevision ?? 0)
+        #expect(receipt["local"] == .string("disconnected") && receipt["provider"] == .string("accepted"))
+        let cleaned = await current.store.snapshot()
+        #expect(cleaned.components.mail?.drafts.isEmpty == true)
+        #expect(cleaned.components.mail?.remote.isEmpty == true)
+        #expect(cleaned.components.mail?.submissions.isEmpty == true)
+        #expect(cleaned.components.receipts[pending]?["payload"] == nil)
+        await #expect(throws:(any Error).self) { try await call("approve",key:pending) }
+        #expect(try submissions() == 5)
     }
-}
-#endif
 
-#if DEBUG
-extension GmailTests {
     @Test func canonicalDraftAndBoundedMIME() throws {
         var fields = Dictionary(uniqueKeysWithValues:MailCompose.keys.map { ($0,CJ.string("")) })
         fields["from"] = .string("me@example.net")
