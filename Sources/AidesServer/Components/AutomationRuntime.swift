@@ -85,7 +85,12 @@ extension ServerState {
                 guard !denied else { throw Abort(.forbidden) }
                 let seconds = Int(now.timeIntervalSince1970)
                 if let result {
-                    if rule.result != result { rule.result = result }
+                    // A fresh timestamp alone is not a change to the provider data.
+                    var previous = rule.result?.objectValue
+                    var incoming = result.objectValue
+                    previous?["fetchedAt"] = nil
+                    incoming?["fetchedAt"] = nil
+                    if incoming == nil || previous != incoming { rule.result = result }
                     rule.lastRefresh = seconds
                     rule.etag = etag
                     rule.failures = 0

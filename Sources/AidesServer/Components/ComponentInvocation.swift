@@ -69,6 +69,7 @@ struct ComponentInvocation: Sendable {
                       ["http","storage"].contains(execution["adapter"]?.text) else { throw invalid }
             } else if op != parent { throw invalid }
         case .rule(let key):
+            _ = try state.ownedRule(key, event: id)
             guard let rule = state.components.rules[key], rule["enabled"] == .bool(true), rule["device"]?.uuid == device,
                   rule["binding"]?.uuid == binding.id, rule["bindingVersion"]?.intValue == binding.version,
                   rule["current"]?.uuid == id, rule["status"]?.text == "running",
@@ -228,7 +229,11 @@ struct ComponentInvocation: Sendable {
         if execution["refresh"] == .bool(true), !child, case .page = source,
            let cached = state.networkCache(for:binding,operation:name,input:args,device:device) {
             try ComponentSchema.check(cached,output,strict:false)
-            _ = try resolve(await store.snapshot(),name:name)
+            let latest = await store.snapshot()
+            _ = try resolve(latest,name:name)
+            guard latest.networkCache(for:binding,operation:name,input:args,device:device) == cached else {
+                throw ComponentAdapterError.denied
+            }
             return cached
         }
         let result = try await client.execute(operation:op,input:args)
