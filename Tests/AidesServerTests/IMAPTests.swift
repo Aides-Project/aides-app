@@ -5,7 +5,7 @@ import Testing
 @testable import AidesServer
 
 struct IMAPTests {
-    private struct Peer {
+    struct Peer {
         let root: URL
         let transport: ServiceTransport
         func mode(_ value: String) throws {
@@ -77,7 +77,7 @@ struct IMAPTests {
         }
     }
 
-    private func loopback(_ work: (Peer) async throws -> Void) async throws {
+    func loopback(_ work: (Peer) async throws -> Void) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
