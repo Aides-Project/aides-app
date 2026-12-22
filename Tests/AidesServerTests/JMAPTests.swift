@@ -187,5 +187,49 @@ struct JMAPTests {
             #expect(removed["destroyed"] == .array([.string("m")]))
         }
     }
+
+    @Test func draftAndSubmission() async throws {
+        try await loopback { peer in
+            let (client, _) = try await writer(peer, action: "create", scopes: ["mail.draft"])
+            let draft: [String:CJ] = [
+                "mailboxIds":.object(["d":.bool(true)]), "keywords":.object(["$draft":.bool(true)]),
+                "from":.array([.object(["email":.string("sender@example.test")])]), "subject":.string("Demo"),
+                "to":.array([.object(["email":.string("recipient@example.test")])]),
+                "textBody":.array([.object(["partId":.string("p"),"type":.string("text/plain")])]),
+                "bodyValues":.object(["p":.object(["value":.string("Line 1\nLine 2")])])
+            ]
+            var injected = draft
+            injected["subject"] = .string("title\r\nBcc: other@example.test")
+            await #expect(throws: ComponentAdapterError.invalid) {
+                try await client.createDraft(state: "S", email: injected)
+            }
+            await #expect(throws: ComponentAdapterError.denied) {
+                try await client.submit(emailID: "m", identityID: "i", state: "S", draftMailbox: "d", sentMailbox: "s")
+            }
+            #expect(peer.posts == 0)
+            let saved = try await client.createDraft(state: "S", email: draft)
+            #expect(saved["created"]?["draft"]?["id"] == .string("m"))
+            for mode in ["normal","filing","refused","lost"] {
+                try peer.scenario(mode)
+                let (sender, receipt) = try await writer(peer, action: "send", scopes: ["mail.send"])
+                let n = peer.posts
+                do {
+                    let result = try await sender.submit(emailID: "m", identityID: "i", state: "S",
+                                                         draftMailbox: "d", sentMailbox: "s")
+                    #expect(["normal","filing"].contains(mode))
+                    #expect(result.id == "sent" && result.filed == (mode == "normal"))
+                } catch JMAPError.rejected {
+                    #expect(mode == "refused" && !receipt.possibleMutation)
+                } catch ComponentAdapterError.unknown {
+                    #expect(mode == "lost" && receipt.possibleMutation)
+                    await #expect(throws: ComponentAdapterError.unknown) {
+                        try await sender.submit(emailID: "m", identityID: "i", state: "S",
+                                                draftMailbox: "d", sentMailbox: "s")
+                    }
+                }
+                #expect(peer.posts == n + 1)
+            }
+        }
+    }
 }
 #endif
