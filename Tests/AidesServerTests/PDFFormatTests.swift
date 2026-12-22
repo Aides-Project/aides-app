@@ -79,6 +79,18 @@ struct PDFFormatTests {
         }
     }
 
+    @Test func doesNotDecodeUnselectedPageImagesButEnforcesGlobalCatalogRules() async throws {
+        let first: CJ = .object(["pages": .array([.int(1)])])
+        let oversizedScan = fixture(imageWidth: 12001)
+        let result = try await pdfJob([oversizedScan], first)
+        #expect(result.result["pages"]?.arrayValue?.first?["text"] == .string("Alpha"))
+        await #expect(throws: ComponentAdapterError.limit) {
+            try await pdfJob([oversizedScan], .object(["pages": .array([.int(2)])]))
+        }
+        let nested = "/Custom " + String(repeating: "[", count: 60) + "1" + String(repeating: "]", count: 60)
+        await #expect(throws: ComponentAdapterError.limit) { try await pdfJob([fixture(catalog: nested)], first) }
+    }
+
     @Test func blocksActionsAndReportsSignatureFlagsReadOnly() async throws {
         let action = fixture(catalog: "/OpenAction << /S /JavaScript /JS (noop) >>")
         await #expect(throws: ComponentAdapterError.denied) { try await pdfJob([action], .object([:])) }
@@ -86,6 +98,67 @@ struct PDFFormatTests {
         let result = try await pdfJob([marked], .object([:])).result
         #expect(result["signed"] == .bool(true))
         #expect(result["canAssemble"] == .bool(false))
+    }
+}
+
+private func selection(_ source: Int, _ number: Int, _ angle: Int = 0) -> CJ {
+    .object(["source": .int(source), "page": .int(number), "rotate": .int(angle)])
+}
+
+private func assemble(_ files: [Data], _ pages: [CJ]) async throws -> FormatInvocation.Output {
+    try await pdfJob(files, .object(["pages": .array(pages)]), export: true)
+}
+
+extension PDFFormatTests {
+    @Test func assemblesScanAndTextInOrderThenSplitsAndRotatesCopies() async throws {
+        let a = fixture(), b = fixture("Beta")
+        let copy = try await assemble([a,b], [selection(1,2,90), selection(2,1)])
+        #expect(copy.result["pages"] == .array([
+            .object(["page": .int(2), "source": .int(1), "rotation": .int(90)]),
+            .object(["page": .int(1), "source": .int(2), "rotation": .int(0)])
+        ]))
+        let pdf = try #require(PDFDocument(data: copy.bytes))
+        #expect(pdf.pageCount == 2)
+        #expect(pdf.page(at: 0)?.rotation == 90)
+        #expect(pdf.page(at: 1)?.string == "Beta")
+        let split = try await assemble([copy.bytes], [selection(1,1)])
+        #expect(split.result["pageCount"] == .int(1))
+        #expect(PDFDocument(data: split.bytes)?.page(at: 0)?.rotation == 90)
+        let other = try await assemble([copy.bytes], [selection(1,2)])
+        #expect(PDFDocument(data: other.bytes)?.string == "Beta")
+        let rotate = try await assemble([split.bytes], [selection(1,1,270)])
+        #expect(PDFDocument(data: rotate.bytes)?.page(at: 0)?.rotation == 0)
+        #expect(a == fixture() && b == fixture("Beta"))
+    }
+
+    @Test func refusesInvalidAndRepeatedPagesUnusedSourcesAndUnsafeAssembly() async throws {
+        let file = fixture()
+        for bad: [CJ] in [[], [selection(0,1)], [selection(1,0)], [selection(1,3)], [selection(1,1,45)],
+                          [selection(1,1),selection(1,1,90)], [selection(2,1)],
+                          [.object(["page": .int(1), "source": .int(1), "unexpected": .int(1)])]] {
+            await #expect(throws: ComponentAdapterError.invalid) { try await assemble([file], bad) }
+        }
+        await #expect(throws: ComponentAdapterError.invalid) { try await assemble([file,file], [selection(1,1)]) }
+        await #expect(throws: ComponentAdapterError.limit) {
+            try await assemble([file], Array(repeating: selection(1,1), count: 501))
+        }
+        for key in ["/Perms << /DocMDP << /Type /Sig >> >>", "/AcroForm << /Fields [] >>", "/AA << >>"] {
+            let second = fixture(catalog: key)
+            await #expect(throws: ComponentAdapterError.denied) {
+                try await assemble([file,second], [selection(1,1),selection(2,2)])
+            }
+        }
+        await #expect(throws: ComponentAdapterError.invalid) {
+            try await assemble([file,file.dropLast(8)], [selection(1,1),selection(2,1)])
+        }
+    }
+
+    @Test func neverSuppliesPasswordsOrDropsEncryption() async throws {
+        let original = try #require(PDFDocument(data: fixture()))
+        let locked = try #require(original.dataRepresentation(options: [PDFDocumentWriteOption.ownerPasswordOption: "owner",
+                                                                        PDFDocumentWriteOption.userPasswordOption: "synthetic"]))
+        await #expect(throws: ComponentAdapterError.denied) { try await pdfJob([locked], .object([:])) }
+        await #expect(throws: ComponentAdapterError.denied) { try await assemble([locked], [selection(1,1)]) }
     }
 }
 #endif
