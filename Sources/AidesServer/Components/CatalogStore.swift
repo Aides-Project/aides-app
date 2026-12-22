@@ -34,12 +34,15 @@ extension OfficialCatalog {
 
 extension OperationGateway {
     func currentCatalog(_ service: AidesService, scope: OperationScope, distribution: ComponentDistribution) async throws -> OfficialCatalog {
-        guard let device = scope.device, try policy.page(device, in: await service.store.snapshot()) == scope
-        else { throw OperationGateway.Denied() }
+        @Sendable func check(_ state: ServerState) throws {
+            let principal = try scope.device.map { try policy.page($0, in: state) } ?? policy.componentMaintenance(in: state)
+            guard principal == scope else { throw OperationGateway.Denied() }
+        }
+        try check(await service.store.snapshot())
         let bytes = try await distribution.fetch(OfficialCatalog.url)
         let catalog = try OfficialCatalog(bytes, keys: distribution.keys)
         try await service.store.auxiliary { state, tx in
-            guard try policy.page(device, in: state) == scope else { throw OperationGateway.Denied() }
+            try check(state)
             try catalog.accept(bytes, in: tx)
         }
         return catalog

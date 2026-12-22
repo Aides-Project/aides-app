@@ -70,6 +70,52 @@ struct AutomationTests {
         }
     }
 
+    @Test func automaticCompatibilityRejectsBroaderAccessAndDatasetChanges() async throws {
+        let f = try await Fixture()
+        defer { f.dispose() }
+        let gateway = OperationGateway(registry: ComponentRegistry(workspace: f.host.directory))
+        var state = await f.service.store.snapshot()
+        let key = f.binding.component
+        var item = try #require(state.installed?[key])
+        item.github = ComponentOrigin(repository: "Aides-Project/comp-test", ownerID: OfficialCatalog.ownerID,
+                                     repositoryID: 321, version: "1.0.0", digest: try #require(item.digest))
+        state.installed?[key] = item
+        let folder = gateway.registry.root.appending(path: item.directoryName)
+        var files = try LocalImport(at: folder).files
+        let manifest = String(decoding: try #require(files["component.json"]), as: UTF8.self)
+        files["component.json"] = Data(manifest.replacingOccurrences(of: "1.0.0", with: "1.0.1").utf8)
+        let path = "connector/ledger.json"
+        let body = String(decoding: try #require(files[path]), as: UTF8.self)
+        func allowed(_ definition: String) throws -> Bool {
+            var candidate = files
+            candidate[path] = Data(definition.utf8)
+            _ = try PackageContract(files: candidate).validate()
+            return gateway.automaticReplacementAllowed(item, batch: .init(source: "fixture", files: candidate), in: state)
+        }
+        #expect(try allowed(body))
+        #expect(try !allowed(body.replacingOccurrences(of: #"["automation"]"#, with: #"["automation","agent"]"#)))
+        #expect(try !allowed(body.replacingOccurrences(of: #""version":1"#, with: #""version":2"#)))
+    }
+
+    @Test func displayUpdateDoesNotRenewAnAutomationGrant() async throws {
+        let f = try await Fixture()
+        defer { f.dispose() }
+        let id = try await f.create("manual")
+        var state = await f.service.store.snapshot()
+        let rule = try state.automation(#require(state.components.rules[id]))
+        let key = f.binding.component
+        let execution = try #require(state.installed?[key]?.generation)
+        state.installed?[key]?.generation = UUID()
+        #expect(throws: (any Error).self) { try rule.validate(state) }
+        state.installed?[key]?.executionGeneration = execution
+        try rule.validate(state)
+        var disabled = state
+        disabled.components.pausedAreas = [f.area.id]
+        #expect(throws: (any Error).self) { try rule.validate(disabled) }
+        state.app.devices = []
+        #expect(throws: (any Error).self) { try rule.validate(state) }
+    }
+
     @Test func manualAndDuplicatedExternalEventUseSerialDispatcherAndOneModelCall() async throws {
         let f = try await Fixture()
         defer { f.dispose() }

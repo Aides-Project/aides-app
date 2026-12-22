@@ -133,17 +133,7 @@ struct WorkspaceView: View {
             } message: {
                 Text(L10n.error(workspace.error ?? ""))
             }
-            .alert(L10n.text("Software Update"), isPresented: Binding(
-                get: { updates.manualMessage != nil },
-                set: { if !$0 { updates.dismissManualMessage() } }
-            )) {
-                if updates.hasUpdate {
-                    Button(L10n.text("Open Download Page")) { updates.openUpdate() }
-                }
-                Button(L10n.text("OK"), role: .cancel) { updates.dismissManualMessage() }
-            } message: {
-                Text(updates.manualMessage ?? "")
-            }
+            .onChange(of: ComponentUpdateHost.current(workspace)) { _, host in updates.hostChanged(to: host) }
             .sheet(item: $creationSheet, onDismiss: {
                 if workspace.error != Workspace.areaAppearanceWarning { workspace.error = nil }
             }, content: creationForm)

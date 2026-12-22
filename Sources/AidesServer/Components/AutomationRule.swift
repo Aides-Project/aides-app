@@ -153,7 +153,7 @@ extension ServerState {
     func automationLock(binding: ComponentBinding, operation: String, input: CJ, device: UUID, model: UUID?) throws -> String {
         try requirePairedDevice(device)
         guard binding.kind == .connector, binding.projects.isEmpty, binding.enabled,
-              let package = installed?[binding.component], let generation = package.generation,
+              let package = installed?[binding.component], let generation = package.executionGeneration ?? package.generation,
               let settings = components.settings[binding.id], settings["operations"]?.strings.contains(operation) == true,
               let op = package.definition(binding)?["operations"]?.list.first(where: { $0["id"]?.text == operation }),
               op["availability"]?.strings.contains("automation") == true,

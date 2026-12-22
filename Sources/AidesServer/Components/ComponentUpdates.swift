@@ -1,127 +1,184 @@
 import AidesCore
 import Foundation
+import Network
+import Synchronization
 
-/// Cache only public version facts, never archives, credentials or user records.
-/// A policy change or replacement has a distinct key. Requests from a second
-/// paired settings window cannot race the same automatic installation.
-private actor ComponentUpdateCache {
-    struct Key: Hashable {
-        let workspace: UUID
-        let installation: UUID
-        let generation: UUID
+final class ComponentConnectivity: Sendable {
+    private let offline = Mutex(false)
+    func recovered(_ status: NWPath.Status) -> Bool {
+        offline.withLock { previous in
+            defer { previous = status != .satisfied }
+            return previous && status == .satisfied
+        }
+    }
+}
+
+extension Policy {
+    /// No paired identity, stored bearer token, or authority over a chat or account.
+    func componentMaintenance(in state: ServerState) throws -> OperationScope {
+        try Task.checkCancellation()
+        guard let id = state.workspaceID else { throw OperationGateway.Denied() }
+        return OperationScope(workspace: id, device: nil)
+    }
+}
+
+/// One service owns one workspace. Cache only public status and version facts.
+/// The scan is host-owned. Cancellation or revocation of one viewer cannot
+/// grant access to another viewer or interrupt an already approved update.
+actor ComponentUpdateCoordinator {
+    enum Trigger: Sendable { case periodic, online, explicit, cached }
+    struct Key: Sendable, Hashable {
+        let installation: String
+        let generation: UUID?
         let mode: String
+
+        init(_ item: InstalledComponent) {
+            installation = item.storageKey
+            generation = item.generation
+            mode = item.effectiveUpdatePolicy
+        }
     }
 
-    static let shared = ComponentUpdateCache()
-    private var checks: [Key: (until: ContinuousClock.Instant, notice: CJ)] = [:]
-
-    func begin(_ key: Key) -> CJ? {
-        checks = checks.filter { $0.value.until > .now }
-        if let result = checks[key] { return result.notice }
-        checks[key] = (.now + .seconds(120), .null)
-        return nil
+    private struct Batch: Sendable {
+        let rows: [Key:CJ]
+        let expires: Date?
     }
 
-    func save(_ notice: CJ, key: Key, failed: Bool = false) {
-        checks[key] = (.now + .seconds(failed ? 900 : 21600), notice)
+    private var flight: Task<Batch, Error>?
+    private var latest: Batch?
+    private var retry: ContinuousClock.Instant?
+    private var failures = 0
+
+    func stop() async {
+        let task = flight
+        task?.cancel()
+        _ = await task?.result
+    }
+
+    func scan(_ trigger: Trigger, service: AidesService, gateway: OperationGateway,
+              distribution: ComponentDistribution, now: ContinuousClock.Instant = .now) async throws -> [CJ] {
+        let state = await service.store.snapshot()
+        let scope = try gateway.policy.componentMaintenance(in: state)
+        let items = (state.installed ?? [:]).values.filter { $0.github?.official == true }
+            .sorted { $0.storageKey < $1.storageKey }
+        let requested = items.filter { trigger == .explicit || $0.effectiveUpdatePolicy != "manual" }
+        guard !requested.isEmpty else { return [] }
+        let current = latest?.expires.map { $0 > Date() } ?? true
+        let batch: Batch
+        if trigger == .cached {
+            guard current, let latest else { return [] }
+            batch = latest
+        } else if let flight {
+            batch = try await flight.value
+        } else if trigger == .periodic, current, let retry, retry > now, let latest,
+                  requested.allSatisfy({ latest.rows[Key($0)] != nil }) {
+            batch = latest
+        } else {
+            // Manual entries can be compared against the same public bytes at
+            // no cost. They never trigger a background fetch or a replacement.
+            let task = Task {
+                let catalog = try? await gateway.currentCatalog(service, scope: scope, distribution: distribution)
+                var rows = [Key:CJ]()
+                for item in items {
+                    try Task.checkCancellation()
+                    var target = item
+                    var fields: [String:CJ] = ["installation":.string(item.storageKey), "name":.string(item.manifest.name)]
+                    fields["icon"] = item.manifest.icon.map(CJ.string)
+                    var status = "unavailable"
+                    if let catalog {
+                        let snapshot = await service.store.snapshot()
+                        guard let live = snapshot.installed?[item.storageKey], Key(live) == Key(item) else { continue }
+                        if let entry = catalog.entries.first(where: { $0["id"]?.text == item.manifest.id }) {
+                            fields["version"] = entry["version"]
+                            fields["digest"] = entry["digest"]
+                            let selection = CatalogSelection(entry: entry, in: snapshot)
+                            status = selection.existing?.installation == item.installation ? selection.status : "blocked"
+                            if status == "installed" { status = "current" }
+                            if status == "available", item.effectiveUpdatePolicy == "auto" {
+                                do {
+                                    target = try await gateway.replaceOfficial(item, from: entry, service: service,
+                                        scope: scope, distribution: distribution)
+                                    status = "installed"
+                                } catch is OperationGateway.AutomaticReviewRequired { status = "review" }
+                                catch { status = "unavailable" }
+                            }
+                        } else { status = "withdrawn" }
+                    }
+                    fields["status"] = .string(status)
+                    rows[Key(target)] = .object(fields)
+                }
+                try Task.checkCancellation()
+                return Batch(rows: rows, expires: catalog?.expiresAt)
+            }
+            flight = task
+            defer { flight = nil }
+            batch = try await task.value
+            latest = batch
+            let failed = batch.rows.values.contains { $0["status"] == .string("unavailable") }
+            failures = failed ? min(failures + 1, 6) : 0
+            let seconds = failed ? min(21_600, 900 << (failures - 1)) : 21_600
+            retry = now.advanced(by: .seconds(seconds))
+        }
+        try Task.checkCancellation()
+        let snapshot = await service.store.snapshot()
+        guard try gateway.policy.componentMaintenance(in: snapshot) == scope else { throw OperationGateway.Denied() }
+        return requested.compactMap { item in
+            guard let current = snapshot.installed?[item.storageKey], current.github?.official == true else { return nil }
+            guard let row = batch.rows[Key(current)] else {
+                // A concurrent replacement or policy edit invalidates the answer.
+                // A manual check must not present a missing result as "up to date".
+                guard trigger == .explicit else { return nil }
+                return .object(["installation":.string(current.storageKey), "name":.string(current.manifest.name),
+                                "status":.string("unavailable")])
+            }
+            return trigger == .explicit || row["status"] != .string("current") ? row : nil
+        }
     }
 }
 
 extension OperationGateway {
     struct AutomaticReviewRequired: Error {}
 
-    /// A single catalog lookup per scan. An actual replacement independently
-    /// revalidates the entry and the active workspace before committing.
-    func checkUpdates(device: UUID, service: AidesService, distribution: ComponentDistribution = .init()) async throws -> CJ {
-        let state = await service.store.snapshot()
-        let scope = try policy.page(device, in: state)
-        var notices = [CJ]()
-        var official: Result<OfficialCatalog, any Error>?
-        for item in (state.installed ?? [:]).values.sorted(by: { $0.storageKey < $1.storageKey }) {
-            try Task.checkCancellation()
-            guard item.github?.official == true, let generation = item.generation,
-                  let id = item.installation, item.updatePolicy != "manual" else { continue }
-            let mode = item.updatePolicy ?? "notify"
-            let key = ComponentUpdateCache.Key(workspace: scope.workspace, installation: id, generation: generation, mode: mode)
-            if let cached = await ComponentUpdateCache.shared.begin(key) {
-                if cached != .null { notices.append(cached) }
-                continue
-            }
-            do {
-                let current = await service.store.snapshot()
-                _ = try policy.page(device, in: current)
-                guard let same = current.installed?[item.storageKey], same.generation == generation,
-                      same.updatePolicy == item.updatePolicy else { continue }
-                let notice: CJ
-                if official == nil {
-                    do { official = .success(try await currentCatalog(service, scope: scope, distribution: distribution)) }
-                    catch { official = .failure(error) }
-                }
-                guard let catalog = try official?.get() else { throw OfficialCatalog.invalid }
-                notice = try await officialNotice(item, catalog: catalog, state: current, service: service,
-                                                  scope: scope, device: device, distribution: distribution)
-                await ComponentUpdateCache.shared.save(notice, key: key)
-                if notice != .null { notices.append(notice) }
-            } catch {
-                try Task.checkCancellation()
-                let unavailable = CJ.object(["installation": .id(id), "status": .string("unavailable")])
-                await ComponentUpdateCache.shared.save(unavailable, key: key, failed: true)
-                notices.append(unavailable)
-            }
-        }
+    func checkUpdates(device: UUID, service: AidesService, distribution: ComponentDistribution = .init(),
+                      fresh: Bool = false, cachedOnly: Bool = false) async throws -> CJ {
+        let principal = try policy.page(device, in: await service.store.snapshot())
+        let updates = try await service.componentUpdates.scan(fresh ? .explicit : cachedOnly ? .cached : .periodic,
+            service: service, gateway: self, distribution: distribution)
         let latest = await service.store.snapshot()
-        _ = try policy.page(device, in: latest)
-        return .object(["updates": .array(notices), "revision": .int(latest.contextRevision ?? 0)])
+        guard try policy.page(device, in: latest) == principal else { throw Denied() }
+        return .object(["backgroundUpdates":.bool(true), "updates": .array(updates), "revision": .int(latest.contextRevision ?? 0),
+                        "workspaceID": .id(principal.workspace)])
     }
+}
 
-    private func officialNotice(_ item: InstalledComponent, catalog: OfficialCatalog, state: ServerState,
-                                service: AidesService, scope: OperationScope, device: UUID,
-                                distribution: ComponentDistribution) async throws -> CJ {
-        let installation = CJ.string(item.storageKey)
-        func notice(_ status: String) -> CJ {
-            .object(["installation": installation, "status": .string(status)])
+extension AidesService {
+    /// Runs independently of the chat queue and desktop sessions. A network
+    /// transition interrupts backoff, without treating a path as proof of access.
+    func monitorComponentUpdates(distribution: ComponentDistribution = .init(),
+                                 interval: Duration = .seconds(300)) async {
+        let (events, sender) = AsyncStream<ComponentUpdateCoordinator.Trigger>.makeStream(bufferingPolicy:.bufferingNewest(1))
+        let monitor = NWPathMonitor()
+        let connectivity = ComponentConnectivity()
+        monitor.pathUpdateHandler = { path in
+            if connectivity.recovered(path.status) { sender.yield(.online) }
         }
-        guard let entry = catalog.entries.first(where: { $0["id"]?.text == item.manifest.id })
-        else { return notice("withdrawn") }
-        let target = CatalogSelection(entry: entry, in: state)
-        guard target.existing?.installation == item.installation else { return notice("blocked") }
-        switch target.status {
-        case "installed": return .null
-        case "available": break
-        default: return notice(target.status)
+        monitor.start(queue: DispatchQueue(label:"aides.component-connectivity"))
+        let timer = Task {
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: interval) } catch { return }
+                sender.yield(.periodic)
+            }
         }
-        var status = "available"
-        if item.updatePolicy == "auto", let revision = state.contextRevision, let generation = item.generation {
-            let request: CJ = .object([
-                "action": .string("install"), "delivery": .string("registry"), "revision": .int(revision),
-                "catalogRevision": .int(catalog.stamp.revision), "catalogEntry": entry,
-                "workspaceID": .id(scope.workspace), "deviceID": .id(device),
-                "installation": installation, "generation": .id(generation)
-            ])
-            do {
-                _ = try await manage(request, device: device, service: service, distribution: distribution, automatic: true)
-                status = "installed"
-            } catch is AutomaticReviewRequired { status = "available" }
+        defer {
+            timer.cancel()
+            monitor.cancel()
+            sender.finish()
         }
-        return .object(["installation": installation, "status": .string(status),
-                        "version": .string(try entry.field("version")), "digest": .string(try entry.field("digest"))])
-    }
-
-    /// Version-only releases may advance unattended. All changes to scripts,
-    /// endpoints, entry files, dependencies or schemas need explicit review.
-    func automaticReplacementAllowed(_ item: InstalledComponent, batch: LocalImport, in state: ServerState) -> Bool {
-        let ids = Set((state.bindings ?? []).filter { $0.component == item.storageKey }.map(\.id))
-        guard !(state.bindings ?? []).contains(where: { ids.contains($0.id) && $0.enabled }),
-              !state.components.connections.values.contains(where: { $0["installation"]?.text == item.storageKey }),
-              !state.components.datasets.values.contains(where: { $0.manager == item.installation }),
-              !state.components.rules.values.contains(where: { $0["binding"]?.uuid.map(ids.contains) == true }),
-              let next = batch.files["component.json"],
-              let previous = try? ComponentRead.entry(item, path: "component.json", registry: registry),
-              var first = try? JSONDecoder().decode([String:CJ].self, from: previous),
-              var second = try? JSONDecoder().decode([String:CJ].self, from: next) else { return false }
-        first.removeValue(forKey: "version")
-        second.removeValue(forKey: "version")
-        let other = batch.files.filter { $0.key != "component.json" }.mapValues(LocalImport.digest)
-        return first == second && item.hashes.filter { $0.key != "component.json" } == other
+        let gateway = OperationGateway(registry: ComponentRegistry(workspace: host.directory))
+        _ = try? await componentUpdates.scan(.periodic, service:self, gateway:gateway, distribution:distribution)
+        for await trigger in events {
+            guard !Task.isCancelled else { break }
+            _ = try? await componentUpdates.scan(trigger, service:self, gateway:gateway, distribution:distribution)
+        }
     }
 }

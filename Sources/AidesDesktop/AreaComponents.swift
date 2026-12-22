@@ -231,14 +231,14 @@ struct AreaComponentsManager: View {
         let duplicate = client.installations.contains { $0.fieldID != item.fieldID && $0.componentName == item.componentName }
         let detail = duplicate && item.canJoinArea ? item.sourceLabel : item.componentSummary
         return AreaComponentCard(name: item.componentName, detail: detail, icon: item.componentSymbol, kind: kind,
-                                 invalid: !item.canJoinArea) {
+                                 invalid: !item.canJoinArea,
+                                 focusID: (kind == .remove ? "remove-" : "add-") + item.fieldID, selection: $focused) {
             guard pending == nil, let revision = client.revision else { return }
             if kind == .remove && client.bindings.contains(where: { $0.text("installation") == item.fieldID }) {
                 removalRevision = revision
                 removing = item
             } else { change(item, joined: kind == .add, at: revision) }
         }
-        .focused($focused, equals: (kind == .remove ? "remove-" : "add-") + item.fieldID)
         .disabled(pending != nil || client.busy || !client.supportsMembership)
     }
 

@@ -124,7 +124,7 @@ extension ServerState {
                             "ownerID":package.github.map { .int($0.ownerID) } ?? .null,
                             "repositoryID":package.github.map { .int($0.repositoryID) } ?? .null,
                             "generation":package.generation.map(CJ.id) ?? .null,
-                            "updatePolicy":.string(package.updatePolicy ?? "notify"),"connectors":.object(metadata),"pages":.object(pages),
+                            "updatePolicy":.string(package.effectiveUpdatePolicy),"connectors":.object(metadata),"pages":.object(pages),
                             "areas":.array((usage[package.storageKey] ?? []).map(\.uuidString).sorted().map(CJ.string)),
                             "invalid":.bool(package.definitions == nil || invalid.contains(package.storageKey))]
             return .object(summary.merging(extra) { prior,_ in prior })
@@ -154,7 +154,7 @@ extension ServerState {
         let connections = components.connections.compactMap { id,row in
             project == nil || scopedAccounts.contains(id) ? row : nil
         }
-        return .object(["workspaceID":workspaceID.map(CJ.id) ?? .null, "memberships":.bool(true),
+        return .object(["workspaceID":workspaceID.map(CJ.id) ?? .null, "memberships":.bool(true),"backgroundUpdates":.bool(true),
                         "areaEnabled":.bool(area.map(componentsEnabled) ?? true),
                         "revision":.int(contextRevision ?? 0),"installations":.array(packages),"bindings":.array(rows),
                         "widgetRevision":.int(components.widgetRevision ?? 0),"activity":.bool(true),

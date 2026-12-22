@@ -58,6 +58,7 @@ struct AidesDesktopApp: App {
                     .environment(\.locale, L10n.locale)
             } else {
                 WorkspaceView(workspace: workspace, updates: updates)
+                    .environment(updates)
                     .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
                     .buttonStyle(.desktopFlat)
                     .desktopColors()
@@ -82,11 +83,27 @@ struct AidesDesktopApp: App {
         .commands {
             WorkspaceCommands()
             CommandGroup(after: .appInfo) {
-                if !ComponentPreview.requested && !workspace.isPreview && updates.isAvailable {
-                    Button(L10n.text("Check for Updates…")) { updates.check() }
+                if !ComponentPreview.requested && !workspace.isPreview {
+                    CheckForUpdatesButton(workspace: workspace, updates: updates)
                 }
             }
         }
+
+        Window(L10n.text("Software Update"), id: DesktopUpdateView.windowID) {
+            DesktopUpdateView(host: ComponentUpdateHost.current(workspace), updates: updates) {
+                updates.check(workspace: workspace)
+            }
+                .buttonStyle(.desktopFlat)
+                .desktopColors()
+                .font(typography.uiFont(.body))
+                .environment(\.desktopTypography, typography)
+                .environment(\.locale, L10n.locale)
+                .preferredColorScheme(appearance.colorScheme)
+        }
+        .defaultSize(width: 520, height: 465)
+        .defaultLaunchBehavior(.suppressed)
+        .restorationBehavior(.disabled)
+        .commandsRemoved()
     }
 }
 

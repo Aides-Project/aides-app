@@ -2,7 +2,8 @@ import AidesCore
 import Foundation
 import Vapor
 
-/// Only paired configuration edits can modify component data. No Run authorizes administration.
+/// Paired configuration edits and constrained official replacements are separate.
+/// Neither a Run nor a client-supplied principal can mint this grant.
 struct ComponentAdministration: ~Copyable {
     fileprivate let workspace: URL
     fileprivate let identity: UUID
@@ -192,15 +193,18 @@ func registerComponentRoutes(_ api: RoutesBuilder, service: AidesService) {
 }
 
 extension OperationGateway {
-    func manage(_ p:CJ, device:UUID, service:AidesService, distribution:ComponentDistribution = .init(),
-                automatic: Bool = false) async throws -> CJ {
+    func manage(_ p:CJ, device:UUID, service:AidesService, distribution:ComponentDistribution = .init()) async throws -> CJ {
         let action = try p.field("action")
         let state = await service.store.snapshot()
         let principal = try policy.page(device,in:state)
         switch action {
-        case "revision": return .object(["revision":.int(state.contextRevision ?? 0),
+        case "revision": return .object(["backgroundUpdates":.bool(true),"revision":.int(state.contextRevision ?? 0),
                                          "widgetRevision":.int(state.components.widgetRevision ?? 0)])
-        case "updates": return try await checkUpdates(device:device,service:service,distribution:distribution)
+        case "updates":
+            guard p["workspaceID"] == nil || p["workspaceID"]?.uuid == principal.workspace,
+                  !(p["fresh"] == .bool(true) && p["cachedOnly"] == .bool(true)) else { throw Abort(.conflict) }
+            return try await checkUpdates(device:device, service:service, distribution:distribution,
+                fresh:p["fresh"] == .bool(true), cachedOnly:p["cachedOnly"] == .bool(true))
         case "catalog":
             // Verify inactive files only in the explicit installation manager.
             // Area dashboards, chat preparation and startup stay on the lazy path.
@@ -260,12 +264,6 @@ extension OperationGateway {
             switch action {
             case "install":
                 guard let source else { throw Abort(.badRequest) }
-                if automatic {
-                    guard let key = p["installation"]?.uuid, let item = current.installed?[key.uuidString],
-                          item.updatePolicy == "auto", source.origin != nil,
-                          automaticReplacementAllowed(item, batch: source.batch, in: current)
-                    else { throw AutomaticReviewRequired() }
-                }
                 // Resolve identity inside the installation transaction. A later catalog
                 // may contain another installation with the same short manifest ID.
                 let record = try registry.install(source.batch, state: &current, using: grant,
@@ -337,5 +335,44 @@ extension OperationGateway {
         if action == "bind" { index(latest.documents ?? [],store:service.store) }
         guard try policy.page(device, in: latest) == principal else { throw Abort(.forbidden) }
         return result
+    }
+}
+
+extension OperationGateway {
+    /// This operation can only replace an existing, opted-in installation with
+    /// a newer entry. There is no host path to general component administration.
+    func replaceOfficial(_ item: InstalledComponent, from entry: CJ, service: AidesService,
+                         scope: OperationScope, distribution: ComponentDistribution) async throws -> InstalledComponent {
+        let before = await service.store.snapshot()
+        guard try policy.componentMaintenance(in: before) == scope, let installation = item.installation,
+              let generation = item.generation, let revision = before.contextRevision,
+              let live = before.installed?[item.storageKey], live.generation == generation,
+              live.github?.official == true, live.effectiveUpdatePolicy == "auto",
+              CatalogSelection(entry: entry, in: before).status == "available"
+        else { throw OfficialCatalog.changed }
+        let (package, origin) = try await distribution.download(entry)
+        let catalog = try await currentCatalog(service, scope: scope, distribution: distribution)
+        guard catalog.entries.contains(entry) else { throw OfficialCatalog.changed }
+        let source = ComponentInstallSource(batch: package, origin: origin, catalog: catalog)
+        let request = CJ.object(["workspaceID":.id(scope.workspace), "installation":.id(installation),
+                                 "generation":.id(generation), "catalogEntry":entry])
+        return try await service.store.checkedUpdate(check: { current, tx in
+            try Task.checkCancellation()
+            try source.checkCommit(request, state:current, tx:tx)
+        }) { current in
+            guard try policy.componentMaintenance(in: current) == scope, current.contextRevision == revision,
+                  let target = current.installed?[item.storageKey], target.generation == generation,
+                  target.effectiveUpdatePolicy == "auto", target.github?.official == true
+            else { throw OfficialCatalog.changed }
+            return try observed("official_component_update", scope:scope, target:installation, key:origin.digest) {
+                let grant = ComponentAdministration(workspace:registry.workspace, identity:scope.workspace,
+                                                    device:nil, expiry:.now + .seconds(30))
+                let result = try registry.install(package, state:&current, using:grant, replacing:installation,
+                                                  origin:origin, automatic:true)
+                current.contextRevision = revision + 1
+                current.revise()
+                return result
+            }
+        }
     }
 }

@@ -34,6 +34,10 @@ The following steps describe this source revision. In version 0.7.3, the officia
 
 The App Server verifies the Ed25519 signature, lifetime and revision of `https://registry.aides.dev/v1/index.json`. It checks the exact ZIP size, SHA-256, manifest and declared capabilities, then rechecks the current signed entry before installing, updating or repairing. A cached catalog is read-only. Withdrawn entries and changed repository identities stop distribution while preserving local data. A matching installed version and digest keep their original installation ID, data and grants.
 
+Under **Components → Installed**, select **Automatic**, **Notify** or **Manual** for each official installation. The workspace server checks on startup, when connectivity returns and periodically while running, even when the desktop is closed. Automatic is the default for an installation without a saved preference. It can apply verified version and translation changes while retaining the original grants. Changes to permissions, operations, destinations, schemas or UI definitions require review.
+
+Choose **Check for Updates…** in the Aides menu or **About Aides** to check this Mac and all official installations on the connected workspace host, including manual ones. The two results are independent. A check never approves a manual installation.
+
 Turn off **Enable components in this Area** to pause components and their automations together. The Area keeps its membership, entry settings, layout and data. Turning them back on checks current access and does not replay missed actions. Removing a member removes its bindings in this Area. Rejoining requires fresh configuration.
 
 New installations, updates and repairs require the official signed catalog. Previously installed local and community packages retain their own identities and data. They can be disabled or removed. An official component with a matching name cannot adopt their access. Developers can validate and package their checkouts with the [component CLI](https://github.com/Aides-Project/components).

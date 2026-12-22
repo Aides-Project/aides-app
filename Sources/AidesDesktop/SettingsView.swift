@@ -238,7 +238,7 @@ struct SettingsOverlay: View {
         case .devices: ServerDeviceSettingsView(workspace: workspace, devicesOnly:true)
         case .appearance: AppearanceSettingsView()
         case .archivedChats: ArchivedChatSettings(workspace: workspace)
-        case .application: ApplicationSettingsView(updates: updates)
+        case .application: ApplicationSettingsView(workspace: workspace, updates: updates)
         }
     }
 }
@@ -532,6 +532,7 @@ private struct AppearanceSettingsView: View {
 }
 
 private struct ApplicationSettingsView: View {
+    let workspace: Workspace
     let updates: DesktopUpdates
 
     var body: some View {
@@ -546,8 +547,8 @@ private struct ApplicationSettingsView: View {
             }
             Section {
                 LabeledContent("Aides", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? L10n.text("Development"))
-                if updates.isAvailable {
-                    Button(L10n.text("Check for Updates…")) { updates.check() }
+                if !workspace.isPreview {
+                    CheckForUpdatesButton(workspace: workspace, updates: updates)
                 }
             } header: {
                 DesktopSectionHeader(L10n.text("Version"))

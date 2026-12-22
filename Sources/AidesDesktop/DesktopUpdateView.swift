@@ -1,0 +1,129 @@
+import AidesCore
+import SwiftUI
+
+/// Both entry points open one results window, even when the main window is
+/// closed, has a sheet attached, or several workspace windows are open.
+struct CheckForUpdatesButton: View {
+    @Environment(\.openWindow) private var openWindow
+    let workspace: Workspace
+    let updates: DesktopUpdates
+
+    var body: some View {
+        Button(L10n.text("Check for Updates…")) {
+            openWindow(id: DesktopUpdateView.windowID)
+            updates.check(workspace: workspace)
+        }
+    }
+}
+
+struct DesktopUpdateView: View {
+    static let windowID = "aides-updates"
+    let host: ComponentUpdateHost?
+    let updates: DesktopUpdates
+    let check: () -> Void
+    @Environment(\.dismissWindow) private var dismissWindow
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Form {
+                Section {
+                    HStack {
+                        if updates.appStatus == .checking { spinner }
+                        Text(updates.appStatus.message).fixedSize(horizontal: false, vertical: true)
+                        if updates.canDownload {
+                            Spacer()
+                            Button(L10n.text("Open Download Page")) { updates.openUpdate() }
+                        }
+                    }
+                } header: {
+                    DesktopSectionHeader("Aides · " + L10n.text("This Mac"))
+                }
+                Section {
+                    ComponentUpdateRows(result: updates.componentResult(for: host))
+                } header: {
+                    DesktopSectionHeader(L10n.text("Workspace components"))
+                    if let host, host.address != ServerEndpoint.localAddress {
+                        Text(verbatim: host.address).desktopUIFont(.caption).foregroundStyle(.secondary)
+                            .textCase(nil).lineLimit(2)
+                    }
+                }
+            }
+            .formStyle(.grouped)
+            .textSelection(.enabled)
+            Divider()
+            HStack {
+                Button(L10n.text("Check Again"), action: check)
+                    .disabled(updates.appStatus == .checking || updates.componentResult(for: host) == .checking)
+                Spacer()
+                Button(L10n.text("Done")) { dismissWindow(id: Self.windowID) }
+                    .keyboardShortcut(.defaultAction)
+            }
+            .padding()
+        }
+        .onChange(of: host) { updates.hostChanged(to: host) }
+        .frame(minWidth: 430, minHeight: 325)
+    }
+
+    private var spinner: some View { ProgressView().controlSize(.small) }
+}
+
+struct ComponentUpdateRows: View {
+    let result: ComponentUpdateResult
+
+    var body: some View {
+        switch result {
+        case .idle:
+            Text(L10n.text("Check for Updates…"))
+        case .checking:
+            HStack {
+                ProgressView().controlSize(.small)
+                Text(L10n.text("Checking for updates…"))
+            }
+        case .failed:
+            Text(L10n.text("Could not check for updates. Try again later.")).foregroundStyle(DesktopWarning())
+        case .unsupported:
+            Text(L10n.text("Update the App Server to check all installed components."))
+        case .disconnected:
+            Text(L10n.text("Connect to a workspace to check component updates."))
+        case .changed:
+            Text(L10n.text("The workspace changed. Check again for this workspace."))
+        case .checked(let rows):
+            if rows.isEmpty { Text(L10n.text("No official components installed.")) }
+            ForEach(rows, id: \.installationKey) { row in
+                HStack(spacing: 10) {
+                    ComponentSymbol(row.componentSymbol, size: 18)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(row.text("name").isEmpty ? row.installationKey : row.text("name"))
+                            .desktopUIFont(.body, weight: .medium)
+                        ComponentUpdateLabel(notice: row)
+                    }
+                }
+                .help(row.installationKey)
+                .accessibilityElement(children: .combine)
+                .accessibilityHint(row.installationKey)
+                .accessibilityIdentifier("update-" + row.installationKey)
+            }
+        }
+    }
+}
+
+private extension ComponentJSON {
+    var installationKey: String { text("installation") }
+}
+
+struct ComponentUpdateLabel: View {
+    let notice: ComponentJSON
+    @Environment(\.desktopPalette) private var palette
+
+    var body: some View {
+        let label = Text(notice.updateDescription).desktopUIFont(.callout)
+            .fixedSize(horizontal: false, vertical: true)
+        if notice.updateNeedsAttention {
+            label.foregroundStyle(DesktopWarning())
+        } else if notice.text("status") == "available" {
+            label.foregroundStyle(palette.link)
+        } else {
+            label.foregroundStyle(.secondary)
+        }
+    }
+}

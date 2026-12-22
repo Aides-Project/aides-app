@@ -9,6 +9,7 @@ struct AidesService: Sendable {
     let store: StateStore<ServerState>
     let jobs: JobRunner
     let widgetReads = WidgetReads()
+    let componentUpdates = ComponentUpdateCoordinator()
     let fileViews = FileViews()
     let chatGPT: ChatGPTConnection
     let localModels: LocalModelLibrary
@@ -80,7 +81,11 @@ struct AidesService: Sendable {
     }
 
     func start() async {
+        let updater = Task { await monitorComponentUpdates() }
         await jobs.start { gateway in try await automationTick(gateway: gateway) }
+        updater.cancel()
+        await componentUpdates.stop()
+        await updater.value
     }
 
     func authenticatedDevice(_ request: Request) async throws -> UUID {

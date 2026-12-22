@@ -10,28 +10,81 @@ import Sparkle
 @MainActor
 @Observable
 final class DesktopUpdates {
-    private var manualStatus: ManualStatus?
+    enum AppStatus: Equatable {
+        case idle, checking, current, available(String), failed, unavailable
 
-    var manualMessage: String? {
-        switch manualStatus {
-        case .checking: L10n.text("An update check is already in progress.")
-        case .available(let version): L10n.text("Aides \(version) is available to download.")
-        case .upToDate: L10n.text("There is no newer macOS installer available for this Mac.")
-        case .failed: L10n.text("Could not check for updates. Try again later.")
-        case nil: nil
+        var message: String {
+            switch self {
+            case .idle: L10n.text("Check for Updates…")
+            case .checking: L10n.text("Checking for updates…")
+            case .available(let version): L10n.text("Aides \(version) is available to download.")
+            case .current: L10n.text("There is no newer macOS installer available for this Mac.")
+            case .failed: L10n.text("Could not check for updates. Try again later.")
+            case .unavailable: L10n.text("App updates are unavailable in this build.")
+            }
         }
     }
 
-    private enum ManualStatus {
-        case checking
-        case available(String)
-        case upToDate
-        case failed
+    private(set) var appStatus = AppStatus.idle
+    private(set) var noticeStamp = UUID()
+    private var componentHost: ComponentUpdateHost?
+    private var componentStatus = ComponentUpdateResult.idle
+    @ObservationIgnored private var componentTask: Task<Void, Never>?
+    @ObservationIgnored private var metadataTask: Task<AppStatus, Never>?
+
+    func componentResult(for host: ComponentUpdateHost?) -> ComponentUpdateResult {
+        guard host != nil else { return .disconnected }
+        guard componentStatus == .idle || host == componentHost else { return .changed }
+        return componentStatus
     }
+
+    func hostChanged(to host: ComponentUpdateHost?) {
+        guard host != componentHost, componentStatus != .idle else { return }
+        componentTask?.cancel()
+        componentHost = nil
+        componentStatus = .changed
+    }
+
+    func check(workspace: Workspace) {
+        check(currentHost: { ComponentUpdateHost.current(workspace) },
+              client: ComponentClient(workspace: workspace, area: nil),
+              application: checkApp)
+    }
+
+    func check(currentHost: @escaping @MainActor () -> ComponentUpdateHost?, client: ComponentClient,
+               application: @MainActor () -> Void) {
+        let host = currentHost()
+        guard host != componentHost || (appStatus != .checking && componentStatus != .checking) else { return }
+        componentTask?.cancel()
+        componentHost = host
+        if let host {
+            componentStatus = .checking
+            componentTask = Task {
+                guard !Task.isCancelled else { return }
+                guard currentHost() == host else { hostChanged(to: currentHost()); return }
+                let result = await ComponentUpdateResult.fresh(host, client: client)
+                guard !Task.isCancelled else { return }
+                guard currentHost() == host else { hostChanged(to: currentHost()); return }
+                componentStatus = result
+                noticeStamp = UUID()
+            }
+        } else {
+            componentStatus = .disconnected
+        }
+        if appStatus != .checking {
+            appStatus = .checking
+            application()
+        }
+    }
+
+    func finishAppCheck(_ status: AppStatus) {
+        guard appStatus == .checking else { return }
+        appStatus = status
+    }
+
     private var manualUpdate: MacRelease.Available?
     private var sparkleHasUpdate = false
     @ObservationIgnored private var scheduledCheck: Task<Void, Never>?
-    @ObservationIgnored private var checkingMetadata = false
 
     var hasUpdate: Bool { sparkleHasUpdate || manualUpdate != nil }
 
@@ -61,7 +114,7 @@ final class DesktopUpdates {
     @ObservationIgnored private let presentation = UpdatePresentation()
 #endif
 
-    var isAvailable: Bool {
+    private var isAvailable: Bool {
         usesSparkle || MacRelease.supports(installedVersion: installedVersion)
     }
 
@@ -79,8 +132,9 @@ final class DesktopUpdates {
         if usesSparkle {
             guard controller == nil else { return }
             presentation.setAvailability = { [weak self] available in self?.sparkleHasUpdate = available }
+            presentation.report = { [weak self] status in self?.finishAppCheck(status) }
             controller = SPUStandardUpdaterController(
-                startingUpdater: true, updaterDelegate: nil, userDriverDelegate: presentation
+                startingUpdater: true, updaterDelegate: presentation, userDriverDelegate: presentation
             )
             return
         }
@@ -88,40 +142,56 @@ final class DesktopUpdates {
         guard scheduledCheck == nil else { return }
         scheduledCheck = Task { [weak self] in
             while !Task.isCancelled, self != nil {
-                await self?.refreshMetadata(showStatus: false)
+                _ = await self?.refreshMetadata()
                 try? await Task.sleep(for: .seconds(6 * 60 * 60))
             }
         }
     }
 
-    func check() {
+    private func checkApp() {
+        guard isAvailable else { finishAppCheck(.unavailable); return }
 #if canImport(Sparkle)
         if usesSparkle {
             start()
-            controller?.checkForUpdates(nil)
+            guard let controller else { finishAppCheck(.unavailable); return }
+            if controller.updater.sessionInProgress, let status = presentation.sessionResult {
+                finishAppCheck(status)
+            }
+            if controller.updater.canCheckForUpdates {
+                controller.checkForUpdates(nil)
+            } else if !controller.updater.sessionInProgress {
+                finishAppCheck(.unavailable)
+            }
             return
         }
 #endif
-        Task { await refreshMetadata(showStatus: true) }
+        Task { finishAppCheck(await refreshMetadata()) }
+    }
+
+    var canDownload: Bool {
+        if case .available = appStatus { return manualUpdate != nil }
+        return false
     }
 
     func openUpdate() {
         if let manualUpdate {
             NSWorkspace.shared.open(manualUpdate.releaseURL)
         } else {
-            check()
+#if canImport(Sparkle)
+            controller?.checkForUpdates(nil)
+#endif
         }
     }
 
-    func dismissManualMessage() { manualStatus = nil }
+    private func refreshMetadata() async -> AppStatus {
+        if let metadataTask { return await metadataTask.value }
+        let task = Task { await fetchMetadata() }
+        metadataTask = task
+        defer { metadataTask = nil }
+        return await task.value
+    }
 
-    private func refreshMetadata(showStatus: Bool) async {
-        guard !checkingMetadata else {
-            if showStatus { manualStatus = .checking }
-            return
-        }
-        checkingMetadata = true
-        defer { checkingMetadata = false }
+    private func fetchMetadata() async -> AppStatus {
         do {
             let channel = MacRelease.Channel.current
             var request = URLRequest(url: channel.latestURL)
@@ -139,24 +209,35 @@ final class DesktopUpdates {
             }
             let build = Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "") ?? 0
             manualUpdate = try channel.update(from: data, after: installedVersion, build: build, architecture: Self.architecture)
-            if showStatus {
-                if let manualUpdate {
-                    manualStatus = .available(manualUpdate.version)
-                } else {
-                    manualStatus = .upToDate
-                }
-            }
+            return manualUpdate.map { .available($0.version) } ?? .current
         } catch {
             manualUpdate = nil
-            if showStatus { manualStatus = .failed }
+            return .failed
         }
     }
-
 }
 
 #if canImport(Sparkle)
 @MainActor
-private final class UpdatePresentation: NSObject, SPUStandardUserDriverDelegate {
+private final class UpdatePresentation: NSObject, SPUStandardUserDriverDelegate, SPUUpdaterDelegate {
+    var report: ((DesktopUpdates.AppStatus) -> Void)?
+    private(set) var sessionResult: DesktopUpdates.AppStatus?
+
+    func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) {
+        sessionResult = .available(item.displayVersionString)
+        report?(.available(item.displayVersionString))
+    }
+
+    func updaterDidNotFindUpdate(_ updater: SPUUpdater, error: Error) {
+        sessionResult = .current
+        report?(.current)
+    }
+
+    func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: Error?) {
+        report?(sessionResult ?? .failed)
+        sessionResult = nil
+    }
+
     var setAvailability: ((Bool) -> Void)?
 
     nonisolated var supportsGentleScheduledUpdateReminders: Bool { true }

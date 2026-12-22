@@ -54,7 +54,7 @@ struct ComponentSettings: View {
             } else if client.message == nil { ProgressView() }
             Button(L10n.text("Reload")) {
                 error = nil
-                Task { await client.refresh(force: true) }
+                Task { await client.refresh(force: true); client.activityChanged() }
             }
         }
         .formStyle(.grouped)
@@ -160,7 +160,6 @@ extension Workspace {
 }
 
 struct ComponentSources: View {
-    @Environment(\.desktopPalette) private var palette
     let workspace: Workspace
     let client: ComponentClient
     let revision: Int
@@ -170,19 +169,18 @@ struct ComponentSources: View {
     @Environment(\.componentSetupNavigation) private var setupNavigation
     @ViewState private var setup: ComponentSetupTarget?
     @ViewState private var notices: [ComponentJSON] = []
+    @Environment(DesktopUpdates.self) private var updates: DesktopUpdates?
 
-    private var updateKey: [String] {
-        client.installations.filter { $0.isOfficial && $0.text("updatePolicy") != "manual" }
-            .map { $0.fieldID + "|" + $0.text("digest") + "|" + $0.text("updatePolicy") }
+    private struct NoticeKey: Equatable {
+        let revision: Int
+        let reload: UUID
+        let manual: UUID?
     }
 
-    private func checkUpdates() async {
+    private func readUpdateNotices() async {
         notices = []
-        guard !updateKey.isEmpty else { return }
         do {
-            let response = try await client.request("updates")
-            notices = response.items("updates")
-            if response["revision"]?.intValue != revision { await client.refresh(force: true) }
+            notices = try await ComponentUpdateResult.cached(client)
         } catch is CancellationError {
             return
         } catch { self.error = L10n.error(error.localizedDescription) }
@@ -199,7 +197,9 @@ struct ComponentSources: View {
                 setupNavigation?.open(area, page)
             }.frame(width: 610, height: 500)
         }
-        .task(id: updateKey) { await checkUpdates() }
+        .task(id: NoticeKey(revision: revision, reload: client.activityStamp, manual: updates?.noticeStamp)) {
+            await readUpdateNotices()
+        }
         if client.installations.isEmpty { Text(L10n.text("No components added")) }
         ForEach(client.installations, id: \.fieldID) { item in
             Section {
@@ -217,16 +217,9 @@ struct ComponentSources: View {
                 }
                 if item.isOfficial {
                     if let notice = notices.first(where: { $0.text("installation") == item.fieldID }) {
-                        switch notice.text("status") {
-                        case "available": Text(L10n.text("Update available · \(notice.text("version"))")).foregroundStyle(palette.link)
-                        case "withdrawn": Text(L10n.text("No longer listed. Your existing data is unchanged.")).foregroundStyle(DesktopWarning())
-                        case "incompatible": Text(L10n.text("Update the App Server before installing this version.")).foregroundStyle(DesktopWarning())
-                        case "blocked": Text(L10n.text("Update paused. Check the repository owner and release integrity.")).foregroundStyle(DesktopWarning())
-                        case "unavailable": Text(L10n.text("Could not check for updates.")).foregroundStyle(.secondary)
-                        default: EmptyView()
-                        }
+                        ComponentUpdateLabel(notice: notice)
                     }
-                    Picker(L10n.text("Updates"), selection: Binding(get: { item["updatePolicy"]?.stringValue ?? "notify" },
+                    Picker(L10n.text("Updates"), selection: Binding(get: { item.componentUpdatePolicy },
                         set: { policy in
                             Task {
                                 do { try await client.change("policy", ["installation": .string(item.fieldID), "updatePolicy": .string(policy)], at: revision) }
@@ -237,10 +230,9 @@ struct ComponentSources: View {
                         Text(L10n.text("Notify")).tag("notify")
                         Text(L10n.text("Automatic")).tag("auto")
                     }.desktopSelectionControl()
-                    if item.text("updatePolicy") == "auto" {
-                        Text(L10n.text("Only version changes with no active grants can install automatically."))
-                            .desktopUIFont(.caption).foregroundStyle(.secondary)
-                    }
+                    .accessibilityIdentifier("component-update-policy-" + item.fieldID)
+                    Text(item.componentUpdatePolicyDescription)
+                        .desktopUIFont(.caption).foregroundStyle(.secondary)
                 }
                 DisclosureGroup(L10n.text("Package details")) {
                     Text(item.fieldID).textSelection(.enabled)

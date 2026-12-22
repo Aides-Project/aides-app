@@ -4,7 +4,8 @@ import CryptoKit
 import Testing
 @testable import AidesServer
 
-private actor MockReleaseSource {
+actor MockReleaseSource {
+    var overrides: [String:Data] = [:]
     nonisolated let key = Curve25519.Signing.PrivateKey()
     private var document: Data?
     private var nextRevision = 1
@@ -12,7 +13,7 @@ private actor MockReleaseSource {
     private var truncate = false
 
     func publish(_ version: String = "1.0.0", changes: [String:CJ] = [:], revision: Int? = nil,
-                 withdrawn: Bool = false, duplicate: Bool = false) throws {
+                 withdrawn: Bool = false, duplicate: Bool = false, additional: [CJ] = []) throws {
         let data = try archive(version)
         let fields: [String:CJ] = [
             "id": .string("writing"), "name": .string("Writing"), "version": .string(version),
@@ -29,7 +30,7 @@ private actor MockReleaseSource {
             "schemaVersion":.int(1), "revision": .int(revision ?? nextRevision),
             "issuedAt":.string(formatter.string(from:.now)),
             "expiresAt":.string(formatter.string(from:Date.now.addingTimeInterval(86400))),
-            "entries":.array(withdrawn ? [] : duplicate ? [row,row] : [row])
+            "entries":.array(withdrawn ? [] : duplicate ? [row,row] : additional + [row])
         ])
         nextRevision += 1
         let bytes = try JSONEncoder().encode(payload)
@@ -39,9 +40,10 @@ private actor MockReleaseSource {
 
     func disconnect() { document = nil }
     func interrupt(_ hook: @escaping @Sendable () async throws -> Void) { onDownload = hook }
-    func truncateDownload() { truncate = true }
+    func truncateDownload(_ enabled: Bool = true) { truncate = enabled }
 
     func archive(_ version: String) throws -> Data {
+        if let custom = overrides[version] { return custom }
         let file = version == "1.0.0" ? "ComponentContract/writing.zip" : "ComponentUpdates/writing-" + version + ".zip"
         return try Data(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().appending(path: "Fixtures/" + file))
@@ -67,7 +69,7 @@ private actor MockReleaseSource {
 }
 
 struct ComponentUpdateTests {
-    private struct Fixture {
+    struct Fixture {
         let remote = MockReleaseSource()
         let service: AidesService
         let gateway: OperationGateway
@@ -196,7 +198,7 @@ struct ComponentUpdateTests {
         #expect(await f.service.store.snapshot().installed?.count == 1)
     }
 
-    @Test func automaticReplacementCannotCrossActiveGrants() async throws {
+    @Test func compatibleAutomaticReplacementPreservesActiveGrants() async throws {
         let f = try await Fixture()
         defer { f.dispose() }
         let official = try await f.install("Aides-Project/comp-writing")
@@ -204,10 +206,14 @@ struct ComponentUpdateTests {
         try await f.perform("policy", ["installation": .string(official.storageKey), "updatePolicy": .string("auto")])
         try await f.perform("bind", ["binding": .object(["area": .id(f.area.id), "kind": .string("skill"),
             "entry": .string("example"), "installation": .string(official.storageKey)])])
+        let before = await f.service.store.snapshot()
         try await f.remote.publish("1.0.1")
         let notices = try await f.check()
-        #expect(notices.allSatisfy { $0["status"] == .string("available") })
-        #expect(await f.service.store.snapshot().installed?[official.storageKey]?.generation == official.generation)
+        #expect(notices.count == 1 && notices.first?["status"] == .string("installed"))
+        let after = await f.service.store.snapshot()
+        #expect(after.installed?[official.storageKey]?.generation != official.generation)
+        #expect(try TaskBasis.fingerprint(after.bindings) == TaskBasis.fingerprint(before.bindings))
+        #expect(after.componentMembership == before.componentMembership)
     }
 
     @Test func catalogPinsIdentityPermissionsRevisionAndReviewedBytes() async throws {
@@ -299,7 +305,8 @@ struct ComponentUpdateTests {
         #expect(upgraded.installed?[original.storageKey]?.manifest.version == "1.0.1")
         #expect(upgraded.installed?[local.storageKey]?.generation == local.generation)
         try await f.remote.publish("1.0.2")
-        #expect(try await f.check().first?["status"] == .string("available"))
+        let review = try await f.perform("updates", ["fresh":.bool(true)])
+        #expect(review["updates"]?.list.first?["status"] == .string("review"))
         #expect(await f.service.store.snapshot().installed?[original.storageKey]?.manifest.version == "1.0.1")
         #expect(await f.remote.requests.allSatisfy { $0.hasPrefix("https://registry.aides.dev/") })
     }

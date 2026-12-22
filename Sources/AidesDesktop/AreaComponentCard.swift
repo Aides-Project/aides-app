@@ -9,6 +9,8 @@ struct AreaComponentCard: View {
     let icon: String
     let kind: Kind
     let invalid: Bool
+    var focusID = "card"
+    var selection: FocusState<String?>.Binding?
     var action: () -> Void
     @Environment(\.desktopTypography) private var typography
     @Environment(\.desktopPalette) private var palette
@@ -22,14 +24,15 @@ struct AreaComponentCard: View {
     var previewReduced = false
     enum Interaction { case hover, focus }
     #endif
-    @FocusState private var focused: Bool
+    @FocusState private var localSelection: String?
+    private var focus: FocusState<String?>.Binding { selection ?? $localSelection }
     private var compact: Bool { kind == .remove }
     private var canChange: Bool { kind != .added && (!invalid || compact) }
     private var focusRing: Bool {
         #if DEBUG
         if previewInteraction == .focus { return true }
         #endif
-        return focused
+        return focus.wrappedValue == focusID
     }
     private var active: Bool {
         #if DEBUG
@@ -84,9 +87,10 @@ struct AreaComponentCard: View {
                                 .opacity(reveal)
                         }
                         .buttonStyle(.plain)
-                        .focused($focused)
-                        .onKeyPress(.return) {
-                            guard enabled, focused else { return .ignored }
+                        .focusable().focusEffectDisabled()
+                        .focused(focus, equals: focusID)
+                        .onKeyPress(keys: [.return, .space], phases: .down) { _ in
+                            guard enabled, focus.wrappedValue == focusID else { return .ignored }
                             action()
                             return .handled
                         }

@@ -13,6 +13,11 @@ struct InstalledComponent: Codable, Sendable {
     var digest: String?
     var definitions: [String:CJ]?
     var updatePolicy: String?
+    var effectiveUpdatePolicy: String { updatePolicy ?? (github?.official == true ? "auto" : "notify") }
+
+    // A validated presentation-only change has a fresh directory and locale
+    // cache key, but does not invalidate (or renew) an existing automation lock.
+    var executionGeneration: UUID?
     var storageKey: String { installation?.uuidString ?? "" }
     var directoryName: String { storageKey + "-" + (generation?.uuidString ?? "") }
     func verifiedLegacyIcon(in registry: ComponentRegistry) -> String? {
@@ -61,10 +66,15 @@ struct ComponentRegistry: Sendable {
     /// An interrupted update leaves an unreferenced copy, never a torn installation.
     @discardableResult
     func install(_ package: LocalImport, state: inout ServerState, using grant: borrowing ComponentAdministration,
-                 replacing: UUID? = nil, origin: ComponentOrigin? = nil) throws -> InstalledComponent {
+                 replacing: UUID? = nil, origin: ComponentOrigin? = nil, automatic: Bool = false) throws -> InstalledComponent {
         try grant.check(self, in: state)
         let (manifest, definitions) = try PackageContract(files: package.files).validate()
         let previous = state.installed?[replacing?.uuidString ?? ""]
+        if automatic {
+            guard let previous, origin?.official == true,
+                  OperationGateway(registry: self).automaticReplacementAllowed(previous, batch: package, in: state)
+            else { throw OperationGateway.AutomaticReviewRequired() }
+        }
         if replacing != nil {
             guard let previous, previous.manifest.id == manifest.id,
                   previous.github?.repositoryID == origin?.repositoryID, previous.github?.ownerID == origin?.ownerID else {
@@ -88,7 +98,9 @@ struct ComponentRegistry: Sendable {
         let hashes = package.files.mapValues(LocalImport.digest)
         let digest = try origin?.digest ?? TaskBasis.fingerprint(hashes)
         let record = InstalledComponent(manifest:manifest,source:package.source,hashes:hashes,
-            installation:replacing ?? UUID(),github:origin,digest:digest,definitions:definitions,updatePolicy:previous?.updatePolicy)
+            installation:replacing ?? UUID(),github:origin,digest:digest,definitions:definitions,
+            updatePolicy:previous?.updatePolicy ?? (origin?.official == true ? "auto" : nil),
+            executionGeneration: automatic ? (previous?.executionGeneration ?? previous?.generation) : nil)
         let id = record.storageKey
         try LocalImport.makeDirectory(root)
         let stage = root.appending(path: ".install-" + UUID().uuidString)
@@ -102,8 +114,10 @@ struct ComponentRegistry: Sendable {
         guard try LocalImport(at:stage).files == package.files else { throw Abort(.badRequest) }
         try grant.check(self,in:state)
         try FileManager.default.moveItem(at: stage, to: root.appending(path:record.directoryName))
+        try grant.check(self, in: state)
         if state.installed == nil { state.installed = [:] }
         state.installed?[id] = record
+        if automatic { return record }
         for i in (state.bindings ?? []).indices where state.bindings?[i].component == id {
             state.bindings?[i].enabled = false
             state.bindings?[i].eligible = false

@@ -52,6 +52,20 @@ def exercise(server, release):
     require(item["official"] and not item["memberAreas"] and not item["bindingCount"], "Install granted access")
     print("PASS signed Calendar install without an Area", entry["version"], "catalog", index["catalogRevision"])
 
+    require(item["updatePolicy"] == "auto" and call("revision", client=peer)["backgroundUpdates"],
+            "Missing default automatic policy or background checks")
+    call("updates", workspaceID=uid(), fresh=True, status=409)
+    call("updates", workspaceID=workspace, fresh=True, cachedOnly=True, status=409)
+    checked = call("updates", client=peer, workspaceID=workspace, fresh=True)
+    require(checked["backgroundUpdates"] and checked["workspaceID"] == workspace and len(checked["updates"]) == 1,
+            "Check response does not match workspace")
+    row = checked["updates"][0]
+    require(row["installation"] == installation and row["status"] == "current" and row["name"]
+            and row["version"] == entry["version"] and row["digest"] == entry["digest"],
+            "Current component result did not match signed metadata")
+    require(not call("updates", workspaceID=workspace, cachedOnly=True)["updates"], "Unexpected notification")
+    print("PASS workspace-scoped fresh and passive component checks on two clients")
+
     a, b = uid(), uid()
     for area, name in [(a, "Study"), (b, "Planning")]:
         owner.post("/areas", dict(id=area, name=name, icon="book"))
