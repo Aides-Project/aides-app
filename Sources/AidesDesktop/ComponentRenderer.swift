@@ -40,6 +40,13 @@ struct ComponentRenderer: View {
     var inbox: InboxAccount?
     var selectMessages: (() -> Void)?
     var highlightedRecord: (source:String, record:String)?
+    var clearReceipt: (() -> Void)?
+    var scroll: ScrollViewProxy?
+    private struct Replacement {
+        let action: String?
+        let row, fields: ComponentJSON
+    }
+    @ViewState private var replacement: Replacement?
     @Environment(\.recordOffer) private var offer
 
     @ViewState private var editing: ComponentJSON?
@@ -74,7 +81,18 @@ struct ComponentRenderer: View {
             }
         }
         .frame(maxWidth:.infinity,alignment:.leading)
+        .alert(L10n.text("Discard unsaved changes?"), isPresented: Binding(
+            get: { replacement != nil }, set: { if !$0 { replacement = nil } }
+        ), presenting:replacement) { pending in
+            Button(L10n.text("Discard changes"), role:.destructive) {
+                if state == pending.fields { submit(pending.action,row:pending.row,confirmed:true) }
+            }
+            Button(L10n.text("Cancel"),role:.cancel) {}
+        }
         .onChange(of: result) {
+            if let editor = page.editor, let resultAction, editor.fill.contains(resultAction), result != nil {
+                scroll?.scrollTo("component-editor-" + (binding?.fieldID ?? ""),anchor:.top)
+            }
             guard page.content["presentationVersion"]?.intValue == 4,
                   let editing, submittedRow == .null, let resultAction,
                   let action = page.action(resultAction),
@@ -89,6 +107,24 @@ struct ComponentRenderer: View {
         .environment(\.openURL, OpenURLAction { _ in .discarded })
         .accessibilityElement(children: .contain)
         .accessibilityLabel(page.content["accessibility"]?.stringValue.map(page.localize) ?? page.title)
+    }
+
+    private func submit(_ action: String?, row: ComponentJSON, confirmed: Bool = false) {
+        if !confirmed, let editor = page.editor, action.map(editor.fill.contains) ?? true, editor.nonempty(state) {
+            replacement = Replacement(action:action,row:row,fields:state)
+        } else if let action {
+            submittedRow = row
+            perform(action,row)
+        } else if let editor = page.editor {
+            clearReceipt?()
+            submittedRow = nil
+            state = editor.newEntry(state)
+        }
+    }
+
+    private var inputState: Binding<ComponentJSON> {
+        guard let editor = page.editor else { return $state }
+        return Binding(get:{ state },set:{ state = editor.edit($0,after:state,data:data) })
     }
 
     private func controls(_ nodes: [ComponentJSON], row: ComponentJSON) -> some View {
@@ -154,7 +190,7 @@ struct ComponentRenderer: View {
             kind != "toggle" && !(["input","search"].contains(kind) && !action.isEmpty) {
             return AnyView(PresentationField(node:node,label:title,
                 choices:PageField.options(node,page:page,data:data,documents:allowedDocuments),
-                documents:allowedDocuments,state:$state))
+                documents:allowedDocuments,state:inputState))
         }
         switch kind {
         case "badge","tag":
@@ -171,7 +207,15 @@ struct ComponentRenderer: View {
         case "stack": return AnyView(VStack(alignment:.leading,spacing:12) { controls(children,row:row) })
         case "group", "form":
             return AnyView(VStack(alignment:.leading,spacing:10) {
-                if !title.isEmpty { Text(title).desktopUIFont(.headline) }
+                if kind == "form", page.editor?.form == key {
+                    HStack {
+                        if !title.isEmpty { Text(title).desktopUIFont(.headline) }
+                        Spacer()
+                        Button { submit(nil,row:.null) } label: {
+                            Label(L10n.text("New"),systemImage:"square.and.pencil")
+                        }.buttonStyle(.desktopFlat).accessibilityIdentifier("component-new-entry")
+                    }.id("component-editor-" + (binding?.fieldID ?? ""))
+                } else if !title.isEmpty { Text(title).desktopUIFont(.headline) }
                 controls(children,row:row)
             }.frame(maxWidth:.infinity,alignment:.leading).padding(12)
              .background(.primary.opacity(0.035),in:RoundedRectangle(cornerRadius:10)))
@@ -228,7 +272,7 @@ struct ComponentRenderer: View {
             }
             let ready = page.action(action).map { ComponentActionForm.ready($0,result:result,data:data) } ?? false
             let review = page.action(action).map { !ComponentActionForm.ready($0,result:nil) } ?? false
-            return AnyView(Button(title) { submittedRow = row; perform(action,row) }
+            return AnyView(Button(title) { submit(action,row:row) }
                 .buttonStyle(.desktopFlat)
                 .disabled(!ready || !valid(action) || (review && submittedRow != row) || (row != .null && result != nil && resultAction == action && submittedRow == row))
                 .accessibilityIdentifier("component-action-"+action))
@@ -239,9 +283,9 @@ struct ComponentRenderer: View {
         case "list","table":
             let entry = page.action(action)
             return AnyView(PresentationRows(table:kind == "table",title:title,columns:columns,rows:rows,
-                action:entry.map { page.localize($0.fieldName) },perform:{perform(action,$0)},
+                action:entry.map { page.localize($0.fieldName) },perform:{submit(action,row:$0)},
                 reference:useReference(node), highlightedRecord:highlightedRecord?.source == node.text("source") ? highlightedRecord?.record : nil, reset:{ item in
-                    submittedRow = nil
+                    if page.editor == nil || submittedRow != .null { submittedRow = nil }
                     state = ComponentPage.reset(children, in:state, defaults:page.content["state"],row:item)
                 }, editor:{ item in
                     AnyView(VStack(alignment:.leading,spacing:10) { controls(children,row:item) })
@@ -297,6 +341,9 @@ struct ComponentRenderer: View {
 
     private func valid(_ action: String) -> Bool {
         guard page.content["presentationVersion"]?.intValue == 4, let entry = page.action(action) else { return true }
+        if let editor = page.editor,
+           !editor.canUse(entry,row:submittedRow ?? .null,previous:resultAction.flatMap(page.action),
+                          result:result,state:state,data:data) { return false }
         var required = Set<String>()
         func collect(_ value: ComponentJSON) {
             if let key = value.stringValue, key.hasPrefix("$state.") { required.insert(String(key.dropFirst(7))) }

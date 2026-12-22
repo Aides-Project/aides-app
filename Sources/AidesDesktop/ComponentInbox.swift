@@ -35,6 +35,18 @@ struct InboxAccount: Identifiable {
 }
 
 extension ComponentClient {
+    /// Draft-only accounts need not grant listing. Keep such a page separate
+    /// from grouped inboxes and do not attempt reads outside its own scopes.
+    func standaloneWriter(_ page: ComponentPage, binding: ComponentJSON) -> InboxAccount? {
+        guard page.editor != nil, InboxAccount.accepts(page),
+              !pagePresentation(binding).needsReview,
+              let connector = bindings.first(where: { $0["id"] == binding["connector"] }),
+              let account = connections.first(where: { $0["id"] == connector["connection"] }),
+              connector["entry"] == binding["entry"], account["entry"] == connector["entry"] else { return nil }
+        let operations = InboxAccount.authorized(Set(connector.strings("operations")),scopes:account.strings("scopes"))
+        return InboxAccount(binding:binding, account:account.fieldID, label:account.fieldName, operations:operations)
+    }
+
     func inboxAccounts(for current: ComponentJSON) -> [InboxAccount] {
         guard areaEnabled, project == nil, current.text("kind") == "view",
               let package = installations.first(where: { $0.fieldID == current.text("installation") }),
@@ -72,9 +84,7 @@ extension ComponentClient {
                       op["connection"] == inbox["connection"], op.strings("availability").contains("view")
                 else { allowed.remove(operation); continue }
             }
-            if !scopes.contains("mail.body") { allowed.remove("open") }
-            if !scopes.contains("mail.folderRename") { allowed.remove("folderrename") }
-            if !scopes.contains("mail.folderDelete") { allowed.remove("folderdelete") }
+            allowed = InboxAccount.authorized(allowed, scopes:scopes)
             let label = account.fieldName + " · " + String(connector.fieldID.prefix(8))
             return InboxAccount(binding:view, account:account.fieldID, label:label,
                                 operations:allowed)
@@ -139,6 +149,22 @@ extension InboxAccount {
     /// A cursor belongs to the exact query and grant that issued it.
     static func fields(_ next:ComponentJSON, after old:ComponentJSON) -> ComponentJSON {
         filters.contains { next[$0] != old[$0] } ? next.updating("cursor",.string("")) : next
+    }
+
+    /// List, body, draft, sender and file grants are independent. File reads
+    /// also require their own bound resource, checked by the host.
+    static func authorized(_ operations: Set<String>, scopes: [String]) -> Set<String> {
+        var allowed = operations
+        for (scope, actions) in [
+            ("mail.list", ["inbox","folders","thread"]),
+            ("mail.body", ["open","compose"]),
+            ("mail.draft", ["localdrafts","localopen","localdraft","draft","reopen"]),
+            ("mail.send", ["identities","send","reconcile"]),
+            ("mail.attachment", ["filelist","fileinspect","attach"]),
+            ("mail.organize", ["change"]), ("mail.trash", ["trash"]),
+            ("mail.folderRename", ["folderrename"]), ("mail.folderDelete", ["folderdelete"])
+        ] where !scopes.contains(scope) { allowed.subtract(actions) }
+        return allowed
     }
 
     func allowedSources(_ page: ComponentPage) -> Set<String> {

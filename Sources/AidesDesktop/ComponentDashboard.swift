@@ -31,15 +31,17 @@ struct AreaDashboard: View {
                                   feed: AreaRunFeed(workspace: workspace, area: area.id), openChat: openChat)
             } else if case let .component(id) = selection,
                       let selected = client.pages("view").first(where: { $0.fieldID == id }) {
-                ScrollView {
-                    let accounts = client.inboxAccounts(for:selected)
-                    if accounts.isEmpty {
-                        panel(selected)
-                    } else if workspace.isConnected && workspace.connectionError == nil && !workspace.hasPendingTransition {
-                        InboxGroup(accounts:accounts) { panel($0.binding, inbox:$0) }
-                            .id(client.epoch)
-                    } else {
-                        Text(L10n.text("Offline")).foregroundStyle(.secondary)
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        let accounts = client.inboxAccounts(for:selected)
+                        if accounts.isEmpty {
+                            panel(selected, scroll:proxy)
+                        } else if workspace.isConnected && workspace.connectionError == nil && !workspace.hasPendingTransition {
+                            InboxGroup(accounts:accounts) { panel($0.binding, inbox:$0, scroll:proxy) }
+                                .id(client.epoch)
+                        } else {
+                            Text(L10n.text("Offline")).foregroundStyle(.secondary)
+                        }
                     }
                 }
                     .id(id)
@@ -150,10 +152,10 @@ struct AreaDashboard: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func panel(_ item: ComponentJSON, inbox: InboxAccount? = nil) -> some View {
+    private func panel(_ item: ComponentJSON, inbox: InboxAccount? = nil, scroll: ScrollViewProxy? = nil) -> some View {
         let title = client.destinations(item.text("kind")).first { $0.id == item.fieldID }?.name ?? item.fieldName
         return ComponentPanel(workspace: workspace, client: client, binding: item, alias: title,
-                              label: client.pagePresentation(item).label, inbox:inbox) { target in
+                              label: client.pagePresentation(item).label, inbox:inbox, scroll:scroll) { target in
             guard let id = ComponentPage.destination(target, from: item, in: client.pages("view")) else { return false }
             show(.component(id))
             return true
@@ -248,6 +250,8 @@ struct ComponentPanel: View {
     let alias: String
     let label: String
     let inbox: InboxAccount?
+    @ViewState private var standaloneWriter: InboxAccount?
+    var scroll: ScrollViewProxy? = nil
     let navigate: (String) -> Bool
     @ViewState private var page: ComponentPage?
     @ViewState private var form = ComponentActionForm()
@@ -355,7 +359,8 @@ struct ComponentPanel: View {
                                   connector: client.bindings.first { $0.fieldID == binding.text("connector") },
                                   documents: client.documents,offers:offers,
                                   refresh: { launch { form.result = nil; await refresh() } },
-                                  inbox:inbox, selectMessages:selectMessages, highlightedRecord:highlight)
+                                  inbox:inbox ?? standaloneWriter, selectMessages:selectMessages, highlightedRecord:highlight,
+                                  clearReceipt:{ form.result = nil; fileReceipt = nil }, scroll:scroll)
                     .disabled(busy || waiting != nil || uncertain)
                 if let output = form.result, !page.rendersResult {
                     ComponentResult(output: output)
@@ -562,6 +567,10 @@ struct ComponentPanel: View {
             try Task.checkCancellation()
             guard inbox == nil || InboxAccount.accepts(loaded) else { throw ComponentPage.Invalid.unsupported }
             let files = PageFileSources(loaded) { client.nativeDocumentExecution($0,page:binding) }
+            if let editor = loaded.editor {
+                guard (editor.keys + [editor.show]).allSatisfy({ binding["configuration"]?[$0] == nil })
+                else { throw ComponentPage.Invalid.unsupported }
+            }
             fileSources = files
             if page == nil {
                 form.fields = loaded.content["state"] ?? .object([:])
@@ -578,8 +587,10 @@ struct ComponentPanel: View {
             let target = notice.flatMap { selection in
                 loaded.sources.first { $0.text("operation") == selection.operation }?.fieldID
             }
+            standaloneWriter = inbox == nil ? client.standaloneWriter(loaded,binding:binding) : nil
+            let account = inbox ?? standaloneWriter
             let batch = try await PageReadBatch.load(loaded, fields: form.fields, files:files,
-                only:inbox?.allowedSources(loaded), invoke: { source in
+                only:account?.allowedSources(loaded), invoke: { source in
                 let first = try await invoke(source,row:.null,readOnly:true)
                 guard let notice, source.fieldID == target, first.text("status") == "ok",
                       let result = first["data"], let pinned = try notice.lookup(source, fields:form.fields, result:result)
@@ -590,7 +601,8 @@ struct ComponentPanel: View {
             }, accept: process, purge: { id in
                 data[id] = nil
                 offers[id] = nil
-                form.result = nil
+                form.purge(id,on:loaded,inbox:account != nil)
+                if inbox != nil && id == "inbox" { contentPreview = nil }
             })
             try Task.checkCancellation()
             if isMetric {
@@ -598,11 +610,15 @@ struct ComponentPanel: View {
                 if !batch.data.isEmpty { metricLease = UUID() }
             }
             data = batch.data
-            if inbox != nil {
+            if account != nil {
                 for id in ["folders","inbox"] {
                     if let value = data[id], !["ok","empty","partial"].contains(value.text("status")) {
                         data[id] = value.updating("items",.array([])).updating("next",nil)
-                        if id == "inbox" { form.result = nil; contentPreview = nil }
+                        if id == "inbox" {
+                            if value.text("status") == "restricted" { form.purge(id,on:loaded,inbox:true) }
+                            form.result = nil
+                            contentPreview = nil
+                        }
                     }
                 }
                 if let notice = InboxAccount.notice(for:data["folders"]) {
@@ -645,6 +661,7 @@ struct ComponentPanel: View {
         data = [:]
         offers = [:]
         form = ComponentActionForm()
+        standaloneWriter = nil
         page = nil
         waiting = nil
         message = L10n.text("Permission denied.")
@@ -654,7 +671,7 @@ struct ComponentPanel: View {
     private func invoke(_ action: ComponentJSON, row: ComponentJSON, readOnly: Bool,
                         readInput: ComponentJSON? = nil) async throws -> ComponentJSON {
         let input = try readOnly ? readInput ?? ComponentPage.parameters(action, state: form.fields, row: row)
-            : form.begin(action, row: row, data: data)
+            : form.begin(action, row: row, data: data, page:page)
         let fileAction = client.nativeFileAction(action,page:binding)
         let interactive = fileAction == "preview" || (fileAction == "read" && input.flag("transfer"))
         guard !readOnly || (!interactive && !client.nativeContentAction(action,page:binding))
@@ -678,7 +695,7 @@ struct ComponentPanel: View {
 
     private func perform(_ id: String, row: ComponentJSON) {
         guard !uncertain, !busy, waiting == nil, let action = page?.action(id),
-              inbox?.operations.contains(action.text("operation")) != false else { return }
+              (inbox ?? standaloneWriter)?.operations.contains(action.text("operation")) != false else { return }
         launch {
             fileReceipt = nil
             await apply { try await invoke(action, row: row, readOnly: false) }
@@ -704,7 +721,7 @@ struct ComponentPanel: View {
             busy = false
             form.result = nil
             if response.text("status") == "denied" {
-                if review != nil, rejected {
+                if rejected && (review != nil || page?.editor != nil) {
                     message = L10n.text("Permission denied.")
                     return
                 }
@@ -714,7 +731,7 @@ struct ComponentPanel: View {
             if try process(response) {
                 if review != nil {
                     if review?.acknowledge(response["data"]) != true {
-                        message = L10n.text("Delivery is unconfirmed. Check the destination before retrying.")
+                        message = unconfirmedMessage
                     }
                     return
                 }
@@ -726,7 +743,17 @@ struct ComponentPanel: View {
                     form.result = output
                     return
                 }
-                if submitted == form.fields { form.result = response["data"] }
+                if submitted == form.fields, epoch == client.epoch, client.bindings.contains(binding) {
+                    if let editor = page?.editor, let action {
+                        guard form.submittedFields == submitted, let output = response["data"] else { return }
+                        form.fields = try editor.applying(action.fieldID,output:output,to:submitted,data:data)
+                    }
+                    form.result = response["data"]
+                }
+                // Loading an editor or staging an attachment changes only its
+                // local fields. Do not replace source rows or handles under it.
+                if let editor = page?.editor, let action,
+                   editor.fill.contains(action.fieldID) || editor.append?.action == action.fieldID { return }
                 let execution = action.flatMap { client.nativeDocumentExecution($0,page:binding) }
                 // A read/stage never changes the original. A committed write
                 // must refresh; its receipt outlives the invalidated row.
@@ -760,12 +787,19 @@ struct ComponentPanel: View {
                 }
                 if status != "failed" && status != "denied" {
                     uncertain = true
-                    message = L10n.text("Delivery is unconfirmed. Check the destination before retrying.")
+                    message = unconfirmedMessage
                     return
                 }
             }
             message = L10n.error(error.localizedDescription)
         }
+    }
+
+    private var unconfirmedMessage: String {
+        if page?.editor != nil {
+            return L10n.text("Delivery is unconfirmed. Reopen this page to check the result before retrying.")
+        }
+        return L10n.text("Delivery is unconfirmed. Check the destination before retrying.")
     }
 
     private func process(_ response: ComponentJSON) throws -> Bool {
@@ -774,7 +808,7 @@ struct ComponentPanel: View {
         case "waiting" where !response.text("approval").isEmpty && !response.text("summary").isEmpty:
             waiting = response
         case "denied": form.result = nil; message = L10n.text("Permission denied.")
-        case "unknown": uncertain = true; form.result = nil; message = L10n.text("Delivery is unconfirmed. Check the destination before retrying.")
+        case "unknown": uncertain = true; form.result = nil; message = unconfirmedMessage
         default:
             throw ServerError.response(status: 400, message: response["message"]?.stringValue ?? L10n.text("Operation unavailable."))
         }
