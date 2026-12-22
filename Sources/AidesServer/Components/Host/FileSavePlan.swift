@@ -62,8 +62,18 @@ struct FileSaveStep: Sendable {
         }
         var content: HostFile?, token: String?
         if action == "update" || (action == "create" && !folder) {
-            let input = action == "create" ? handle : (raw["staged"]?.stringValue ?? "")
+            // Native View can pass $result.file as a whole, but cannot
+            // dereference its nested handle. Only use the opaque handle to
+            // resolve authority and compare all supplied metadata to the vault.
+            let reference = raw[action == "create" ? "handle" : "staged"]
+            guard let input = reference?.stringValue ?? reference?["handle"]?.stringValue else {
+                throw ComponentAdapterError.invalid
+            }
             let file = try await vault.resolve(input, scope: scope, action: "read")
+            if reference?.objectValue != nil {
+                guard case .staged(_, let digest) = file.source,
+                      reference == file.metadata(input, digest: digest) else { throw ComponentAdapterError.denied }
+            }
             if action == "update" {
                 guard case .staged = file.source, file.original == handle else { throw ComponentAdapterError.denied }
                 _ = try await vault.resolve(handle, scope: scope, action: "read")
