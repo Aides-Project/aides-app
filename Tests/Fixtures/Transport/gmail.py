@@ -38,6 +38,13 @@ tls.load_cert_chain("server.pem", "server.key")
 
 
 import base64
+import email
+import email.policy
+
+
+def message_id(row):
+    data = base64.urlsafe_b64decode(row["raw"] + "===")
+    return email.message_from_bytes(data)["Message-ID"]
 
 
 class Peer(http.server.BaseHTTPRequestHandler):
@@ -52,6 +59,8 @@ class Peer(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    drafts = {}
+    sent = {}
     labels = [dict(id=i,name=i,type="system") for i in ("INBOX","SENT","TRASH")] + [
         dict(id="Label_1",name="Personal",type="user",messagesTotal=1,threadsTotal=1),
         dict(id="Label_2",name="Temp",type="user",messagesTotal=0,threadsTotal=0)]
@@ -97,7 +106,7 @@ class Peer(http.server.BaseHTTPRequestHandler):
         if self.headers["Host"] == "openidconnect.googleapis.com":
             assert self.path == "/v1/userinfo" and self.command == "GET"
             return self.reply(dict(sub="42" if scenario == "account" else "1234567890",
-                                   email="me@example.net",email_verified=True))
+                                   email="new@example.net" if scenario == "compose-identity" else "me@example.net",email_verified=True))
         assert self.headers["Host"] == "gmail.googleapis.com"
         url = urllib.parse.urlparse(self.path)
         assert url.path.startswith("/gmail/v1/users/me/")
@@ -118,6 +127,64 @@ class Peer(http.server.BaseHTTPRequestHandler):
                 self.labels.remove(row)
                 return self.reply(None,204)
             return self.reply(row)
+        if path == "drafts" and self.command == "POST":
+            obj = json.loads(raw)
+            assert set(obj) == {"message"} and set(obj["message"]) == {"raw"}
+            data = base64.urlsafe_b64decode(obj["message"]["raw"] + "===")
+            letter = email.message_from_bytes(data,policy=email.policy.default)
+            assert letter["Reply-To"] is None and letter["In-Reply-To"] == "<original@example.net>"
+            assert letter["Bcc"] == "private@example.net" and letter["To"] == "reply@example.net"
+            assert letter["From"] == "me@example.net" and letter["Subject"] == "Re: Agenda"
+            assert letter.get_body().get_content() == "final body"
+            files = list(letter.iter_attachments())
+            assert len(files) == 1 and files[0].get_filename() == "Agenda.txt" and files[0].get_payload(decode=True) == b"safe bytes"
+            tag = str(len(self.drafts)+1)
+            row = dict(id="m"+tag,threadId="t"+tag,historyId="12",labelIds=["DRAFT"],raw=obj["message"]["raw"])
+            self.drafts["d"+tag] = row
+            return self.reply(dict(id="d"+tag,message=dict(id=row["id"])))
+        if path == "drafts/send":
+            obj = json.loads(raw)
+            assert self.command == "POST" and set(obj)=={"id","message"}
+            tag = obj["id"]
+            row = self.drafts[tag]
+            assert row and obj["message"] == {"raw":row["raw"]}
+            if scenario == "compose-rejected":
+                return self.reply(dict(error="invalid"),400)
+            if scenario == "compose-unknown":
+                self.close_connection = True
+                return
+            self.drafts[tag] = None
+            sent = dict(row,id="s"+tag,labelIds=["SENT"])
+            if scenario != "compose-unfiled":
+                self.sent[sent["id"]] = sent
+            if scenario == "compose-lost":
+                self.close_connection = True
+                return
+            return self.reply(dict(id=sent["id"],labelIds=sent["labelIds"]))
+        if path.startswith("drafts/"):
+            tag = path.split("/")[1]
+            row = self.drafts.get(tag)
+            if not row:
+                return self.reply({},404)
+            if scenario in ["compose-body","compose-file"]:
+                data = base64.urlsafe_b64decode(row["raw"] + "===")
+                original = b"final body" if scenario == "compose-body" else b"safe bytes"
+                swapped = data.replace(base64.b64encode(original),base64.b64encode(b"changed"))
+                assert swapped != data
+                row = dict(row,raw=base64.urlsafe_b64encode(swapped).decode())
+            return self.reply(dict(id=tag,message=row))
+        if path.startswith("messages/s"):
+            row = self.sent.get(path.split("/")[1])
+            if not row:
+                return self.reply({},404)
+            if query["format"] == ["raw"]:
+                return self.reply(row)
+            return self.reply(dict(id=row["id"],labelIds=row["labelIds"],payload=dict(headers=[
+                dict(name="Message-ID",value=message_id(row)), dict(name="From",value="me@example.net")])))
+        if path == "messages" and query["labelIds"] == ["SENT"]:
+            ids = [dict(id=item["id"]) for item in self.sent.values()
+                   if query["q"] == ["rfc822msgid:"+message_id(item)[1:-1]]]
+            return self.reply(dict(messages=ids))
         if path == "messages":
             assert query["labelIds"] == ["INBOX"]
             row = dict(id="abcdef",threadId="wrong" if scenario=="mismatch" else "abc")
@@ -132,7 +199,17 @@ class Peer(http.server.BaseHTTPRequestHandler):
                 assert query["metadataHeaders"] == ["From","Subject"]
                 return self.reply(self.message(False))
             assert query["format"] == ["full"]
-            return self.reply(self.message(True))
+            full = self.message(True)
+            payload = full["payload"]
+            full["payload"] = dict(mimeType="multipart/mixed",headers=payload["headers"],body=dict(size=0),
+                parts=[payload,dict(mimeType="application/octet-stream",headers=[],
+                      filename="../evil.txt" if scenario=="unsafe" else "sample.txt",body=dict(size=10,attachmentId="att"))])
+            if scenario == "compose-origin":
+                full["historyId"] = "900"
+            return self.reply(full)
+        if path == "messages/abcdef/attachments/att":
+            data = b"substitute" if scenario == "swapped" else b"attachment"
+            return self.reply(dict(data=base64.urlsafe_b64encode(data).decode(),size=len(data)))
         if path == "threads/abc":
             return self.reply(dict(id="abc",messages=[self.message(False)]))
         if path.startswith("messages/abcdef/"):

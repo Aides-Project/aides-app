@@ -93,21 +93,80 @@ struct GmailTests {
         }
     }
 
-    private func exercise(_ peer: Peer) async throws {
-        let compose = false
+    @Test func composeWorkspace() async throws {
+        try await loopback { peer in
+            try peer.scenario("workspace")
+            let provider = try GmailOAuth.profile(Self.client)
+            try await OAuthCoordinator.$current.withValue(OAuthCoordinator(providers:[provider],transport:peer.transport)) {
+                try await exercise(peer,compose:true)
+            }
+        }
+    }
+
+    // Test only. The shared incoming attachment surface owns these routes.
+    private enum Incoming: ServiceAdapter {
+        static let routes = [
+            GmailService.route("attachments",["mail.attachment"],["id","version"]),
+            GmailService.route("attachmentpreview",["mail.attachment"],["id","version","attachment"])
+        ]
+        static func execute(_ session: ServiceSession) async throws -> CJ {
+            if session.route.operation == "attachments" {
+                let mail = try GmailMail(session)
+                let account = try session.principal()
+                var fields = try #require(CJ.encoding(account).objectValue)
+                fields["generation"] = .id(UUID())
+                let alternate = try ServiceSession(session.request,route:session.route,transport:session.transport,
+                    account:HostAccount.decode(.object(fields)),endpoint:session.endpoint())
+                let token = try mail.input.field("id")
+                #expect(throws:ComponentAdapterError.denied) {
+                    try GmailMail(alternate).resolve("message",token) as String
+                }
+                fields["generation"] = .id(account.generation)
+                fields["subject"] = .string("99999")
+                let other = try ServiceSession(session.request,route:session.route,transport:session.transport,
+                    account:HostAccount.decode(.object(fields)),endpoint:session.endpoint())
+                #expect(throws:ComponentAdapterError.denied) {
+                    try GmailMail(other).resolve("message",token) as String
+                }
+                return try await GmailService.attachmentRows(session)
+            }
+            let falseSave = GmailService.route("attachmentsave",["mail.attachment"],["id","version","attachment"])
+            let readOnly = try ServiceSession(session.request,route:falseSave,transport:session.transport,
+                account:session.principal(),endpoint:session.endpoint())
+            await #expect(throws:ComponentAdapterError.denied) {
+                try await GmailService.attachmentBytes(readOnly)
+            }
+            let file = try await GmailService.attachmentBytes(session)
+            #expect(file.name == "sample.txt" && file.data == Data("attachment".utf8))
+            return .object(["status":.string("ok")])
+        }
+    }
+
+    @Test func incoming() async throws {
+        try await loopback { peer in
+            try peer.scenario("workspace")
+            let provider = try GmailOAuth.profile(Self.client)
+            try await OAuthCoordinator.$current.withValue(OAuthCoordinator(providers:[provider],transport:peer.transport)) {
+                try await exercise(peer,incoming:true)
+            }
+        }
+    }
+
+    private func exercise(_ peer: Peer, compose: Bool = false, incoming: Bool = false) async throws {
         let delivery = ComponentDelivery(testHostHandler: {
             if $0.capability == "file" { return try await FileHost.execute($0) }
-
-            return try await ServiceHost.execute($0,adapters:[GmailService.self],transport:peer.transport)
+            return try await ServiceHost.execute($0,adapters:[GmailService.self,Incoming.self],transport:peer.transport)
         })
         let host = try Host(environment:["AIDES_DATA_DIR":peer.root.appending(path:"workspace").path])
         let service = try await AidesService(host:host)
         let owner = PairedDevice(name:"Host"), remote = PairedDevice(name:"Remote")
         let area = Area(name:"Mail",icon:.book,sortOrder:0)
 
-        let routes = GmailService.routes
+        let routes = GmailService.routes.filter { route in
+            compose || !GmailService.composeRoutes.contains { $0.operation == route.operation }
+        } + (incoming ? Incoming.routes : [])
         let archive: LocalImport
-        if let path = ProcessInfo.processInfo.environment["AIDES_TEST_GMAIL_ARCHIVE"] {
+        if !incoming, let path = ProcessInfo.processInfo.environment["AIDES_TEST_GMAIL_ARCHIVE"] {
             archive = try ComponentArchive.unpack(Data(contentsOf:URL(filePath:path)))
         } else { archive = try fixture(routes,compose:compose) }
         let registry = ComponentRegistry(workspace:host.directory)
@@ -165,13 +224,16 @@ struct GmailTests {
                 "entry":.string("gmail"),"connector":.id(source.id)]),registry:registry)
             return (source, try #require(state.bindings?.last))
         }
+        if compose {
+            return try await exerciseCompose(peer,host:host,service:service,page:page,device:remote.id,delivery:delivery)
+        }
         func call(_ op: String, _ input: [String:CJ] = [:], key: UUID = UUID(), allow: Bool = true) async throws -> CJ {
             let reply = try await service.invokePage(.object(["action":.string(op == "approve" ? "approve" : "invoke"),
                 "hostCapabilities":HostCapability.advertisement,"binding":.id(page.id),"version":.int(page.version),
                 "area":.id(area.id),"operation":.string(op),"approval":.id(key),"allow":.bool(allow),
                 "requestID":.id(key),"presentationVersion":.int(4),"readOnly":.bool(["folders","inbox"].contains(op)),
                 "input":.object(input)]),device:remote.id,delivery:delivery)
-            if reply["status"] == .string("waiting"), ["open","thread","history"].contains(op) {
+            if reply["status"] == .string("waiting"), ["open","thread","history","attachments","attachmentpreview"].contains(op) {
                 return try await call("approve",key:key)
             }
             return reply
@@ -198,6 +260,19 @@ struct GmailTests {
         await #expect(throws: ComponentAdapterError.denied) { try await call("inbox",next) }
         try peer.scenario("normal")
         let target = ["id":try #require(row["id"]), "version":try #require(row["version"])]
+        if incoming {
+            let rows = try await call("attachments",target)
+            let pin = try #require(rows["data"]?["items"]?.list.first)
+            #expect(pin["name"] == .string("sample.txt") && pin["size"] == .int(10))
+            var args = target
+            args["attachment"] = pin["attachment"]
+            #expect(try await call("attachmentpreview",args)["data"]?["status"] == .string("ok"))
+            try peer.scenario("swapped")
+            await #expect(throws:ComponentAdapterError.conflict) { try await call("attachmentpreview",args) }
+            try peer.scenario("unsafe")
+            await #expect(throws:(any Error).self) { try await call("attachments",target) }
+            return
+        }
         #expect(try await call("thread",target)["data"]?["items"]?.list.count == 1)
         let preview = try #require(try await call("open",target)["data"]?["contentPreview"])
         let data = String(decoding: try JSONEncoder().encode(preview), as:UTF8.self)
@@ -236,7 +311,6 @@ struct GmailTests {
             if action == "restore" { #expect(receipt["folder"] == .string("INBOX")) }
             current = try pin(receipt)
         }
-
 
         let first = try #require(try await call("history")["data"])
         #expect(first["rebuilt"] == .bool(true) && first["unread"] == .int(1))
