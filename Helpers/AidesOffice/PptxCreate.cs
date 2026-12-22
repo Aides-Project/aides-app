@@ -128,7 +128,7 @@ internal sealed partial class Pptx
     private uint nextSlideId;
     private void Add(JsonElement e, byte[][] images)
     {
-        Fields(e, "op", "layout", "title", "body", "attachment", "notes");
+        Fields(e, "op", "layout", "title", "body", "attachment", "table", "chart", "notes");
         if (slides.Count >= 200) throw new FormatLimitException();
         uint id = nextSlideId++;
         if (id >= 2147483648) throw new FormatLimitException();
@@ -144,11 +144,13 @@ internal sealed partial class Pptx
             Transform(A, width * .05, height * .05, width * .90, height * .15), 32);
         var root = Root("sld", Canvas("", title));
         Create(path, root);
-        if (new[] { "body", "attachment" }.Count(key => e.TryGetProperty(key, out _)) > 1)
+        if (new[] { "body", "attachment", "table", "chart" }.Count(key => e.TryGetProperty(key, out _)) > 1)
             throw new InvalidDataException();
         var area = Transform(A, width * .05, height * .24, width * .90, height * .68);
         if (e.TryGetProperty("body", out var body))
             Tree(root).Add(Box(3, "Body", Value(body), null, area, 22));
+        else if (e.TryGetProperty("table", out var table)) Tree(root).Add(Table(table));
+        else if (e.TryGetProperty("chart", out var chart)) Tree(root).Add(Chart(path, chart));
         else if (e.TryGetProperty("attachment", out _))
         {
             string media = Image(e, images);

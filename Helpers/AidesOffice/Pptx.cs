@@ -137,9 +137,11 @@ internal sealed partial class Pptx
         else if (shape.Name == P + "graphicFrame" && shape.Descendants(C + "chart").SingleOrDefault() is { } chart)
         {
             kind = "chart";
-            var part = Part(Target(path, chart, "chart"));
+            string chartPath = Target(path, chart, "chart");
+            var part = Part(chartPath);
             text = string.Concat(part.Descendants(C + "title").Take(1).Descendants(A + "t").Select(x => x.Value));
-            warnings.Add($"chart-unverified:{slide}:{id}");
+            if (ReadSeries(chartPath, part) is { } lines) text += "\n" + lines;
+            else warnings.Add($"chart-unverified:{slide}:{id}");
         }
         return new Shape(id, kind, name, text, Editable(Part(path), shape), x, y, w, h);
     }

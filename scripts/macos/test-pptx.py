@@ -164,3 +164,35 @@ transform([dict(op="add", title="Private", notes="Notes")], source=None, error="
 transform([dict(op="add", title="Invalid layout", layout=42)], error="invalid")
 transform([dict(op="add", title="Ambiguous", attachment=0, body="two")], images=[red], error="invalid")
 print("Template layout, notes creation and clearing, and three refusals passed")
+from openpyxl import load_workbook
+
+edits = [dict(op="add", title="Quarterly review", body="Overview\nProgress", notes="Welcome"),
+         dict(op="add", title="Outcomes", table=[["Region", "Count"], ["West", "12"]]),
+         dict(op="add", title="Trends", chart=dict(title="Visitors", labels=["Jan", "Feb"], values=[12, 34])),
+         order, dict(op="text", slide=256, shape=2, text="Review"), dict(op="notes", slide=256, text="Opening remarks")]
+out, report = transform(edits, source=None, notes=True)
+assert out == run(report, {"includeNotes": True})[0]
+assert out["slides"][0]["shapes"][1]["text"] == "Visitors\nJan\t12\nFeb\t34"
+p = Presentation(io.BytesIO(report))
+assert p.slides[2].shapes[1].table.cell(1, 0).text == "West"
+assert p.slides[1].shapes.title.text == "Review"
+assert p.slides[1].notes_slide.notes_text_frame.text == "Opening remarks"
+chart = p.slides[0].shapes[1].chart
+assert chart.chart_title.text_frame.text == "Visitors" and chart.series[0].values == (12, 34)
+assert [c.label for c in chart.plots[0].categories] == ["Jan", "Feb"]
+wb = load_workbook(io.BytesIO(chart.part.chart_workbook.xlsx_part.blob))
+assert list(wb["Data"].values) == [("Jan", 12), ("Feb", 34)]
+def stale(path, part):
+    if path.startswith("ppt/charts/chart") and path.endswith(".xml"):
+        assert b"Data!$B$1:$B$2" in part
+        return part.replace(b"Data!$B$1:$B$2", b"Data!$B$1:$B$3")
+    return part
+run(patch(report, stale), error="invalid")
+large = dict(edits[1], table=[["X" * 1100, "2"]])
+projected, _ = transform([large], source=None)
+assert "table-overflow:256:3" in projected["warnings"]
+transform([dict(large, table=[["x"], ["y", "z"]])], error="invalid")
+transform([dict(large, table=[["x"]] * 25)], error="limit")
+transform([dict(edits[2], chart=dict(title="bad", labels=["Jan"], values=[]))], error="invalid")
+transform([dict(edits[2], chart=dict(title="bad", labels=["Jan"], values=["=1"]))], error="invalid")
+print("Table, overflow, editable column chart, workbook values and five refusals passed")
