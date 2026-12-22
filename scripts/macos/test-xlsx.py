@@ -158,5 +158,54 @@ class WriteTests(unittest.TestCase):
         invoke(workbook(), edits=[write("A1", 1)] * 129, reject="limit")
 
 
+class TableTests(unittest.TestCase):
+    @staticmethod
+    def expenses():
+        def row(day, label, amount):
+            return [typed(day, "date"), typed(label), typed(amount, "money")]
+        return [dict(op="addSheet", sheet="East"),
+                dict(op="append", sheet="East", rows=[row("2025-04-30", " Tea ", 1.25),
+                                                        row("2025-05-01", "Tea", 2),
+                                                        row("2025-04-11", "Rice", 1.5)]),
+                dict(op="trim", sheet="East", range="B1:B3"),
+                dict(op="sort", sheet="East", range="A1:C3", column="C", descending=True),
+                dict(op="addSheet", sheet="West"),
+                dict(op="append", sheet="West", rows=[row("2025-04-15", "Tea", 0.75)])]
+
+    def test_clean_sort(self):
+        view, data = invoke(edits=self.expenses(), range="A1:C3", filter=dict(column="B", equals="Tea"))
+        self.assertEqual([cell["address"] for cell in view["cells"]], ["A1", "B1", "C1", "A3", "B3", "C3"])
+        self.assertEqual(list(load_workbook(BytesIO(data)).active.values),
+                         [(datetime(2025, 5, 1), "Tea", 2), (datetime(2025, 4, 11), "Rice", 1.5),
+                          (datetime(2025, 4, 30), "Tea", 1.25)])
+
+    def test_chart(self):
+        _, source = invoke(edits=self.expenses())
+        summary = dict(op="summary", sheet="Q2's", date="A", category="B", amount="C",
+                       sources=[dict(sheet="East", range="A1:C3"), dict(sheet="West", range="A1:C1")])
+        chart = dict(op="chart", sheet="Q2's", range="A2:B4", title="Spend & 支出")
+        view, data = invoke(source, sheet="Q2's", edits=[summary, chart])
+        self.assertEqual(view["sheets"], ["East", "West", "Q2's"])
+        tab = load_workbook(BytesIO(data))["Q2's"]
+        self.assertEqual(list(tab.values), [("Month / category", "Total"), ("2025-04 / Rice", 1.5),
+                                            ("2025-04 / Tea", 2), ("2025-05 / Tea", 2)])
+        plot, = tab._charts
+        self.assertEqual(plot.title.tx.rich.p[0].r[0].t, "Spend & 支出")
+        self.assertEqual(plot.series[0].cat.strRef.f, "'Q2''s'!$A$2:$A$4")
+        self.assertEqual(plot.series[0].val.numRef.f, "'Q2''s'!$B$2:$B$4")
+        self.assertEqual(invoke(data, sheet="Q2's", range="B3")[0]["cells"][0]["value"], "2")
+        before, after = parts(source), parts(data)
+        self.assertEqual(sorted(k for k in before if before[k] != after[k]),
+                         ["[Content_Types].xml", "xl/_rels/workbook.xml.rels", "xl/workbook.xml"])
+        invoke(data, edits=[chart], reject="invalid")
+        invoke(source, edits=[summary, dict(chart, range="A1:B4")], reject="invalid")
+        invoke(source, edits=[dict(summary, sources=summary["sources"] * 2)], reject="invalid")
+
+    def test_sort_guards(self):
+        invoke(edits=self.expenses()[:2] + [dict(op="sort", sheet="East", column="A", range="A1:B3")],
+               reject="invalid")
+        invoke(workbook(), edits=[dict(op="sort", sheet="Work", column="A", range="A1:D3")], reject="denied")
+
+
 if __name__ == "__main__":
     unittest.main()
