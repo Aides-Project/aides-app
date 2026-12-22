@@ -43,6 +43,8 @@ struct ComponentInvocation: Sendable {
         if let connection = settings["connection"]?.uuid {
             guard let account = state.components.connections[connection],
                   account["installation"]?.text == binding.component, account["entry"]?.text == binding.entry else { throw invalid }
+            guard let definition = package.definition(binding) else { throw invalid }
+            try state.checkConnection(account,id:connection,operation:op,definition:definition)
             if let url = execution["url"]?.text {
                 guard url.hasPrefix((try account.field("origin"))+"/") else { throw invalid }
             }
@@ -351,7 +353,8 @@ struct ComponentInvocation: Sendable {
                     let machine = state.devices?.profiles.first { $0.id == state.devices?.host }?.alias ?? ProcessInfo.processInfo.hostName
                     let details = [machine, package.manifest.name + " " + package.manifest.version,
                         execution["capability"]?.stringValue, execution["action"]?.stringValue,
-                        execution["profile"]?["id"]?.stringValue, account?["origin"]?.stringValue,
+                        execution["profile"]?["id"]?.stringValue, account?["endpoint"]?.stringValue ?? account?["origin"]?.stringValue,
+                        account?["subject"]?.stringValue,
                         state.components.directories[binding.id]].compactMap { $0 }
                     target = details.joined(separator:" · ")
                 }

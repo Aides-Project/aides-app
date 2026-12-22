@@ -17,6 +17,8 @@ struct HostAccount: Codable, Equatable, Sendable {
     let method: String
     let endpoint: String?
     let privateNetwork: Bool
+    let expiresAt: Int?
+    var expired: Bool { expiresAt.map { Double($0) <= Date.now.timeIntervalSince1970 } ?? false }
     private let permissions: [String]
     var scopes: Set<String> { Set(permissions) }
 
@@ -76,6 +78,9 @@ struct HostAccount: Codable, Equatable, Sendable {
         subject = try p.field("subject")
         method = try p.field("method")
         permissions = try Self.scopes(p)
+        // OAuth access-token expiry belongs to the refreshable secret. A
+        // manually supplied expiry instead bounds the entire grant.
+        expiresAt = oauth ? nil : p["expiresAt"]?.intValue
         endpoint = try p["endpoint"].map { _ in try p.field("endpoint") }
         privateNetwork = p["privateNetwork"] == .bool(true)
         try Self.validate(name,limit:160)
@@ -110,6 +115,7 @@ struct HostAccount: Codable, Equatable, Sendable {
         var fields = try CJ.encoding(self).objectValue ?? [:]
         fields["hostCapabilities"] = p["hostCapabilities"]
         fields["scopes"] = p["scopes"]
+        fields["expiresAt"] = p["expiresAt"]
         return try Self(registration:.object(fields),id:id,generation:generation,owner:owner,state:state)
     }
 }

@@ -3,6 +3,115 @@ import Foundation
 
 enum AccountHost {
     static func execute(_ request: HostRequest) async throws -> CJ {
-        throw ComponentAdapterError.unavailable
+        guard request.action == "status", request.input == .object([:]), let host = request.host
+        else { throw ComponentAdapterError.invalid }
+        let account = try await request.account()
+        let secret = try? HostAccountVault(host:host).read(account)
+        try await request.check()
+        // Local credential availability only. Never ping a provider from a
+        // read-only status operation, or return names, endpoints or IDs.
+        let status = secret.map { $0.expired ? "expired" : "connected" } ?? "unavailable"
+        return .object(["status":.string(status)])
+    }
+}
+
+extension HostRequest {
+    func account() async throws -> HostAccount {
+        try await check()
+        let state = await store.snapshot()
+        guard let declaration = operation["connection"], let id = settings["connection"]?.uuid,
+              let row = state.components.connections[id],
+              state.components.settings[binding.id] == settings,
+              try state.activeBinding(binding.id).generation == binding.generation
+        else { throw ComponentAdapterError.denied }
+        let account = try HostAccount.decode(row)
+        try account.validateOwner(in:state)
+        guard target == account.owner, id == account.id, .string(account.declaration) == declaration,
+              account.installation.uuidString == binding.component, account.entry == binding.entry
+        else { throw ComponentAdapterError.denied }
+        return account
+    }
+
+    /// Only a trusted service adapter can request the already selected grant.
+    /// Callers must separately enforce the profile, destination and provider's
+    /// resource identity, and re-check the lease at each network boundary.
+    func accountSecret(_ principal: HostAccount, requiring scopes: Set<String>) async throws -> String {
+        guard ["service","sync"].contains(capability), let host, !scopes.isEmpty,
+              scopes.isSubset(of:principal.scopes), try await account() == principal
+        else { throw ComponentAdapterError.denied }
+        let secret = try HostAccountVault(host:host).read(principal)
+        guard !secret.expired else { throw ComponentAdapterError.unavailable }
+        try await check()
+        return secret.access
+    }
+
+    /// Only after a provider has confirmed grant revocation. Never use for a
+    /// timeout, an individual resource denial or an unknown mutation result.
+    func invalidateAccount(_ principal: HostAccount) async throws {
+        guard let host, try await account() == principal else { throw ComponentAdapterError.denied }
+        try await store.update { state in
+            guard state.components.connections[principal.id] == (try CJ.encoding(principal)) else {
+                throw ComponentAdapterError.conflict
+            }
+            try state.editContext(state.contextRevision ?? 0,device:device)
+            state.retireAccount(principal.id)
+        }
+        try HostAccountVault(host:host).remove(principal.generation)
+    }
+}
+
+extension ServerState {
+    func checkConnection(_ row: CJ, id: UUID, operation: CJ, definition: CJ) throws {
+        guard let declaration = operation["connection"] else { return }
+        let host = operation["execution"]?["adapter"] == .string("host")
+        if row["generation"] == nil && !host { return } // Legacy HTTP account
+        let account = try HostAccount.decode(row)
+        try account.validateOwner(in:self)
+        guard host, account.id == id, declaration == .string(account.declaration),
+              !account.expired || operation["execution"]?["capability"] == .string("account"),
+              definition["connections"]?.list.first(where:{ $0["id"] == declaration })?["origin"] == .string(account.origin)
+        else { throw ComponentAdapterError.denied }
+    }
+
+    /// Rotate and disconnect invalidate every dependent lease in the same
+    /// commit. Preserve unrelated Areas, user datasets and delivery receipts.
+    mutating func retireAccount(_ id: UUID) {
+        components.connections[id] = nil
+        let affected = Set((bindings ?? []).filter {
+            $0.kind == .connector && components.settings[$0.id]?["connection"]?.uuid == id
+        }.map(\.id))
+        cancelComponentReviews(affected)
+        for i in (bindings ?? []).indices {
+            guard let b = bindings?[i], affected.contains(b.id) else { continue }
+            bindings?[i].enabled = false
+            bindings?[i].version += 1
+            bindings?[i].generation = UUID()
+        }
+        for (key,row) in components.rules where row["binding"]?.uuid.map(affected.contains) == true {
+            guard var rule = try? automation(row) else { components.rules[key] = nil; continue }
+            rule.version += 1
+            rule.enabled = false
+            rule.current = nil
+            rule.pending.removeAll()
+            rule.status = .revoked
+            rule.result = nil
+            rule.etag = nil
+            rule.notification = nil
+            components.rules[key] = try? .encoding(rule)
+        }
+    }
+}
+
+extension Host {
+    func deleteComponentSecrets(_ retired: [UUID:CJ]) throws {
+        let vault = HostAccountVault(host:self)
+        var failed = false
+        for (id,row) in retired {
+            do {
+                if let generation = row["generation"]?.uuid { try vault.remove(generation) }
+                else { try deleteAPIKey(for:id) }
+            } catch { failed = true }
+        }
+        if failed { throw ComponentAdapterError.unavailable }
     }
 }

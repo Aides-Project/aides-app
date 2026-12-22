@@ -63,6 +63,7 @@ struct AidesService: Sendable {
             }
         }
         try await ComponentRegistry(workspace: host.directory).bootstrap(store)
+        try HostAccountVault(host:host).reconcile(await store.snapshot())
         try await localModels.restoreProfiles()
         let snapshot = await store.snapshot()
         if let selection = snapshot.operationReviewer {
@@ -110,15 +111,19 @@ struct AidesService: Sendable {
     }
 
     func revoke(_ id: UUID) async throws -> AppState {
-        let (app, running) = try await store.update { state in
+        let (app, running, retired) = try await store.update { state in
+            let accounts = state.components.connections.filter { $0.value["owner"]?.uuid == id }
+            for key in accounts.keys { state.retireAccount(key) }
+            if !accounts.isEmpty { state.contextRevision = (state.contextRevision ?? 0) + 1 }
             state.app.devices.removeAll { $0.id == id }
             state.devices?.revoke(id)
             state.tokenOwners = state.tokenOwners.filter { $0.value != id }
             let running = state.revokeChatAttachments(from: id)
             state.revise()
-            return (state.chatState, running)
+            return (state.chatState, running, accounts)
         }
         for taskID in running { await jobs.cancel(taskID) }
+        try host.deleteComponentSecrets(retired)
         return app
     }
 

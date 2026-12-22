@@ -66,6 +66,10 @@ struct ComponentContextRead: Sendable {
                   let effects = op["effects"]?.strings, !effects.isEmpty,
                   (op["connection"] == nil || account != nil),
                   OperationEligibility.permits(op, child ? "script" : "agent") else { return false }
+            if let account, let key = settings["connection"]?.uuid {
+                do { try state.checkConnection(account,id:key,operation:op,definition:definition) }
+                catch { return false }
+            }
             if let origin = account?["origin"]?.stringValue, let url = exec["url"]?.stringValue,
                !url.hasPrefix(origin + "/") { return false }
             switch adapter {

@@ -218,11 +218,11 @@ func registerComponentRoutes(_ api: RoutesBuilder, service: AidesService) {
         let edit = try decode(ComponentEdit.self, request)
         do {
             let (removed, retired) = try await service.store.update { state in
-                let prior = Set(state.components.connections.keys)
+                let prior = state.components.connections
                 let files = try gateway.apply(edit, device: device, state: &state)
-                return (files, prior.subtracting(state.components.connections.keys))
+                return (files, prior.filter { state.components.connections[$0.key] == nil })
             }
-            for id in retired { try service.host.deleteAPIKey(for:id) }
+            try service.host.deleteComponentSecrets(retired)
             for url in removed where url.deletingLastPathComponent().resolvingSymlinksInPath().path == url.deletingLastPathComponent().path {
                 try? FileManager.default.removeItem(at: url)
                 if UUID(uuidString: url.lastPathComponent) != nil {
@@ -317,6 +317,9 @@ extension OperationGateway {
         default: break
         }
         guard let revision = p["revision"]?.intValue, revision == state.contextRevision else { throw Abort(.conflict) }
+        if action == "rotateAccount" || (action == "connect" && (p["declaration"] != nil || p["method"] != nil)) {
+            return try await registerHostAccount(p,device:device,service:service)
+        }
         let source = action == "install" ? try await prepareInstallation(p, service: service, scope: principal,
             state: state, distribution: distribution) : nil
         let newKey = UUID()
@@ -366,6 +369,8 @@ extension OperationGateway {
                 current.detach([id])
                 current.bindings?.removeAll { $0.id == id }
             case "connect":
+                try p.fields("action revision hostCapabilities installation entry name origin secret","connect")
+                guard current.devices?.host == device else { throw Abort(.forbidden) }
                 let key = try p.identifier("installation"), entry = try p.field("entry"), secret = try p.field("secret")
                 let origin = try p.field("origin")
                 guard secret.utf8.count <= 8192, !secret.contains(where: { $0.isNewline }),
@@ -377,16 +382,12 @@ extension OperationGateway {
                 current.components.connections[newKey] = .object(["installation":.id(key),"entry":.string(entry),"id":.id(newKey),
                     "origin":.string(origin),"name":.string(try p.field("name"))])
                 try service.host.saveAPIKey(secret,for:newKey)
+                return .object(["connection":.id(newKey)])
             case "disconnect":
                 let key = try p.identifier("connection")
-                guard current.components.connections.removeValue(forKey:key) != nil else { throw Abort(.notFound) }
-                for i in (current.bindings ?? []).indices {
-                    if let b = current.bindings?[i], current.components.settings[b.id]?["connection"]?.uuid == key {
-                        current.bindings?[i].enabled = false
-                        current.bindings?[i].version += 1
-                        current.bindings?[i].generation = UUID()
-                    }
-                }
+                guard current.components.connections[key] != nil else { throw Abort(.notFound) }
+                current.retireAccount(key)
+                return .object(["local":.string("disconnected"),"provider":.string("notRequested")])
             case "automate","pauseRule","removeRule":
                 if action == "automate" {
                     let binding = try current.activeBinding(p.identifier("binding"))
@@ -399,9 +400,7 @@ extension OperationGateway {
         }
         let latest = await service.store.snapshot()
         if action == "disconnect" || action == "uninstall" {
-            for key in state.components.connections.keys where latest.components.connections[key] == nil {
-                try service.host.deleteAPIKey(for:key)
-            }
+            try service.host.deleteComponentSecrets(state.components.connections.filter { latest.components.connections[$0.key] == nil })
         }
         if action == "deleteDataset" {
             for doc in state.documents ?? [] where doc.binding == p["dataset"]?.uuid {
@@ -451,5 +450,65 @@ extension OperationGateway {
                 return result
             }
         }
+    }
+}
+
+extension OperationGateway {
+    /// OAuth registration is only reachable from the verified callback. The
+    /// public manage route always calls this method without an OAuth secret.
+    func registerHostAccount(_ p: CJ, device: UUID, service: AidesService,
+                             oauth: HostAccountSecret? = nil) async throws -> CJ {
+        let state = await service.store.snapshot()
+        let scope = try policy.page(device,in:state)
+        guard let revision = p["revision"]?.intValue, revision == state.contextRevision,
+              p["workspaceID"] == nil || p["workspaceID"]?.uuid == scope.workspace
+        else { throw Abort(.conflict) }
+        let account: HostAccount
+        let old: HostAccount?
+        let generation = UUID()
+        if p["action"] == .string("rotateAccount") {
+            try p.fields("action revision workspaceID hostCapabilities connection secret scopes expiresAt","rotateAccount")
+            let id = try p.identifier("connection")
+            guard let row = state.components.connections[id], oauth == nil else { throw Abort(.notFound) }
+            let current = try HostAccount.decode(row)
+            guard current.id == id else { throw ComponentAdapterError.denied }
+            account = try current.rotating(p,device:device,generation:generation,in:state)
+            old = current
+        } else {
+            try p.fields("action revision workspaceID hostCapabilities installation entry name origin declaration method subject scopes endpoint privateNetwork secret expiresAt","connect")
+            account = try HostAccount(registration:p,id:UUID(),generation:generation,owner:device,state:state,oauth:oauth != nil)
+            old = nil
+        }
+        let secret: HostAccountSecret
+        if let oauth { secret = oauth }
+        else {
+            guard p["expiresAt"] == nil || p["expiresAt"]?.intValue != nil else { throw ComponentAdapterError.invalid }
+            secret = try HostAccountSecret(access:p.field("secret"),expiresAt:p["expiresAt"]?.intValue)
+        }
+        let vault = HostAccountVault(host:service.host)
+        let expiry = ContinuousClock.now + .seconds(30)
+        do {
+            try await service.store.update { current in
+                let grant = ComponentAdministration(workspace:registry.workspace,identity:scope.workspace,device:device,expiry:expiry)
+                try grant.check(registry,in:current)
+                try current.editContext(revision,device:device)
+                try account.validateOwner(in:current)
+                let key = account.installation.uuidString
+                guard let package = current.installed?[key], package.generation == state.installed?[key]?.generation,
+                      current.components.connections[account.id] == (try old.map(CJ.encoding))
+                else { throw Abort(.conflict) }
+                try registry.verifyContents(package)
+                if old != nil { current.retireAccount(account.id) }
+                current.components.connections[account.id] = try .encoding(account)
+                try vault.stage(secret,for:account)
+            }
+        } catch {
+            try? vault.remove(generation)
+            throw error
+        }
+        if let old { try vault.remove(old.generation) }
+        let latest = await service.store.snapshot()
+        guard try policy.page(device,in:latest) == scope else { throw Abort(.forbidden) }
+        return .object(["connection":.id(account.id)])
     }
 }
