@@ -32,10 +32,10 @@ internal sealed partial class Pptx
         }
         foreach (var (p, line) in body.Elements(A + "p").Zip(lines))
         {
-            if (p.Element(A + "r") is { } run) run.Element(A + "t")!.Value = line;
+            if (p.Element(A + "r") is { } run) run.Element(A + "t")!.ReplaceNodes(line.Length == 0 ? null : line);
             else
             {
-                var r = new XElement(A + "r", new XElement(A + "t", line));
+                var r = new XElement(A + "r", new XElement(A + "t", line.Length == 0 ? null : line));
                 if (p.Element(A + "endParaRPr") is { } end) end.AddBeforeSelf(r);
                 else p.Add(r);
             }
@@ -82,9 +82,11 @@ internal sealed partial class Pptx
     {
         if (edits.GetArrayLength() is < 1 or > 128) throw new FormatLimitException();
         if (Part(Main).Descendants(P + "modifyVerifier").Any()) throw new UnauthorizedAccessException();
+        nextSlideId = checked(slides.Keys.DefaultIfEmpty(255u).Max() + 1);
         foreach (var e in edits.EnumerateArray())
         {
             var op = e.GetProperty("op").GetString();
+            if (op == "add") { Add(e, images); continue; }
             if (op == "order") { Order(e); continue; }
             uint id = e.GetProperty("slide").GetUInt32();
             string path = slides[id];
@@ -98,7 +100,11 @@ internal sealed partial class Pptx
             {
                 Fields(e, "op", "slide", "text");
                 if (!includeNotes) throw new UnauthorizedAccessException();
-                string note = Single(path, "notesSlide") ?? throw new NotSupportedException();
+                if (Single(path, "notesSlide") is not { } note)
+                {
+                    AddNotes(path, Value(e.GetProperty("text")));
+                    continue;
+                }
                 if (Single(note, "slide") != path) throw new InvalidDataException();
                 var body = Shapes(Edit(note)).Single(s => Role(s) == "body");
                 if (!Editable(Part(note), body)) throw new UnauthorizedAccessException();
@@ -125,6 +131,6 @@ internal sealed partial class Pptx
             }
             else throw new InvalidDataException();
         }
-        if (imagePaths.Count != images.Length) throw new InvalidDataException();
+        if (slides.Count == 0 || imagePaths.Count != images.Length) throw new InvalidDataException();
     }
 }

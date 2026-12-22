@@ -176,9 +176,8 @@ internal sealed partial class Pptx
         if (action == "transform")
         {
             Fields(parameters, "includeNotes", "edits");
-            if (!OfficeJob.HasSource) throw new NotSupportedException();
-            using var original = new Pptx(files[0], notes);
-            original.Apply(parameters.GetProperty("edits"), files[1..]);
+            using var original = OfficeJob.HasSource ? new Pptx(files[0], notes) : new Pptx(notes);
+            original.Apply(parameters.GetProperty("edits"), OfficeJob.HasSource ? files[1..] : files);
             var output = original.Save();
             using var readback = new Pptx(output, notes);
             return new OfficeResult(readback.Project(), output);

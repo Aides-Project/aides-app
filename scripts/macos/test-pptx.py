@@ -141,3 +141,26 @@ animated = patch(deck, lambda p, b: b.replace(b"</p:sld>", b"<p:timing/></p:sld>
 transform([text], animated, error="denied")
 assert not run(animated)[0]["slides"][1]["shapes"][0]["editable"]
 print("PPTX reorder, image isolation, notes, jump, overflow, removal and eleven refusals passed")
+
+result, fresh = transform([dict(op="add", title="", body=""), dict(op="add", title="你好", notes="讲义", attachment=0)],
+                          source=None, notes=True, images=[red])
+assert result == run(fresh, {"includeNotes": True})[0]
+p = Presentation(io.BytesIO(fresh))
+assert len(p.slides) == 2 and p.slides[1].shapes.title.text == "你好"
+assert p.slides[1].shapes[1].image.blob == red and p.slides[1].notes_slide.notes_text_frame.text == "讲义"
+print("New PPTX, blank and picture with notes passed")
+with_notes, created = transform([dict(note, slide=256), dict(note, text=""), dict(text, slide=256, text="")],
+                                source=fresh, notes=True)
+assert [s["notes"] for s in with_notes["slides"]] == [note["text"], ""]
+p = Presentation(io.BytesIO(created))
+assert p.slides[0].notes_slide.notes_text_frame.text == note["text"]
+assert p.slides[1].notes_slide.notes_text_frame.text == ""
+layout = run(deck)[0]["layouts"][6]["id"]
+projection, extended = transform([dict(op="add", title="From master", layout=layout, body="Hello\nWorld")])
+p = Presentation(io.BytesIO(extended))
+assert p.slides[3].slide_layout == p.slide_layouts[6] and p.slides[3].shapes[1].text == "Hello\nWorld"
+assert projection["slides"][3]["layout"] == layout
+transform([dict(op="add", title="Private", notes="Notes")], source=None, error="denied")
+transform([dict(op="add", title="Invalid layout", layout=42)], error="invalid")
+transform([dict(op="add", title="Ambiguous", attachment=0, body="two")], images=[red], error="invalid")
+print("Template layout, notes creation and clearing, and three refusals passed")

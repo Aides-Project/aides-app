@@ -4,6 +4,7 @@ using System.Text.Json;
 
 internal sealed partial class Pptx
 {
+    private readonly Dictionary<string, (int Width, int Height)> dimensions = [];
     private int availablePixels = 24_000_000;
     private readonly Dictionary<int, string> imagePaths = [];
 
@@ -13,8 +14,9 @@ internal sealed partial class Pptx
         if (index < 0 || index >= images.Length) throw new InvalidDataException();
         if (!imagePaths.TryGetValue(index, out var path))
         {
-            Png(images[index]);
+            var size = Png(images[index]);
             path = Allocate("ppt/media/aides", ".png", "image/png");
+            dimensions.Add(path, size);
             added.Add(path, images[index]);
             imagePaths.Add(index, path);
         }
