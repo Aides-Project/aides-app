@@ -4,6 +4,7 @@ import json
 import pathlib
 import ssl
 import subprocess
+import urllib.parse
 
 pathlib.Path("config").write_text("""
 [req]
@@ -16,7 +17,7 @@ keyUsage = critical, keyCertSign, cRLSign
 basicConstraints = critical, CA:FALSE
 keyUsage = critical, digitalSignature, keyEncipherment
 extendedKeyUsage = serverAuth
-subjectAltName = DNS:gmailmcp.googleapis.com
+subjectAltName = DNS:gmailmcp.googleapis.com,DNS:oauth2.googleapis.com,DNS:openidconnect.googleapis.com
 """)
 
 
@@ -40,7 +41,33 @@ class Peer(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def reply(self, value):
+        data = json.dumps(value).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        assert self.headers["Host"] == "openidconnect.googleapis.com"
+        assert self.headers["Authorization"] == "Bearer synthetic-mcp-access"
+        assert self.path == "/v1/userinfo"
+        self.reply({"sub": "synthetic-user"})
+
     def do_POST(self):
+        if self.headers["Host"] == "oauth2.googleapis.com":
+            form = urllib.parse.parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
+            assert form["client_id"] == ["123-synthetic.apps.googleusercontent.com"]
+            if self.path == "/revoke":
+                assert form["token"] == ["synthetic-refresh"]
+                return self.reply({})
+            assert self.path == "/token"
+            assert form["code"] == ["synthetic"] and form["code_verifier"]
+            assert form["redirect_uri"][0].endswith("/oauth/gmailagent")
+            scopes = ["https://www.googleapis.com/auth/gmail.messages." + s for s in ("readonly", "modify", "delete")]
+            return self.reply({"access_token": "synthetic-mcp-access", "refresh_token": "synthetic-refresh",
+                               "scope": " ".join(["openid"] + scopes), "expires_in": 3600, "token_type": "Bearer"})
         mode = pathlib.Path("scenario").read_text()
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         method, params = request["method"], request["params"]
@@ -152,17 +179,29 @@ class Peer(http.server.BaseHTTPRequestHandler):
     def complete(name, args):
         msg = {"id": "m", "threadId": "t", "subject": "Hello", "labelIds": ["INBOX"], "sender": "a@example.invalid",
                "date": "2026-12-20T11:00:00Z", "plaintextBody": "Example", "viewUrl": "https://example.invalid"}
+        workspace = pathlib.Path("scenario").read_text() == "workspace"
+        if workspace:
+            msg.update(subject="Agenda m0", plaintextBody="Safe message")
+            if pathlib.Path("archived").exists():
+                msg.update(labelIds=["STARRED"])
+            if pathlib.Path("trashed").exists():
+                msg.update(labelIds=["TRASH"])
         if name == "search_threads":
-            assert args == {"query": "subject:Hello", "pageSize": 5, "view": "THREAD_VIEW_SUMMARY"}
+            expected = 'in:inbox subject:"Agenda"' if workspace else "subject:Hello"
+            assert args == {"query": expected, "pageSize": 5, "view": "THREAD_VIEW_SUMMARY"}
             payload = {"threads": [{"id": "t", "messages": [msg]}]}
         elif name == "get_message":
             assert args["messageId"] == "m" and args["messageFormat"] in ("PLAIN_TEXT", "MINIMAL")
             payload = msg
         elif name == "update_message_labels":
             assert args == {"messageId": "m", "removeLabelIds": ["INBOX"]}
-            payload = {"messageId": "m", "labelIds": []}
+            if workspace:
+                pathlib.Path("archived").touch(exist_ok=False)
+            payload = {"messageId": "m", "labelIds": ["STARRED"] if workspace else []}
         elif name in ("trash_message", "untrash_message"):
             assert args == {"messageId": "m"}
+            if workspace and name == "trash_message":
+                pathlib.Path("trashed").touch(exist_ok=False)
             payload = {}
         elif name in ("create_draft", "update_draft", "get_draft"):
             payload = {"id": "d", "messageId": "m", "subject": "Hello"}
