@@ -24,6 +24,39 @@ struct ServiceTransportTests {
         try await body(ServiceTransport(loopbackTestAnchor: anchor, port: port))
     }
 
+    @Test func implicitTLS() async throws {
+        try await fixture("imaps") { transport in
+            let endpoint = try ServiceEndpoint(official: "imaps://origin.test:993")
+            try await transport.mail(endpoint) { stream in
+                #expect(try await stream.readLine() == Data("* OK ready".utf8))
+                try await stream.write(Data("A1 NOOP\r\n".utf8))
+                #expect(try await stream.readLine() == Data("A1 OK".utf8))
+                #expect(try await stream.read(count: 4) == Data([0, 1, 2, 3]))
+                #expect(try await stream.readLine().isEmpty)
+            }
+        }
+    }
+
+    @Test(arguments: ["starttls", "smtps"]) func secureSubmission(mode: String) async throws {
+        try await fixture(mode) { transport in
+            let endpoint = try ServiceEndpoint(official: mode == "smtps" ? "smtps://origin.test:465" : "smtp+starttls://origin.test:587")
+            try await transport.mail(endpoint) { stream in
+                if mode == "smtps" { #expect(try await stream.readLine() == Data("220 secure".utf8)) }
+                try await stream.write(Data("EHLO [127.0.0.1]\r\n".utf8))
+                #expect(try await stream.readLine() == Data("250 OK".utf8))
+            }
+        }
+    }
+
+    @Test(arguments: ["downgrade", "refuse", "injection"]) func noPlaintextFallback(mode: String) async throws {
+        try await fixture(mode) { transport in
+            let endpoint = try ServiceEndpoint(official: "smtp+starttls://origin.test:587")
+            await #expect(throws: ServiceTransportError.connection) {
+                try await transport.mail(endpoint) { _ in Issue.record("insecure stream exposed") }
+            }
+        }
+    }
+
     @Test func tlsAndHeaders() async throws {
         try await fixture { transport in
             let api = try ServiceEndpoint(official: "https://origin.test")

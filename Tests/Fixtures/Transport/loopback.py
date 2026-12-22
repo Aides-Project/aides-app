@@ -5,7 +5,6 @@ import socketserver
 import ssl
 import subprocess
 import sys
-import threading
 import time
 
 
@@ -81,8 +80,36 @@ class Server(socketserver.ThreadingTCPServer):
     daemon_threads = True
 
     def finish_request(self, sock, address):
+        mode = sys.argv[1]
+        sock.settimeout(5)
+        if mode in ("starttls", "downgrade", "injection", "refuse"):
+            sock.sendall(b"220 ready\r\n")
+            with sock.makefile("rb") as source:
+                assert source.readline() == b"EHLO [127.0.0.1]\r\n"
+                if mode == "downgrade":
+                    sock.sendall(b"250 AUTH PLAIN\r\n")
+                    return
+                sock.sendall(b"250-local\r\n250-STARTTLS\r\n250 SIZE 100\r\n")
+                assert source.readline() == b"STARTTLS\r\n"
+                if mode == "refuse":
+                    sock.sendall(b"454 unavailable\r\n")
+                    return
+                if mode == "injection":
+                    sock.sendall(b"220 secure\r\n250 forged\r\n")
+                    return
+                sock.sendall(b"220 secure\r\n")
         with tls.wrap_socket(sock, server_side=True) as secured:
-            Handler(secured, address, self)
+            if mode == "http":
+                Handler(secured, address, self)
+            elif mode == "imaps":
+                secured.sendall(b"* OK ready\r\n")
+                assert secured.recv(256) == b"A1 NOOP\r\n"
+                secured.sendall(b"A1 OK\r\n\x00\x01\x02\x03\r\n")
+            else:
+                if mode == "smtps":
+                    secured.sendall(b"220 secure\r\n")
+                assert secured.recv(256) == b"EHLO [127.0.0.1]\r\n"
+                secured.sendall(b"250 OK\r\n")
 
 
 with Server(("127.0.0.1", 0), Handler) as server:

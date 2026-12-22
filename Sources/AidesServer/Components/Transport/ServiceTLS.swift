@@ -103,9 +103,11 @@ private final class ServiceTLS: ChannelInboundHandler {
     private let handler: NIOSSLClientHandler
     private let ready: EventLoopPromise<Void>
     private var active = false
+    private var startTLS: SMTPUpgrade?
 
     init(_ endpoint: ServiceEndpoint, address: SocketAddress, anchor: Data?, ready: EventLoopPromise<Void>) throws {
         self.address = address
+        if endpoint.scheme == "smtp+starttls" { startTLS = SMTPUpgrade() }
         self.ready = ready
         var config = TLSConfiguration.makeClientConfiguration()
         config.minimumTLSVersion = .tlsv12
@@ -147,12 +149,29 @@ private final class ServiceTLS: ChannelInboundHandler {
     func channelActive(context: ChannelHandlerContext) {
         guard context.channel.remoteAddress == address else { return reject(context) }
         context.fireChannelActive()
+        if startTLS == nil { beginTLS(context) }
+    }
+
+    private func beginTLS(_ context: ChannelHandlerContext) {
         do {
             try context.pipeline.syncOperations.addHandler(handler, position: .first)
         } catch { reject(context) }
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        if startTLS != nil {
+            do {
+                switch try startTLS?.receive(unwrapInboundIn(data)) {
+                case .command(let command):
+                    context.writeAndFlush(NIOAny(ByteBuffer(string: command)), promise: nil)
+                case .secure:
+                    startTLS = nil
+                    beginTLS(context)
+                case nil: break
+                }
+            } catch { reject(context) }
+            return
+        }
         guard active else { return reject(context) }
         context.fireChannelRead(data)
     }
@@ -178,4 +197,47 @@ private final class ServiceTLS: ChannelInboundHandler {
     }
 
     func handlerRemoved(context: ChannelHandlerContext) { ready.fail(ServiceTransportError.connection) }
+}
+
+/// The only plaintext client messages permitted are fixed EHLO and STARTTLS.
+/// Consume one complete server reply before each transition. Never forward any
+/// plaintext capability or buffered reply into the authenticated session.
+private struct SMTPUpgrade {
+    enum Step { case command(String), secure }
+    private enum State { case greeting, capabilities, upgrading }
+    private var state = State.greeting
+    private var offered = false
+    private var bytes = Data()
+    private var budget = 8192
+
+    mutating func receive(_ buffer: ByteBuffer) throws -> Step? {
+        guard buffer.readableBytes <= budget else { throw ServiceTransportError.limit }
+        budget -= buffer.readableBytes
+        bytes.append(contentsOf: buffer.readableBytesView)
+        while let newline = bytes.firstIndex(of: 10) {
+            let line = bytes[..<newline]
+            let code = state == .capabilities ? "250" : "220"
+            guard (5...511).contains(line.count), line.last == 13, line.prefix(3).elementsEqual(code.utf8),
+                  !line.dropLast().contains(13) else { throw ServiceTransportError.response }
+            let separator = line[line.startIndex + 3]
+            if state == .capabilities && String(decoding: line.dropFirst(4).dropLast(), as: UTF8.self).uppercased() == "STARTTLS" {
+                offered = true
+            }
+            bytes.removeFirst(line.count + 1)
+            if separator == 45 { continue }
+            guard separator == 32, bytes.isEmpty else { throw ServiceTransportError.response }
+            switch state {
+            case .greeting:
+                state = .capabilities
+                return .command("EHLO [127.0.0.1]\r\n")
+            case .capabilities:
+                guard offered else { throw ServiceTransportError.connection }
+                state = .upgrading
+                return .command("STARTTLS\r\n")
+            case .upgrading:
+                return .secure
+            }
+        }
+        return nil
+    }
 }
