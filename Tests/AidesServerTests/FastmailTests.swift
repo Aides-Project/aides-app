@@ -204,6 +204,60 @@ struct FastmailTests {
         await #expect(throws: ComponentAdapterError.conflict) {
             try await call("open",["id":try #require(row["id"]),"version":.string("old")])
         }
+        func approve(_ op: String, _ input: [String:CJ], key: UUID = UUID()) async throws -> CJ {
+            #expect(try await call(op,input,key:key)["status"] == .string("waiting"))
+            return try #require(try await call("approve",key:key)["data"])
+        }
+        func pin(_ item: CJ) throws -> [String:CJ] {
+            ["id":try #require(item["id"]), "version":try #require(item["version"])]
+        }
+        let star = target.merging(["change":.string("star")]) { _, new in new }
+        let denied = UUID()
+        #expect(try await call("change",star,key:denied)["status"] == .string("waiting"))
+        _ = try await call("approve",key:denied,allow:false)
+        #expect(try !String(contentsOf:peer.root.appending(path:"calls"),encoding:.utf8).contains("/set"))
+        try peer.scenario("mismatch")
+        await #expect(throws: ComponentAdapterError.conflict) { try await approve("change",star) }
+        try peer.scenario("denied")
+        await #expect(throws:(any Error).self) { try await approve("change",star) }
+        try peer.scenario("normal")
+        var current = target
+        for action in ["star","unstar","read","unread","archive","move","trash","restore"] {
+            var args = current
+            if action != "trash" { args["change"] = .string(action) }
+            if action == "move" {
+                args["destination"] = boxes[2]["id"]
+                await #expect(throws: ComponentAdapterError.denied) { try await approve("change",args) }
+                args["destination"] = boxes[3]["id"]
+            }
+            let receipt = try await approve(action == "trash" ? "trash" : "change",args)
+            #expect(receipt["status"] == .string("verified"))
+            if action == "star" {
+                #expect(receipt["starred"] == .bool(true))
+                await #expect(throws: ComponentAdapterError.conflict) { try await approve("change",star) }
+            }
+            if action == "trash" { #expect(receipt["folder"] == .string("Trash")) }
+            if action == "restore" { #expect(receipt["folder"] == .string("Inbox")) }
+            current = try pin(receipt)
+        }
+        let folders = try #require(try await call("folders")["data"]?["items"]?.list)
+        await #expect(throws: ComponentAdapterError.denied) { try await approve("folderdelete",pin(folders[0])) }
+        var rename = try pin(folders[3])
+        rename["name"] = .string("Projects")
+        let renamed = try await approve("folderrename",rename)
+        #expect(renamed["name"] == .string("Projects"))
+        try peer.scenario("notempty")
+        let occupied = try #require(try await call("folders")["data"]?["items"]?.list.last)
+        await #expect(throws: ComponentAdapterError.denied) { try await approve("folderdelete",pin(occupied)) }
+        try peer.scenario("normal")
+        #expect(try await approve("folderdelete",pin(renamed))["status"] == .string("verified"))
+        try peer.scenario("lost")
+        let lost = UUID()
+        await #expect(throws: ComponentAdapterError.unknown) { try await approve("change",star,key:lost) }
+        let calls = peer.root.appending(path:"calls")
+        let before = try Data(contentsOf:calls)
+        #expect(try await call("change",star,key:lost)["status"] == .string("unknown"))
+        #expect(try Data(contentsOf:calls) == before)
     }
 
     private func fixture(_ routes: [ServiceRoute]) throws -> LocalImport {

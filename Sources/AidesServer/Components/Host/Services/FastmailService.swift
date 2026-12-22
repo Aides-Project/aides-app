@@ -13,7 +13,11 @@ enum FastmailService: ServiceAdapter {
         route("folders", ["mail.list"], []),
         route("inbox", ["mail.list"], ["folder","keyword","sender","after","before","unread","cursor"]),
         route("thread", ["mail.list"], ["id","version"]),
-        route("open", ["mail.body"], ["id","version"])
+        route("open", ["mail.body"], ["id","version"]),
+        route("change", ["mail.organize"], ["id","version","change","destination"], action: "update"),
+        route("trash", ["mail.trash"], ["id","version"], action: "update"),
+        route("folderrename", ["mail.folderRename"], ["id","version","name"], action: "update"),
+        route("folderdelete", ["mail.folderDelete"], ["id","version"], action: "delete")
     ]
 
     static func execute(_ session: ServiceSession) async throws -> CJ {
@@ -29,9 +33,12 @@ enum FastmailService: ServiceAdapter {
             case "inbox": return try await reader.inbox()
             case "thread": return try await reader.thread()
             case "open": return try await reader.open()
+            case "change", "trash": return try await reader.organize()
+            case "folderrename", "folderdelete": return try await reader.manageMailbox()
             default: throw ComponentAdapterError.denied
             }
         } catch JMAPError.rateLimited(let retry) {
+            if session.possibleMutation { throw ComponentAdapterError.unknown }
             if session.route.action == "refresh" { throw SyncFailure.rateLimited(seconds: retry ?? 60) }
             var output: [String:CJ] = ["status":.string("rateLimited")]
             if ["inbox","folders","thread"].contains(session.route.operation) { output["items"] = .array([]) }
@@ -58,13 +65,15 @@ struct FastmailReader: Sendable {
         }.joined()
     }
 
-    func mailboxes() async throws -> [CJ] {
+    func directory() async throws -> ([CJ], String) {
         let result = try await client.get(.mailbox, ids: nil,
-            properties: ["id","name","role","unreadEmails","myRights"])
+            properties: ["id","name","role","unreadEmails","myRights","parentId","totalEmails"])
         let rows = result["list"]?.list ?? []
         guard rows.count <= 500 else { throw ComponentAdapterError.limit }
-        return rows
+        return (rows, try result.field("state"))
     }
+
+    func mailboxes() async throws -> [CJ] { try await directory().0 }
 
     func role(_ name: String, in boxes: [CJ]) throws -> String {
         let matches = boxes.filter { $0["role"] == .string(name) }
@@ -75,10 +84,12 @@ struct FastmailReader: Sendable {
     }
 
     func folders() async throws -> CJ {
-        let items = try await mailboxes().map { box -> CJ in
+        let (boxes, state) = try await directory()
+        let items = try boxes.map { box -> CJ in
             let name = Self.display(try box.field("name"), limit: 1024)
             var item: [String:CJ] = ["id": .string(try refs.issue("mailbox", box.field("id"))),
                                      "name": .string(name), "kind": .string("folder")]
+            item["version"] = .string(try folderVersion(box, state))
             if let role = box["role"]?.stringValue { item["role"] = .string(Self.display(role, limit: 128)) }
             if let count = box["unreadEmails"]?.intValue, count >= 0 { item["unread"] = .int(count) }
             return .object(item)

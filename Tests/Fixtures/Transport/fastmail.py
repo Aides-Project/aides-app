@@ -42,6 +42,11 @@ tls.load_cert_chain("server.pem", "server.key")
 
 
 class Peer(http.server.BaseHTTPRequestHandler):
+    keywords = {}
+    membership = {"Inbox": True}
+    folder = "Work"
+    generation = 0
+
     def log_message(self, *args):
         pass
 
@@ -112,11 +117,14 @@ class Peer(http.server.BaseHTTPRequestHandler):
             with open("calls", "a") as log:
                 log.write(method + "\n")
             answer = dict(accountId="A")
-            boxes = [dict(id=name, role=role, name=name, unreadEmails=3,
-                          myRights=dict(mayAddItems=True, mayRemoveItems=True, maySetSeen=True, maySetKeywords=True))
-                     for name, role in [("Inbox", "inbox"), ("Archive", "archive"), ("Trash", "trash"), ("Work", None)]]
+            boxes = [dict(id=name, role=role, name=Peer.folder if name == "Work" else name, unreadEmails=3 if role else 0,
+                          parentId=None, totalEmails=1 if mode == "notempty" else 0,
+                          myRights=dict(mayAddItems=True, mayRemoveItems=True, mayDelete=True, mayRename=True, maySetSeen=True, maySetKeywords=True))
+                     for name, role in [("Inbox", "inbox"), ("Archive", "archive"), ("Trash", "trash"), ("Work", None)] if role or Peer.folder]
             if method == "Mailbox/get":
-                answer.update(list=boxes, state="folders")
+                ids = args.get("ids", [b["id"] for b in boxes])
+                answer.update(list=[b for b in boxes if b["id"] in ids], state="folders" + str(Peer.generation),
+                              notFound=[i for i in ids if i not in [b["id"] for b in boxes]])
             elif method == "Email/query":
                 filt = args["filter"]
                 assert filt["inMailbox"] in ("Inbox", "Archive", "Trash", "Work")
@@ -131,7 +139,7 @@ class Peer(http.server.BaseHTTPRequestHandler):
             elif method == "Email/get":
                 rows = []
                 for mid in reversed(args["ids"]):
-                    row = dict(id=mid, threadId="t", mailboxIds={"Inbox": True}, keywords={},
+                    row = dict(id=mid, threadId="t", mailboxIds=Peer.membership, keywords=Peer.keywords,
                                subject="Agenda " + mid, receivedAt="2026-01-01T01:00:00Z",
                                **{"from": [dict(email="a@example.org")]})
                     if "bodyValues" in args["properties"]:
@@ -142,7 +150,41 @@ class Peer(http.server.BaseHTTPRequestHandler):
                         row.update(bodyStructure=part, textBody=[], htmlBody=[part],
                                    bodyValues={"1": dict(value=html, isTruncated=False, isEncodingProblem=False)})
                     rows.append(row)
-                answer.update(list=rows, state="emails")
+                answer.update(list=rows, state="emails" + str(Peer.generation))
+            elif method in ("Email/set", "Mailbox/set"):
+                prefix = "emails" if method == "Email/set" else "folders"
+                old = prefix + str(Peer.generation)
+                assert args["ifInState"] == old
+                if mode == "mismatch":
+                    replies.append(["error", dict(type="stateMismatch"), call])
+                    continue
+                if mode == "denied":
+                    answer.update(notUpdated={"m0":dict(type="forbidden")}, oldState=old, newState=old)
+                    replies.append([method, answer, call])
+                    continue
+                Peer.generation += 1
+                answer.update(oldState=old, newState=prefix + str(Peer.generation))
+                if method == "Email/set":
+                    assert list(args["update"]) == ["m0"]
+                    for key, value in args["update"]["m0"].items():
+                        if key == "mailboxIds":
+                            Peer.membership = value
+                        else:
+                            name = key.split("/")[1]
+                            if value:
+                                Peer.keywords[name] = True
+                            else:
+                                Peer.keywords.pop(name, None)
+                    answer.update(updated={"m0":None})
+                elif "destroy" in args:
+                    assert not args["onDestroyRemoveEmails"] and args["destroy"] == ["Work"]
+                    Peer.folder = None
+                    answer.update(destroyed=["Work"])
+                else:
+                    Peer.folder = args["update"]["Work"]["name"]
+                    answer.update(updated={"Work":None})
+                if mode == "lost":
+                    return
             else:
                 raise AssertionError(method)
             replies.append([method, answer, call])
