@@ -57,6 +57,16 @@ struct ComponentRules: View {
     }
 }
 
+enum BackgroundReadDisclosure {
+    static func fields(_ execution: ComponentJSON, configuration: ComponentJSON?, input: ComponentJSON) -> [String] {
+        let bound = Set(execution.strings("bind"))
+        return execution.strings("query").compactMap { key in
+            let value = bound.contains(key) ? configuration?[key] : (execution["fixed"]?[key] ?? input[key])
+            return value.map { key + " = " + $0.printable }
+        }
+    }
+}
+
 private struct ComponentRuleEditor: View {
     private var weekdayNames: [String] {
         var calendar = Calendar.current
@@ -142,9 +152,14 @@ private struct ComponentRuleEditor: View {
                         ForEach(modes, id: \.self) { Text(L10n.lookup($0.capitalized)).tag($0) }
                     }.desktopSelectionControl()
                     if refresh {
+                        if let execution = selected?["execution"] {
+                            Text(execution.text("url")).desktopUIFont(.caption)
+                            Text(binding?.text("name") ?? "").desktopUIFont(.caption)
+                            let fields = BackgroundReadDisclosure.fields(execution,configuration:binding?["configuration"],input:input)
+                            Text(fields.joined(separator:"\n")).desktopUIFont(.caption).textSelection(.enabled)
+                        }
                         Toggle(L10n.text("Allow background network reads"),isOn:$network).toggleStyle(.switch)
-                        Text(selected?["execution"]?.text("url") ?? "").desktopUIFont(.caption)
-                        Text(binding?.text("name") ?? "").desktopUIFont(.caption)
+                            .onChange(of:input) { network = false }
                     }
                     if trigger == "record" {
                         Picker(L10n.text("Record"),selection:$notice) {
