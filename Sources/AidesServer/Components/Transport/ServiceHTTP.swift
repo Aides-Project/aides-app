@@ -67,7 +67,7 @@ extension ServiceTransport {
         let checked = try endpoint.validate(url.absoluteString)
         let path = checked.path(percentEncoded: true)
         let uri = (path.isEmpty ? "/" : path) + (checked.query(percentEncoded: true).map { "?" + $0 } ?? "")
-        let fields = try Self.fields(endpoint, method: method, headers: headers, size: body?.count)
+        let fields = try Self.fields(endpoint, url: checked, method: method, headers: headers, size: body?.count)
         let head = HTTPRequestHead(version: .http1_1, method: HTTPMethod(rawValue: method), uri: uri, headers: fields)
         let budget = SyncBudget.current
         let grant = try await budget?.reserve(sending: body?.count ?? 0, timeout: timeout)
@@ -114,14 +114,22 @@ extension ServiceTransport {
         try await flush(parts)
     }
 
-    private static func fields(_ endpoint: ServiceEndpoint, method: String, headers: [String: String],
+    private static func fields(_ endpoint: ServiceEndpoint, url: URL, method: String, headers: [String: String],
                                size: Int?) throws -> HTTPHeaders {
         let methods = ["GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE", "PROPFIND", "MKCOL", "COPY", "MOVE"]
-        let allowed: Set<String> = [
+        var allowed: Set<String> = [
             "authorization", "accept", "content-type", "if-none-match", "if-match", "if-modified-since", "if-range",
             "range", "content-range", "prefer", "consistencylevel", "notion-version", "depth", "destination",
             "overwrite", "mcp-protocol-version", "mcp-session-id", "idempotency-key"
         ]
+        // Only the stateless, fixed Google endpoint needs these mirrored MCP fields.
+        if method == "POST", !endpoint.privateNetwork,
+           url.absoluteString == "https://gmailmcp.googleapis.com/mcp/v1",
+           headers["MCP-Protocol-Version"] == "2026-07-28",
+           let rpc = headers["Mcp-Method"], ["server/discover", "tools/list", "tools/call"].contains(rpc) {
+            allowed.insert("mcp-method")
+            if rpc == "tools/call" { allowed.insert("mcp-name") }
+        }
         guard methods.contains(method), size == nil || !["GET", "HEAD"].contains(method),
               headers.values.reduce(0, { $0 + $1.utf8.count }) <= 32_768 else { throw ServiceTransportError.request }
         var fields: HTTPHeaders = ["Host": endpoint.authority, "Accept-Encoding": "identity", "Connection": "close"]
