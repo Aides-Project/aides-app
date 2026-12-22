@@ -44,8 +44,7 @@ internal static partial class Docx
             doc.Body.AddFirst(new XElement(W + "p", new XElement(W + "r", Text(text))));
             return new OfficeResult(new { text }, doc.Save());
         }
-        if (files.Length != (input == null ? 0 : 1)) throw new InvalidDataException();
-        var writer = new Writer(doc);
+        var writer = new Writer(doc, input == null ? files : files[1..]);
         if (input == null)
         {
             Keys(parameters, "blocks");
@@ -60,6 +59,7 @@ internal static partial class Docx
             EnsureWritable(doc);
             Edit(doc, parameters.GetProperty("edits"), writer.Blocks);
         }
+        if (!writer.AllUsed) throw new InvalidDataException();
         byte[] output = doc.Save();
         using var copy = new DocxPackage(output);
         return new OfficeResult(Snapshot(output, copy), output);

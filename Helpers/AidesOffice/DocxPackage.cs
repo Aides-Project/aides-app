@@ -39,7 +39,9 @@ internal sealed class DocxPackage : IDisposable
             }
             var root = Part("_rels/.rels").Elements().Single(r => (string?)r.Attribute("Type") == R.NamespaceName + "/officeDocument");
             if (Resolve("_rels/.rels", Required(root, "Target")) != Main) throw new InvalidDataException();
-            if (Part(Main).Name != W + "document") throw new InvalidDataException();
+            var format = Part(Content).Elements(Types + "Override").Single(e => Required(e, "PartName") == "/" + Main);
+            if (Required(format, "ContentType") != Required(Override(Main, "document.main+xml"), "ContentType") ||
+                Part(Main).Name != W + "document") throw new InvalidDataException();
         }
         else
         {
@@ -47,7 +49,7 @@ internal sealed class DocxPackage : IDisposable
                 new XElement(Types + "Default", new XAttribute("Extension", "rels"),
                     new XAttribute("ContentType", "application/vnd.openxmlformats-package.relationships+xml")),
                 new XElement(Types + "Default", new XAttribute("Extension", "xml"), new XAttribute("ContentType", "application/xml")),
-                Override(Main, "main+xml")));
+                Override(Main, "document.main+xml")));
             // Apple's textutil requires a relative target, even at the package root.
             Add("_rels/.rels", new XElement(Rel + "Relationships", Relationship("rId1", "officeDocument", Main)));
             Add(Main, new XElement(W + "document", new XAttribute(XNamespace.Xmlns + "w", W.NamespaceName),

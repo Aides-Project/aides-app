@@ -9,6 +9,7 @@ import sys
 import unittest
 import xml.etree.ElementTree as ET
 import zipfile
+import zlib
 
 binary = Path(sys.argv.pop(1)).resolve(strict=True)
 w = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
@@ -62,6 +63,13 @@ def apple_read(data):
     return raw.decode().strip()
 
 
+def png(width=1, height=1, filter_byte=0):
+    def chunk(tag, data):
+        return struct.pack(">I", len(data))+tag+data+struct.pack(">I", zlib.crc32(tag+data))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)) +
+            chunk(b"IDAT", zlib.compress(bytes([filter_byte, 0, 0, 255]))) + chunk(b"IEND", b""))
+
+
 class DocumentTests(unittest.TestCase):
     def test_recompressed_archive(self):
         _, data = invoke({"text": "Recompressed"})
@@ -82,6 +90,11 @@ class DocumentTests(unittest.TestCase):
         self.assertEqual(snapshot["sections"][0]["headerScope"], [])
         invoke({"structure": True, "url": "x"}, data, action="inspect", reject=True)
         contents = parts(data)
+        correct = b"wordprocessingml.document.main+xml"
+        self.assertIn(correct, contents["[Content_Types].xml"])
+        wrong = dict(contents)
+        wrong["[Content_Types].xml"] = contents["[Content_Types].xml"].replace(correct, b"wordprocessingml.main+xml")
+        invoke({"structure": True}, archive(wrong), action="inspect", reject=True)
         contents["_rels/.rels"] = contents["_rels/.rels"].replace(b"word/document.xml", b"word/no.xml")
         invoke({"structure": True}, archive(contents), action="inspect", reject=True)
 
@@ -167,6 +180,83 @@ class DocumentTests(unittest.TestCase):
         self.assertEqual(updated["sections"][0]["header"], "B")
         self.assertEqual(updated["sections"][1]["footer"], "B")
         self.assertEqual(parts(copy)["word/document.xml"], contents["word/document.xml"])
+
+    def test_attachment_guards(self):
+        image = dict(type="image", attachment=0, description="Blue square")
+        view, data = invoke(dict(blocks=[image]), images=[png()])
+        self.assertEqual(view, inspect(data))
+        self.assertEqual(view["images"][0]["description"], "Blue square")
+        invoke(dict(blocks=[image]), reject=True)
+        invoke(dict(blocks=[image, image]), images=[png()], reject=True)
+        invoke(dict(blocks=[]), images=[png()], reject=True)
+        _, source = invoke({"text": "Line"})
+        insert = dict(type="insert", anchor="p0", blocks=[image])
+        command = dict(version=inspect(source)["version"], edits=[insert])
+        view, data = invoke(command, source, [png()])
+        self.assertEqual(view, inspect(data))
+        self.assertEqual(len(view["images"]), 1)
+        for bad in [b"not PNG", png()[:-1], png()+b"trailing", png(8192, 8192),
+                    png(2, 2), png(filter_byte=5), png()[:-5]+b"X"+png()[-4:]]:
+            invoke(command, source, [bad], reject=True)
+
+    def test_template_fidelity(self):
+        title = dict(type="paragraph", text="Sprint", style="Heading1")
+        line = dict(type="list", items=["Due: 2026-08-15."])
+        image = dict(type="image", attachment=0, description="Blue square")
+        _, data = invoke(dict(blocks=[title, line, image, title, line]), images=[png()])
+        contents = parts(data)
+        document = ET.fromstring(contents["word/document.xml"])
+        body = document.find(w+"body")
+        second = body[4]
+        second.find(w+"r/"+w+"t").text = "Due: 2026-"
+        bold = ET.SubElement(second, w+"r")
+        ET.SubElement(ET.SubElement(bold, w+"rPr"), w+"b")
+        ET.SubElement(bold, w+"t").text = "08-15."
+        ET.SubElement(ET.SubElement(body[0], w+"r"), w+"footnoteReference", {w+"id": "1"})
+        links = ET.fromstring(contents["word/_rels/document.xml.rels"])
+        types = ET.fromstring(contents["[Content_Types].xml"])
+        ET.SubElement(body[-1], w+"headerReference", {w+"type": "default", r+"id": "header"})
+        for name, tag in [("header", "hdr"), ("footnotes", "footnotes")]:
+            ET.SubElement(links, rel+"Relationship", Id=name, Type=r[1:-1]+"/"+name, Target=name+".xml")
+            path = "word/"+name+".xml"
+            ET.SubElement(types, ct+"Override", PartName="/"+path,
+                          ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml."+name+"+xml")
+            root = ET.Element(w+tag)
+            story = ET.SubElement(root, w+"footnote", {w+"id": "1"}) if name == "footnotes" else root
+            ET.SubElement(ET.SubElement(ET.SubElement(story, w+"p"), w+"r"), w+"t").text = "Notes"
+            contents[path] = ET.tostring(root)
+        ET.register_namespace("", ct[1:-1])
+        contents["[Content_Types].xml"] = ET.tostring(types)
+        ET.register_namespace("", rel[1:-1])
+        contents["word/_rels/document.xml.rels"] = ET.tostring(links)
+        contents["word/document.xml"] = ET.tostring(document)
+        original = archive(contents)
+        view = inspect(original)
+        edit = dict(type="replace", anchor="p4", find="2026-08-15", text="2027-09-16")
+        result, saved = invoke(dict(version=view["version"], edits=[edit]), original)
+        self.assertEqual(result, inspect(saved))
+        self.assertEqual(result["paragraphs"][1]["text"], "Due: 2026-08-15.")
+        self.assertEqual(result["paragraphs"][4]["text"], "Due: 2027-09-16.")
+        self.assertEqual(result["sections"][0]["header"], "Notes")
+        self.assertEqual(result["images"], view["images"])
+        reopened = parts(saved)
+        updated = ET.fromstring(reopened.pop("word/document.xml"))
+        contents.pop("word/document.xml")
+        self.assertEqual(reopened, contents)
+        second.find(w+"r/"+w+"t").text = "Due: 2027-"
+        bold.find(w+"t").text = "09-16."
+        self.assertEqual(ET.tostring(updated), ET.tostring(document))
+        self.assertIn("2027-09-16", apple_read(saved))
+        self.assertNotIn("2027-09-16", apple_read(original))
+        try:
+            from docx import Document
+        except ImportError:
+            return
+        reader = Document(io.BytesIO(saved))
+        self.assertEqual(reader.paragraphs[4].text, "Due: 2027-09-16.")
+        self.assertTrue(reader.paragraphs[4].runs[1].bold)
+        self.assertEqual(len(reader.inline_shapes), 1)
+        self.assertEqual(reader.sections[0].header.paragraphs[0].text, "Notes")
 
 
 if __name__ == "__main__":

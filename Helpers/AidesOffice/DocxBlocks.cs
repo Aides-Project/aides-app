@@ -6,7 +6,7 @@ internal static partial class Docx
 {
     private static XElement Value(string tag, object value) => new(W + tag, new XAttribute(W + "val", value));
 
-    private sealed partial class Writer(DocxPackage doc)
+    private sealed partial class Writer(DocxPackage doc, byte[][] images)
     {
         private readonly HashSet<string> styles = [];
         private int? numbering;
@@ -116,6 +116,9 @@ internal static partial class Docx
                         foreach (var item in items.EnumerateArray())
                             result.Add(new XElement(W + "p", new XElement(W + "pPr", new XElement(W + "numPr",
                                 Value("ilvl", 0), Value("numId", Bullets()))), new XElement(W + "r", Text(Line(item)))));
+                        break;
+                    case "image":
+                        result.Add(Picture(block));
                         break;
                     case "table":
                         Keys(block, "type", "rows");
