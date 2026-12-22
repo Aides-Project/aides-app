@@ -1,5 +1,6 @@
 #if DEBUG
 import AidesCore
+import AidesExecution
 import Foundation
 import Testing
 @testable import AidesServer
@@ -71,6 +72,169 @@ struct FastmailTests {
                 try await provider.begin(reader, callback: callback, transport: peer.transport)
             }
         }
+    }
+
+    @Test func bodyLimits() throws {
+        let leaf: CJ = .object(["type":.string("text/plain"), "partId":.string("1")])
+        let value: CJ = .object(["value":.string("ok"), "isTruncated":.bool(false), "isEncodingProblem":.bool(false)])
+        func item(_ tree: CJ) -> CJ {
+            .object(["bodyStructure":tree, "textBody":.array([leaf]), "bodyValues":.object(["1":value])])
+        }
+        #expect(try FastmailReader.body(item(leaf)).0 == Data("ok".utf8))
+        var tree = leaf
+        for _ in 0...16 { tree = .object(["subParts":.array([tree])]) }
+        #expect(throws: ComponentAdapterError.limit) { try FastmailReader.body(item(tree)) }
+        let attachment: CJ = .object(["disposition":.string("attachment"), "subParts":.array([leaf])])
+        #expect(throws: ComponentAdapterError.denied) { try FastmailReader.body(item(attachment)) }
+    }
+
+    @Test func workspace() async throws {
+        try await loopback { peer in
+            try await OAuthCoordinator.$current.withValue(OAuthCoordinator(transport:peer.transport)) {
+                try await exercise(peer)
+            }
+        }
+    }
+
+    private func exercise(_ peer: Peer) async throws {
+        let delivery = ComponentDelivery(testHostHandler: {
+            if $0.capability == "sync" { return try await SyncHost.execute($0, transport:peer.transport) }
+            return try await ServiceHost.execute($0, transport:peer.transport)
+        })
+        let host = try Host(environment:["AIDES_DATA_DIR":peer.root.appending(path:"workspace").path])
+        let service = try await AidesService(host:host)
+        let owner = PairedDevice(name:"Host"), remote = PairedDevice(name:"Remote")
+        let area = Area(name:"Mail",icon:.book,sortOrder:0)
+        let routes = FastmailService.routes
+        let archive: LocalImport
+        if let path = ProcessInfo.processInfo.environment["AIDES_TEST_EMAIL_ARCHIVE"] {
+            archive = try ComponentArchive.unpack(Data(contentsOf:URL(filePath:path)))
+        } else {
+            archive = try fixture(routes)
+        }
+        let registry = ComponentRegistry(workspace:host.directory)
+        let installation = try await service.store.update { state in
+            state.app.devices += [owner,remote]
+            var profile = DeviceProfile(owner.id,alias:"Host",enabled:false)
+            profile.verifiedHost = true
+            state.devices = DeviceBoard()
+            state.devices?.host = owner.id
+            state.devices?.profiles = [profile]
+            state.app.areas.append(area)
+            try registry.install(archive,state:&state)
+            let id = try #require(state.installed?.values.first?.installation)
+            state.components.areaMembers = [area.id:[id.uuidString]]
+            return id
+        }
+        let gateway = OperationGateway(registry:registry)
+        let initial = await service.store.snapshot()
+        let workspace = try #require(initial.workspaceID)
+        let names = routes.map(\.operation)
+        let permissions = Set(routes.flatMap(\.scopes))
+        let start = try await gateway.manage(.object(["action":.string("oauthBegin"),
+            "workspaceID":.id(workspace), "revision":.int(initial.contextRevision ?? 0),
+            "hostCapabilities":HostCapability.advertisement,"installation":.id(installation),
+            "entry":.string("fastmail"),"origin":.string(JMAPSession.origin),
+            "declaration":.string("fastmail"),"name":.string("Work"),"method":.string("oauth"),
+            "subject":.string("A"),"scopes":.array(permissions.map(CJ.string))]), device:owner.id,service:service)
+        let items = try #require(URLComponents(string:start.field("authorization"))?.queryItems)
+        let redirect = try #require(items.first(where: { $0.name == "redirect_uri" })?.value)
+        let nonce = try #require(items.first(where: { $0.name == "state" })?.value)
+        let callback = try #require(URL(string: redirect + "?code=approved&state=" + nonce + "&iss=" + JMAPSession.origin))
+        let (_, response) = try await URLSession(configuration:.ephemeral).data(from:callback)
+        #expect((response as? HTTPURLResponse)?.statusCode == 200)
+        let linked = try await gateway.manage(.object(["action":.string("oauthPoll"),
+            "workspaceID":.id(workspace), "flow":try #require(start["flow"])]),device:owner.id,service:service)
+        let id = try linked.identifier("connection")
+        let (source,page) = try await service.store.update { state in
+            try state.saveBinding(.object(["installation":.id(installation),"area":.id(area.id),"kind":.string("connector"),
+                "entry":.string("fastmail"), "connection":.id(id), "operations":.array(names.map(CJ.string))]),registry:registry)
+            let source = try #require(state.bindings?.last)
+            try state.saveBinding(.object(["installation":.id(installation),"area":.id(area.id),"kind":.string("view"),
+                "entry":.string("fastmail"),"connector":.id(source.id)]),registry:registry)
+            return (source, try #require(state.bindings?.last))
+        }
+        let account = try HostAccount.decode(#require(await service.store.snapshot().components.connections[id]))
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for _ in 0..<5 {
+                group.addTask {
+                    _ = try await OAuthCoordinator.current.credential(account, host: host, store:service.store, check:{})
+                }
+            }
+            try await group.waitForAll()
+        }
+        #expect(try String(contentsOf:peer.root.appending(path:"renewals"),encoding:.utf8) == "1")
+        #expect(source.id != page.id)
+        func call(_ op: String, _ input: [String:CJ] = [:], key: UUID = UUID(), allow: Bool = true) async throws -> CJ {
+            let reply = try await service.invokePage(.object(["action":.string(op == "approve" ? "approve" : "invoke"),
+                "hostCapabilities":HostCapability.advertisement,"binding":.id(page.id),"version":.int(page.version),
+                "area":.id(area.id),"operation":.string(op),"approval":.id(key),"allow":.bool(allow),
+                "requestID":.id(key),"presentationVersion":.int(4),"readOnly":.bool(["folders","inbox"].contains(op)),
+                "input":.object(input)]),device:remote.id,delivery:delivery)
+            if reply["status"] == .string("waiting"), ["open","thread"].contains(op) {
+                return try await call("approve",key:key)
+            }
+            return reply
+        }
+        let boxes = try #require(try await call("folders")["data"]?["items"]?.list)
+        #expect(boxes.count == 4)
+        try peer.scenario("filtered")
+        let filters: [String:CJ] = ["sender":.string("Alice"), "after":.string("2026-01-01"),
+            "before":.string("2026-01-02"),"keyword":.string("Agenda"), "unread":.bool(true),
+            "folder":.string(""),"cursor":.string("")]
+        let inbox = try #require(try await call("inbox",filters)["data"])
+        let row = try #require(inbox["items"]?.list.first)
+        #expect(row["subject"] == .string("Agenda m0"))
+        #expect(row["account"] == .string("Work"))
+        #expect(inbox["items"]?.list.count == 50)
+        var next = filters
+        next["cursor"] = try #require(inbox["next"])
+        #expect(try await call("inbox",next)["data"]?["items"]?.list.count == 1)
+        try peer.scenario("conflict")
+        await #expect(throws: ComponentAdapterError.conflict) { try await call("inbox",next) }
+        next["sender"] = .string("Bob")
+        await #expect(throws: ComponentAdapterError.denied) { try await call("inbox",next) }
+        try peer.scenario("normal")
+        let target = ["id":try #require(row["id"]), "version":try #require(row["version"])]
+        #expect(try await call("thread",target)["data"]?["items"]?.list.count == 2)
+        let preview = try #require(try await call("open",target)["data"]?["contentPreview"])
+        let data = String(decoding: try JSONEncoder().encode(preview), as:UTF8.self)
+        #expect(data.contains("Safe message"))
+        #expect(!data.contains("tracker.example") && !data.contains("bad()"))
+        await #expect(throws: ComponentAdapterError.conflict) {
+            try await call("open",["id":try #require(row["id"]),"version":.string("old")])
+        }
+    }
+
+    private func fixture(_ routes: [ServiceRoute]) throws -> LocalImport {
+        let manifest = #"""
+        {"id":"demo","name":"Demo","schemaVersion":1,"minAidesVersion":"0.8.0","version":"1.0.0",
+         "connectors":[{"id":"fastmail","name":"Source","entry":"connector/source.json"}],
+         "views":[{"id":"fastmail","name":"Panel","entry":"views/panel.json","requires":["connector:fastmail"]}]}
+        """#
+        let operations = routes.map { route in
+            let method = route.action == "refresh" ? "read" : route.action
+            let capability = route.action == "refresh" ? "sync" : "service"
+            let output = route.operation == "open" ? #""properties":{"title":{"type":"string"},"status":{"type":"string"},"contentPreview":{"type":"object","additionalProperties":true}},"# : ""
+            return #"""
+            {"id":"\#(route.operation)","name":"Test","effects":["\#(method)","outbound"],"availability":["\#(route.callers.sorted().last!)"],
+            "connection":"fastmail","input":{"type":"object","additionalProperties":true},
+            "output":{"type":"object",\#(output)"additionalProperties":true},
+            "execution":{"adapter":"host","capability":"\#(capability)","action":"\#(route.action)","version":1,"profile":{"id":"fastmail"}}}
+            """#
+        }
+        let body = #"""
+        {"connections":[{"id":"fastmail","origin":"https://api.fastmail.com"}],"operations":[\#(operations.joined(separator:","))]}
+        """#
+        let sources = ["folders","inbox"].map { #"{"id":"\#($0)","operation":"\#($0)"}"# }
+        let actions = routes.filter { $0.callers.contains("view") && !["folders","inbox"].contains($0.operation) }
+            .map { #"{"id":"\#($0.operation)","operation":"\#($0.operation)"}"# }
+        let view = #"""
+        {"title":"Panel","dataSources":[\#(sources.joined(separator:","))],"actions":[\#(actions.joined(separator:","))],
+         "layout":[{"type":"text","text":"Mail"}]}
+        """#
+        return LocalImport(source:"test",files:["component.json":Data(manifest.utf8),
+            "connector/source.json":Data(body.utf8),"views/panel.json":Data(view.utf8)])
     }
 }
 #endif
