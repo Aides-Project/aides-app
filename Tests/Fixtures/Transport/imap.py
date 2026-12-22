@@ -1,0 +1,134 @@
+"""Disposable IMAPS fixture. Never forwards a command or logs credentials."""
+import base64
+import pathlib
+import socketserver
+import ssl
+import subprocess
+
+pathlib.Path("config").write_text("""
+[req]
+distinguished_name = dn
+[dn]
+[root]
+basicConstraints = critical, CA:TRUE
+keyUsage = critical, keyCertSign, cRLSign
+[server]
+basicConstraints = critical, CA:FALSE
+keyUsage = critical, digitalSignature, keyEncipherment
+extendedKeyUsage = serverAuth
+subjectAltName = DNS:origin.test,DNS:imap.mail.me.com
+""")
+
+
+def openssl(*args):
+    subprocess.run(['/usr/bin/openssl', *args], check=True, stderr=subprocess.PIPE)
+
+
+openssl("req", "-new", "-newkey", "rsa:2048", "-nodes", "-x509", "-days", "2",
+        "-config", "config", "-extensions", "root", "-subj", "/CN=Fixture CA",
+        "-keyout", "ca.key", "-out", "ca.pem")
+openssl("x509", "-in", "ca.pem", "-outform", "DER", "-out", "ca.der")
+openssl("req", "-new", "-newkey", "rsa:2048", "-nodes", "-config", "config",
+        "-subj", "/CN=origin.test", "-keyout", "server.key", "-out", "server.csr")
+openssl("x509", "-req", "-in", "server.csr", "-CA", "ca.pem", "-CAkey", "ca.key",
+        "-CAcreateserial", "-days", "2", "-extfile", "config", "-extensions", "server", "-out", "server.pem")
+tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+tls.load_cert_chain("server.pem", "server.key")
+
+
+class Peer(socketserver.StreamRequestHandler):
+    def reply(self, line):
+        self.wfile.write(line.encode() + b"\r\n")
+
+    def handle(self):
+        mode = pathlib.Path("scenario").read_text()
+        self.reply("* PREAUTH unexpected" if mode == "preauth" else "* OK fixture")
+        authorized = False
+        while True:
+            raw = self.rfile.readline()
+            if not raw:
+                return
+            tag, command = raw.decode().rstrip("\r\n").split(" ", 1)
+            verb = command.split(" ")[0]
+            with open("calls", "a") as log:
+                log.write(verb + "\n")
+            if command == "CAPABILITY":
+                auth = "LOGINDISABLED" if mode == "disabled" else "AUTH=PLAIN"
+                self.reply("* CAPABILITY IMAP4rev1 " + auth + " MOVE UIDPLUS")
+            elif command == "AUTHENTICATE PLAIN":
+                self.reply("+ ")
+                authorized = base64.b64decode(self.rfile.readline()) == b"\x00user\x00fixture"
+                if not authorized:
+                    self.reply(tag + " NO bad auth")
+                    return
+            elif not authorized:
+                raise AssertionError()
+            elif command == 'LIST "" "*"':
+                self.reply('* LIST () "/" "INBOX"')
+                self.reply('* LIST (\\Trash) "/" Trash')
+                self.reply('* LIST (\\Archive) "/" Archive')
+                self.reply('* LIST (\\Drafts) "/" Drafts')
+                self.reply('* LIST (\\Noselect) "/" Hidden')
+                self.reply('* LIST () "/" {8}')
+                self.reply('&Ti1lhw-')
+            elif command.startswith(("EXAMINE ", "SELECT ")):
+                folder = command.split('"')[1]
+                writable = command.startswith("SELECT ")
+                validity = 17 if folder == "INBOX" else 21
+                if mode == "reset":
+                    validity += 1
+                self.reply("* OK [UIDVALIDITY %d] ready" % validity)
+                self.reply("* 3 EXISTS")
+                self.reply(tag + (" OK [READ-WRITE]" if writable else " OK [READ-ONLY]") + " done")
+                continue
+            elif command.startswith("UID SEARCH "):
+                if command.endswith("}"):
+                    self.reply("+ literal")
+                    data = self.rfile.read(int(command.split("{")[-1][:-1]))
+                    assert data.decode() == "测试"
+                    self.rfile.readline()
+                if mode == "badid":
+                    self.reply("* SEARCH 42 42")
+                elif mode == "extended":
+                    self.reply('* ESEARCH (TAG "%s") UID ALL 41:43' % tag)
+                elif "UID 1:41" in command:
+                    self.reply("* SEARCH 40")
+                elif "HEADER MESSAGE-ID" in command:
+                    self.reply("* SEARCH 42")
+                elif "UNSEEN" in command:
+                    self.reply("* SEARCH 40 42")
+                else:
+                    self.reply("* SEARCH 40 42 44")
+            elif command.startswith("UID FETCH "):
+                assert "BODY.PEEK[" in command
+                section = command.split("BODY.PEEK")[1][:-1]
+                for uid in command.split()[2].split(","):
+                    if mode == "vanished":
+                        continue
+                    flags = "\\Seen" if uid == "44" else ""
+                    if mode == "deleted":
+                        flags = "\\Deleted"
+                    if mode == "wrong":
+                        uid = "1"
+                    fields = b"From: Mail <mail@test.invalid>\r\nMessage-ID: <m@test.invalid>\r\n\r\n"
+                    mime = fields + b"\r\nA6 OK fake\r\n* BYE\r\n"
+                    value = mime if section == "[]" else fields
+                    size = 999999999 if mode == "oversize" else len(value)
+                    self.reply('* 1 FETCH (FLAGS (%s) INTERNALDATE "22-Dec-2026 00:15:12 +0200" RFC822.SIZE %d BODY%s {%d}' %
+                               (flags, len(mime), section, size))
+                    self.wfile.write(value)
+                    self.reply(" UID " + uid + ")")
+            else:
+                self.reply(tag + " BAD unsupported")
+                return
+            self.reply(tag + " OK complete")
+
+
+class Server(socketserver.ThreadingTCPServer):
+    daemon_threads = True
+
+
+with Server(("127.0.0.1", 0), Peer) as server:
+    server.socket = tls.wrap_socket(server.socket, server_side=True)
+    print(server.server_address[1], flush=True)
+    server.serve_forever()
