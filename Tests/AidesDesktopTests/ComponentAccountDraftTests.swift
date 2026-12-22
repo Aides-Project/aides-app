@@ -154,10 +154,22 @@ extension ComponentAccountDraftTests {
             for dark in [false,true] {
                 local.language = dark ? .simplifiedChinese : .english
                 let type = DesktopTypography(ui:dark ? 18 : 14)
-                for mode in ["connect","replace","oauth"] {
+                for mode in ["connect","replace","oauth"] + ComponentMailProfile.allCases.map(\.rawValue) {
                     let replacing = mode == "replace"
                     let editor: ComponentAccountEditor
-                    if mode == "oauth" {
+                    if let mail = ComponentMailProfile(rawValue:mode) {
+                        let choice = ComponentJSON.object(["id":.string(mode),"origin":.string(mail.origin)])
+                        let connector = ComponentJSON.object(["connections":.array([choice]),"operations":.array([
+                            .object(["connection":.string(mode),"execution":.object(["adapter":.string("host")])])])])
+                        var draft = ComponentAccountDraft(name:"Studio",declaration:mode,method:"appPassword",
+                            subject:mail.preset ? "studio@icloud.com" : "studio@example.org",
+                            scopeText:mail.sending ? "mail.draft, mail.send" : "mail.list")
+                        if !mail.preset {
+                            draft.mailServer = .init(host:"mail.example.org",port:mail.sending ? "587" : "993",startTLS:mail.sending)
+                        }
+                        editor = ComponentAccountEditor(preview:workspace,client:client,
+                            item:item.updating("connectors",.object([mode:connector])),entry:choice,draft:draft,profiles:[])
+                    } else if mode == "oauth" {
                         let profile = ComponentJSON.object(["origin":row["origin"]!,"declaration":.string("work"),"scopes":account["scopes"]!])
                         let draft = ComponentAccountDraft(name:"Demo",declaration:"work",method:"oauth",subject:"demo-user",scopeText:"files.read")
                         editor = ComponentAccountEditor(preview:workspace,client:client,item:item,entry:entry,draft:draft,profiles:[profile])

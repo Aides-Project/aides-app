@@ -62,3 +62,55 @@ struct ComponentMailProfileTests {
         }
     }
 }
+
+@MainActor
+struct ComponentMailDraftTests {
+    @Test func enrollmentFieldsOnlyUseTheMatchingService() throws {
+        for profile in ComponentMailProfile.allCases {
+            let declaration = ComponentJSON.object(["id":.string(profile.rawValue),"origin":.string(profile.origin)])
+            var draft = ComponentAccountDraft(name:"Demo",declaration:profile.rawValue,method:"appPassword",
+                subject:profile.preset ? "demo@icloud.com" : "demo@example.org",
+                scopeText:profile.sending ? "mail.send, mail.draft" : "mail.list")
+            func payload(_ choice:ComponentJSON, _ entry:String) -> [String:ComponentJSON]? {
+                draft.fields(installation:"install",entry:entry,choices:[choice],replacing:nil)
+            }
+            if !profile.preset {
+                #expect(payload(declaration,profile.rawValue) == nil)
+                draft.mailServer = .init(host:"mail.example.org",port:profile.sending ? "587" : "993",startTLS:profile.sending)
+                draft.privateNetwork = true
+            }
+            let fields = try #require(payload(declaration,profile.rawValue))
+            #expect(fields["origin"] == .string(profile.origin))
+            #expect(fields["method"] == .string("appPassword"))
+            #expect(fields["privateNetwork"] == .bool(!profile.preset))
+            #expect(fields["endpoint"]?.stringValue == profile.endpoint(draft.mailServer,privateNetwork:draft.privateNetwork))
+            #expect(fields["secret"] == nil)
+            #expect(payload(declaration,"other") == nil)
+            #expect(payload(declaration.updating("origin",.string("https://other.example.org")),profile.rawValue) == nil)
+            draft.endpoint = "https://another.example.org"
+            #expect(payload(declaration,profile.rawValue) == nil)
+            draft.endpoint = ""
+            draft.method = "token"
+            #expect(payload(declaration,profile.rawValue) == nil)
+            draft.method = "appPassword"
+            draft.scopeText = "mail.send, mail.body"
+            #expect(payload(declaration,profile.rawValue) == nil)
+        }
+    }
+
+    @Test func rotateOnlyTheSelectedConnectionAndNarrowTheGrant() throws {
+        let account = ComponentJSON.object(["id":.string("outbound"),"entry":.string("smtp"),
+            "declaration":.string("smtp"),"origin":.string("https://smtp.invalid"),"installation":.string("install"),
+            "method":.string("appPassword"),"scopes":.array([.string("mail.send"),.string("mail.draft")])])
+        var draft = ComponentAccountDraft(method:"appPassword",scopeText:"mail.send")
+        func payload(_ entry:String) -> [String:ComponentJSON]? {
+            draft.fields(installation:"install",entry:entry,choices:[],replacing:account)
+        }
+        #expect(payload("smtp") == ["connection":.string("outbound"),"scopes":.array([.string("mail.send")])])
+        #expect(payload("imap") == nil)
+        draft.scopeText = "mail.draft"
+        #expect(payload("smtp") == nil)
+        draft.scopeText = "mail.send,mail.attachment"
+        #expect(payload("smtp") == nil)
+    }
+}
