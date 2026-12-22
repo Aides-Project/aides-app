@@ -66,12 +66,7 @@ struct PackageContract {
         return numbers
     }
 
-    // The component ABI evolves independently from packaging and Sparkle.
-    static var componentHostVersion: String {
-        (try? precedes(AidesVersion.current, HostCapability.minimum)) == true ? HostCapability.minimum : AidesVersion.current
-    }
-
-    static func supports(_ minimum: String, host: String = componentHostVersion) throws -> Bool {
+    static func supports(_ minimum: String, host: String = HostCapability.componentVersion) throws -> Bool {
         try !precedes(host, minimum)
     }
 
