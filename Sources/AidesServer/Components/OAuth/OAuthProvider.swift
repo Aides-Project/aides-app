@@ -1,0 +1,219 @@
+import AidesCore
+import CryptoKit
+import Foundation
+
+enum OAuthClient: Sendable {
+    case registered(String)
+    case dynamic(@Sendable (String, ServiceTransport) async throws -> String)
+}
+
+/// Data for a *trusted* provider adapter only. Never return this to the caller.
+/// The verifier must resolve a stable, tenant-qualified identity independently.
+struct OAuthProof: Sendable {
+    let access: String
+    let subject: String
+    let scopes: Set<String>
+    let requested: Set<String>
+    let response: CJ
+    let transport: ServiceTransport
+}
+
+struct OAuthRegistration: Codable, Equatable, Sendable {
+    let client: String
+    let profile: String
+}
+
+/// Public desktop clients only. Providers are compiled into AidesServer. Neither
+/// a component nor a management request can specify endpoints or a client ID.
+struct OAuthProvider: Sendable {
+    let id: String
+    let origin: String
+    let declaration: String
+    let scopes: Set<String>
+    let issuer: String?
+    private let authorization: ServiceEndpoint
+    private let token: ServiceEndpoint
+    private let revoke: ServiceEndpoint?
+    private let client: OAuthClient
+    private let rotating: Bool
+    private let parameters: [String:String]
+    private let requested: @Sendable (Set<String>) throws -> Set<String>
+    private let granted: @Sendable (CJ, Set<String>) throws -> Set<String>
+    private let verify: @Sendable (OAuthProof) async throws -> String
+
+    init(id: String, origin: String, declaration: String, authorize: String, token: String,
+         revoke: String? = nil, issuer: String? = nil, client: OAuthClient,
+         scopes: Set<String>, rotating: Bool = true, parameters: [String:String] = [:],
+         requested: @escaping @Sendable (Set<String>) throws -> Set<String> = { $0 },
+         granted: @escaping @Sendable (CJ, Set<String>) throws -> Set<String> = Self.standardScopes,
+         verify: @escaping @Sendable (OAuthProof) async throws -> String) throws {
+        func endpoint(_ url: String) throws -> ServiceEndpoint {
+            let service = try ServiceEndpoint(official:url)
+            guard service.scheme == "https" else { throw ComponentAdapterError.invalid }
+            return service
+        }
+        guard id.wholeMatch(of:/[a-z][a-z0-9-]{0,62}/) != nil, PackageContract.validID(declaration),
+              origin == "https://" + (try endpoint(origin)).host, Self.valid(scopes),
+              Set(parameters.keys).isSubset(of:["prompt","access_type","response_mode","resource","audience","include_granted_scopes"]),
+              (parameters["response_mode"] ?? "query") == "query"
+        else { throw ComponentAdapterError.invalid }
+        if let issuer { _ = try endpoint(issuer) }
+        if case .registered(let value) = client { try HostAccount.validate(value,limit:1024) }
+        self.id = id
+        self.origin = origin
+        self.declaration = declaration
+        self.authorization = try endpoint(authorize)
+        self.token = try endpoint(token)
+        self.revoke = try revoke.map(endpoint)
+        self.issuer = issuer
+        self.client = client
+        self.scopes = scopes
+        self.rotating = rotating
+        self.parameters = parameters
+        self.requested = requested
+        self.granted = granted
+        self.verify = verify
+    }
+
+    private static func valid(_ scopes: Set<String>) -> Bool {
+        (1...128).contains(scopes.count) && scopes.allSatisfy {
+            (1...256).contains($0.utf8.count) && $0.utf8.allSatisfy { (33...126).contains($0) && ![34,44,92].contains($0) }
+        }
+    }
+
+    private static func standardScopes(_ response: CJ, requested: Set<String>) throws -> Set<String> {
+        guard response["scope"] != nil else { return requested }
+        let parts = try response.field("scope").components(separatedBy:" ")
+        guard Set(parts).count == parts.count else { throw ComponentAdapterError.denied }
+        return Set(parts)
+    }
+
+    private func permissions(_ account: HostAccount) throws -> Set<String> {
+        guard account.origin == origin, account.declaration == declaration, account.method == "oauth",
+              account.scopes.isSubset(of:scopes), account.endpoint == nil, !account.privateNetwork
+        else { throw ComponentAdapterError.denied }
+        let result = try requested(account.scopes)
+        guard Self.valid(result) else { throw ComponentAdapterError.denied }
+        return result
+    }
+
+    /// Bind the trusted configuration to the vault record across app upgrades.
+    private func registration(_ value: String, account: HostAccount) throws -> OAuthRegistration {
+        try HostAccount.validate(value,limit:1024)
+        let kind: String
+        switch client {
+        case .registered(let fixed):
+            guard fixed == value else { throw ComponentAdapterError.denied }
+            kind = "registered"
+        case .dynamic: kind = "dynamic"
+        }
+        let pin = try TaskBasis.fingerprint([id, origin, declaration, kind, value,
+            authorization.url().absoluteString, token.url().absoluteString, revoke?.url().absoluteString ?? "",
+            issuer ?? "", String(rotating), permissions(account).sorted().joined(separator:" "),
+            TaskBasis.fingerprint(parameters)])
+        return OAuthRegistration(client:value,profile:pin)
+    }
+
+    func accepts(_ secret: HostAccountSecret, for account: HostAccount) -> Bool {
+        guard let stored = secret.oauth, let actual = try? registration(stored.client,account:account) else { return false }
+        return actual == stored
+    }
+
+    func begin(_ account: HostAccount, callback: OAuthCallback,
+               transport: ServiceTransport) async throws -> (URL, OAuthRegistration) {
+        let remote = try permissions(account)
+        let value: String
+        switch client {
+        case .registered(let fixed): value = fixed
+        case .dynamic(let register): value = try await register(callback.redirect,transport)
+        }
+        let registration = try registration(value,account:account)
+        var fields = parameters
+        fields["client_id"] = value
+        fields["response_type"] = "code"
+        fields["scope"] = remote.sorted().joined(separator:" ")
+        fields["redirect_uri"] = callback.redirect
+        fields["state"] = callback.state
+        fields["code_challenge"] = Self.challenge(callback.verifier)
+        fields["code_challenge_method"] = "S256"
+        let url = try authorization.url(query:fields.map { URLQueryItem(name:$0.key,value:$0.value) })
+        return (url,registration)
+    }
+
+    static func challenge(_ verifier: String) -> String {
+        Data(SHA256.hash(data:Data(verifier.utf8))).base64EncodedString()
+            .replacingOccurrences(of:"+",with:"-").replacingOccurrences(of:"/",with:"_")
+            .replacingOccurrences(of:"=",with:"")
+    }
+
+    private func post(_ endpoint: ServiceEndpoint, fields: [String:String],
+                      transport: ServiceTransport) async throws -> ServiceResponse {
+        func encode(_ value: String) -> String {
+            value.addingPercentEncoding(withAllowedCharacters:.alphanumerics.union(CharacterSet(charactersIn:"-._~")))!
+        }
+        let body = fields.map { encode($0.key) + "=" + encode($0.value) }.joined(separator:"&")
+        return try await transport.send(endpoint,url:endpoint.url(),method:"POST",
+            headers:["Content-Type":"application/x-www-form-urlencoded","Accept":"application/json"],
+            body:Data(body.utf8),limit:131_072,timeout:15)
+    }
+
+    enum Grant {
+        case code(String, OAuthCallback)
+        case refresh(String)
+    }
+
+    func exchange(_ grant: Grant, account: HostAccount, registration: OAuthRegistration,
+                  transport: ServiceTransport) async throws -> HostAccountSecret {
+        guard try self.registration(registration.client,account:account) == registration else {
+            throw ComponentAdapterError.denied
+        }
+        let remote = try permissions(account)
+        var fields = ["client_id":registration.client]
+        switch grant {
+        case let .code(code,callback):
+            fields["grant_type"] = "authorization_code"
+            fields["code"] = code
+            fields["code_verifier"] = callback.verifier
+            fields["redirect_uri"] = callback.redirect
+        case .refresh(let old):
+            fields["grant_type"] = "refresh_token"
+            fields["refresh_token"] = old
+        }
+        let start = Int(Date.now.timeIntervalSince1970)
+        let reply = try await post(token,fields:fields,transport:transport)
+        guard let body = try? JSONDecoder().decode(CJ.self,from:reply.body) else {
+            throw ComponentAdapterError.unavailable
+        }
+        if [400,401].contains(reply.status), body["error"] == .string("invalid_grant") {
+            throw ComponentAdapterError.denied
+        }
+        guard reply.status == 200 else { throw ComponentAdapterError.unavailable }
+        guard body["error"] == nil, body["token_type"]?.text.lowercased() == "bearer",
+              let access = body["access_token"]?.stringValue, let duration = body["expires_in"]?.intValue,
+              (1...315_360_000).contains(duration), try granted(body,remote) == remote
+        else { throw ComponentAdapterError.denied }
+        var refresh = body["refresh_token"]?.stringValue
+        if case .refresh(let old) = grant {
+            if !rotating, body["refresh_token"] == nil { refresh = old }
+            guard let refresh, !rotating || refresh != old else { throw ComponentAdapterError.denied }
+        }
+        guard body["refresh_token"] == nil || refresh != nil else { throw ComponentAdapterError.denied }
+        let secret = try HostAccountSecret(access:access,refresh:refresh,expiresAt:start + duration,oauth:registration)
+        let proof = OAuthProof(access:access,subject:account.subject,scopes:account.scopes,
+                               requested:remote,response:body,transport:transport)
+        guard try await verify(proof).utf8.elementsEqual(account.subject.utf8), !secret.expired else {
+            throw ComponentAdapterError.denied
+        }
+        return secret
+    }
+
+    func withdraw(_ secret: HostAccountSecret, for account: HostAccount,
+                  transport: ServiceTransport) async -> String {
+        guard let revoke else { return "unsupported" }
+        guard accepts(secret,for:account), let registration = secret.oauth else { return "unconfirmed" }
+        let fields = ["client_id":registration.client,"token":secret.refresh ?? secret.access,
+                      "token_type_hint":secret.refresh == nil ? "access_token" : "refresh_token"]
+        let response = try? await post(revoke,fields:fields,transport:transport)
+        return response?.status == 200 ? "accepted" : "unconfirmed"
+    }
+}

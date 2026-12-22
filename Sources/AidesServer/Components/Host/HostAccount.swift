@@ -125,8 +125,9 @@ struct HostAccountSecret: Codable, Sendable {
     let refresh: String?
     let expiresAt: Int?
     let version: UUID
+    let oauth: OAuthRegistration?
 
-    init(access: String, refresh: String? = nil, expiresAt: Int? = nil) throws {
+    init(access: String, refresh: String? = nil, expiresAt: Int? = nil, oauth: OAuthRegistration? = nil) throws {
         try HostAccount.validate(access,limit:32768)
         if let refresh { try HostAccount.validate(refresh,limit:32768) }
         if let expiresAt {
@@ -136,6 +137,7 @@ struct HostAccountSecret: Codable, Sendable {
         self.access = access
         self.refresh = refresh
         self.expiresAt = expiresAt
+        self.oauth = oauth
         version = UUID()
     }
 
