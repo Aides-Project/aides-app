@@ -19,6 +19,14 @@ extension ServerState {
     func agentReceipts(_ task: UUID) -> [(UUID,CJ)] {
         components.receipts.compactMap { id, row in
             guard row["source"] == .string("agent"), row["task"]?.uuid == task else { return nil }
+            if row["mail"] == .bool(true), let turn = context.mail[task], turn.active(task,in:self),
+               turn.binding == row["binding"]?.uuid, var fields = row.objectValue {
+                if row["status"] == .string("waiting"), let privateFields = turn.pending[id] {
+                    fields.merge(privateFields) { _,new in new }
+                }
+                if row["status"] == .string("ok") { fields["evidence"] = turn.evidence[id] }
+                return (id,.object(fields))
+            }
             return (id,row)
         }.sorted { ($0.1["timestamp"]?.intValue ?? 0) < ($1.1["timestamp"]?.intValue ?? 0) }
     }
@@ -115,7 +123,13 @@ extension OperationGateway {
               let values = input.objectValue else { throw ComponentAdapterError.denied }
         try ComponentSchema.check(input, schema)
         let outbound = item.descriptor["effects"]?.strings.contains("outbound") == true
-        let review = (item.mutatingAction && execution["proposes"] == nil) || (outbound && !values.isEmpty)
+        if let turn = state.context.mail[request.taskID] {
+            guard turn.active(request.taskID,in:state),
+                  turn.permits(binding.id,operation:operation,input:input) else { throw ComponentAdapterError.denied }
+        } else if ContentUse.mail(execution) {
+            guard operation == "find" else { throw ComponentAdapterError.denied }
+        }
+        let review = ContentUse.mail(execution) || (item.mutatingAction && execution["proposes"] == nil) || (outbound && !values.isEmpty)
         if review {
             guard request.basis?.agentVersion == 1, request.projectWork == nil, requestKey != nil,
                   try JSONEncoder.sortedComponent(input).count <= 8192 else { throw ComponentAdapterError.denied }

@@ -14,6 +14,7 @@ extension TurnSession {
         var dependencies = PlanDependencies(local: local, scopeRevision: request.scope.revision,
             taskID: request.taskID, attemptID: request.attemptID, explicitReference: request.selection?.reference,
             inherited: history.restrictedIDs, lookup: consulted)
+        dependencies.mail = !mailSources.isEmpty
         // A selected file may contain more sections than the six short planning previews.
         // Essential source checks must not depend on whether they fit in that preview.
         for item in items where item.required && (item.kind == .reference || item.kind == .skill) {
@@ -22,7 +23,7 @@ extension TurnSession {
         if let id = request.selection?.reference { dependencies.mandatory.insert(.selectedMessage(id)) }
         var derived = [SourceLocation: Set<SourceUse>]()
         if !lookup {
-            let references = items.filter { $0.kind == .reference }.prefix(3)
+            let references = items.filter { $0.kind == .reference && !mailSources.contains($0.source.id) }.prefix(3)
             let hints = references.map { String($0.text.prefix(500)) }
             if !hints.isEmpty {
                 let memory = NoteSource(notes: catalog.notes.filter { $0.type != .instruction }, question: hints.joined(separator: " "),

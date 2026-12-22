@@ -43,7 +43,7 @@ extension AidesService {
             if input.approve {
                 guard ProcessInfo.processInfo.environment["AIDES_DISABLE_AGENT_LOOP"] != "1",
                       let time = row["timestamp"]?.intValue, Date().timeIntervalSince1970 < Double(time) + 300,
-                      var fields = row.objectValue else { throw Abort(.conflict) }
+                      var fields = next.components.receipts[key]?.objectValue else { throw Abort(.conflict) }
                 fields["approved"] = .bool(true)
                 next.components.receipts[key] = .object(fields)
                 next.transitionRun(at: index, to: .queued)

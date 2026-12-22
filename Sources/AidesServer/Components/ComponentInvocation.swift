@@ -402,6 +402,9 @@ struct ComponentInvocation: Sendable {
                           let attempt = request.attemptID, request.projectWork == nil else { throw Abort(.conflict) }
                     let owner = AttemptToken(workspaceID: request.scope.workspaceID, taskID: request.taskID, attemptID: attempt)
                     let claim = ClaimedReply(owner: owner, run: run, reviewModelID: request.reviewModelID)
+                    if let execution = op["execution"], ContentUse.mail(execution) {
+                        try state.retainMailReview(&pending,id:id,binding:binding,request:request)
+                    }
                     pending["attempt"] = .id(attempt)
                     pending["operationID"] = .id(id)
                     try state.stopReply(claim, status: .waiting, reason: "componentApproval")
@@ -419,7 +422,18 @@ struct ComponentInvocation: Sendable {
                 try await store.update { state in
                     // A completed effect is final even if authority changed during delivery.
                     if state.components.receipts[id]?["status"] == .string("dispatching") {
-                        state.components.receipts[id] = try receipt("ok",result:data,grant:grant,fileJournal:state.components.receipts[id]?["fileJournal"])
+                        var confirmation = try receipt("ok",result:data,grant:grant,fileJournal:state.components.receipts[id]?["fileJournal"])
+                        if case .agent(let request) = source, let execution = op["execution"], ContentUse.mail(execution) {
+                            var fields = confirmation.objectValue ?? [:]
+                            fields["evidence"] = nil
+                            fields["mail"] = .bool(true)
+                            confirmation = .object(fields)
+                            if state.context.mail[request.taskID]?.active(request.taskID,in:state) == true {
+                                state.context.mail[request.taskID]?.pending[id] = nil
+                                state.context.mail[request.taskID]?.evidence[id] = data
+                            }
+                        }
+                        state.components.receipts[id] = confirmation
                     }
                 }
             }

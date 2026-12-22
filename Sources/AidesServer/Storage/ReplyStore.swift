@@ -136,8 +136,15 @@ extension ServerState {
               receive(result, for: claim.owner) else { throw ObsoleteAttempt() }
         transitionRun(at: index, to: .completed)
         runs[index].updatedAt = .now
-        app.chats[chat].messages.insert(Message(result.output.text, role: .assistant, id: id), at: message + 1)
         var saved = trace
+        var text = result.output.text
+        if context.mail[id] != nil {
+            context.mail[id]?.reply = text
+            text = "Private mail reply expired. Request it again to review the current message."
+            saved.restricted = true
+            saved.localReplayRevision = nil
+        }
+        app.chats[chat].messages.insert(Message(text, role: .assistant, id: id), at: message + 1)
         saved.inputTokens += result.output.inputTokens ?? 0
         saved.completedAtRevision = app.revision + 1
         saved.restricted = saved.restricted || pendingChatAttachments?[id] != nil

@@ -1,0 +1,79 @@
+import AidesCore
+import Foundation
+
+/// Never Codable. The durable receipt retains only the original commitments
+/// and effect state. Restart cannot silently re-fetch an approved mail item.
+struct MailTurn: Sendable {
+    let binding: UUID
+    let stamp: String
+    let expires: Date
+    var pending = [UUID:[String:CJ]]()
+    var evidence = [UUID:CJ]()
+    var reply: String?
+
+    init(_ binding: ComponentBinding, request: ContextRequest, state: ServerState) throws {
+        self.binding = binding.id
+        stamp = try state.actionStamp(request)
+        expires = Date.now.addingTimeInterval(900)
+    }
+
+    func active(_ task: UUID, in state: ServerState) -> Bool {
+        guard expires > Date.now, let pin = state.context.requests[task], let basis = pin.basis,
+              let binding = try? state.activeBinding(binding), let package = state.installed?[binding.component],
+              let settings = state.components.settings[binding.id], let connection = settings["connection"]?.uuid,
+              let row = state.components.connections[connection], let account = try? HostAccount.decode(row),
+              !account.expired, (try? account.validateOwner(in:state)) != nil,
+              let run = state.runs.first(where: { $0.id == task }),
+              let model = state.app.models.first(where: { $0.id == pin.modelID }),
+              (try? state.validateRequest(run,model:model)) != nil,
+              basis.componentEpoch == state.components.areaEpochs?[binding.area],
+              basis.allows(binding, package: package),
+              basis.operationGrants?[binding.id.uuidString] == (try? state.agentGrant(binding,settings)),
+              stamp == (try? state.actionStamp(pin)) else { return false }
+        return true
+    }
+
+    func permits(_ binding: UUID, operation: String, input: CJ) -> Bool {
+        guard self.binding == binding else { return false }
+        // A model that saw mail may only refer to exact versions from this
+        // approved result. No arbitrary strings to another service or dataset.
+        if evidence.isEmpty { return operation == "find" }
+        guard ["extract","change","trash"].contains(operation),
+              let id = input["id"]?.stringValue, let version = input["version"]?.stringValue,
+              let fields = input.objectValue, Set(fields.keys).isSubset(of:["id","version","change"]),
+              operation == "change" ? ["read","unread","star","unstar","archive","restore"].contains(input["change"]?.text)
+                                    : input["change"] == nil else { return false }
+        return evidence.values.contains { value in
+            value["items"]?.list.contains { $0["id"] == .string(id) && $0["version"] == .string(version) } == true
+        }
+    }
+}
+
+extension ServerState {
+    mutating func retainMailReview(_ pending: inout [String:CJ], id: UUID, binding: ComponentBinding,
+                                   request: ContextRequest) throws {
+        let task = request.taskID
+        var turn = try context.mail[task] ?? MailTurn(binding,request:request,state:self)
+        guard turn.active(task,in:self), turn.binding == binding.id else { throw ComponentAdapterError.denied }
+        var privateFields = [String:CJ]()
+        for field in ["payload","summary","review"] { privateFields[field] = pending.removeValue(forKey:field) }
+        turn.pending[id] = privateFields
+        context.mail[task] = turn
+        pending["mail"] = .bool(true)
+    }
+
+    func mailDisplay(_ message: Message) -> Message {
+        guard message.role == .assistant, let turn = context.mail[message.id], let text = turn.reply,
+              turn.active(message.id, in:self) else { return message }
+        return Message(text,role:.assistant,now:message.createdAt,id:message.id)
+    }
+
+    mutating func pruneMail() {
+        for (task,turn) in context.mail where !turn.active(task,in:self) { context.mail[task] = nil }
+        if context.mail.count > 32 {
+            for (id,_) in context.mail.sorted(by: { $0.value.expires < $1.value.expires }).prefix(context.mail.count - 32) {
+                context.mail[id] = nil
+            }
+        }
+    }
+}

@@ -34,6 +34,7 @@ extension TurnCatalog.Resource {
 struct PlanDependencies: Sendable {
     var local = true
     var deviceOperation = false
+    var mail = false
     var scopeRevision: Int?
     var taskID: UUID?
     var attemptID: UUID?
@@ -86,6 +87,11 @@ struct PlanDependencies: Sendable {
         guard let scopeRevision else { return } // Auxiliary calls have their own policy.
         guard request.taskID == taskID, request.attemptID == attemptID, attemptID != nil,
               scopeRevision == request.scope.revision else { throw StorageError("This plan belongs to another attempt.") }
+        if mail {
+            guard state.context.mail[request.taskID]?.active(request.taskID,in:state) == true else {
+                throw StorageError("Mail permission expired. Select the source again.")
+            }
+        }
         let needed = uses
         guard !needed.isEmpty else { return }
         let access = try TurnAccess(request, state: state, registry: registry, local: local,
