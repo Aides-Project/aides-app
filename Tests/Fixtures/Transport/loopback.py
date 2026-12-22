@@ -88,6 +88,18 @@ class ServiceHandler(Handler):
         if (self.headers.get("Authorization") != "Bearer fixture"
                 or self.path not in ("/v1/a", "/v1/a?page=2")):
             return self.send_error(403)
+        if self.headers.get("Range"):
+            ranges = {"bytes=0-1048575": b"A" * 1048576, "bytes=1048576-1048577": b"BC"}
+            span = self.headers["Range"]
+            if span not in ranges or self.headers.get("If-Match") not in ('"before"', '"changed"'):
+                return self.send_error(412)
+            data = ranges[span]
+            self.send_response(206)
+            self.send_header("ETag", '"before"')
+            self.send_header("Content-Range", "bytes " + span[6:] + "/1048578")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            return self.wfile.write(data)
         if self.command == "PUT":
             data = self.rfile.read(int(self.headers["Content-Length"]))
             if self.headers.get("If-Match") != '"before"':
