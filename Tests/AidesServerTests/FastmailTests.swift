@@ -258,6 +258,60 @@ struct FastmailTests {
         let before = try Data(contentsOf:calls)
         #expect(try await call("change",star,key:lost)["status"] == .string("unknown"))
         #expect(try Data(contentsOf:calls) == before)
+        try peer.scenario("normal")
+        _ = try await gateway.manage(.object([
+            "action":.string("automate"), "revision":.int(await service.store.snapshot().contextRevision ?? 0),
+            "hostCapabilities":HostCapability.advertisement, "binding":.id(source.id), "name":.string("Inbox"),
+            "operation":.string("refresh"), "network":.bool(true), "budget":.int(10),
+            "trigger":.string("schedule"), "schedule":.string("14:00"),
+            "input":.object([:]), "timeZone":.string("UTC")]),device:remote.id,service:service)
+        let rule = try #require(await service.store.snapshot().components.rules.keys.first)
+        let model = ModelGateway(host:host, store:service.store, chatGPT:service.chatGPT,
+                                 localModels:service.localModels, client:ModelClient())
+        func refresh() async throws -> AutomationRule {
+            _ = try await service.triggerAutomation(.object(["action":.string("runRule"),
+                "requestID":.id(UUID()), "rule":.id(rule)]), device:remote.id)
+            try await service.automationTick(gateway:model, now:.now, delivery:delivery)
+            let state = await service.store.snapshot()
+            return try state.automation(#require(state.components.rules[rule]))
+        }
+        let first = try await refresh()
+        #expect(first.status == .completed)
+        #expect(first.result?["unread"] == .int(3))
+        let stable = try await refresh()
+        #expect(stable.result?["unread"] == .int(3))
+        let saved = try await service.store.snapshot().components.checkpoint(rule)?.committed?.token
+        #expect(saved != nil)
+        try peer.scenario("expired")
+        let expired = try await refresh()
+        #expect(expired.result?["unread"] == .int(7))
+        let history = try String(contentsOf:calls,encoding:.utf8).split(separator:"\n")
+        #expect(history.filter { $0 == "Mailbox/changes" }.count == 2)
+        #expect(history.filter { $0 == "Thread/changes" }.count == 2)
+        #expect(history.filter { $0 == "Email/changes" }.count == 2)
+        #expect(history.suffix(4).contains("Thread/get"))
+        #expect(!history.suffix(4).contains("Email/get"))
+        let complete = try await service.store.snapshot().components.checkpoint(rule)?.committed?.token
+        #expect(complete != nil && complete != saved)
+        try peer.scenario("broken")
+        let failed = try await refresh()
+        #expect(failed.syncIssue != nil)
+        #expect(try await service.store.snapshot().components.checkpoint(rule)?.committed?.token == complete)
+        if ProcessInfo.processInfo.environment["AIDES_TEST_EMAIL_ARCHIVE"] != nil {
+            let widget = try await service.store.update { state in
+                try state.saveBinding(.object(["installation":.id(installation),"area":.id(area.id),
+                    "kind":.string("widget"),"entry":.string("fastmail"),"connector":.id(source.id)]),registry:registry)
+                return try #require(state.bindings?.last)
+            }
+            let previous = try Data(contentsOf:calls)
+            let snapshot = try await service.invokePage(.object(["action":.string("invoke"),"area":.id(area.id),
+                "binding":.id(widget.id),"version":.int(widget.version),"operation":.string("snapshot"),"requestID":.id(UUID()),
+                "hostCapabilities":HostCapability.advertisement,"presentationVersion":.int(4),"readOnly":.bool(true),
+                "input":.object([:])]),device:remote.id,delivery:delivery)
+            #expect(snapshot["data"]?["unread"] == .int(7))
+            #expect(snapshot["data"]?["stale"] == .bool(true))
+            #expect(try Data(contentsOf:calls) == previous)
+        }
     }
 
     private func fixture(_ routes: [ServiceRoute]) throws -> LocalImport {

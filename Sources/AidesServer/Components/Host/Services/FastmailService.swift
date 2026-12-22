@@ -17,7 +17,9 @@ enum FastmailService: ServiceAdapter {
         route("change", ["mail.organize"], ["id","version","change","destination"], action: "update"),
         route("trash", ["mail.trash"], ["id","version"], action: "update"),
         route("folderrename", ["mail.folderRename"], ["id","version","name"], action: "update"),
-        route("folderdelete", ["mail.folderDelete"], ["id","version"], action: "delete")
+        route("folderdelete", ["mail.folderDelete"], ["id","version"], action: "delete"),
+        route("refresh", ["mail.sync","mail.list"], [], action: "refresh", callers: ["automation"]),
+        route("snapshot", ["mail.sync","mail.list"], [], callers: ["widget"])
     ]
 
     static func execute(_ session: ServiceSession) async throws -> CJ {
@@ -26,9 +28,11 @@ enum FastmailService: ServiceAdapter {
         guard session.request.caller != "agent", session.request.selector == nil,
               try session.principal().declaration == "fastmail" else { throw ComponentAdapterError.denied }
         do {
+            if session.route.operation == "snapshot" { return try await FastmailReader.snapshot(session) }
             let reader = try await FastmailReader(session: session, refs: FastmailReferences(session),
                                                   client: JMAPClient.open(session))
             switch session.route.operation {
+            case "refresh": return try await reader.refresh()
             case "folders": return try await reader.folders()
             case "inbox": return try await reader.inbox()
             case "thread": return try await reader.thread()

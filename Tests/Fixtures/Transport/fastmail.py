@@ -121,7 +121,21 @@ class Peer(http.server.BaseHTTPRequestHandler):
                           parentId=None, totalEmails=1 if mode == "notempty" else 0,
                           myRights=dict(mayAddItems=True, mayRemoveItems=True, mayDelete=True, mayRename=True, maySetSeen=True, maySetKeywords=True))
                      for name, role in [("Inbox", "inbox"), ("Archive", "archive"), ("Trash", "trash"), ("Work", None)] if role or Peer.folder]
-            if method == "Mailbox/get":
+            if method.endswith("/changes"):
+                if mode == "expired" and method == "Thread/changes":
+                    replies.append(["error", dict(type="cannotCalculateChanges"), call])
+                    continue
+                if mode == "broken" and method == "Thread/changes":
+                    replies.append(["error", dict(type="serverFail"), call])
+                    continue
+                old = args["sinceState"]
+                new = old
+                if method == "Email/changes" and mode in ("expired", "broken"):
+                    new = "new"
+                answer.update(oldState=old, newState=new, created=[], updated=[], destroyed=[], hasMoreChanges=False)
+            elif method == "Mailbox/get":
+                if mode == "expired":
+                    boxes[0]["unreadEmails"] = 7
                 ids = args.get("ids", [b["id"] for b in boxes])
                 answer.update(list=[b for b in boxes if b["id"] in ids], state="folders" + str(Peer.generation),
                               notFound=[i for i in ids if i not in [b["id"] for b in boxes]])
