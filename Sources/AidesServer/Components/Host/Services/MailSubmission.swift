@@ -1,0 +1,49 @@
+import AidesCore
+import Foundation
+
+/// Private, durable recovery evidence. The operation UUID and this ledger
+/// are sealed before dispatch. No recipients, body or filenames in receipts.
+struct MailSubmission: Codable, Sendable {
+    let operation: UUID
+    let scope: String
+    let key: String
+    let created: Date
+    let email: String
+    let identity: String
+    let baseline: String
+    let blob: String
+    let sent: String
+    let drafts: String
+    var submission: String?
+    var status = "unknown"
+    var filed = false
+
+    var result: CJ {
+        .object(["status":.string(status), "operation":.id(operation), "filed":.bool(filed)])
+    }
+
+    func reserve(_ request: HostRequest) async throws {
+        try await request.check()
+        try await request.store.update { state in
+            guard var storage = state.components.mail,
+                  state.components.receipts[operation]?["status"] == .string("dispatching"),
+                  storage.remote[key]?.scope == scope,
+                  storage.submissions.count < 50000, storage.submissions[operation] == nil,
+                  !storage.submissions.values.contains(where: { $0.key == key && $0.status != "rejected" })
+            else { throw ComponentAdapterError.conflict }
+            storage.submissions[operation] = self
+            state.components.mail = storage
+        }
+    }
+
+    func record(_ request: HostRequest) async throws -> CJ {
+        try await request.store.update { state in
+            guard let prior = state.components.mail?.submissions[operation], prior.scope == scope,
+                  prior.key == key else { throw ComponentAdapterError.conflict }
+            guard !["verified","rejected"].contains(prior.status),
+                  prior.submission == nil || prior.submission == submission else { return prior.result }
+            state.components.mail?.submissions[operation] = self
+            return result
+        }
+    }
+}
