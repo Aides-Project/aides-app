@@ -44,7 +44,25 @@ internal static partial class Docx
             doc.Body.AddFirst(new XElement(W + "p", new XElement(W + "r", Text(text))));
             return new OfficeResult(new { text }, doc.Save());
         }
-        throw new InvalidDataException();
+        if (files.Length != (input == null ? 0 : 1)) throw new InvalidDataException();
+        var writer = new Writer(doc);
+        if (input == null)
+        {
+            Keys(parameters, "blocks");
+            var blocks = writer.Blocks(parameters.GetProperty("blocks"));
+            if (blocks.Length == 0) doc.Body.AddFirst(new XElement(W + "p"));
+            else doc.Body.AddFirst(blocks);
+        }
+        else
+        {
+            Keys(parameters, "version", "edits");
+            if (Line(parameters.GetProperty("version")) != Version(input)) throw new UnauthorizedAccessException();
+            EnsureWritable(doc);
+            Edit(doc, parameters.GetProperty("edits"), writer.Blocks);
+        }
+        byte[] output = doc.Save();
+        using var copy = new DocxPackage(output);
+        return new OfficeResult(Snapshot(output, copy), output);
     }
 
     private static string Version(byte[] data) => Convert.ToHexStringLower(SHA256.HashData(data));
