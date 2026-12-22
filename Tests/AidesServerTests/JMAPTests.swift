@@ -231,5 +231,93 @@ struct JMAPTests {
             }
         }
     }
+
+    @Test func attachmentScopeAndOrigin() async throws {
+        try await loopback { peer in
+            let payload = Data("test".utf8)
+            let (reader, _) = try await writer(peer, action: "read", scopes: ["mail.attachment"])
+            await #expect(throws: ComponentAdapterError.denied) { try await reader.upload(payload) }
+            await #expect(throws: ComponentAdapterError.denied) {
+                try await reader.download(blobID: "../escape", limit: 4)
+            }
+            let downloaded = try await reader.download(blobID: "blob", limit: 4)
+            #expect(downloaded == payload)
+            let (client, _) = try await writer(peer, action: "create", scopes: ["mail.attachment"])
+            let uploaded = try await client.upload(payload)
+            #expect(uploaded["blobId"] == .string("blob"))
+            try peer.scenario("account")
+            let (bad, _) = try await writer(peer, action: "create", scopes: ["mail.attachment"])
+            await #expect(throws: ComponentAdapterError.unknown) { try await bad.upload(payload) }
+            for mode in ["cross", "scopeblob"] {
+                try peer.scenario(mode)
+                let scoped = try await JMAPClient.fixture(subject: "A", action: "read",
+                    scopes: ["mail.attachment"], transport: peer.transport)
+                let log = peer.root.appending(path: "hits")
+                let before = try Data(contentsOf: log)
+                await #expect(throws: ComponentAdapterError.unavailable) {
+                    try await scoped.download(blobID: "blob", limit: 4)
+                }
+                #expect(try Data(contentsOf: log) == before)
+            }
+        }
+    }
+
+    @Test func blobExtension() async throws {
+        try await loopback { peer in
+            try peer.scenario("blob")
+            let reader = try await JMAPClient.fixture(subject: "A", action: "read",
+                scopes: ["mail.attachment"], transport: peer.transport)
+            let file = try await reader.download(blobID: "blob", limit: 2 << 20)
+            #expect(file.count == (1 << 20) + 4 && file.suffix(4) == Data("tail".utf8))
+            #expect(peer.posts == 2)
+            try peer.scenario("short")
+            await #expect(throws: ComponentAdapterError.invalid) {
+                try await reader.download(blobID: "blob", limit: 2 << 20)
+            }
+        }
+    }
+
+    @Test func permissionsAndThrottling() async throws {
+        try await loopback { peer in
+            try peer.scenario("readonly")
+            let (client, record) = try await writer(peer)
+            await #expect(throws: ComponentAdapterError.denied) {
+                try await client.updateEmail(id: "m", state: "S", patch: ["keywords/$seen": .bool(true)])
+            }
+            #expect(!record.possibleMutation && peer.posts == 0)
+            try peer.scenario("body")
+            let reader = try await JMAPClient.fixture(subject: "A", action: "read", scopes: ["mail.body"],
+                                                      transport: peer.transport)
+            await #expect(throws: ComponentAdapterError.denied) {
+                try await reader.query(filter: [:], position: 0, limit: 50)
+            }
+            _ = try await reader.get(.email, ids: ["m"], properties: ["id","bodyStructure","bodyValues"],
+                                     bodyBytes: 1024)
+            try peer.scenario("throttle")
+            await #expect(throws: JMAPError.rateLimited(35)) {
+                try await reader.get(.email, ids: ["m"], properties: ["id"])
+            }
+            let (other, receipt) = try await writer(peer)
+            await #expect(throws: JMAPError.rateLimited(35)) {
+                try await other.updateEmail(id: "m", state: "S", patch: ["keywords/$seen": .bool(true)])
+            }
+            #expect(!receipt.possibleMutation && peer.posts == 3)
+        }
+    }
+
+    @Test func lateRevocation() async throws {
+        try await loopback { peer in
+            let (_, record) = try await writer(peer)
+            let client = try await JMAPClient.fixture(subject: "A", action: "update", scopes: ["mail.organize"],
+                                                      transport: peer.transport, session: record) {
+                if record.possibleMutation { throw ComponentAdapterError.conflict }
+            }
+            await #expect(throws: ComponentAdapterError.unknown) {
+                try await client.updateEmail(id: "m", state: "S", patch: ["keywords/$seen": .bool(true)])
+            }
+            #expect(record.possibleMutation && peer.posts == 1)
+            await #expect(throws: ComponentAdapterError.unknown) { try await record.check() }
+        }
+    }
 }
 #endif

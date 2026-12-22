@@ -1,10 +1,12 @@
 """Synthetic Fastmail protocol peer. No real addresses, credentials or external traffic."""
+import base64
 import http.server
 import json
 import pathlib
 import ssl
 import subprocess
 
+blob = "urn:ietf:params:jmap:blob"
 core = "urn:ietf:params:jmap:core"
 mail = "urn:ietf:params:jmap:mail"
 submission = "urn:ietf:params:jmap:submission"
@@ -60,6 +62,13 @@ class Peer(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         mode = self.mode()
+        assert self.headers["Host"] == "api.fastmail.com"
+        if self.path.startswith("/jmap/download/A/blob/attachment.bin?type="):
+            self.send_response(200)
+            self.send_header("Content-Length", "4")
+            self.end_headers()
+            self.wfile.write(b"test")
+            return
         assert self.path == "/jmap/session"
         doc = dict(capabilities={core: {}, mail: {}, submission: {}},
                    primaryAccounts={mail: "A", submission: "A"},
@@ -79,18 +88,47 @@ class Peer(http.server.BaseHTTPRequestHandler):
             del doc["accounts"]["A"]["accountCapabilities"][mail]
         if mode == "submission":
             doc["primaryAccounts"][submission] = "B"
+        if mode in ("cross","blob","short","scopeblob"):
+            doc["downloadUrl"] = doc["downloadUrl"].replace("api.fastmail.com", "www.fastmailusercontent.com")
+            if mode != "cross":
+                doc["capabilities"][blob] = {}
+                if mode != "scopeblob":
+                    doc["accounts"]["A"]["accountCapabilities"][blob] = {"maxSizeBlobSet":None}
         self.reply(doc)
 
 
     def do_POST(self):
         mode = self.mode()
         data = self.rfile.read(int(self.headers["Content-Length"]))
+        assert self.headers["Host"] == "api.fastmail.com"
+        if self.path == "/jmap/upload/A/":
+            assert data == b"test"
+            self.reply(dict(accountId="B" if mode == "account" else "A", blobId="blob",
+                            type="application/octet-stream", size=4), 201)
+            return
         assert self.path == "/jmap/api/"
+        if mode == "throttle":
+            self.send_response(429)
+            self.send_header("Retry-After", "35")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         packet = json.loads(data)
         result = []
         for index, (name, args, tag) in enumerate(packet["methodCalls"]):
             assert args["accountId"] == "A"
             assert tag == "c%d" % index
+            if name == "Blob/get":
+                assert packet["using"] == [core, mail, blob]
+                assert args["ids"] == ["blob"] and args["properties"] == ["data:asBase64","size"]
+                payload = b"x"*1048576 + b"tail"
+                offset, length = args["offset"], args["length"]
+                content = payload[offset:offset+length]
+                if mode == "short":
+                    content = content[:-1]
+                item = {"id":"blob", "size":len(payload), "data:asBase64":base64.b64encode(content).decode()}
+                result.append([name, dict(accountId="A", list=[item], notFound=[]), tag])
+                continue
             assert packet["using"] == ([core, mail, submission] if name.startswith(("Identity/", "EmailSubmission/"))
                                        else [core, mail])
             row = {"accountId": "B" if mode == "account" else "A"}
@@ -131,6 +169,10 @@ class Peer(http.server.BaseHTTPRequestHandler):
                 else:
                     row["updated"] = {"m": None}
             elif name.endswith("/get"):
+                if mode == "body":
+                    assert args["fetchTextBodyValues"] and args["fetchHTMLBodyValues"]
+                    assert "fetchAllBodyValues" not in args and args["maxBodyValueBytes"] == 1024
+                    assert "subParts" in args["bodyProperties"]
                 if index > 0:
                     assert args["#ids"] == dict(resultOf="c0", name="Email/query", path="/ids")
                 ids = args.get("ids", ["m"])
@@ -158,8 +200,6 @@ class Peer(http.server.BaseHTTPRequestHandler):
         if mode == "extra":
             result.append(["Email/set", {"accountId": "A"}, "c2"])
         self.reply(dict(methodResponses=result))
-
-
 
 
 
