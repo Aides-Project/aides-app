@@ -153,7 +153,7 @@ final class ComponentClient {
         try Task.checkCancellation()
         var payload = fields
         payload["action"] = .string(action)
-        if ["catalog","bind","page","invoke","approve","automate"].contains(action) {
+        if ["catalog","bind","page","invoke","approve","automate","connect","rotateAccount"].contains(action) {
             payload["hostCapabilities"] = HostCapability.advertisement
         }
         let value = try await transport(payload)
