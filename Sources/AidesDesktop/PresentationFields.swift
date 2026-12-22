@@ -39,6 +39,7 @@ enum PageField {
         case "file": return (!node.flag("required") && value == .object([:])) || (choices.contains(value.fieldID) && value["version"]?.intValue != nil)
         case "decimal","number":
             return canonical(value.printable,node:node,locale:Locale(identifier:"en_US_POSIX")) == value
+        case "picker" where !node.flag("required") && value == .string(""): return true
         case "segmented","picker": return choices.contains(value.printable)
         case "multiselect":
             guard let array = value.arrayValue, !array.isEmpty || !node.flag("required") else { return false }

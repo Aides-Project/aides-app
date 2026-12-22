@@ -84,3 +84,25 @@ struct ComponentInboxTests {
         #expect(sent.count == 2)
     }
 }
+
+extension ComponentInboxTests {
+    @Test func changingAnyFilterClearsOnlyItsOwnContinuation() throws {
+        let current = try json(#"{"cursor":"opaque","folder":"inbox","destination":"keep"}"#)
+        for name in InboxAccount.filters {
+            let proposed = current.updating(name, name == "unread" ? .bool(true) : .string("changed"))
+            let edited = InboxAccount.fields(proposed,after:current)
+            #expect(edited.text("cursor").isEmpty)
+            #expect(edited.text("destination") == "keep")
+        }
+        let paged = current.updating("cursor",.string("next"))
+        #expect(InboxAccount.fields(paged,after:current) == paged)
+        #expect(InboxAccount.fields(current.updating("filters",.bool(true)),after:current)["cursor"] == current["cursor"])
+        #expect(InboxAccount.notice(for:try json(#"{"status":"restricted"}"#)) != nil)
+        #expect(InboxAccount.notice(for:try json(#"{"status":"partial"}"#)) != nil)
+        #expect(InboxAccount.notice(for:try json(#"{"status":"rateLimited"}"#)) != nil)
+        #expect(InboxAccount.notice(for:try json(#"{"status":"empty"}"#)) == nil)
+        let folder = try json(#"{"type":"picker","id":"folder"}"#)
+        #expect(PageField.valid(folder,value:.string(""),choices:["other"]))
+        #expect(!PageField.valid(folder.updating("required",.bool(true)),value:.string(""),choices:["other"]))
+    }
+}
