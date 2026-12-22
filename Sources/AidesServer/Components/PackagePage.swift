@@ -72,6 +72,14 @@ private struct PageContract {
                       let input = op["input"], let output = op["output"],
                       !read || (effects.contains("read") && Set(effects).isSubset(of:["read","outbound"]) &&
                                 op["execution"]?["adapter"]?.text != "mcp") else { throw error("\(group)/\(i)/operation") }
+                if op["execution"]?["adapter"] == .string("host"),
+                   op["execution"]?["capability"] == .string("format"),
+                   let arguments = ref["input"] {
+                    if input["properties"]?["params"]?["properties"]?["itemsKey"] != nil,
+                       arguments["params"]?.stringValue != nil { throw error("\(group)/\(i)/input/params") }
+                    do { _ = try FormatViewProjection(caller:caller, operation:op, input:arguments) }
+                    catch _ { throw StorageError("dependency: \(path)/\(group)/\(i)/input/params/itemsKey") }
+                }
                 let id = try ref.field("id")
                 if read { sourceShapes[id] = output } else { actionShapes[id] = output }
                 inputs.append((group+"/"+id+"/input",ref["input"] ?? any,input,read))

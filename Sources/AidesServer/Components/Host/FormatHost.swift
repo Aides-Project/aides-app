@@ -174,6 +174,51 @@ actor FormatCapacity {
     }
 }
 
+/// View projections belong to the host, never to the format worker. A page
+/// cannot turn a row, a picker value or a model argument into a field path.
+struct FormatViewProjection {
+    let input: CJ
+    private let itemsKey: String?
+    private let aliases: Set<String>
+
+    init(caller: String, operation: CJ, input: CJ) throws {
+        let fields = operation["output"]?["properties"]?.objectValue ?? [:]
+        let nested = fields["result"]?["properties"]?.objectValue ?? [:]
+        let reserved: Set<String> = ["file", "result"]
+        aliases = caller == "view" ? Set(fields.keys).subtracting(reserved) : []
+        guard var params = input["params"]?.objectValue,
+              let selector = params.removeValue(forKey: "itemsKey") else {
+            self.input = input
+            itemsKey = nil
+            return
+        }
+        let spec = operation["input"]?["properties"]?["params"]?["properties"]?["itemsKey"]
+        guard caller == "view", var object = input.objectValue,
+              let key = selector.stringValue, key.wholeMatch(of: /[A-Za-z_][A-Za-z0-9_-]{0,63}/) != nil,
+              !reserved.contains(key), spec?["enum"] == .array([selector]),
+              fields["items"]?["type"] == .string("array"),
+              nested[key]?["type"] == .string("array") else { throw ComponentAdapterError.invalid }
+        itemsKey = key
+        object["params"] = .object(params)
+        self.input = .object(object)
+    }
+
+    /// executeHost also validates the complete object against the output schema
+    /// and enforces the one MiB response budget after aliases are included.
+    func output(_ result: CJ) throws -> [String: CJ] {
+        var values = ["result": result]
+        for alias in aliases {
+            let key = alias == "items" ? itemsKey ?? alias : alias
+            if alias == "items" && itemsKey != nil {
+                guard let rows = result[key]?.arrayValue else { throw ComponentAdapterError.invalid }
+                guard rows.count <= 10_000 else { throw ComponentAdapterError.limit }
+            }
+            values[alias] = result[key]
+        }
+        return values
+    }
+}
+
 enum FormatHost {
     static func execute(_ request: HostRequest) async throws -> CJ {
         guard request.capability == "format", let server = Bundle.main.executableURL else {
@@ -185,7 +230,8 @@ enum FormatHost {
 
     static func execute(_ request: HostRequest, directory: URL) async throws -> CJ {
         let scope = try await HostFiles.scope(request)
-        let job = try FormatInvocation(profile:request.profile, action:request.action, input:request.input)
+        let projection = try FormatViewProjection(caller:request.caller, operation:request.operation, input:request.input)
+        let job = try FormatInvocation(profile:request.profile, action:request.action, input:projection.input)
         if job.discovery {
             return .object(["result":job.registration.describe(target:scope.target, directory:directory)])
         }
@@ -203,7 +249,7 @@ enum FormatHost {
                 _ = try await HostFiles.stream(request, handle:token, limit:0, range:0..<0) { _ in }
             }
             try await request.check()
-            var result = ["result":answer.result]
+            var result = try projection.output(answer.result)
             if let name = job.name {
                 result["file"] = try await HostFiles.stage(request, name:name, bytes:answer.bytes)
             }
