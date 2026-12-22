@@ -1,0 +1,109 @@
+import AidesCore
+import Foundation
+
+/// Mail is not a generic record source. Human views and model queries have
+/// separate destinations, references and lifetimes, including for local models.
+enum ContentUse {
+    private static let services = ["fastmail", "outlook", "gmail", "gmailagent", "icloud", "imap", "smtp", "icloudsmtp"]
+    private static let rights = ["find":"mail.list", "extract":"mail.body", "change":"mail.organize", "trash":"mail.trash"]
+
+    static func mail(_ execution: CJ, account: CJ? = nil) -> Bool {
+        if let profile = execution["profile"]?["id"]?.stringValue, services.contains(profile) { return true }
+        if account?["permissions"]?.strings.contains(where: { $0.hasPrefix("mail.") }) == true { return true }
+        if let id = account?["declaration"]?.stringValue, services.contains(id) { return true }
+        return googleMail(account?["origin"]?.stringValue) || googleMail(account?["endpoint"]?.stringValue)
+            || googleMail(execution["url"]?.stringValue)
+    }
+
+    private static func googleMail(_ value: String?) -> Bool {
+        guard let value, let host = URLComponents(string: value)?.host?.lowercased()
+            .trimmingCharacters(in: CharacterSet(charactersIn: ".")) else { return false }
+        return ["gmail.com","googlemail.com","gmail.googleapis.com","gmailmcp.googleapis.com"].contains {
+            host == $0 || host.hasSuffix("." + $0)
+        } || (host == "www.googleapis.com" && value.lowercased().contains("/gmail/"))
+    }
+
+    static func permits(_ op: CJ, account row: CJ?, basis: TaskBasis?, explicit: Bool) -> Bool {
+        guard let execution = op["execution"] else { return false }
+        guard mail(execution, account: row) else { return true }
+        guard explicit, execution["adapter"] == .string("host"), execution["capability"] == .string("service"),
+              let profile = execution["profile"]?["id"]?.stringValue, profile != "gmail",
+              ["fastmail","outlook","gmailagent","icloud","imap"].contains(profile),
+              let row, let account = try? HostAccount.decode(row), !account.expired,
+              account.declaration == profile, op["connection"] == .string(profile),
+              let name = op["id"]?.stringValue, let permission = rights[name],
+              account.scopes.isSuperset(of: ["mail.agent", permission]),
+              op["effects"]?.strings.contains("outbound") == true else { return false }
+        if profile == "gmailagent" {
+            guard account.origin == "https://gmailmcp.googleapis.com", account.method == "oauth",
+                  account.endpoint == nil else { return false }
+        } else if googleMail(account.origin) || googleMail(account.endpoint) { return false }
+        // Discovery for the human chooser. Dispatch always supplies a frozen basis.
+        guard let basis else { return !account.scopes.isDisjoint(with: ["mail.local","mail.cloud"]) }
+        guard basis.agentVersion == 1 else { return false }
+        if basis.target.provider.isLocal { return account.scopes.contains("mail.local") }
+        return basis.approvedCloud && basis.method != nil && basis.target.connection != nil &&
+            account.scopes.contains("mail.cloud") && (basis.reviewer == nil || account.scopes.contains("mail.local"))
+    }
+
+    static func authorize(_ request: HostRequest, account: HostAccount) throws {
+        let row = try CJ.encoding(account)
+        guard mail(request.execution, account: row) else { return }
+        if request.caller != "agent" {
+            guard account.declaration != "gmailagent",
+                  account.declaration != "gmail" || request.caller == "view" else { throw ComponentAdapterError.denied }
+            return
+        }
+        guard let basis = request.mailBasis, request.localModel == basis.target.provider.isLocal,
+              permits(request.operation, account: row, basis: basis,
+                      explicit: basis.selectedConnectors?.contains(request.binding.id) == true) else {
+            throw ComponentAdapterError.denied
+        }
+        if request.operation["id"] == .string("find") {
+            let terms = ["keyword","sender","after","before","folder"]
+            guard request.input["unread"] == .bool(true) || terms.contains(where: {
+                request.input[$0]?.stringValue?.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty == false
+            }) else { throw ComponentAdapterError.denied }
+        }
+    }
+
+    static func screen(_ text: String) throws -> String {
+        guard text.utf8.count <= 512 << 10 else { throw ComponentAdapterError.limit }
+        let normalized = text.precomposedStringWithCompatibilityMapping
+        let secret = #"(?i)(?:\b(?:bearer|basic)\s+\S+|(?:password|passwd|passcode|authorization|cookie|token|api[_ -]?key|secret|signature|sig|验证码|密码)\s*["']?\s*[:=：]|\b(?:otp|verification code|验证码)\s+(?:is\s+)?\d|(?:https?|imaps?)://[^\s/]+@|/Users/|/private/)"#
+        guard normalized.range(of: secret, options: .regularExpression) == nil,
+              (try? CloudBoundary.validate(normalized)) != nil else { throw ComponentAdapterError.denied }
+        return text
+    }
+
+    /// Only approved business fields are passed on, never account labels,
+    /// mailbox names, cursor URLs, HTML, attachments or service error text.
+    static func projection(_ result: CJ, operation: String) throws -> CJ {
+        let denied = ComponentAdapterError.denied
+        guard let status = result["status"]?.stringValue,
+              ["ok","verified","partial","empty","unavailable","rateLimited","restricted","unsupported"].contains(status)
+        else { throw denied }
+        var data = ["status":CJ.string(status)]
+        func field(_ row: CJ, _ name: String, limit: Int) throws -> CJ {
+            guard let string = row[name]?.stringValue, string.utf8.count <= limit else { throw denied }
+            return .string(try screen(string))
+        }
+        switch operation {
+        case "find":
+            let rows = result["items"]?.list ?? []
+            if rows.count > 5 { data["status"] = .string("partial") }
+            data["items"] = .array(try rows.prefix(5).map { item -> CJ in
+                .object(["id":try field(item,"id",limit:1024), "version":try field(item,"version",limit:512),
+                         "date":try field(item,"date",limit:64), "sender":try field(item,"sender",limit:512),
+                         "subject":try field(item,"subject",limit:1024)])
+            })
+        case "extract":
+            if ["ok","partial"].contains(status) { data["text"] = try field(result,"text",limit:8192) }
+        case "change","trash": break
+        default: throw denied
+        }
+        let value = CJ.object(data)
+        guard try JSONEncoder.sortedComponent(value).count <= 8192 else { throw ComponentAdapterError.limit }
+        return value
+    }
+}

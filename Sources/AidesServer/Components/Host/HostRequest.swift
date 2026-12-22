@@ -25,6 +25,8 @@ struct HostRequest: Sendable {
     let check: @Sendable () async throws -> Void
     let credential: @Sendable () async throws -> String?
 
+    var mailBasis: TaskBasis?
+
     fileprivate func perform(_ kind: HostCapability) async throws -> CJ {
         switch kind {
         case .file: try await FileHost.execute(self)
@@ -103,20 +105,19 @@ extension ComponentInvocation {
             }
             try Task.checkCancellation()
         }
-        let local: Bool?
-        if case .agent(let request) = source { local = request.basis?.target.provider.isLocal == true }
-        else { local = nil }
+        let basis: TaskBasis?
+        if case .agent(let request) = source { basis = request.basis } else { basis = nil }
         return HostRequest(input:input, operation:op, execution:execution, settings:settings,
             action:action, capability:kind.rawValue, caller:source.name, profile:execution["profile"]?["id"]?.stringValue,
             binding:binding, device:device, id:id, target:state.devices?.host,
             directory:state.components.directories[binding.id].map { URL(fileURLWithPath:$0,isDirectory:true) },
-            host:host, store:store, selector:try hostSelector(op), localModel:local, conditional:delivery.conditional,
+            host:host, store:store, selector:try hostSelector(op), localModel:basis?.target.provider.isLocal, conditional:delivery.conditional,
             check:check, credential:{
                 try await check()
                 guard op["connection"] != nil else { return nil }
                 // Host adapters must request explicit scopes via accountSecret.
                 throw ComponentAdapterError.denied
-            })
+            }, mailBasis:basis)
     }
 
     func fileReview(_ op: CJ, state: ServerState, grant: String?) async throws -> String? {

@@ -42,6 +42,7 @@ struct ServiceRoute: Sendable {
         let account = try await request.account()
         guard account.origin == origin, !account.expired, methods.contains(account.method),
               !scopes.isEmpty, scopes.isSubset(of: account.scopes) else { throw denied }
+        try ContentUse.authorize(request, account: account)
         let target: ServiceEndpoint?
         switch endpoint {
         case .official(let base):

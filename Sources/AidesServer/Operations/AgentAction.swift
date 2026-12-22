@@ -81,6 +81,14 @@ extension ComponentInvocation {
             target = operations.filter { execution["reads"]?.strings.contains($0["id"]?.text ?? "") == true }
                 .compactMap { $0["execution"]?["url"]?.stringValue }.joined(separator: "\n")
         }
+        if ContentUse.mail(execution), let basis = request.basis {
+            let model = basis.target
+            let destination = model.provider.isLocal ? "Local" : model.provider.rawValue
+            target += "\nOne-turn mail access → " + destination + " · " + model.identifier
+            if let reviewer = basis.reviewer { target += " · Local review " + reviewer.identifier }
+            target += "\n" + (op["id"] == .string("find") ? "Up to five senders, dates, subjects and references" :
+                op["id"] == .string("extract") ? "Selected message excerpt" : "Status only")
+        }
         let origin = state.devices?.profiles.first(where: { $0.id == device })?.alias ?? device.uuidString
         return origin + " → " + ProcessInfo.processInfo.hostName + "\n" + target
     }
