@@ -22,7 +22,7 @@ struct MailCompose: Sendable {
         return value
     }
 
-    init(_ input: CJ, sending: Bool = false) throws {
+    init(_ input: CJ, sending: Bool = false, local: Bool = false) throws {
         var fields = [String:String](), lists = [String:[String]]()
         for key in Self.keys {
             guard let value = input[key]?.stringValue,
@@ -41,7 +41,7 @@ struct MailCompose: Sendable {
         let addresses = ["to","cc","bcc"].flatMap { lists[$0] ?? [] }.map { $0.lowercased() }
         let tokens = fields["attachments"] ?? ""
         let files = tokens.isEmpty ? [] : tokens.components(separatedBy: ",")
-        guard lists["from"]?.count == 1, !sending || !addresses.isEmpty,
+        guard lists["from"]?.count == 1 || local && lists["from"]?.isEmpty == true, !sending || !addresses.isEmpty,
               addresses.count <= 100, Set(addresses).count == addresses.count,
               fields["source"]?.isEmpty == fields["sourceTitle"]?.isEmpty,
               files.count <= 5, Set(files).count == files.count, !files.contains("")

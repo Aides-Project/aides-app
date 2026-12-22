@@ -16,6 +16,7 @@ struct ComponentWorkspace: Codable, Sendable {
     var sync: [UUID:Data]?
     var syncThrottle: [UUID:Int]?
     var receipts = [UUID:CJ]()
+    var mail: MailStorage?
     var shares: [UUID:CJ]?
     var directories = [UUID:String]()
     var hasData: Bool {

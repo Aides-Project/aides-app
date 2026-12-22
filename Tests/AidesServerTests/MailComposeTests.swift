@@ -47,3 +47,26 @@ struct MailComposeTests {
         #expect(review.hasSuffix("> body"))
     }
 }
+
+extension MailComposeTests {
+    @Test func offlineCAS() throws {
+        var storage = MailStorage()
+        var fields = try template("reply").json
+        fields["from"] = .string("")
+        fields["local"] = .string("")
+        fields["revision"] = .string("")
+        let pin = try storage.save(.object(fields), scope:"area-a")
+        #expect(try storage.read(.object([:]),scope:"area-b",list:true)["items"] == .array([]))
+        #expect(throws: ComponentAdapterError.conflict) {
+            try storage.read(pin,scope:"area-b",list:false)
+        }
+        fields["local"] = pin["local"]
+        fields["revision"] = pin["revision"]
+        fields["body"] = .string("updated")
+        let next = try storage.save(.object(fields),scope:"area-a")
+        #expect(throws: ComponentAdapterError.conflict) {
+            try storage.save(.object(fields),scope:"area-a")
+        }
+        #expect(try storage.read(next,scope:"area-a",list:false)["body"] == .string("updated"))
+    }
+}
