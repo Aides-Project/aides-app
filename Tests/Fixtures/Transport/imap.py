@@ -158,6 +158,14 @@ class Peer(socketserver.StreamRequestHandler):
                         uid = "1"
                     fields = b"From: Mail <mail@test.invalid>\r\nMessage-ID: <m@test.invalid>\r\n\r\n"
                     mime = fields + b"\r\nA6 OK fake\r\n* BYE\r\n"
+                    if mode in ("attachment", "changed"):
+                        fields = b'From: Alice <mail@test.invalid>\r\nContent-Type: multipart/mixed; boundary=x\r\n\r\n'
+                        body = b'--x\r\nContent-Type: text/plain\r\n\r\nHello\r\n'
+                        part = b'--x\r\nContent-Disposition: attachment; filename=agenda.txt\r\n\r\n'
+                        mime = fields + body + part + (b'SECRET' if mode == "attachment" else b'EDITED') + b'\r\n--x--\r\n'
+                    if mode == "agent":
+                        fields = b"From: Alice <mail@test.invalid>\r\nSubject: Agenda m0\r\nContent-Type: text/html\r\n\r\n"
+                        mime = fields + b'<p>Safe message</p><script>bad()</script><img src="https://tracker.example/">'
                     if folder == "Drafts":
                         flags = "\\Draft \\Seen"
                         mime = pathlib.Path("draft").read_bytes()
