@@ -2,6 +2,19 @@ import AidesCore
 import Foundation
 
 extension FastmailReader {
+    func extract() async throws -> CJ {
+        guard session.request.caller == "agent" else { throw ComponentAdapterError.denied }
+        _ = try await selected()
+        let fields = Self.revision + ["bodyStructure","textBody","htmlBody","bodyValues"]
+        let (item, _) = try await selected(fields, bytes: 256 << 10)
+        let (body, type) = try Self.body(item)
+        let plain = try ContentHost.plainText(body:body,mediaType:type)
+        let excerpt = String(decoding:plain.utf8.prefix(4096),as:UTF8.self)
+        return .object(["status":.string(plain == excerpt ? "ok" : "partial"),
+                        "text":.string(try ContentUse.screen(excerpt)), "id":try .string(input.field("id")),
+                        "version":try .string(input.field("version"))])
+    }
+
     func open() async throws -> CJ {
         // Reject stale references before requesting any body bytes, and
         // check again on the response to cover a concurrent modification.
