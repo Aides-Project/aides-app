@@ -69,7 +69,7 @@ struct ComponentRead: ~Copyable {
     func verified(_ document: LibraryDocument) throws -> Data {
         try check()
         guard case .document(let bound) = target, document.id == bound.document.id,
-              document.binding == bound.binding.id, document.version == bound.document.version,
+              document.binding == bound.document.binding, document.version == bound.document.version,
               document.generation == bound.document.generation, document.digest == bound.document.digest
         else { throw StorageError("Unapproved document.") }
         registry.onDocumentRead?(document.id)
@@ -333,12 +333,12 @@ extension OperationGateway {
 }
 
 private extension Policy {
-    func indexTarget(_ doc: LibraryDocument, in state: ServerState) throws -> (BoundDocument, OperationScope) {
+    func indexTarget(_ doc: LibraryDocument, in state: ServerState, reader:UUID? = nil, permission:String = "search") throws -> (BoundDocument, OperationScope) {
         try Task.checkCancellation()
         guard let workspace = state.workspaceID,
               let current = state.documents?.first(where: { $0.id == doc.id }),
               try TaskBasis.fingerprint(current) == TaskBasis.fingerprint(doc),
-              let binding = try? state.activeBinding(current.binding), binding.kind == .connector,
+              let binding = state.documentReader(doc,requested:reader,permission:permission), binding.kind == .connector,
               state.app.areas.contains(where: { $0.id == binding.area }),
               binding.projects.allSatisfy({ id in state.app.projects.contains { $0.id == id && $0.areaID == binding.area } }),
               let package = state.installed?[binding.component], package.storageKey == binding.component,
@@ -355,7 +355,9 @@ extension OperationGateway {
     /// separately, then require the same set and versions before projection.
     func documentRows(binding: ComponentBinding, device: UUID, query: String?,
                       document: UUID? = nil, version: Int? = nil, detailed: Bool = false,
+                      slot:String? = nil, location:String? = nil, bounded:Bool = false,
                       store: StateStore<ServerState>) async throws -> CJ {
+        let permission = document != nil ? "read" : query != nil ? "search" : "list"
         func authorized() async throws -> [LibraryDocument] {
             let state = await store.snapshot()
             _ = try policy.page(device, in:state)
@@ -364,7 +366,7 @@ extension OperationGateway {
                   state.installed?[binding.component]?.definition(active)?["resources"]?.list.contains(where:{
                       $0["type"] == .string("documents")
                   }) == true else { throw ComponentAdapterError.denied }
-            return (state.documents ?? []).filter { $0.binding == binding.id }
+            return try state.grantedDocuments(binding,slot:slot,permission:permission)
         }
         let docs = try await authorized()
         let deadline = ContinuousClock.now + .seconds(8)
@@ -373,26 +375,28 @@ extension OperationGateway {
                   let doc = docs.first(where: { $0.id == document && $0.version == version }) else {
                 throw ComponentAdapterError.denied
             }
-            let (resource, scope) = try policy.indexTarget(doc, in: await store.snapshot())
+            let (resource, scope) = try policy.indexTarget(doc, in: await store.snapshot(),reader:binding.id,permission:permission)
             guard resource.binding.generation == binding.generation else { throw ComponentAdapterError.denied }
             let pieces = try observed("page_preview", scope: scope, target: doc.id, key: doc.digest) {
                 try ComponentRead(.document(resource), registry: registry, until: deadline).passages(doc)
             }
-            let rows = pieces.prefix(3).map { part in
+            let selected = pieces.filter { location == nil || $0.location.position == location }
+            guard !selected.isEmpty else { throw ComponentAdapterError.conflict }
+            let rows = selected.prefix(bounded ? 1 : 3).map { part in
                 CJ.object(["id":.id(doc.id), "version":.int(doc.version), "name":.string(doc.name),
                            "location":.string(part.location.position), "text":.string(String(part.text.prefix(1200)))])
             }
             guard try await TaskBasis.fingerprint(authorized()) == TaskBasis.fingerprint(docs) else {
                 throw ComponentAdapterError.conflict
             }
-            return .object(["items":.array(rows),"partial":.bool(pieces.count > 3 || pieces.prefix(3).contains { $0.text.count > 1200 })])
+            return .object(["items":.array(rows),"partial":.bool(selected.count > rows.count || selected.prefix(rows.count).contains { $0.text.count > 1200 })])
         }
         guard let query else {
             var rows = [CJ]()
             for doc in docs {
                 var row: [String:CJ] = ["id":.id(doc.id),"name":.string(doc.name),"version":.int(doc.version)]
                 if detailed {
-                    let (resource, scope) = try policy.indexTarget(doc, in: await store.snapshot())
+                    let (resource, scope) = try policy.indexTarget(doc, in: await store.snapshot(),reader:binding.id,permission:permission)
                     guard resource.binding.generation == binding.generation else { throw ComponentAdapterError.denied }
                     try observed("page_copy_metadata",scope:scope,target:doc.id,key:doc.digest) {
                         let grant = ComponentRead(.document(resource),registry:registry,until:deadline)
@@ -422,7 +426,7 @@ extension OperationGateway {
         for doc in docs {
             let current = await store.snapshot()
             try current.requirePairedDevice(device)
-            let (resource,scope) = try policy.indexTarget(doc,in:current)
+            let (resource,scope) = try policy.indexTarget(doc,in:current,reader:binding.id,permission:permission)
             guard resource.binding.generation == binding.generation else { throw ComponentAdapterError.denied }
             let hits = try observed("page_search",scope:scope,target:doc.id,key:TaskBasis.fingerprint(query)) {
                 let grant = ComponentRead(.document(resource),registry:registry,until:deadline)
@@ -432,9 +436,10 @@ extension OperationGateway {
                 rows.append(.object(["id":.id(doc.id),"name":.string(doc.name),"location":.string(hit.location.position),
                                      "version":.int(doc.version),"text":.string(String(hit.text.prefix(1200)))]))
             }
-            if rows.count >= 40 { break }
+            if rows.count >= (bounded ? 4 : 40) { break }
         }
         guard try await TaskBasis.fingerprint(authorized()) == TaskBasis.fingerprint(docs) else { throw ComponentAdapterError.conflict }
-        return .object(["items":.array(rows),"partial":.bool(rows.count >= 40)])
+        let limit = bounded ? 4 : 40
+        return .object(["items":.array(Array(rows.prefix(limit))),"partial":.bool(rows.count >= limit)])
     }
 }

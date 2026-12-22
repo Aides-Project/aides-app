@@ -94,6 +94,7 @@ public struct ComponentCatalog: Codable, Sendable {
 public enum ComponentChange: Codable, Sendable {
     case install(UUID), uninstall(String, [UUID]), bind(ComponentBinding), remove(UUID)
     case importFiles(UUID, UUID), deleteDocument(UUID)
+    case importCopies(UUID, UUID), deleteCopy(UUID,UUID,Int)
 }
 
 public struct ComponentEdit: Codable, Sendable {

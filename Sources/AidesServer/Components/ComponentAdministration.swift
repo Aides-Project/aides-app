@@ -134,6 +134,7 @@ extension ServerState {
             fields.merge(try CJ.encoding(binding).objectValue ?? [:]) { _,new in new }
             fields.removeValue(forKey:"generation")
             fields.removeValue(forKey:"directoryID")
+            if let directory = components.directories[binding.id] { fields["directoryName"] = .string(URL(fileURLWithPath:directory).lastPathComponent) }
             fields.removeValue(forKey:"mcpPins")
             if !localized, [.widget, .view].contains(binding.kind),
                let page = installed?[binding.component]?.definition(binding),
@@ -148,7 +149,23 @@ extension ServerState {
             return .object(fields)
         }
         let sets = components.datasets.values.filter { $0.area == area && project == nil }.map { set in
-            CJ.object(["id":.id(set.id),"name":.string(set.name),"area":.id(set.area),"revision":.int(set.revision),"manager":set.manager.map(CJ.id) ?? .null])
+            CJ.object(["id":.id(set.id),"name":.string(set.name),"area":.id(set.area),"revision":.int(set.revision),
+                       "definition":set.definition,"documents":.bool(set.definition == ComponentDataset.documents),
+                       "manager":set.manager.map(CJ.id) ?? .null])
+        }
+        let hostSets = Set(sets.compactMap { $0["id"]?.uuid })
+        let copies = try (documents ?? []).filter { hostSets.contains($0.binding) }.map { try CJ.encoding($0) }
+        let projected = try active.flatMap { binding -> [CJ] in
+            let names = components.settings[binding.id]?["slots"]?.objectValue?.keys.map { Optional($0) } ?? [nil]
+            return try names.flatMap { slot -> [CJ] in
+                let allowed = (try? grantedDocuments(binding,slot:slot,permission:"list")) ?? []
+                return try allowed.map { doc in
+                    var row = try CJ.encoding(doc).objectValue ?? [:]
+                    row["binding"] = .id(binding.id)
+                    row["slot"] = slot.map(CJ.string)
+                    return .object(row)
+                }
+            }
         }
         let scopedAccounts = Set(rows.compactMap { $0["connection"]?.uuid })
         let connections = components.connections.compactMap { id,row in
@@ -160,7 +177,7 @@ extension ServerState {
                         "widgetRevision":.int(components.widgetRevision ?? 0),"activity":.bool(true),
                         "datasets":.array(sets),"connections":.array(connections),
                         "rules":.array(components.rules.values.filter { $0["binding"]?.uuid.map(configured.contains) == true }.compactMap { automationProjection($0) }),
-                        "documents":try .encoding((documents ?? []).filter { ids.contains($0.binding) })])
+                        "copies":.array(copies),"documents":.array(projected)])
     }
 
     func bindingInTime(_ id: UUID, now: Date = .now) -> Bool {
@@ -233,7 +250,16 @@ extension ServerState {
                 guard let owner = components.connections[connection], owner["installation"]?.uuid == installation,
                       owner["entry"]?.text == entry else { throw Abort(.forbidden) }
             }
-            if let token = raw["directoryToken"]?.uuid {
+            if raw["revokeDirectory"] == .bool(true) {
+                guard raw["directoryToken"] == nil else { throw Abort(.badRequest) }
+                components.directories[b.id] = nil
+                let local = definition?["operations"]?.list.filter { op in
+                    guard let execution = op["execution"] else { return false }
+                    return ["files","cli"].contains(execution["adapter"]?.text ?? "") ||
+                        (execution["adapter"]?.text == "mcp" && execution["program"] != nil)
+                }.compactMap { $0["id"]?.text } ?? []
+                fields["operations"] = .array((raw["operations"]?.strings ?? []).filter { !local.contains($0) }.map(CJ.string))
+            } else if let token = raw["directoryToken"]?.uuid {
                 let file = registry.data.appending(path:token.uuidString+".directory")
                 let grant = try JSONDecoder().decode(CJ.self,from:LocalImport.read(file,limit:8192))
                 try FileManager.default.removeItem(at:file)
@@ -247,7 +273,7 @@ extension ServerState {
             // Unrelated edits cannot silently approve a replacement binary.
             var pins = [String:CJ]()
             for op in definition?["operations"]?.list ?? [] {
-                guard let name = op["id"]?.stringValue, raw["operations"]?.strings.contains(name) == true,
+                guard let name = op["id"]?.stringValue, fields["operations"]?.strings.contains(name) == true,
                       let execution = op["execution"], execution["adapter"] == .string("mcp") else { continue }
                 var item = ["schema":try CJ.string(execution.field("schemaDigest"))]
                 if let program = execution["program"]?.stringValue {
@@ -272,19 +298,26 @@ extension ServerState {
                 pins[name] = .object(item)
             }
             if !pins.isEmpty { fields["mcpPins"] = .object(pins) }
-            if let id = raw["dataset"]?.uuid {
+            if let zone = raw["timeZone"] {
+                guard let name = zone.stringValue, TimeZone(identifier:name) != nil else { throw Abort(.badRequest) }
+                fields["timeZone"] = zone
+            }
+            if let slots = raw["slots"] {
+                guard let grants = slots.objectValue, grants.count <= 16, let definition else { throw Abort(.badRequest) }
+                for (key,value) in grants { _ = try checkSlot(value,key:key,binding:b,definition:definition) }
+                fields["slots"] = slots
+                fields["dataset"] = grants.count == 1 ? grants.values.first?["dataset"] : nil
+            } else if let id = raw["dataset"]?.uuid {
                 guard let set = components.datasets[id], set.area == area else { throw Abort(.forbidden) }
                 if set.definition == ComponentDataset.documents {
-                    guard definition?["resources"]?.list.contains(where: { $0["type"]?.text == "documents" }) == true else { throw Abort(.forbidden) }
-                    for i in (documents ?? []).indices where documents?[i].binding == id {
-                        documents?[i].binding = b.id
-                        documents?[i].generation = UUID()
-                    }
-                    bindings?.removeAll { $0.id == id }
-                    components.datasets[id] = nil
-                    fields["dataset"] = nil
+                    let resources = definition?["resources"]?.list.filter { $0["type"]?.text == "documents" } ?? []
+                    guard resources.count == 1, let slot = resources.first?["id"]?.stringValue else { throw Abort(.forbidden) }
+                    fields["slots"] = .object([slot:.object(["dataset":.id(id),
+                        "permissions":.array(["list","search","read"].map(CJ.string))])])
                 } else {
-                    guard definition?["datasets"]?.list.contains(set.definition) == true else { throw Abort(.conflict) }
+                    guard definition?["datasets"]?.list.contains(set.definition) == true,
+                          set.manager == installation || components.settings[b.id]?["dataset"]?.uuid == id && components.settings[b.id]?["slots"] == nil
+                    else { throw Abort(.conflict) }
                 }
             }
         }
@@ -302,15 +335,24 @@ extension ServerState {
 
     mutating func editDataset(_ payload:CJ, in registry:ComponentRegistry) throws -> CJ {
         let action = try payload.field("action")
-        if action == "createDataset" {
+        if action == "createCollection" {
+            let area = try payload.identifier("area")
+            try requireArea(area)
+            let set = ComponentDataset(area:area,name:try AidesService.required(payload.field("name"),max:120),definition:ComponentDataset.documents)
+            components.datasets[set.id] = set
+            return .object(["dataset":.id(set.id)])
+        } else if action == "createDataset" {
             let area = try payload.identifier("area"), installer = try payload.identifier("installation")
             try requireArea(area)
             guard let package = installed?[installer.uuidString],
                   let entry = package.manifest.connectors?.first(where: { $0.id == payload["entry"]?.text }),
-                  let schema = package.definitions?[entry.entry]?["datasets"]?.list.first else { throw Abort(.badRequest) }
+                  let choices = package.definitions?[entry.entry]?["datasets"]?.list,
+                  let schema = choices.first(where: { $0["id"] == payload["schema"] || (payload["schema"] == nil && choices.count == 1) })
+            else { throw Abort(.badRequest) }
             let set = ComponentDataset(area:area,name:try payload.field("name"),definition:schema,manager:installer,source:installer)
             try set.validate()
             components.datasets[set.id] = set
+            return .object(["dataset":.id(set.id)])
         } else if action == "restore" {
             let area = try payload.identifier("area")
             try requireArea(area)
@@ -338,31 +380,47 @@ extension ServerState {
             let id = try payload.identifier("dataset")
             guard var set = components.datasets[id] else { throw Abort(.notFound) }
             switch action {
+            case "copyDetail":
+                guard set.definition == ComponentDataset.documents, let doc = documents?.first(where:{
+                    $0.id == payload["document"]?.uuid && $0.binding == id && $0.version == payload["version"]?.intValue
+                }), set.documentIDs.contains(doc.id) else { throw StorageError("This copy is unavailable or has been replaced.") }
+                let bytes = try LocalImport.read(registry.file(doc.id),limit:2097152)
+                guard LocalImport.digest(bytes) == doc.digest else { throw Abort(.conflict) }
+                if payload["export"] == .bool(true) { return .object(["content":.string(bytes.base64EncodedString())]) }
+                let text = try Passage.parse(doc,bytes:bytes).map { $0.location.position + "\n" + $0.text }.joined(separator:"\n\n")
+                return .object(["text":.string(text)])
             case "export":
                 if payload["format"]?.text == "csv" { return .object(["data":.string(try set.exportCSV())]) }
                 let attachments = try (documents ?? []).filter { $0.binding == id }.map { doc -> CJ in
                     let bytes = try LocalImport.read(registry.file(doc.id),limit:2097152)
                     guard LocalImport.digest(bytes) == doc.digest else { throw Abort(.conflict) }
-                    return .object(["name":.string(doc.name),"content":.string(bytes.base64EncodedString()),"digest":.string(doc.digest)])
+                    return .object(["name":.string(doc.name),"content":.string(bytes.base64EncodedString()),"digest":.string(doc.digest),"version":.int(doc.version),"id":.id(doc.id)])
                 }
                 return .object(["data":.object(["definition":set.definition,"name":.string(set.name),
                     "records":.object(set.records.mapValues(CJ.array)),"attachments":.array(attachments)])])
             case "deleteDataset":
-                guard !components.settings.values.contains(where:{ $0["dataset"]?.uuid == id }) else { throw Abort(.conflict) }
+                guard !components.settings.values.contains(where:{ Self.datasetIDs($0).contains(id) }) else { throw Abort(.conflict) }
                 components.datasets[id] = nil
-                bindings?.removeAll { $0.id == id }
+                if let binding = bindings?.first(where:{ $0.id == id }), installed?[binding.component]?.definitions == nil {
+                    bindings?.removeAll { $0.id == id }
+                }
                 documents?.removeAll { $0.binding == id }
             case "transfer","migrationPreview":
                 let owner = try payload.identifier("installation")
                 guard let package = installed?[owner.uuidString], package.installation == owner,
                       set.revision < Int.max else { throw Abort(.conflict) }
-                let compatible = package.definitions?.values.contains(where:{ $0["datasets"]?.list.contains(set.definition) == true }) == true
+                let compatible = package.definitions?.values.contains(where:{ body in
+                    set.definition == ComponentDataset.documents ?
+                        body["resources"]?.list.contains(where: { $0["type"]?.text == "documents" }) == true :
+                        body["datasets"]?.list.contains(set.definition) == true
+                }) == true
                 if action == "migrationPreview" {
                     guard payload["area"]?.uuid == set.area else { throw Abort(.forbidden) }
                     if compatible { return .object(["compatible":.bool(true)]) }
                     let prepared = try preparedMigration(payload,source:set,package:package)
                     return .object(["migration":prepared.ticket])
                 }
+                let former = set.manager
                 let migrating = payload["migration"] != nil
                 if let ticket = payload["migration"] {
                     let prepared = try preparedMigration(payload,source:set,package:package)
@@ -376,11 +434,19 @@ extension ServerState {
                 }
                 components.datasets[id] = set
                 for i in (bindings ?? []).indices {
-                    if let b = bindings?[i], components.settings[b.id]?["dataset"]?.uuid == id {
-                        if migrating {
-                            bindings?[i].enabled = false
-                            bindings?[i].eligible = false
-                        }
+                    if let b = bindings?[i], Self.datasetIDs(components.settings[b.id]).contains(id) {
+                        var fields = components.settings[b.id]?.objectValue ?? [:]
+                        let grants = fields["slots"]?.objectValue
+                        let manages = grants?.values.contains { $0["dataset"]?.uuid == id && $0["permissions"]?.strings.contains("manage") == true }
+                            ?? (b.component == former?.uuidString)
+                        guard migrating || (manages && former != owner) else { continue }
+                        // A later transfer back must not restore a retired write grant.
+                        if let grants { fields["slots"] = .object(grants.filter { $0.value["dataset"]?.uuid != id }) }
+                        if fields["dataset"]?.uuid == id { fields["dataset"] = nil }
+                        components.settings[b.id] = .object(fields)
+                        cancelComponentReviews([b.id])
+                        bindings?[i].enabled = false
+                        bindings?[i].eligible = false
                         bindings?[i].version += 1
                         bindings?[i].generation = UUID()
                     }

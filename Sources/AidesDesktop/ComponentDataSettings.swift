@@ -4,12 +4,14 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct ComponentDataSettings: View {
+    let workspace: Workspace
     let client: ComponentClient
     let revision: Int
     @Binding var confirmation: ComponentConfirmation?
     @Binding var error: String?
     @ViewState private var detail: DatasetDetail?
     @ViewState private var loading = false
+    @ViewState private var name = ""
 
     private struct DatasetDetail: Identifiable {
         var id: String
@@ -19,6 +21,12 @@ struct ComponentDataSettings: View {
 
     var body: some View {
         Section {
+            if client.catalog?["copies"] != nil {
+                HStack(alignment:.bottom) {
+                    TextField("",text:$name).desktopInput(label:L10n.text("Collection name"))
+                    Button(L10n.text("New collection")) { create() }.disabled(name.trimmed.isEmpty)
+                }
+            }
             ForEach(client.datasets, id: \.fieldID) { dataset in
                 VStack(alignment: .leading, spacing: 8) {
                     Text(dataset.fieldName + " · " + String(dataset.fieldID.prefix(8))).desktopUIFont(.headline)
@@ -28,10 +36,10 @@ struct ComponentDataSettings: View {
                         Text(L10n.text("No managing component")).desktopUIFont(.caption).foregroundStyle(.secondary)
                     }
                     HStack {
-                        Button(L10n.text("View")) { export(dataset, preview: true) }
+                        if !dataset.flag("documents") { Button(L10n.text("View")) { export(dataset, preview: true) } }
                         Menu(L10n.text("Export")) {
                             Button("JSON") { export(dataset) }
-                            Button("CSV") { export(dataset, format: "csv") }
+                            if !dataset.flag("documents") { Button("CSV") { export(dataset, format: "csv") } }
                         }.desktopSelectionControl()
                         Menu(L10n.text("Change manager")) {
                             ForEach(client.installations.filter { !$0.flag("invalid") }, id: \.fieldID) { item in
@@ -48,6 +56,7 @@ struct ComponentDataSettings: View {
                             }
                         }
                     }
+                    if dataset.flag("documents") { copies(dataset) }
                 }
             }
             Button(L10n.text("Restore from JSON…")) { restore() }
@@ -141,6 +150,107 @@ struct ComponentDataSettings: View {
                     catch { self.error = L10n.error(error.localizedDescription) }
                 }
             } catch { self.error = L10n.error(error.localizedDescription) }
+        }
+    }
+}
+
+extension LocalImport {
+    func copyImpact(existing:[ComponentJSON]) -> String {
+        let names = Set(existing.map(\.fieldName))
+        return files.keys.sorted().map { name in
+            name + (names.contains(name) ? " · " + L10n.text("Replaces previous copy and invalidates old references") : "")
+        }.joined(separator:"\n")
+    }
+}
+
+private extension ComponentDataSettings {
+    func create() {
+        guard let area = client.area else { return }
+        Task {
+            do {
+                try await client.change("createCollection",["area":.string(area.uuidString),"name":.string(name.trimmed)],at:revision)
+                name = ""
+            } catch { self.error = L10n.error(error.localizedDescription) }
+        }
+    }
+
+    @ViewBuilder func copies(_ set:ComponentJSON) -> some View {
+        let rows = client.catalog?.items("copies").filter { $0.text("binding") == set.fieldID } ?? []
+        Button(L10n.text("Import copies…")) { selectCopies(set,existing:rows) }.disabled(!workspace.isLocalMode)
+        ForEach(rows,id:\.fieldID) { row in
+            HStack {
+                Text(verbatim:row.fieldName + " · v" + (row["version"]?.printable ?? "")).lineLimit(2)
+                Spacer()
+                Button(L10n.text("View")) { read(row,set:set,save:false) }
+                Button(L10n.text("Export")) { read(row,set:set,save:true) }
+                Button(L10n.text("Remove copy"),role:.destructive) {
+                    guard let id = UUID(uuidString:row.fieldID), let collection = UUID(uuidString:set.fieldID), let version = row["version"]?.intValue else { return }
+                    confirmation = ComponentConfirmation(title:L10n.text("Remove copy?"),
+                        summary:set.fieldName + " · " + row.fieldName,button:L10n.text("Remove"),destructive:true) {
+                            try await edit(.deleteCopy(collection,id,version))
+                        }
+                }
+            }
+        }
+    }
+
+    func read(_ row:ComponentJSON,set:ComponentJSON,save:Bool) {
+        let epoch = client.epoch
+        Task {
+            do {
+                guard let version = row["version"] else { throw ServerError.invalidResponse }
+                let result = try await client.request("copyDetail",["dataset":.string(set.fieldID),"document":.string(row.fieldID),
+                    "version":version,"export":.bool(save)])
+                guard epoch == client.epoch else { return }
+                if !save {
+                    detail = DatasetDetail(id:row.fieldID,title:row.fieldName,text:result.text("text"))
+                    return
+                }
+                guard let bytes = Data(base64Encoded:result.text("content")), LocalImport.digest(bytes) == row.text("digest") else {
+                    throw ServerError.invalidResponse
+                }
+                let panel = NSSavePanel()
+                panel.nameFieldStringValue = row.fieldName
+                panel.begin { result in
+                    guard result == .OK, let url = panel.url, client.epoch == epoch else { return }
+                    do { try bytes.write(to:url,options:.withoutOverwriting) }
+                    catch { self.error = L10n.error(error.localizedDescription) }
+                }
+            } catch { self.error = L10n.error(error.localizedDescription) }
+        }
+    }
+
+    func edit(_ action:ComponentChange) async throws {
+        guard revision == client.revision else { throw ServerError.invalidResponse }
+        let _: ComponentCatalog = try await workspace.authenticated().post(["context","components"],body:ComponentEdit(revision,action))
+        await client.refresh(force:true)
+    }
+
+    func selectCopies(_ set:ComponentJSON,existing:[ComponentJSON]) {
+        guard let id = UUID(uuidString:set.fieldID) else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = true
+        panel.resolvesAliases = false
+        panel.begin { result in
+            guard result == .OK, let url = panel.url else { return }
+            Task {
+                do {
+                    let batch = try await Task.detached {
+                        if url.hasDirectoryPath { return try LocalImport(at:url,documents:true) }
+                        guard LocalImport.formats.contains(url.pathExtension.lowercased()) else { throw StorageError("Unsupported file.") }
+                        let bytes = try LocalImport.read(url,limit:2097152)
+                        return LocalImport(source:LocalImport.digest(bytes),files:[url.lastPathComponent:bytes])
+                    }.value
+                    confirmation = ComponentConfirmation(title:L10n.text("Import copies?"),
+                        summary:[set.fieldName,batch.summary,batch.copyImpact(existing:existing)].joined(separator:"\n"),button:L10n.text("Import")) {
+                        guard client.revision == revision else { throw ServerError.invalidResponse }
+                        let token = UUID(), directory = try await workspace.componentHandoff()
+                        try await Task.detached { try batch.stage(in:directory,id:token) }.value
+                        try await edit(.importCopies(id,token))
+                    }
+                } catch { self.error = L10n.error(error.localizedDescription) }
+            }
         }
     }
 }

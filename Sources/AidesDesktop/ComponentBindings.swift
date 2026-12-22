@@ -14,6 +14,7 @@ struct ComponentEntrySettings: View {
     @ViewState private var edit: BindingDraft?
     @ViewState private var creatingAccount = false
     @ViewState private var datasetName = ""
+    @ViewState private var schemaID = ""
 
     private var bound: [ComponentJSON] {
         client.bindings.filter { $0.text("installation") == item.fieldID &&
@@ -46,10 +47,16 @@ struct ComponentEntrySettings: View {
                         .disabled(!workspace.isLocalMode)
                     if !workspace.isLocalMode { Text(L10n.text("Connect accounts on the host Mac.")).desktopUIFont(.caption) }
                 }
-                if connector?.items("datasets").isEmpty == false {
+                if let schemas = connector?.items("datasets"), !schemas.isEmpty {
+                    if schemas.count > 1 {
+                        Picker(L10n.text("Data structure"),selection:$schemaID) {
+                            Text(L10n.text("None")).tag("")
+                            ForEach(schemas,id:\.fieldID) { schema in Text(schema.fieldName + " · " + schema.fieldID).tag(schema.fieldID) }
+                        }.desktopSelectionControl()
+                    }
                     HStack(alignment: .bottom) {
                         TextField("", text: $datasetName).desktopInput(label: L10n.text("Dataset name"))
-                        Button(L10n.text("Create dataset")) { createDataset() }.disabled(datasetName.trimmed.isEmpty)
+                        Button(L10n.text("Create dataset")) { createDataset() }.disabled(datasetName.trimmed.isEmpty || (schemas.count > 1 && schemaID.isEmpty))
                     }
                 }
             }
@@ -78,7 +85,7 @@ struct ComponentEntrySettings: View {
                         }
                     }
                 }
-                if documents && client.project == nil {
+                if documents && client.project == nil && binding["slots"] == nil {
                     Button(L10n.text("Import library folder…")) { importCopies(binding) }
                         .disabled(!binding.flag("enabled") || !workspace.isLocalMode)
                     ForEach(client.documents.filter { $0.text("binding") == binding.fieldID }, id: \.fieldID) { doc in
@@ -111,6 +118,7 @@ struct ComponentEntrySettings: View {
         Task {
             do {
                 try await client.change("createDataset", ["area": .string(area.uuidString), "name": .string(datasetName.trimmed),
+                    "schema":.string(schemaID.isEmpty ? connector?.items("datasets").first?.fieldID ?? "" : schemaID),
                     "installation": .string(item.fieldID), "entry": .string(entry.fieldID)], at: revision)
                 datasetName = ""
             } catch { self.error = L10n.error(error.localizedDescription) }
@@ -136,7 +144,8 @@ struct ComponentEntrySettings: View {
                 do {
                     let batch = try await Task.detached { try LocalImport(at: url, documents: true) }.value
                     confirmation = ComponentConfirmation(title: L10n.text("Import selected folder?"),
-                        summary: binding.fieldName + " · " + url.lastPathComponent + "\n" + batch.summary,
+                        summary: binding.fieldName + " · " + url.lastPathComponent + "\n" + batch.summary + "\n" +
+                            batch.copyImpact(existing:client.documents.filter { $0.text("binding") == binding.fieldID }),
                         button: L10n.text("Import")) {
                         let token = UUID()
                         let directory = try await workspace.componentHandoff()
@@ -282,9 +291,24 @@ private struct ComponentBindingEditor: View {
                 })
             }
             if !connector.items("datasets").isEmpty || connector.items("resources").contains(where: { $0.text("type") == "documents" }) {
-                link("dataset", L10n.text("Dataset"), client.datasets)
+                let slots = connector.items("datasets") + connector.items("resources").filter { $0.text("type") == "documents" }
+                if client.catalog?["copies"] == nil {
+                    link("dataset", L10n.text("Dataset"), client.datasets)
+                } else {
+                    ForEach(slots,id:\.fieldID) { slot in
+                        ComponentResourceSlot(spec:slot,datasets:client.datasets,binding:$draft.value)
+                    }
+                    if draft.value["slots"] == nil, let legacy = client.datasets.first(where:{ $0.fieldID == draft.value.text("dataset") }) {
+                        Text(L10n.text("Current dataset") + " · " + legacy.fieldName).desktopUIFont(.caption)
+                        Button(L10n.text("Revoke access")) { put("dataset",nil); put("slots",.object([:])) }
+                    }
+                }
+                Picker(L10n.text("Time zone"),selection:string("timeZone",optional:true)) {
+                    Text(L10n.text("System")).tag("")
+                    ForEach(TimeZone.knownTimeZoneIdentifiers,id:\.self) { Text(verbatim:$0).tag($0) }
+                }.desktopSelectionControl()
             }
-            if !connector.items("resources").isEmpty {
+            if connector.items("resources").contains(where: { $0.text("type") != "documents" }) {
                 TextField("", text: Binding(
                     get: { draft.value.strings("resources").joined(separator: "\n") },
                     set: { put("resources", .array($0.components(separatedBy: "\n").map(ComponentJSON.string))) }
@@ -296,9 +320,15 @@ private struct ComponentBindingEditor: View {
                     panel.canChooseDirectories = true
                     panel.canChooseFiles = false
                     panel.resolvesAliases = false
-                    panel.begin { result in if result == .OK { directory = panel.url } }
+                    panel.begin { result in if result == .OK { directory = panel.url; put("revokeDirectory",nil) } }
                 }.disabled(!workspace.isLocalMode)
                 if let directory { Text(directory.path).textSelection(.enabled).desktopUIFont(.caption) }
+                if let label = draft.value["directoryName"]?.stringValue, !draft.value.flag("revokeDirectory") {
+                    Button(L10n.text("Revoke folder access") + " · " + label,role:.destructive) {
+                        directory = nil
+                        put("revokeDirectory",.bool(true))
+                    }
+                }
             }
         } header: {
             DesktopSectionHeader(L10n.text("Resources"))
@@ -440,8 +470,10 @@ extension ComponentClient {
         let account = connections.first {
             $0.fieldID == row.text("connection") && $0["installation"] == row["installation"] && $0["entry"] == row["entry"]
         }
-        let dataset = datasets.first { $0.fieldID == row.text("dataset") }
-        return [account?.fieldName, dataset?.fieldName, row["directoryName"]?.stringValue]
+        let slots = row["slots"]?.objectValue ?? [:]
+        let ids = Set(slots.values.map { $0.text("dataset") } + [row.text("dataset")])
+        let names = datasets.filter { ids.contains($0.fieldID) }.map(\.fieldName).sorted().joined(separator:" · ")
+        return [account?.fieldName, names.isEmpty ? nil : names, row["directoryName"]?.stringValue]
             .compactMap { $0 }.joined(separator: " · ")
     }
 }

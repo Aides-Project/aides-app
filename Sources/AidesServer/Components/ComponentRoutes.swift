@@ -33,6 +33,9 @@ extension OperationGateway {
         if current.components.areaMembers != nil || current.bindings?.isEmpty == false || current.components.pausedAreas != nil {
             try await store.update { $0.migrateComponentMembership() }
         }
+        if current.documents?.isEmpty == false {
+            try await store.update { try $0.migrateDocumentCollections(registry:registry) }
+        }
         let live = Set((current.installed ?? [:]).values.map(\.directoryName))
         if let files = try? ChatAttachmentFiles.list(in:registry.root) {
             for name in files where name.hasSuffix("/") {
@@ -102,16 +105,37 @@ extension ComponentRegistry {
             if binding.enabled, let installed = state.installed?[binding.component] { try verifyContents(installed) }
             try state.bind(binding)
         case .remove(let id): removeLibraries([id], state: &state)
-        case .deleteDocument(let id):
+        case .deleteDocument(let id), .deleteCopy(_,let id,_):
             guard let document = state.documents?.first(where: { $0.id == id }) else { throw Abort(.notFound) }
-            guard state.components.datasets[document.binding] == nil,
-                  try state.activeBinding(document.binding).kind == .connector else { throw Abort(.forbidden) }
+            if var set = state.components.datasets[document.binding] {
+                guard case .deleteCopy(let collection,_,let version) = edit.change, set.id == collection,
+                      document.version == version else { throw Abort(.forbidden) }
+                try state.requireArea(set.area)
+                guard set.definition == ComponentDataset.documents, set.documentIDs.contains(id), set.revision < Int.max else { throw Abort(.forbidden) }
+                set.documentIDs.removeAll { $0 == id }
+                set.revision += 1
+                state.components.datasets[set.id] = set
+            } else {
+                guard case .deleteDocument = edit.change, try state.activeBinding(document.binding).kind == .connector else { throw Abort(.forbidden) }
+            }
             state.documents?.removeAll { $0.id == id }
             deleted.append(file(id))
-        case .importFiles(let binding, let token):
-            let active = try state.activeBinding(binding)
-            guard active.kind == .connector, state.installed?[active.component]?.definition(active)?["resources"]?.list.contains(where:{ $0["type"]?.text == "documents" }) == true
-            else { throw Abort(.forbidden) }
+        case .importFiles(let selected, let token), .importCopies(let selected,let token):
+            let binding: UUID
+            if case .importCopies = edit.change {
+                guard let set = state.components.datasets[selected] else { throw Abort(.notFound) }
+                try state.requireArea(set.area)
+                guard set.definition == ComponentDataset.documents else { throw Abort(.forbidden) }
+                binding = set.id
+            } else {
+                let active = try state.activeBinding(selected)
+                guard active.kind == .connector, state.installed?[active.component]?.definition(active)?["resources"]?.list.contains(where:{ $0["type"]?.text == "documents" }) == true
+                else { throw Abort(.forbidden) }
+                if state.components.settings[selected]?["slots"] != nil {
+                    _ = try state.grantedDocuments(active,slot:nil,permission:"manage")
+                    binding = try state.grantedDataset(active,execution:.object(["action":.string("documents")])).id
+                } else { binding = selected }
+            }
             let batch = try staged(token)
             try LocalImport.makeDirectory(data.appending(path: "Libraries"))
             var documents = state.documents ?? []
@@ -129,6 +153,12 @@ extension ComponentRegistry {
                     documents.append(doc)
                 }
                 state.documents = documents
+                if var set = state.components.datasets[binding] {
+                    guard set.revision < Int.max else { throw Abort(.conflict) }
+                    set.documentIDs = documents.filter { $0.binding == binding }.map(\.id)
+                    set.revision += 1
+                    state.components.datasets[binding] = set
+                } else { try state.migrateDocumentCollections(registry:self) }
             } catch {
                 for url in written { try? FileManager.default.removeItem(at: url) }
                 throw error
@@ -154,7 +184,7 @@ func registerComponentRoutes(_ api: RoutesBuilder, service: AidesService) {
         do { return try await json(gateway.manage(input,device:device,service:service)) }
         catch let error as Abort { throw error }
         catch let error as ComponentAdapterError {
-            throw Abort(error == .conflict ? .conflict : .badRequest,reason:"Component operation: " + String(describing:error))
+            throw Abort(error == .conflict ? .conflict : error == .denied ? .forbidden : .badRequest,reason:"Component operation: " + String(describing:error))
         }
         catch let error as StorageError { throw Abort(.badRequest,reason:error.localizedDescription) }
         catch { throw Abort(.badRequest,reason:"Component request could not be completed.") }
@@ -182,8 +212,10 @@ func registerComponentRoutes(_ api: RoutesBuilder, service: AidesService) {
             }
             let state = await service.store.snapshot()
             try state.requirePairedDevice(device)
-            if case .importFiles = edit.change {
+            switch edit.change {
+            case .importFiles,.importCopies:
                 gateway.index((state.documents ?? []).filter { $0.version == edit.revision + 1 }, store: service.store)
+            default: break
             }
             return try json(gateway.inventory(state, device: device))
         } catch let error as StorageError { throw Abort(.badRequest, reason: error.localizedDescription) }
@@ -232,6 +264,9 @@ extension OperationGateway {
                    $0["execution"]?["adapter"]?.text == "cli" && allowed.contains($0["id"]?.text ?? "")
                }) == true {
                 // Packaged image paths must start with assets/. Never disclose the absolute path here.
+                if let id = state.devices?.host, let profile = state.devices?.profiles.first(where: { $0.id == id && $0.enabled }) {
+                    assets["$workspaceHost"] = .string(profile.alias)
+                }
                 assets["$directoryName"] = .string(URL(fileURLWithPath: directory).lastPathComponent)
             }
             for path in package.hashes.keys where path.hasPrefix("assets/") {
@@ -242,7 +277,7 @@ extension OperationGateway {
         case "runRule","event": return try await service.triggerAutomation(p,device:device)
         case "index":
             return try await officialIndex(service, scope: principal, distribution: distribution)
-        case "export","migrationPreview":
+        case "export","migrationPreview","copyDetail":
             var copy = state
             return try copy.editDataset(p,in:registry)
         default: break
