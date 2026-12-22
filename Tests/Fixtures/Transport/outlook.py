@@ -99,9 +99,10 @@ class Peer(http.server.BaseHTTPRequestHandler):
         assert 'IdType="ImmutableId"' in self.headers["Prefer"]
         url = urllib.parse.urlparse(self.path)
         if url.path == "/v1.0/me":
-            return self.reply(dict(id="Other" if scenario == "account" else "A", mail="me@example.net"))
+            return self.reply(dict(id="Other" if scenario == "account" else "A", mail="other@example.net" if scenario == "compose-identity" else "me@example.net"))
         return self.graph(url, raw, scenario)
 
+    drafts = {}
     boxes = ["Inbox", "Archive", "Trash", "Work", "Drafts", "Sent"]
     item = dict(id="unique", changeKey="0", parentFolderId="Inbox", isDraft=False,
                 subject="Agenda", conversationId="thread", receivedDateTime="2026-01-01T12:00:00Z",
@@ -146,6 +147,40 @@ class Peer(http.server.BaseHTTPRequestHandler):
                 return self.reply({"value":[row],"@odata.deltaLink":root + "?$deltatoken=" + folder + "%2Bt"})
             return self.reply({"value":[],"@odata.nextLink":root + "?$skiptoken=" + folder + "%2Bz%3D"})
 
+        if path == ["messages"] and self.command == "POST":
+            item = json.loads(raw)
+            item.update(id="draft" + str(len(self.drafts)), isDraft=True, changeKey="draft",
+                        parentFolderId="Drafts",hasAttachments=bool(item.get("attachments")))
+            for index, file in enumerate(item.get("attachments", [])):
+                file.update(id="file" + str(index),isInline=False)
+            self.drafts[item["id"]] = item
+            return self.reply(item,201)
+        if len(path) >= 2 and path[0] == "messages" and path[1] in self.drafts:
+            row = self.drafts[path[1]]
+            if path[-1] == "send":
+                assert self.command == "POST" and not raw
+                assert row["bccRecipients"][0]["emailAddress"]["address"] == "private@example.net"
+                assert row["toRecipients"][0]["emailAddress"]["address"] == "reply@example.net"
+                assert row["isDraft"]
+                if scenario == "compose-rejected":
+                    return self.reply({},403)
+                if scenario == "compose-unknown":
+                    return
+                if scenario != "compose-unfiled":
+                    row.update(parentFolderId="Sent",isDraft=False,changeKey="sent",
+                               sentDateTime="2026-01-01T12:00:00Z",internetMessageId="<synthetic@example.net>")
+                if scenario == "compose-lost":
+                    return
+                return self.reply(None,202)
+            if path[-1] == "attachments":
+                parts = row["attachments"]
+                if scenario == "compose-file":
+                    parts = [dict(parts[0],contentBytes="c3dhcA==")]
+                return self.reply(dict(value=parts))
+            result = selected(row)
+            if scenario == "compose-body" and "body" in result:
+                result.update(body=dict(content="changed",contentType="Text"))
+            return self.reply(result)
         if path[-1] == "messages" and self.command == "GET":
             assert "body" not in query["$select"][0]
             result = dict(value=[selected(self.item)])
@@ -157,7 +192,7 @@ class Peer(http.server.BaseHTTPRequestHandler):
             return self.reply(result)
         if path[:2] == ["messages","unique"] and len(path) <= 3 and path[-1] in ["unique","move"]:
             if self.command == "GET":
-                return self.reply(selected(self.item))
+                return self.reply(selected(dict(self.item,changeKey="new") if scenario == "compose-origin" else self.item))
             args = json.loads(raw)
             if self.command == "PATCH":
                 assert set(args) == {"flag"} or set(args) == {"isRead"}

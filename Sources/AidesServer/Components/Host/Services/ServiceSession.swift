@@ -183,3 +183,19 @@ extension ServiceSession {
         mutation.withLock { if $0 == .dispatched { $0 = .unknown } }
     }
 }
+
+extension ServiceSession {
+    /// Graph draft submission is an empty POST, not a general bodyless RPC.
+    func submitOutlookDraft(_ id: String) async throws -> ServiceResponse {
+        guard route.profile == "outlook", route.operation == "send", route.action == "send",
+              route.origin == OutlookOAuth.origin, request.caller == "view",
+              route.scopes.isSuperset(of:["mail.send","mail.draft"]),
+              try endpoint().url().absoluteString == OutlookOAuth.origin + "/v1.0",
+              id.wholeMatch(of:/[A-Za-z0-9_+=-]{1,512}/) != nil else { throw ComponentAdapterError.denied }
+        let url = try endpoint().url(segments:["me","messages",id,"send"])
+        var headers = OutlookOAuth.prefer
+        headers["content-type"] = "application/json"
+        let plan = ServicePlan(method:"POST",headers:headers,body:Data(),mutating:true)
+        return try await deliver(plan,url:url,limit:65536)
+    }
+}

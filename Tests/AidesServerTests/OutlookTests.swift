@@ -84,6 +84,16 @@ struct OutlookTests {
         }
     }
 
+    @Test func composeWorkspace() async throws {
+        try await loopback { peer in
+            try peer.scenario("workspace")
+            let provider = try OutlookOAuth.profile(Self.client)
+            try await OAuthCoordinator.$current.withValue(OAuthCoordinator(providers:[provider],transport:peer.transport)) {
+                try await exercise(peer,compose:true)
+            }
+        }
+    }
+
     private func exercise(_ peer: Peer, compose: Bool = false) async throws {
         let delivery = ComponentDelivery(testHostHandler: {
             if $0.capability == "file" { return try await FileHost.execute($0) }
@@ -94,7 +104,9 @@ struct OutlookTests {
         let service = try await AidesService(host:host)
         let owner = PairedDevice(name:"Host"), remote = PairedDevice(name:"Remote")
         let area = Area(name:"Mail",icon:.book,sortOrder:0)
-        let routes = OutlookService.routes
+        let routes = OutlookService.routes.filter { item in
+            compose || !OutlookService.composeRoutes.contains(where:{ $0.operation == item.operation })
+        }
         let archive: LocalImport
         if let path = ProcessInfo.processInfo.environment[compose ? "AIDES_TEST_OUTLOOK_COMPOSE_ARCHIVE" : "AIDES_TEST_OUTLOOK_ARCHIVE"] {
             archive = try ComponentArchive.unpack(Data(contentsOf:URL(filePath:path)))
@@ -129,7 +141,7 @@ struct OutlookTests {
         let items = try #require(URLComponents(string:start.field("authorization"))?.queryItems)
         let redirect = try #require(items.first(where: { $0.name == "redirect_uri" })?.value)
         let nonce = try #require(items.first(where: { $0.name == "state" })?.value)
-        let callback = try #require(URL(string: redirect + "?code=approved&state=" + nonce))
+        let callback = try #require(URL(string: redirect + (compose ? "?code=compose&state=" : "?code=approved&state=") + nonce))
         let (_, response) = try await URLSession(configuration:.ephemeral).data(from:callback)
         #expect((response as? HTTPURLResponse)?.statusCode == 200)
         let linked = try await gateway.manage(.object(["action":.string("oauthPoll"),
@@ -156,6 +168,9 @@ struct OutlookTests {
             return (source, try #require(state.bindings?.last))
         }
         let account = try HostAccount.decode(#require(await service.store.snapshot().components.connections[id]))
+        if compose {
+            return try await exerciseCompose(peer,host:host,service:service,page:page,device:remote.id,delivery:delivery)
+        }
         func call(_ op: String, _ input: [String:CJ] = [:], key: UUID = UUID(), allow: Bool = true) async throws -> CJ {
             let reply = try await service.invokePage(.object(["action":.string(op == "approve" ? "approve" : "invoke"),
                 "hostCapabilities":HostCapability.advertisement,"binding":.id(page.id),"version":.int(page.version),
