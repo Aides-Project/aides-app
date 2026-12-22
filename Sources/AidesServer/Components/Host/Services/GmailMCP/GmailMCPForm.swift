@@ -6,6 +6,8 @@ struct GmailMCPConfiguration: Sendable {
     let reviewedAt: Date
     let ask: @Sendable (GmailMCPForm) async throws -> String?
 
+    var quota: GmailProjectQuota?
+
     func validate() throws {
         let age = -reviewedAt.timeIntervalSinceNow
         guard !pins.isEmpty, age >= 0, age < 30 * 86_400 else { throw ComponentAdapterError.unavailable }

@@ -23,7 +23,7 @@ struct GmailMCPTests {
             let route = ServiceRoute(profile:"gmailagent",operation:operation,
                 action:action ?? (["change","trash"].contains(operation) ? "update" : "read"),
                 origin:"https://gmailmcp.googleapis.com",endpoint:.specialized,methods:["oauth"],
-                scopes:["mail.agent","mail.list","mail.body","mail.organize","mail.trash","mail.draft","mail.send"],
+                scopes:["mail.agent","mail.list","mail.body","mail.organize","mail.trash","mail.draft","mail.send","mail.forward","mail.attachment"],
                 callers:["agent"],inputs:[],requiresResource:false)
             let binding = ComponentBinding(area:UUID(),component:"test",kind:.connector,entry:"gmailagent")
             let request = HostRequest(input:.object(["change":.string(change)]),operation:.null,execution:.null,settings:.null,
