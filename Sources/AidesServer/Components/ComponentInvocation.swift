@@ -58,6 +58,11 @@ struct ComponentInvocation: Sendable {
                   try state.pageConnector(page).id == binding.id,
                   let definition = package.definition(page),
                   NativePresentation.accepts(definition, capability: payload["presentationVersion"]) else { throw invalid }
+            if page.kind == .widget, ComponentCellMetric.supports(op) {
+                guard payload["readOnly"] == .bool(true), page.projects.isEmpty,
+                      state.components.widgetLayout?[page.id]?["hidden"] != .bool(true),
+                      ComponentCellMetric.resource(in: package.definition(binding)) != nil else { throw invalid }
+            }
             try package.requireClient(payload)
             let key = payload["readOnly"] == .bool(true) ? "dataSources" : "actions"
             if !child && definition[key]?.list.contains(where: { $0["operation"]?.text == name }) != true { throw invalid }
@@ -442,6 +447,9 @@ extension AidesService {
         let name = try payload.field("operation")
         func authorizedKey(_ snapshot:ServerState) throws -> String {
             let operation = try invocation.resolve(snapshot,name:name)
+            if ComponentCellMetric.supports(operation) {
+                try WorkbookMetric.checkCurrent(page, in: snapshot)
+            }
             // Host grants may depend on the origin device, even for the same binding.
             let origin = operation["execution"]?["adapter"] == .string("host") ? CJ.id(device) : .null
             let context = CJ.array([invocation.input,payload["timeZone"] ?? .null,payload["locale"] ?? .null,origin])

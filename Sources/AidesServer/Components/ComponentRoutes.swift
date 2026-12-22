@@ -276,6 +276,10 @@ extension OperationGateway {
             }
             try package.requireClient(p)
             try state.checkPageDependencies(page,definition:definition)
+            if p["checkMetric"] == .bool(true) {
+                try WorkbookMetric.checkCurrent(page, in: state)
+                return .object(["current":.bool(true)])
+            }
             var assets = [String:CJ]()
             if definition["presentationVersion"] != nil, let connector = try? state.pageConnector(page),
                let directory = state.components.directories[connector.id],

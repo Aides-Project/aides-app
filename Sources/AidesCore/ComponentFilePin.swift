@@ -102,9 +102,12 @@ package struct ComponentFileGrant: Codable, Sendable {
     package let entry: String
     package let binding: UUID?
     package let issued: Date
+    package let metric: ComponentCellMetric?
+    package let target: UUID?
 
     package init(pin: ComponentFilePin, actions: Set<String>, resource: String, installation: String,
-                 area: UUID, entry: String, binding: UUID?, issued: Date = .now) {
+                 area: UUID, entry: String, binding: UUID?, issued: Date = .now,
+                 metric: ComponentCellMetric? = nil, target: UUID? = nil) {
         self.pin = pin
         self.actions = actions
         self.resource = resource
@@ -113,5 +116,7 @@ package struct ComponentFileGrant: Codable, Sendable {
         self.entry = entry
         self.binding = binding
         self.issued = issued
+        self.metric = metric
+        self.target = target
     }
 }
