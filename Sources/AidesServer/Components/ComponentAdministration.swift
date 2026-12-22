@@ -140,6 +140,8 @@ extension ServerState {
             fields.merge(try CJ.encoding(binding).objectValue ?? [:]) { _,new in new }
             fields.removeValue(forKey:"generation")
             fields.removeValue(forKey:"directoryID")
+            fields["fileSelections"] = HostFileSelection.visible(.object(fields))
+            fields.removeValue(forKey:"fileGrants")
             if let directory = components.directories[binding.id] { fields["directoryName"] = .string(URL(fileURLWithPath:directory).lastPathComponent) }
             fields.removeValue(forKey:"mcpPins")
             if !localized, [.widget, .view].contains(binding.kind),
@@ -256,6 +258,14 @@ extension ServerState {
             if let connection = raw["connection"]?.uuid {
                 guard let owner = components.connections[connection], owner["installation"]?.uuid == installation,
                       owner["entry"]?.text == entry else { throw Abort(.forbidden) }
+            }
+            if raw["fileTokens"] != nil || components.settings[b.id]?["fileGrants"] != nil {
+                guard definition?["operations"]?.list.contains(where: {
+                    $0["execution"]?["adapter"] == .string("host") &&
+                        ["file","format"].contains($0["execution"]?["capability"]?.text ?? "")
+                }) == true else { throw ComponentAdapterError.denied }
+                try HostFileSelection.edit(raw, prior: components.settings[b.id] ?? .object([:]), binding: b,
+                                           registry: registry, fields: &fields)
             }
             if raw["revokeDirectory"] == .bool(true) {
                 guard raw["directoryToken"] == nil else { throw Abort(.badRequest) }
