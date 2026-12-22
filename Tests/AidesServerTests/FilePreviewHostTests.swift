@@ -76,3 +76,28 @@ extension FilePreviewHostTests {
         #expect(throws:(any Error).self) { try validate("$result.file.handle",type:"string") }
     }
 }
+
+extension FilePreviewHostTests {
+    @Test func boundedProjectionForInlineData() async throws {
+        let table = try await FilePreviewHost.project(name:"sheet.tsv",page:1,token:"inline",check:{}) { limit in
+            #expect(limit == 128 << 10)
+            return Data("cell\t01".utf8)
+        }
+        #expect(table["rows"] == .array([.array([.string("cell"),.string("01")])]))
+        for (name,page) in [("unsafe.html",1),("file.txt",2),("scan.jpg",2),("unknown",1)] {
+            await #expect(throws:(any Error).self) {
+                try await FilePreviewHost.project(name:name,page:page,token:"inline",check:{}) { _ in
+                    Issue.record("unsupported preview read its payload")
+                    return Data()
+                }
+            }
+        }
+        await #expect(throws:ComponentAdapterError.denied) {
+            try await FilePreviewHost.project(name:"file.txt",page:1,token:"inline",
+                check:{ throw ComponentAdapterError.denied }) { _ in
+                Issue.record("a revoked preview accessed bytes")
+                return Data()
+            }
+        }
+    }
+}

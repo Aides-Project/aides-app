@@ -16,29 +16,17 @@ enum FilePreviewHost {
         // A v4 action can pass the entire $result.file from a format
         // operation. A caller-supplied name, digest or type has no authority.
         let descriptor = try stagedDescriptor(selection,token:token,file:file)
-        let ext = (file.name as NSString).pathExtension.lowercased()
         let old = input["compare"]?.stringValue
         let projection: CJ
-        if ["png","jpg","jpeg","pdf"].contains(ext) {
-            guard old == nil, page == 1 || ext == "pdf",
-                  let server = Bundle.main.executableURL else { throw ComponentAdapterError.invalid }
-            projection = try await FormatCapacity.shared.withSlot {
-                let data = try await HostFiles.read(request,handle:token,limit:FormatRegistration.maxBytes)
-                let job = FormatInvocation(previewHandle:token,type:ext == "jpg" ? "jpeg" : ext,page:page)
-                let directory = server.resolvingSymlinksInPath().deletingLastPathComponent()
-                return try await job.run([data],directory:directory,check:request.check).result
-            }
-        } else {
+        if let old {
             guard page == 1 else { throw ComponentAdapterError.invalid }
-            let text = try await readText(request,token:token,name:file.name)
-            if let old {
-                let previous = try await HostFileVault.shared.resolve(old,scope:scope,action:"read")
-                let before = try await readText(request,token:old,name:previous.name)
-                projection = try difference(before,text,original:previous.name)
-            } else if ["csv","tsv"].contains(ext) {
-                projection = try table(text,separator:ext == "csv" ? "," : "\t")
-            } else {
-                projection = .object(["type":.string("text"),"text":.string(text)])
+            let previous = try await HostFileVault.shared.resolve(old,scope:scope,action:"read")
+            let before = try await readText(previous.name) { try await HostFiles.read(request,handle:old,limit:$0) }
+            let text = try await readText(file.name) { try await HostFiles.read(request,handle:token,limit:$0) }
+            projection = try difference(before,text,original:previous.name)
+        } else {
+            projection = try await project(name:file.name, page:page, token:token, check:request.check) {
+                try await HostFiles.read(request,handle:token,limit:$0)
             }
         }
         // Check pins again after parsing and before returning any pixels/text.
@@ -61,12 +49,34 @@ enum FilePreviewHost {
         return expected
     }
 
-    private static func readText(_ request: HostRequest, token:String, name:String) async throws -> String {
+    /// A trusted service can feed an immutable, verified attachment directly
+    /// to the same renderer. The projection never grants file access.
+    static func project(name: String, page: Int, token: String,
+                        check: @escaping @Sendable () async throws -> Void,
+                        read: @escaping @Sendable (Int) async throws -> Data) async throws -> CJ {
+        try await check()
+        let ext = (name as NSString).pathExtension.lowercased()
+        if ["png","jpg","jpeg","pdf"].contains(ext) {
+            guard page > 0, page == 1 || ext == "pdf",
+                  let server = Bundle.main.executableURL else { throw ComponentAdapterError.invalid }
+            return try await FormatCapacity.shared.withSlot {
+                let data = try await read(FormatRegistration.maxBytes)
+                let job = FormatInvocation(previewHandle:token,type:ext == "jpg" ? "jpeg" : ext,page:page)
+                let directory = server.resolvingSymlinksInPath().deletingLastPathComponent()
+                return try await job.run([data],directory:directory,check:check).result
+            }
+        }
+        guard page == 1 else { throw ComponentAdapterError.invalid }
+        let text = try await readText(name, read:read)
+        if ["csv","tsv"].contains(ext) { return try table(text,separator:ext == "csv" ? "," : "\t") }
+        return .object(["type":.string("text"),"text":.string(text)])
+    }
+
+    private static func readText(_ name:String, read:(Int) async throws -> Data) async throws -> String {
         let ext = (name as NSString).pathExtension.lowercased()
         guard ["txt","md","csv","tsv","json","xml","log","yaml","yml","diff","patch"].contains(ext)
         else { throw ComponentAdapterError.unavailable }
-        let bytes = try await HostFiles.read(request,handle:token,limit:128 << 10)
-        return try plainText(bytes)
+        return try await plainText(read(128 << 10))
     }
 
     static func plainText(_ bytes:Data) throws -> String {
