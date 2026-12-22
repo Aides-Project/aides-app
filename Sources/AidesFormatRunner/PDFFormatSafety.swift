@@ -6,6 +6,7 @@ import PDFKit
 final class PDFFormatSafety {
     private var dictionaries = Set<CGPDFDictionaryRef>()
     private var arrays = Set<CGPDFArrayRef>()
+    private var catalogOnly = true
     private var remainingObjects = 100_000
     private var remainingPixels = 96_000_000
     private var remainingDecoded = 64 << 20
@@ -25,7 +26,11 @@ final class PDFFormatSafety {
         complex = document.isEncrypted || !document.allowsDocumentAssembly
         dictionaries.removeAll()
         arrays.removeAll()
+        catalogOnly = true
         try visit(catalog, depth: 0)
+        dictionaries.removeAll()
+        arrays.removeAll()
+        catalogOnly = false
         return document
     }
 
@@ -55,6 +60,26 @@ final class PDFFormatSafety {
                   (1...20_000).contains(box.width), (1...20_000).contains(box.height)
             else { throw FormatFailure.limit }
         }
+        // Only decompress content and resources for selected pages. Resources
+        // can be inherited from the page tree, whose Kids must never be walked
+        // during selected-page decoding.
+        guard let dict = ref.dictionary else { throw FormatFailure.invalid }
+        var contents: CGPDFObjectRef?
+        if CGPDFDictionaryGetObject(dict, "Contents", &contents), let contents {
+            try visit(contents, depth: 0)
+        }
+        var node = dict
+        for _ in 0...48 {
+            var resources: CGPDFObjectRef?
+            if CGPDFDictionaryGetObject(node, "Resources", &resources), let resources {
+                try visit(resources, depth: 0)
+                return
+            }
+            var parent: CGPDFDictionaryRef?
+            guard CGPDFDictionaryGetDictionary(node, "Parent", &parent), let parent else { return }
+            node = parent
+        }
+        throw FormatFailure.limit
     }
 
     private func charge(_ count: Int, _ depth: Int) throws {
@@ -82,7 +107,7 @@ final class PDFFormatSafety {
             var action: CGPDFDictionaryRef?
             if CGPDFDictionaryGetDictionary(dict, "OpenAction", &action) { throw FormatFailure.denied }
         }
-        if name("Subtype") == "Image" {
+        if !catalogOnly, name("Subtype") == "Image" {
             var width = 0, height = 0
             guard CGPDFDictionaryGetInteger(dict, "Width", &width),
                   CGPDFDictionaryGetInteger(dict, "Height", &height),
@@ -122,6 +147,7 @@ final class PDFFormatSafety {
             guard !dictionaries.contains(dict) else { return }
             guard !CGPDFDictionaryGetObject(dict, "F", nil) else { throw FormatFailure.denied }
             try visit(dict, depth: depth)
+            guard !catalogOnly else { return }
             var format = CGPDFDataFormat.raw
             guard let decoded = CGPDFStreamCopyData(stream, &format) else { throw FormatFailure.invalid }
             let count = CFDataGetLength(decoded)

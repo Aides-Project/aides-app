@@ -79,6 +79,18 @@ struct PDFFormatTests {
         }
     }
 
+    @Test func doesNotDecodeUnselectedPageImagesButEnforcesGlobalCatalogRules() async throws {
+        let first: CJ = .object(["pages": .array([.int(1)])])
+        let oversizedScan = fixture(imageWidth: 12001)
+        let result = try await pdfJob([oversizedScan], first)
+        #expect(result.result["pages"]?.arrayValue?.first?["text"] == .string("Alpha"))
+        await #expect(throws: ComponentAdapterError.limit) {
+            try await pdfJob([oversizedScan], .object(["pages": .array([.int(2)])]))
+        }
+        let nested = "/Custom " + String(repeating: "[", count: 60) + "1" + String(repeating: "]", count: 60)
+        await #expect(throws: ComponentAdapterError.limit) { try await pdfJob([fixture(catalog: nested)], first) }
+    }
+
     @Test func blocksActionsAndReportsSignatureFlagsReadOnly() async throws {
         let action = fixture(catalog: "/OpenAction << /S /JavaScript /JS (noop) >>")
         await #expect(throws: ComponentAdapterError.denied) { try await pdfJob([action], .object([:])) }
