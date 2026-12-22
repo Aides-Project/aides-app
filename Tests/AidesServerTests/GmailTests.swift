@@ -41,6 +41,8 @@ struct GmailTests {
 
     @Test func permissions() throws {
         #expect(GmailOAuth.installed == nil)
+        #expect(!ServiceHost.adapters.flatMap { $0.routes }.contains { $0.profile == "gmail" })
+        #expect(GmailService.routes.allSatisfy { $0.callers == ["view"] && $0.methods == ["oauth"] })
         #expect(!OAuthProvider.installed.contains { $0.id == "gmail" })
         let root = GmailOAuth.prefix
         #expect(try GmailOAuth.requested(["mail.send"]) == ["openid",root+"userinfo.email",root+"gmail.send"])
@@ -79,6 +81,223 @@ struct GmailTests {
                 }
             }
         }
+    }
+
+    @Test func workspace() async throws {
+        try await loopback { peer in
+            try peer.scenario("workspace")
+            let provider = try GmailOAuth.profile(Self.client)
+            try await OAuthCoordinator.$current.withValue(OAuthCoordinator(providers:[provider],transport:peer.transport)) {
+                try await exercise(peer)
+            }
+        }
+    }
+
+    private func exercise(_ peer: Peer) async throws {
+        let compose = false
+        let delivery = ComponentDelivery(testHostHandler: {
+            if $0.capability == "file" { return try await FileHost.execute($0) }
+
+            return try await ServiceHost.execute($0,adapters:[GmailService.self],transport:peer.transport)
+        })
+        let host = try Host(environment:["AIDES_DATA_DIR":peer.root.appending(path:"workspace").path])
+        let service = try await AidesService(host:host)
+        let owner = PairedDevice(name:"Host"), remote = PairedDevice(name:"Remote")
+        let area = Area(name:"Mail",icon:.book,sortOrder:0)
+
+        let routes = GmailService.routes
+        let archive: LocalImport
+        if let path = ProcessInfo.processInfo.environment["AIDES_TEST_GMAIL_ARCHIVE"] {
+            archive = try ComponentArchive.unpack(Data(contentsOf:URL(filePath:path)))
+        } else { archive = try fixture(routes,compose:compose) }
+        let registry = ComponentRegistry(workspace:host.directory)
+        let installation = try await service.store.update { state in
+            state.app.devices += [owner,remote]
+            var profile = DeviceProfile(owner.id,alias:"Host",enabled:false)
+            profile.verifiedHost = true
+            state.devices = DeviceBoard()
+            state.devices?.host = owner.id
+            state.devices?.profiles = [profile]
+            state.app.areas.append(area)
+            try registry.install(archive,state:&state)
+            let id = try #require(state.installed?.values.first?.installation)
+            state.components.areaMembers = [area.id:[id.uuidString]]
+            return id
+        }
+        let gateway = OperationGateway(registry:registry)
+        let initial = await service.store.snapshot()
+        let workspace = try #require(initial.workspaceID)
+        let names = routes.map(\.operation) + (compose ? ["filelist","fileinspect"] : [])
+        let permissions = Set(routes.flatMap(\.scopes))
+        let start = try await gateway.manage(.object(["action":.string("oauthBegin"),
+            "workspaceID":.id(workspace), "revision":.int(initial.contextRevision ?? 0),
+            "hostCapabilities":HostCapability.advertisement,"installation":.id(installation),
+            "entry":.string("gmail"),"origin":.string(GmailOAuth.origin),
+            "declaration":.string("gmail"),"name":.string("Work"),"method":.string("oauth"),
+            "subject":.string(Self.subject),"scopes":.array(permissions.map(CJ.string))]), device:owner.id,service:service)
+        let items = try #require(URLComponents(string:start.field("authorization"))?.queryItems)
+        let redirect = try #require(items.first(where: { $0.name == "redirect_uri" })?.value)
+        let nonce = try #require(items.first(where: { $0.name == "state" })?.value)
+        let callback = try #require(URL(string: redirect + (compose ? "?code=compose&state=" : "?code=approved&state=") + nonce))
+        let (_, response) = try await URLSession(configuration:.ephemeral).data(from:callback)
+        #expect((response as? HTTPURLResponse)?.statusCode == 200)
+        let linked = try await gateway.manage(.object(["action":.string("oauthPoll"),
+            "workspaceID":.id(workspace), "flow":try #require(start["flow"])]),device:owner.id,service:service)
+        let id = try linked.identifier("connection")
+        let (_,page) = try await service.store.update { state in
+            var options: [String:CJ] = ["installation":.id(installation),"area":.id(area.id),"kind":.string("connector"),
+                "entry":.string("gmail"), "connection":.id(id), "operations":.array(names.map(CJ.string))]
+
+            if compose {
+                let folder = peer.root.appending(path:"selected")
+                try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false)
+                try Data("safe bytes".utf8).write(to:folder.appending(path:"Agenda.txt"))
+                let grant = ComponentFileGrant(pin:try ComponentFilePin.choose(folder,directory:true),actions:["list","read"],
+                    resource:"attachments",installation:installation.uuidString,area:area.id,entry:"gmail",binding:nil)
+                let token = UUID()
+                try JSONEncoder().encode(grant).write(to: registry.data.appending(path:token.uuidString + ".file-grant"))
+                options["resources"] = .array([.string("attachments")])
+                options["fileTokens"] = .object(["source":.id(token)])
+            }
+            try state.saveBinding(.object(options),registry:registry)
+            let source = try #require(state.bindings?.last)
+            try state.saveBinding(.object(["installation":.id(installation),"area":.id(area.id),"kind":.string("view"),
+                "entry":.string("gmail"),"connector":.id(source.id)]),registry:registry)
+            return (source, try #require(state.bindings?.last))
+        }
+        func call(_ op: String, _ input: [String:CJ] = [:], key: UUID = UUID(), allow: Bool = true) async throws -> CJ {
+            let reply = try await service.invokePage(.object(["action":.string(op == "approve" ? "approve" : "invoke"),
+                "hostCapabilities":HostCapability.advertisement,"binding":.id(page.id),"version":.int(page.version),
+                "area":.id(area.id),"operation":.string(op),"approval":.id(key),"allow":.bool(allow),
+                "requestID":.id(key),"presentationVersion":.int(4),"readOnly":.bool(["folders","inbox"].contains(op)),
+                "input":.object(input)]),device:remote.id,delivery:delivery)
+            if reply["status"] == .string("waiting"), ["open","thread","history"].contains(op) {
+                return try await call("approve",key:key)
+            }
+            return reply
+        }
+        let boxes = try #require(try await call("folders")["data"]?["items"]?.list)
+
+        #expect(boxes.count == 5)
+        try peer.scenario("mismatch")
+        await #expect(throws:ComponentAdapterError.conflict) { try await call("inbox") }
+        try peer.scenario("filtered")
+        let filters: [String:CJ] = ["sender":.string("Alice"), "after":.string("2026-01-01"),
+            "before":.string("2026-01-02"),"keyword":.string("Agenda"), "unread":.bool(true),
+            "folder":.string(""),"cursor":.string("")]
+        let inbox = try #require(try await call("inbox",filters)["data"])
+        let row = try #require(inbox["items"]?.list.first)
+        #expect(row["subject"] == .string("Agenda"))
+        #expect(row["account"] == .string("Work"))
+        #expect(inbox["items"]?.list.count == 1)
+        var next = filters
+        let cursor = try #require(inbox["next"])
+        next["cursor"] = cursor
+        #expect(try await call("inbox",next)["data"]?["items"]?.list.count == 1)
+        next["sender"] = .string("Bob")
+        await #expect(throws: ComponentAdapterError.denied) { try await call("inbox",next) }
+        try peer.scenario("normal")
+        let target = ["id":try #require(row["id"]), "version":try #require(row["version"])]
+        #expect(try await call("thread",target)["data"]?["items"]?.list.count == 1)
+        let preview = try #require(try await call("open",target)["data"]?["contentPreview"])
+        let data = String(decoding: try JSONEncoder().encode(preview), as:UTF8.self)
+        #expect(data.contains("Safe message"))
+        #expect(!data.contains("tracker.example") && !data.contains("bad()"))
+        await #expect(throws: ComponentAdapterError.conflict) {
+            try await call("open",["id":try #require(row["id"]),"version":.string("old")])
+        }
+        func approve(_ op: String, _ input: [String:CJ], key: UUID = UUID()) async throws -> CJ {
+            #expect(try await call(op,input,key:key)["status"] == .string("waiting"))
+            return try #require(try await call("approve",key:key)["data"])
+        }
+        func pin(_ item: CJ) throws -> [String:CJ] {
+            ["id":try #require(item["id"]), "version":try #require(item["version"])]
+        }
+        let star = target.merging(["change":.string("star")]) { _, new in new }
+        let denied = UUID()
+        #expect(try await call("change",star,key:denied)["status"] == .string("waiting"))
+        _ = try await call("approve",key:denied,allow:false)
+        var current = target
+        for action in ["star","unstar","read","unread","archive","move","trash","restore"] {
+            var args = current
+            if action != "trash" { args["change"] = .string(action) }
+            if action == "move" {
+                args["destination"] = boxes[2]["id"]
+                await #expect(throws: ComponentAdapterError.denied) { try await approve("change",args) }
+                args["destination"] = boxes[3]["id"]
+            }
+            let receipt = try await approve(action == "trash" ? "trash" : "change",args)
+            #expect(receipt["status"] == .string("verified"))
+            if action == "star" {
+                #expect(receipt["starred"] == .bool(true))
+                await #expect(throws: ComponentAdapterError.conflict) { try await approve("change",star) }
+            }
+            if action == "trash" { #expect(receipt["folder"] == .string("TRASH")) }
+            if action == "restore" { #expect(receipt["folder"] == .string("INBOX")) }
+            current = try pin(receipt)
+        }
+
+
+        let first = try #require(try await call("history")["data"])
+        #expect(first["rebuilt"] == .bool(true) && first["unread"] == .int(1))
+        let original = ["cursor":try #require(first["cursor"])]
+        try peer.scenario("repeat")
+        await #expect(throws:ComponentAdapterError.limit) { try await call("history",original) }
+        try peer.scenario("normal")
+        let delta = try #require(try await call("history",original)["data"])
+        #expect(delta["rebuilt"] == .bool(false) && delta["changed"] == .int(2))
+        try peer.scenario("expired")
+        #expect(try await call("history",["cursor":try #require(delta["cursor"])])["data"]?["rebuilt"] == .bool(true))
+        await #expect(throws:ComponentAdapterError.denied) { try await call("history",["cursor":cursor]) }
+        let renamed = try await approve("folderrename",pin(boxes[4]).merging(["name":.string("New")]) { _,v in v })
+        #expect(renamed["name"] == .string("New"))
+        await #expect(throws:ComponentAdapterError.conflict) { try await approve("folderdelete",pin(boxes[3])) }
+        await #expect(throws:ComponentAdapterError.conflict) { try await approve("folderdelete",pin(boxes[0])) }
+        #expect(try await approve("folderdelete",pin(renamed))["status"] == .string("verified"))
+    }
+
+    private func fixture(_ routes: [ServiceRoute], compose: Bool) throws -> LocalImport {
+        let manifest = #"""
+        {"id":"demo","name":"Demo","schemaVersion":1,"minAidesVersion":"0.8.0","version":"1.0.0",
+         "connectors":[{"id":"gmail","name":"Source","entry":"connector/source.json"}],
+         "views":[{"id":"gmail","name":"Panel","entry":"views/panel.json","requires":["connector:gmail"]}]}
+        """#
+        var operations = routes.map { route in
+            let method = route.action == "refresh" ? "read" : route.action == "send" ? "create" : route.action
+            let resource = route.operation == "attach" ? #""resources":["attachments"],"# : ""
+            let capability = route.action == "refresh" ? "sync" : "service"
+            let output = route.operation == "open" ? #""properties":{"title":{"type":"string"},"status":{"type":"string"},"contentPreview":{"type":"object","additionalProperties":true}},"# : ""
+            return #"""
+            {\#(resource)"id":"\#(route.operation)","name":"Test","effects":["\#(method)","outbound"],"availability":["\#(route.callers.sorted().last!)"],
+            "connection":"gmail","input":{"type":"object","additionalProperties":true},
+            "output":{"type":"object",\#(output)"additionalProperties":true},
+            "execution":{"adapter":"host","capability":"\#(capability)","action":"\#(route.action)","version":1,"profile":{"id":"gmail"}}}
+            """#
+        }
+        let resources = compose ? #""resources":[{"id":"attachments","type":"directory"}],"# : ""
+        if compose {
+            for (id,action) in [("filelist","list"),("fileinspect","read")] {
+                operations.append(#"""
+                {"id":"\#(id)","name":"File","resources":["attachments"],"effects":["read"],"availability":["view"],
+                 "input":{"type":"object","additionalProperties":true},"output":{"type":"object","additionalProperties":true},
+                 "execution":{"adapter":"host","version":1,"capability":"file","action":"\#(action)"}}
+                """#)
+            }
+        }
+        let body = #"""
+        {\#(resources)"connections":[{"id":"gmail","origin":"https://gmail.googleapis.com"}],"operations":[\#(operations.joined(separator:","))]}
+        """#
+        let reads = ["folders","inbox"] + (compose ? ["filelist","localdrafts","identities"] : [])
+        let sources = reads.map { #"{"id":"\#($0)","operation":"\#($0)"}"# }
+        var actions = routes.filter { $0.callers.contains("view") && !reads.contains($0.operation) }
+            .map { #"{"id":"\#($0.operation)","operation":"\#($0.operation)"}"# }
+        if compose { actions.append(#"{"id":"fileinspect","operation":"fileinspect"}"#) }
+        let view = #"""
+        {"title":"Panel","dataSources":[\#(sources.joined(separator:","))],"actions":[\#(actions.joined(separator:","))],
+         "layout":[{"type":"text","text":"Mail"}]}
+        """#
+        return LocalImport(source:"test",files:["component.json":Data(manifest.utf8),
+            "connector/source.json":Data(body.utf8),"views/panel.json":Data(view.utf8)])
     }
 }
 #endif

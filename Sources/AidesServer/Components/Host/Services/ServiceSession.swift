@@ -199,3 +199,16 @@ extension ServiceSession {
         return try await deliver(plan,url:url,limit:65536)
     }
 }
+
+extension ServiceSession {
+    /// Gmail trash/untrash require an empty POST. No arbitrary verb or path.
+    func gmailTrash(_ id: String, restore: Bool) async throws -> ServiceResponse {
+        guard route.profile == "gmail", route.operation == (restore ? "change" : "trash"),
+              route.action == "update", route.scopes.contains(restore ? "mail.organize" : "mail.trash"),
+              request.caller == "view", route.origin == GmailOAuth.origin,
+              try endpoint().url().absoluteString == GmailOAuth.origin + "/gmail/v1/users/me",
+              id.wholeMatch(of:/[A-Za-z0-9_-]{1,512}/) != nil else { throw ComponentAdapterError.denied }
+        let url = try endpoint().url(segments:["messages",id,restore ? "untrash" : "trash"])
+        return try await deliver(ServicePlan(method:"POST",headers:[:],body:Data(),mutating:true),url:url,limit:128 << 10)
+    }
+}
