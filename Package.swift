@@ -7,6 +7,8 @@ let enableSparkle = ProcessInfo.processInfo.environment["AIDES_ENABLE_SPARKLE"] 
 let enableMLX = ProcessInfo.processInfo.environment["AIDES_ENABLE_MLX"] != "0"
 
 var dependencies: [Package.Dependency] = [
+    .package(url: "https://github.com/apple/swift-nio.git", exact: "2.105.0"),
+    .package(url: "https://github.com/apple/swift-nio-ssl.git", exact: "2.37.6"),
     .package(url: "https://github.com/vapor/vapor.git", exact: "4.115.1"),
     .package(url: "https://github.com/swift-server/async-http-client.git", exact: "1.37.0")
 ]
@@ -54,6 +56,11 @@ let package = Package(
             name: "AidesServer",
             dependencies: [
                 "AidesCore", "AidesExecution",
+                .product(name: "NIOCore", package: "swift-nio"),
+                .product(name: "NIOPosix", package: "swift-nio"),
+                .product(name: "NIOHTTP1", package: "swift-nio"),
+                .product(name: "NIOTLS", package: "swift-nio"),
+                .product(name: "NIOSSL", package: "swift-nio-ssl"),
                 .product(name: "Vapor", package: "vapor"),
                 .product(name: "AsyncHTTPClient", package: "async-http-client")
             ]
