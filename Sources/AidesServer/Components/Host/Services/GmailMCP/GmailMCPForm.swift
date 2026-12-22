@@ -7,6 +7,7 @@ struct GmailMCPConfiguration: Sendable {
     let ask: @Sendable (GmailMCPForm) async throws -> String?
 
     var quota: GmailProjectQuota?
+    var lease: (@Sendable () async throws -> Void)?
 
     func validate() throws {
         let age = -reviewedAt.timeIntervalSinceNow
