@@ -28,10 +28,22 @@ struct MailStorage: Codable, Sendable {
     static func scope(_ session: ServiceSession) throws -> String {
         let account = try session.principal(), binding = session.request.binding
         guard let generation = binding.generation else { throw ComponentAdapterError.denied }
-        return try TaskBasis.fingerprint([account.workspace.uuidString, account.owner.uuidString,
+        let value = try TaskBasis.fingerprint([account.workspace.uuidString, account.owner.uuidString,
             account.installation.uuidString, account.declaration, account.origin, account.subject,
             account.id.uuidString, account.generation.uuidString, binding.area.uuidString,
             binding.id.uuidString, generation.uuidString, String(binding.version)])
+        return account.declaration == "gmail" ? gmailPrefix(account.id) + value : value
+    }
+
+    // Keep Google's disconnect purge independent of binding generations
+    // and stale Areas. This prefix contains only the local connection key.
+    private static func gmailPrefix(_ connection: UUID) -> String { "gmail/" + connection.uuidString + "/" }
+
+    mutating func forgetGmail(_ connection: UUID) {
+        let prefix = Self.gmailPrefix(connection)
+        drafts = drafts.filter { !$0.value.scope.hasPrefix(prefix) }
+        remote = remote.filter { !$0.value.scope.hasPrefix(prefix) }
+        submissions = submissions.filter { !$0.value.scope.hasPrefix(prefix) }
     }
 
     func read(_ input: CJ, scope: String, list: Bool) throws -> CJ {

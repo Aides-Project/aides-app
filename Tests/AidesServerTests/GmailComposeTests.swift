@@ -47,6 +47,14 @@ extension GmailTests {
         #expect(reply["to"] == .string("reply@example.net"))
         #expect(reply["bcc"] == .string(""))
         #expect(reply["body"]?.text.contains("evil") == false)
+        for mode in ["reply","forward"] {
+            let template = try await run("compose",["mode":.string(mode),"from":.string("me@example.net"),
+                "id":try #require(row["id"]),"version":try #require(row["version"])])
+            #expect(template["to"] == .string(mode == "reply" ? "reply@example.net" : ""))
+            #expect(template["subject"] == .string(mode == "reply" ? "Re: Agenda" : "Fwd: Agenda"))
+            #expect(template["bcc"] == .string("") && template["attachments"] == .string(""))
+            #expect(template["body"]?.text.contains("hidden@example.net") == false)
+        }
         var fields = try #require(reply.objectValue)
         fields.removeValue(forKey:"status")
         fields["body"] = .string("final body")
@@ -127,12 +135,33 @@ extension GmailTests {
         #expect(!journal.contains("@example.net") && !journal.contains("final body") && !journal.contains("Agenda.txt"))
         let localAgain = try await run("localopen",["local":try #require(local["local"]),"revision":try #require(local["revision"])])
         #expect(localAgain["bcc"] == fields["bcc"])
+        let pending = UUID()
+        _ = try await call("localdraft",fields.merging(["local":.string(""),"revision":.string("")]) { _,v in v },key:pending)
+        let snapshot = await current.store.snapshot()
+        let connection = try #require(snapshot.components.connections.keys.first)
+        let account = try HostAccount.decode(#require(snapshot.components.connections[connection]))
+        var untouched = try #require(snapshot.components.mail)
+        let beforeOther = (untouched.drafts.count,untouched.remote.count,untouched.submissions.count)
+        untouched.forgetGmail(UUID())
+        #expect(untouched.drafts.count == beforeOther.0 && untouched.remote.count == beforeOther.1)
+        #expect(untouched.submissions.count == beforeOther.2)
+        var uninstall = snapshot
+        uninstall.uninstallComponent(account.installation.uuidString)
+        #expect(uninstall.components.mail?.drafts.isEmpty == true)
+        #expect(uninstall.components.mail?.submissions.isEmpty == true)
+        #expect(uninstall.components.receipts[pending]?["payload"] == nil)
+        let receipt = try await OAuthCoordinator.current.disconnect(account,device:account.owner,service:current,
+                                                                    revision:snapshot.contextRevision ?? 0)
+        #expect(receipt["local"] == .string("disconnected") && receipt["provider"] == .string("accepted"))
+        let cleaned = await current.store.snapshot()
+        #expect(cleaned.components.mail?.drafts.isEmpty == true)
+        #expect(cleaned.components.mail?.remote.isEmpty == true)
+        #expect(cleaned.components.mail?.submissions.isEmpty == true)
+        #expect(cleaned.components.receipts[pending]?["payload"] == nil)
+        await #expect(throws:(any Error).self) { try await call("approve",key:pending) }
+        #expect(try submissions() == 5)
     }
-}
-#endif
 
-#if DEBUG
-extension GmailTests {
     @Test func canonicalDraftAndBoundedMIME() throws {
         var fields = Dictionary(uniqueKeysWithValues:MailCompose.keys.map { ($0,CJ.string("")) })
         fields["from"] = .string("me@example.net")

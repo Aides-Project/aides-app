@@ -55,6 +55,26 @@ struct GmailTests {
         }
     }
 
+    @Test func mixedUseIsDenied() {
+        let account = CJ.object(["declaration":.string("gmail"),"method":.string("oauth"),"origin":.string(GmailOAuth.origin)])
+        func allowed(_ capability: String, _ id: String, _ profile: String = "gmail", automatic: Bool = false) -> Bool {
+            let execution: CJ = .object(["adapter":.string("host"),"capability":.string(capability),
+                                          "profile":.object(["id":.string(profile)])])
+            let op: CJ = .object(["connection":.string("gmail"),"id":.string(id),"execution":execution])
+            return GmailService.allows(op,account:account,automatic:automatic)
+        }
+        #expect(allowed("service","inbox",automatic:true))
+        #expect(!allowed("service","history",automatic:true))
+        #expect(!allowed("service","compose",automatic:true))
+        #expect(!allowed("service","find","gmailagent"))
+        #expect(!allowed("service","send","fastmail"))
+        #expect(!allowed("model","generate"))
+        #expect(!allowed("file","write"))
+        #expect(!allowed("sync","refresh"))
+        let forbidden = Set(["find","extract","refresh","snapshot"])
+        #expect(forbidden.isDisjoint(with:GmailService.routes.map(\.operation)))
+    }
+
     @Test func delegated() async throws {
         try await loopback { peer in
             let provider = try GmailOAuth.profile(Self.client)

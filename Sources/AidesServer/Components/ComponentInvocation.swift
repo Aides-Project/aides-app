@@ -45,6 +45,10 @@ struct ComponentInvocation: Sendable {
                   account["installation"]?.text == binding.component, account["entry"]?.text == binding.entry else { throw invalid }
             guard let definition = package.definition(binding) else { throw invalid }
             try state.checkConnection(account,id:connection,operation:op,definition:definition)
+            if account["declaration"] == .string("gmail") || account["origin"] == .string(GmailOAuth.origin) {
+                guard !child, source.name == "view", GmailService.allows(op,account:account,
+                    automatic:payload["readOnly"] == .bool(true)) else { throw invalid }
+            }
             if let url = execution["url"]?.text {
                 guard url.hasPrefix((try account.field("origin"))+"/") else { throw invalid }
             }
