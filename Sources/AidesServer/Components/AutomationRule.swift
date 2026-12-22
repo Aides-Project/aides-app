@@ -138,6 +138,7 @@ struct AutomationRule: Codable, Sendable {
         guard enabled, state.componentsEnabled(area), current == nil, spent < budget else { return false }
         if trigger == .record { return false }
         if let retryAfter, now < retryAfter { return false }
+        if let throttle = syncThrottle(in: state), now < throttle { return false }
         if !pending.isEmpty { return true }
         if trigger == .schedule, let next, next <= now { return true }
         if trigger == .data, let dataset { return dataRevision != state.components.datasets[dataset]?.revision }
@@ -225,6 +226,10 @@ extension ServerState {
                     if device != rule.device { result["result"] = nil }
                     result["stale"] = .bool(rule.syncStale)
                     result["issue"] = rule.syncIssue.map { .string($0.label) }
+                    if let until = rule.syncThrottle(in: self), until > Int(Date.now.timeIntervalSince1970) {
+                        result["issue"] = .string("throttled")
+                        result["retryAfter"] = .int(max(rule.retryAfter ?? 0, until))
+                    }
                     if let draft = try? components.checkpoint(rule.id)?.draft {
                         result["pages"] = .int(draft.pages)
                         result["rebuilding"] = .bool(draft.rebuilding)

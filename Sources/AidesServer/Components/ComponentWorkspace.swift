@@ -14,6 +14,7 @@ struct ComponentWorkspace: Codable, Sendable {
     var rules = [UUID:CJ]()
     // Bounded private read checkpoints. Never included in the public rule projection.
     var sync: [UUID:Data]?
+    var syncThrottle: [UUID:Int]?
     var receipts = [UUID:CJ]()
     var shares: [UUID:CJ]?
     var directories = [UUID:String]()
@@ -50,6 +51,9 @@ extension ServerState {
         detach(ids)
         bindings?.removeAll { ids.contains($0.id) }
         installed?[key] = nil
+        for (id, row) in components.connections where row["installation"]?.text == key {
+            components.syncThrottle?[id] = nil
+        }
         components.connections = components.connections.filter { $0.value["installation"]?.text != key }
         for id in components.datasets.keys where components.datasets[id]?.manager?.uuidString == key {
             components.datasets[id]?.manager = nil

@@ -11,6 +11,13 @@ extension AutomationRule {
         return HostCapability.isSync(op["execution"]) && HostContract.permits(op, "automation")
     }
 
+    func syncThrottle(in state: ServerState) -> Int? {
+        guard let limits = state.components.syncThrottle,
+              let connection = state.components.settings[binding]?["connection"]?.uuid,
+              let until = limits[connection], isSync(in: state) else { return nil }
+        return until
+    }
+
     var syncStale: Bool {
         guard let lastRefresh else { return true }
         let now = Int(Date().timeIntervalSince1970)
@@ -39,6 +46,23 @@ extension AutomationRule {
         result = nil
         etag = nil
         resumes = nil
+    }
+}
+
+/// A projected snapshot is not a new authorization. Pin its originating
+/// rule until the service has finished mapping the view or widget output.
+struct SyncLease: Sendable {
+    let rule: UUID
+    let version: Int
+    let lastRefresh: Int
+    let lock: String
+    let result: CJ
+
+    func check(in state: ServerState) throws {
+        guard let raw = state.components.rules[rule], let source = try? state.automation(raw),
+              source.version == version, source.lock == lock, source.lastRefresh == lastRefresh,
+              source.result == result, state.components.sync?[rule] != nil,
+              (try? source.validate(state)) != nil else { throw ComponentAdapterError.denied }
     }
 }
 

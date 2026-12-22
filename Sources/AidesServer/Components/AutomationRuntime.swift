@@ -120,6 +120,11 @@ extension ServerState {
                     var delay = 30 << faults
                     if case .throttled(let requested) = rule.syncIssue {
                         delay = max(delay, min(requested, 253_402_300_799 - seconds))
+                        if let connection = components.settings[rule.binding]?["connection"]?.uuid {
+                            let prior = components.syncThrottle?[connection] ?? 0
+                            if components.syncThrottle == nil { components.syncThrottle = [:] }
+                            components.syncThrottle?[connection] = max(prior, seconds + delay)
+                        }
                     }
                     rule.retryAfter = seconds + delay
                     if rule.syncIssue == .unknown {

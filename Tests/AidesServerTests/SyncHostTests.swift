@@ -16,10 +16,12 @@ private enum SyncFixtureAdapter: ServiceAdapter {
     ]
     typealias Fetch = @Sendable (ServiceSession, ServiceSyncCursor) async throws -> ServiceSyncPage
     @TaskLocal static var fetch: Fetch?
+    @TaskLocal static var afterRead: (@Sendable () async throws -> Void)?
     @TaskLocal static var version = "v1"
     static func execute(_ session: ServiceSession) async throws -> CJ {
         if session.route.action == "read" {
             let cache = try await session.cachedSync(operation:"refresh", input:.object([:]), queryVersion:version)
+            if cache != nil { try await afterRead?() }
             return .object(["ok": .bool(cache != nil)])
         }
         guard let fetch else { throw ComponentAdapterError.invalid }
@@ -193,6 +195,44 @@ struct SyncHostTests {
         #expect(state.components.rules[id]?["lastRefresh"] == nil)
         #expect(state.components.rules[id]?["status"] != .string("failed"))
         #expect(state.components.rules[id]?["status"] != .string("running"))
+    }
+
+    @Test func lateCachedResultRevokedAndOtherAreaRespectsAccountBackoff() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let f = try await AccountFixture(root)
+        let account = try await f.connect()
+        let (source,page) = try await f.bind(account,in:f.area)
+        let (other,_) = try await f.bind(account,in:f.second)
+        let (independent,_) = try await f.bind(f.connect(["subject":.string("tenant-two")]),in:f.second)
+        let id = try await f.installRule(source)
+        let also = try await f.installRule(other)
+        let separate = try await f.installRule(independent)
+        try await f.queue(id)
+        try await f.run { _,_ in .page([],next:nil,baseline:"ok") }
+        try await f.queue(id)
+        try await f.run { _,_ in throw SyncFailure.rateLimited(seconds:300) }
+        let pause: @Sendable () async throws -> Void = {
+            _ = try await f.manage("pauseRule",["rule":.id(id),"enabled":.bool(false)],as:f.remote.id)
+        }
+        await #expect(throws:ComponentAdapterError.denied) {
+            try await SyncFixtureAdapter.$afterRead.withValue(pause) {
+                try await f.call(page,"list",using:SyncFixtureAdapter.delivery)
+            }
+        }
+        #expect(try await f.rule(id).status == .paused)
+        try await f.queue(also)
+        try await f.queue(separate)
+        try await f.run { session,_ in
+            #expect(session.request.binding.id == independent.id)
+            return .page([],next:nil,baseline:"unrelated")
+        }
+        #expect(try await f.rule(also).spent == 0)
+        #expect(try await f.rule(separate).status == .completed)
+        _ = try await f.manage("disconnect",["connection":.id(account.id)])
+        let state = await f.service.store.snapshot()
+        #expect(state.components.syncThrottle?[account.id] == nil)
+        #expect(state.components.sync?[separate] != nil)
     }
 
     @Test func liveTLSRateLimitLateRetryAndUnknown() async throws {

@@ -90,6 +90,7 @@ extension ServiceSession {
         }
         let state = await request.store.snapshot()
         var newest: SyncSnapshot?
+        var lease: SyncLease?
         for (id, raw) in state.components.rules where raw["binding"]?.uuid == request.binding.id {
             guard let rule = try? state.automation(raw), rule.device == request.device,
                   rule.input == input, rule.operation == operation, rule.isSync(in: state),
@@ -98,6 +99,10 @@ extension ServiceSession {
                   saved.queryVersion == queryVersion, saved.committed != nil, saved.selector == request.selector,
                   time > (newest?.lastRefresh ?? 0) else { continue }
             newest = SyncSnapshot(result: result, lastRefresh: time, stale: rule.syncStale)
+            lease = SyncLease(rule:id, version:rule.version, lastRefresh:time, lock:rule.lock, result:result)
+        }
+        if let lease {
+            syncLeases.withLock { $0[lease.rule] = lease }
         }
         try await check()
         return newest
