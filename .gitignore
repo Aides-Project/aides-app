@@ -7,3 +7,5 @@ dist/
 xcuserdata/
 .env
 .env.*
+Helpers/AidesOffice/bin/
+Helpers/AidesOffice/obj/
