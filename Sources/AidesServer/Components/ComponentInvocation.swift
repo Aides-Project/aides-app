@@ -66,6 +66,15 @@ struct ComponentInvocation: Sendable {
                       ComponentCellMetric.resource(in: package.definition(binding)) != nil else { throw invalid }
             }
             try package.requireClient(payload)
+            // A model action on a mixed-purpose connector cannot prove a
+            // form value was typed by a person rather than copied from mail.
+            if execution["adapter"] == .string("host"), execution["capability"] == .string("model") {
+                let account = settings["connection"]?.uuid.flatMap { state.components.connections[$0] }
+                guard !ContentUse.mail(execution,account:account),
+                      package.definition(binding)?["operations"]?.list.contains(where: {
+                          $0["execution"].map { ContentUse.mail($0) } == true
+                      }) != true else { throw invalid }
+            }
             // OCR is an explicit page action, never an automatic data source.
             if payload["readOnly"] == .bool(true), execution["adapter"] == .string("host"),
                execution["capability"] == .string("system"), execution["action"] == .string("ocr") { throw invalid }

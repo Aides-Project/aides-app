@@ -7,12 +7,14 @@ struct MailTurn: Sendable {
     let binding: UUID
     let stamp: String
     let expires: Date
+    let installationGeneration: UUID?
     var pending = [UUID:[String:CJ]]()
     var evidence = [UUID:CJ]()
     var reply: String?
 
     init(_ binding: ComponentBinding, request: ContextRequest, state: ServerState) throws {
         self.binding = binding.id
+        installationGeneration = state.installed?[binding.component]?.generation
         stamp = try state.actionStamp(request)
         expires = Date.now.addingTimeInterval(900)
     }
@@ -27,7 +29,8 @@ struct MailTurn: Sendable {
               let model = state.app.models.first(where: { $0.id == pin.modelID }),
               (try? state.validateRequest(run,model:model)) != nil,
               basis.componentEpoch == state.components.areaEpochs?[binding.area],
-              basis.allows(binding, package: package),
+              installationGeneration != nil, package.generation == installationGeneration,
+              basis.bindings[binding.id.uuidString] == (try? TaskBasis.fingerprint(binding)),
               basis.operationGrants?[binding.id.uuidString] == (try? state.agentGrant(binding,settings)),
               stamp == (try? state.actionStamp(pin)) else { return false }
         return true
@@ -66,6 +69,20 @@ extension ServerState {
         guard message.role == .assistant, let turn = context.mail[message.id], let text = turn.reply,
               turn.active(message.id, in:self) else { return message }
         return Message(text,role:.assistant,now:message.createdAt,id:message.id)
+    }
+
+    /// Volatile approval details must never be reconstructed from a digest.
+    /// Unknown effects are deliberately left for manual reconciliation.
+    var interruptedMailApprovals: Set<UUID> {
+        let reviews = Set(components.receipts.values.compactMap { row -> UUID? in
+            guard row["mail"] == .bool(true), row["status"] == .string("waiting"),
+                  let task = row["task"]?.uuid, context.mail[task] == nil else { return nil }
+            return task
+        })
+        return Set(runs.compactMap { run in
+            reviews.contains(run.id) && (run.status == .queued || run.status == .waiting && run.error == "componentApproval")
+                ? run.id : nil
+        })
     }
 
     mutating func pruneMail() {

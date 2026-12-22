@@ -49,9 +49,11 @@ extension FastmailTests {
             #expect(review["summary"]?.text.contains("fixture") == true)
             let decision = OperationDecision(id:try review.identifier("operationID"),fingerprint:try review.field("digest"),
                                              sequence:try #require(details.sequence),approve:true)
-            let disk = try #require(try StateStore<ServerState>.readExisting(directory:service.host.directory))
+            var disk = try #require(try StateStore<ServerState>.readExisting(directory:service.host.directory))
             #expect(disk.context.mail.isEmpty)
             #expect(throws:(any Error).self) { try disk.componentReview(task,device:device) }
+            disk.recoverChatQueue()
+            #expect(disk.runs.first?.status == .cancelled)
             _ = try await service.decide(task,input:decision,device:device)
             let claim = try #require(try await store.claimQueuedReply())
             let snapshot = await latest()
@@ -77,6 +79,7 @@ extension FastmailTests {
         }
         let (claim, resumed) = try await approved("extract",target)
         var turn = resumed
+        #expect(!turn.needsLookup)
         let plan = try turn.plan(.reply,model:model)
         let policy = DispatchPolicy(claim:claim,model:model,plan:plan,registry:registry)
         let bodies = Mutex<[String]>([])
@@ -106,7 +109,7 @@ extension FastmailTests {
         let result = try await modelGateway.invoke(policy)
         let body = try #require(bodies.withLock { $0.first })
         #expect(body.contains("Safe message"))
-        for hidden in ["tracker.example","bad()","api.fastmail.com","Agenda m5","Hidden mailbox alias","synthetic-model-token"] {
+        for hidden in ["tracker.example","bad()","api.fastmail.com","Agenda m0","Agenda m5","Hidden mailbox alias","synthetic-model-token"] {
             #expect(!body.contains(hidden))
         }
         try await store.update { state in

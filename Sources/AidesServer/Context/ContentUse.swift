@@ -55,11 +55,15 @@ enum ContentUse {
             return
         }
         guard let basis = request.mailBasis, request.localModel == basis.target.provider.isLocal,
+              request.profile == account.declaration,
               permits(request.operation, account: row, basis: basis,
                       explicit: basis.selectedConnectors?.contains(request.binding.id) == true) else {
             throw ComponentAdapterError.denied
         }
         if request.operation["id"] == .string("find") {
+            for value in request.input.objectValue?.values ?? [:].values {
+                if let text = value.stringValue { _ = try screen(text) }
+            }
             let terms = ["keyword","sender","after","before","folder"]
             guard request.input["unread"] == .bool(true) || terms.contains(where: {
                 request.input[$0]?.stringValue?.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty == false

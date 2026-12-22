@@ -93,7 +93,8 @@ extension ComponentInvocation {
             let model = basis.target
             let destination = model.provider.isLocal ? "Local" : model.provider.rawValue
             target += "\nOne-turn mail access → " + destination + " · " + model.identifier
-            if let reviewer = basis.reviewer { target += " · Local review " + reviewer.identifier }
+            if let connection = model.connection { target += " · " + String(connection.uuidString.prefix(8)) }
+            if let reviewer = basis.reviewer, !model.provider.isLocal { target += " · Local review " + reviewer.identifier }
             target += "\n" + (op["id"] == .string("find") ? "Up to five senders, dates, subjects and references" :
                 op["id"] == .string("extract") ? "Selected message excerpt" : "Status only")
         }
