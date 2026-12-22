@@ -1,0 +1,89 @@
+#if DEBUG
+import Foundation
+import Testing
+@testable import AidesServer
+
+struct ServiceTransportTests {
+    private func fixture(_ mode: String = "http", _ body: (ServiceTransport) async throws -> Void) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let server = Process(), pipe = Pipe()
+        let script = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: "Fixtures/Transport/loopback.py")
+        server.executableURL = URL(filePath: "/usr/bin/python3")
+        server.arguments = ["-I", script.path, mode]
+        server.currentDirectoryURL = root
+        server.standardOutput = pipe
+        server.standardError = FileHandle.nullDevice
+        try server.run()
+        defer { server.terminate(); server.waitUntilExit() }
+        let line = String(decoding: pipe.fileHandleForReading.availableData, as: UTF8.self)
+        let port = try #require(Int(line.trimmingCharacters(in: .whitespacesAndNewlines)))
+        let anchor = try Data(contentsOf: root.appending(path: "ca.der"))
+        try await body(ServiceTransport(loopbackTestAnchor: anchor, port: port))
+    }
+
+    @Test func tlsAndHeaders() async throws {
+        try await fixture { transport in
+            let api = try ServiceEndpoint(official: "https://origin.test")
+            let wrong = try ServiceEndpoint(official: "https://wrong.test")
+            let url = try api.url()
+            await #expect(throws: ServiceTransportError.connection) {
+                try await transport.send(wrong, url: wrong.url(), method: "GET")
+            }
+            for header in [["Host": "other.test"], ["Authorization": "secret\r\nX: wrong"],
+                           ["Connection": "upgrade"], ["Content-Length": "200"], ["Cookie": "foo"]] {
+                await #expect(throws: ServiceTransportError.request) {
+                    try await transport.send(api, url: url, method: "GET", headers: header)
+                }
+            }
+            await #expect(throws: ServiceTransportError.endpoint) {
+                try await transport.send(api, url: url, method: "MOVE", headers: ["Destination": "https://wrong.test"])
+            }
+            let response = try await transport.send(api, url: api.url(segments: ["limit"]), method: "GET")
+            #expect(response.status == 429 && response.retryAfter == 100)
+            let bytes = Data(repeating: 42, count: 130_000)
+            let echo = try await transport.send(api, url: api.url(segments: ["binary"]), method: "PUT", body: bytes)
+            #expect(echo.status == 200 && echo.body == bytes)
+        }
+    }
+
+    @Test func noInheritedCredentials() async throws {
+        try await fixture { transport in
+            let api = try ServiceEndpoint(official: "https://origin.test")
+            let headers = ["Authorization": "Bearer fixture", "Prefer": "hidden"]
+            let url = try api.url(segments: ["start"])
+            let hosts: Set<String> = ["download.test"]
+            await #expect(throws: ServiceTransportError.redirect) {
+                try await transport.send(api, url: url, method: "GET", headers: headers)
+            }
+            for path in ["loop", "cross"] {
+                await #expect(throws: ServiceTransportError.redirect) {
+                    try await transport.download(api, url: api.url(segments: [path]), headers: headers, ticketHosts: hosts, limit: 100)
+                }
+            }
+            await #expect(throws: ServiceTransportError.request) {
+                try await transport.ticket("https://download.test/final", hosts: hosts, headers: headers, limit: 100)
+            }
+            let final = try await transport.download(api, url: url, headers: headers, ticketHosts: hosts, limit: 100)
+            #expect(final.body == Data("clean".utf8))
+        }
+    }
+
+    @Test func bounded() async throws {
+        try await fixture { transport in
+            let api = try ServiceEndpoint(official: "https://origin.test")
+            await #expect(throws: ServiceTransportError.limit) {
+                try await transport.send(api, url: api.url(), method: "GET", limit: 1)
+            }
+            await #expect(throws: ServiceTransportError.response) {
+                try await transport.send(api, url: api.url(segments: ["encoded"]), method: "GET")
+            }
+            await #expect(throws: ServiceTransportError.timeout) {
+                try await transport.send(api, url: api.url(segments: ["slow"]), method: "GET", timeout: 1)
+            }
+        }
+    }
+}
+#endif
