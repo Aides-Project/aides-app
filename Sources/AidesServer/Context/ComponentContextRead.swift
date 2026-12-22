@@ -69,6 +69,11 @@ struct ComponentContextRead: Sendable {
             if let origin = account?["origin"]?.stringValue, let url = exec["url"]?.stringValue,
                !url.hasPrefix(origin + "/") { return false }
             switch adapter {
+            case "host":
+                guard current, !child, local || (explicit && binding.eligible),
+                      !effects.contains("outbound") || explicit, !effects.contains("delete") || explicit,
+                      op["resources"]?.list.isEmpty != false || settings["resources"]?.strings.isEmpty == false else { return false }
+                return true
             case "storage":
                 guard let data = try? state.grantedDataset(binding, execution: exec),
                       data.area == binding.area else { return false }

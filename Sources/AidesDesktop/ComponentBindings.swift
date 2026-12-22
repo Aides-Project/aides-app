@@ -314,7 +314,10 @@ private struct ComponentBindingEditor: View {
                     set: { put("resources", .array($0.components(separatedBy: "\n").map(ComponentJSON.string))) }
                 ), axis: .vertical).lineLimit(2...6).desktopInput(.multiline, label: L10n.text("Resource identifiers, one per line"))
             }
-            if connector.items("operations").contains(where: { ["files","cli","mcp"].contains($0["execution"]?.text("adapter") ?? "") }) {
+            if connector.items("operations").contains(where: {
+                ["files","cli","mcp"].contains($0["execution"]?.text("adapter") ?? "") ||
+                    ($0["execution"]?["adapter"] == .string("host") && $0["execution"]?["capability"] == .string("command"))
+            }) {
                 Button(directory?.lastPathComponent ?? L10n.text("Choose folder…")) {
                     let panel = NSOpenPanel()
                     panel.canChooseDirectories = true

@@ -1,0 +1,138 @@
+import AidesCore
+import Foundation
+
+/// Created by the gateway after resolving a live binding. No user-supplied
+/// path, account, target, effect or endpoint is accepted as authority.
+struct HostRequest: Sendable {
+    let input: CJ
+    let operation: CJ
+    let execution: CJ
+    let settings: CJ
+    let action: String
+    let capability: String
+    let caller: String
+    let profile: String?
+    let binding: ComponentBinding
+    let device: UUID
+    let id: UUID
+    let target: UUID?
+    let directory: URL?
+    let host: Host?
+    let store: StateStore<ServerState>
+    let selector: String?
+    let localModel: Bool?
+    let conditional: ConditionalRead?
+    let check: @Sendable () async throws -> Void
+    let credential: @Sendable () async throws -> String?
+
+    fileprivate func perform(_ kind: HostCapability) async throws -> CJ {
+        switch kind {
+        case .file: try await FileHost.execute(self)
+        case .format: try await FormatHost.execute(self)
+        case .account: try await AccountHost.execute(self)
+        case .content: try await ContentHost.execute(self)
+        case .sync: try await SyncHost.execute(self)
+        case .service: try await ServiceHost.execute(self)
+        case .system: try await SystemHost.execute(self)
+        case .command: try await CommandHost.execute(self)
+        case .model: try await ModelHost.execute(self)
+        }
+    }
+}
+
+extension ComponentInvocation {
+    /// Bind both the approval and long-running reads to one installation,
+    /// provider account, source device and execution host. A same-id edit
+    /// (including an automatic package replacement) invalidates this lease.
+    func hostGrant(_ op: CJ, in state: ServerState) throws -> String {
+        guard let workspace = state.workspaceID, let package = state.installed?[binding.component],
+              package.storageKey == binding.component, let generation = package.generation,
+              let definition = package.definition(binding), let minimum = package.manifest.minAidesVersion,
+              let execution = op["execution"], execution["adapter"] == .string("host"),
+              let schema = op["input"], try PackageContract.supports(minimum)
+        else { throw ComponentAdapterError.denied }
+        try ComponentExecutionContract.validate(op,in:definition,path:"host",minimum:minimum)
+        try ComponentSchema.check(input,schema)
+        if let connection = op["connection"] {
+            guard let declaration = definition["connections"]?.list.first(where: { $0["id"] == connection }),
+                  let key = settings["connection"]?.uuid, let account = state.components.connections[key],
+                  account["origin"] == declaration["origin"], account["origin"]?.stringValue != nil
+            else { throw ComponentAdapterError.denied }
+        }
+        _ = try hostSelector(op)
+        var pins = [workspace.uuidString, generation.uuidString, package.manifest.version, package.digest ?? "",
+                    state.devices?.host?.uuidString ?? "", device.uuidString, source.name, areaEpoch?.uuidString ?? "",
+                    try TaskBasis.fingerprint(op), try TaskBasis.fingerprint(binding), try state.agentGrant(binding,settings)]
+        if case .page(let page) = source {
+            pins.append(try TaskBasis.fingerprint(page))
+            pins.append(try TaskBasis.fingerprint(state.components.settings[page.id]))
+        }
+        return try TaskBasis.fingerprint(pins)
+    }
+
+    private func hostSelector(_ op:CJ) throws -> String? {
+        guard op["resources"]?.list.isEmpty == false else {
+            guard input["resource"] == nil else { throw ComponentAdapterError.denied }
+            return nil
+        }
+        let allowed = settings["resources"]?.strings ?? []
+        guard let value = input["resource"] == nil && allowed.count == 1 ? allowed.first : input["resource"]?.stringValue,
+              allowed.contains(value), !value.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
+              value.utf8.count <= 512, !value.contains(where:{ $0.isNewline || $0 == "\0" })
+        else { throw ComponentAdapterError.denied }
+        return value
+    }
+
+    func executeHost(_ op:CJ, state:ServerState, grant:String) async throws -> CJ {
+        guard let execution = op["execution"], let kind = HostCapability(rawValue:execution["capability"]?.text ?? ""),
+              let action = execution["action"]?.stringValue, let name = op["id"]?.stringValue,
+              let output = op["output"], let record = state.installed?[binding.component],
+              let entry = record.manifest.connectors?.first(where: { $0.id == binding.entry }),
+              try JSONEncoder().encode(input).count <= 512 << 10 else { throw ComponentAdapterError.invalid }
+        _ = try ComponentRead.entry(record,path:"component.json",registry:gateway.registry)
+        _ = try ComponentRead.entry(record,path:entry.entry,registry:gateway.registry)
+        let check: @Sendable () async throws -> Void = {
+            try Task.checkCancellation()
+            let current = await store.snapshot()
+            guard try resolve(current,name:name) == op, try hostGrant(op,in:current) == grant else {
+                throw ComponentAdapterError.denied
+            }
+            if Self.needsApproval(op, payload:payload) {
+                let row = current.components.receipts[id]
+                guard row?["status"] == .string("dispatching"), row?["hostGrant"] == .string(grant),
+                      row?["digest"]?.text == (try TaskBasis.fingerprint(payload)) else { throw ComponentAdapterError.denied }
+            }
+            try Task.checkCancellation()
+        }
+        let local: Bool?
+        if case .agent(let request) = source { local = request.basis?.target.provider.isLocal == true }
+        else { local = nil }
+        let request = HostRequest(input:input, operation:op, execution:execution, settings:settings,
+            action:action, capability:kind.rawValue, caller:source.name, profile:execution["profile"]?["id"]?.stringValue,
+            binding:binding, device:device, id:id, target:state.devices?.host,
+            directory:state.components.directories[binding.id].map { URL(fileURLWithPath:$0,isDirectory:true) },
+            host:host, store:store, selector:try hostSelector(op), localModel:local, conditional:delivery.conditional,
+            check:check, credential:{
+                try await check()
+                guard op["connection"] != nil else { return nil }
+                guard let host, let key = settings["connection"]?.uuid else { throw ComponentAdapterError.denied }
+                return try host.apiKey(for:key)
+            })
+        try await check()
+        let result:CJ
+        do {
+            #if DEBUG
+            if let handler = delivery.testHostHandler { result = try await handler(request) }
+            else { result = try await request.perform(kind) }
+            #else
+            result = try await request.perform(kind)
+            #endif
+        } catch let error as ComponentAdapterError { throw error }
+        catch is CancellationError { throw CancellationError() }
+        catch { throw ComponentAdapterError.failed }
+        guard try JSONEncoder().encode(result).count <= 1 << 20 else { throw ComponentAdapterError.limit }
+        try ComponentSchema.check(result,output)
+        try await check()
+        return result
+    }
+}
