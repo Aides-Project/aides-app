@@ -106,3 +106,45 @@ extension ComponentInboxTests {
         #expect(!PageField.valid(folder.updating("required",.bool(true)),value:.string(""),choices:["other"]))
     }
 }
+
+extension ComponentInboxTests {
+    @Test func reviewConsumesEachSelectionOnlyAfterVerificationAndNeverChangesTargets() throws {
+        let epoch = UUID()
+        let binding = try json(#"{"id":"v","version":2,"connectorVersion":7}"#)
+        let account = InboxAccount(binding:binding,account:"a",label:"A",operations:["change"])
+        let rows = try json(#"[{"id":"x","version":"v1"},{"id":"y","version":"v2"}]"#).arrayValue ?? []
+        let read = try json(#"{"id":"read","operation":"change","input":{"id":"$row.id","version":"$row.version","change":"read"}}"#)
+        let move = try json(#"{"id":"move","operation":"change","input":{"id":"$row.id","version":"$row.version","change":"move","destination":"$state.destination"}}"#)
+        let trash = try json(#"{"id":"trash","operation":"trash","input":{"id":"$row.id","version":"$row.version"}}"#)
+        let forged = read.updating("input",try json(#"{"id":"x","version":"v1","change":"read"}"#))
+        let draft = InboxReview(epoch:epoch,account:account,rows:rows,actions:[read,move,trash,forged])
+        var review = try #require(draft)
+        #expect(review.actions == [read,move])
+        #expect(InboxReview(epoch:epoch,account:account,rows:rows + rows,actions:[read]) == nil)
+        review.selected = ["y","x","foreign"]
+        review.prepare(trash,folders:[])
+        review.destination = "foreign"
+        review.prepare(move,folders:[])
+        review.prepare(move,folders:[try json(#"{"id":"foreign","role":"trash"}"#)])
+        #expect(review.action == nil)
+        review.prepare(read,folders:[])
+        #expect(review.targets == rows)
+        #expect(review.take(epoch:UUID(),binding:binding) == nil)
+        #expect(review.take(epoch:epoch,binding:binding.updating("id",.string("other"))) == nil)
+        #expect(review.take(epoch:epoch,binding:binding.updating("connectorVersion",.number(8))) == nil)
+        #expect(review.take(epoch:epoch,binding:binding) == rows.first)
+        #expect(review.take(epoch:epoch,binding:binding) == nil)
+        for status in ["denied","unknown","failed","waiting","ok","partial"] {
+            var interrupted = review
+            #expect(interrupted.acknowledge(.object(["status":.string(status)])) == false)
+            #expect(interrupted.take(epoch:epoch,binding:binding) == nil)
+            #expect(interrupted.verified == 0)
+        }
+        let receipt = try json(#"{"status":"verified"}"#)
+        #expect(review.acknowledge(receipt) == true)
+        #expect(review.acknowledge(receipt) == false)
+        #expect(review.take(epoch:epoch,binding:binding) == rows.last)
+        #expect(review.acknowledge(receipt) == true)
+        #expect(review.take(epoch:epoch,binding:binding) == nil)
+    }
+}

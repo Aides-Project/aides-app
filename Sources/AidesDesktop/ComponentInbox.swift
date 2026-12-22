@@ -59,9 +59,20 @@ extension ComponentClient {
                   let message = inbox["output"]?["properties"]?["items"]?["items"],
                   Set(message.strings("required")).isSuperset(of:["id","version","account","subject","sender","date","folder","unread","starred"])
             else { return nil }
+            var allowed = Set(connector.strings("operations"))
+            let scopes = account.strings("scopes")
+            for (operation,scope) in [("change","mail.organize"),("trash","mail.trash")] {
+                let action = ComponentJSON.object(["operation":.string(operation)])
+                guard scopes.contains(scope), let op = nativeHostOperation(action,page:view),
+                      op["execution"]?["capability"] == .string("service"),
+                      op["execution"]?["action"] == .string("update"),
+                      op["execution"]?["profile"] == inbox["execution"]?["profile"],
+                      op["connection"] == inbox["connection"], op.strings("availability").contains("view")
+                else { allowed.remove(operation); continue }
+            }
             let label = account.fieldName + " · " + String(connector.fieldID.prefix(8))
             return InboxAccount(binding:view, account:account.fieldID, label:label,
-                                operations:Set(connector.strings("operations")))
+                                operations:allowed)
         }
         let candidates = pages("view")
         guard candidates.contains(current), let first = account(current) else { return [] }

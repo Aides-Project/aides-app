@@ -234,8 +234,9 @@ struct PageReadBatch {
     }
 }
 
-private struct ComponentPanel: View {
+struct ComponentPanel: View {
     let workspace: Workspace
+    @ViewState private var review: InboxReview?
     @ViewState private var filePreview: ComponentFilePreview?
     @ViewState private var contentPreview: ComponentContentPreview?
 
@@ -330,14 +331,18 @@ private struct ComponentPanel: View {
                 }
                 Button { launch { form.result = nil; await refresh() } } label: {
                     Label(L10n.text("Reload"), systemImage: "arrow.clockwise")
-                }.labelStyle(.iconOnly).help(L10n.text("Reload")).disabled(busy || waiting != nil || (isMetric && !canRead))
+                }.labelStyle(.iconOnly).help(L10n.text("Reload")).disabled(review != nil || busy || waiting != nil || (isMetric && !canRead))
             }.buttonStyle(.plain)
             if let inbox {
                 Label(inbox.label,systemImage:"person.crop.circle").desktopUIFont(.headline)
                     .textSelection(.enabled)
             }
             if let message { Text(message).foregroundStyle(DesktopWarning()).textSelection(.enabled) }
-            if let page, !isMetric || canRead {
+            if let page, let batch = Binding($review) {
+                InboxReviewView(review:batch,page:page,folders:data["folders"]?.items("items") ?? [],
+                    pending:busy || waiting != nil,submit:submitReviewed,close:closeReview)
+                    .disabled(busy || waiting != nil)
+            } else if let page, !isMetric || canRead {
                 if !page.sources.isEmpty && !busy && message == nil &&
                     data.values.allSatisfy({ ComponentPage.rows($0).isEmpty }) {
                     Text(page.emptyMessage ?? L10n.text("No results")).foregroundStyle(.secondary)
@@ -348,7 +353,7 @@ private struct ComponentPanel: View {
                                   connector: client.bindings.first { $0.fieldID == binding.text("connector") },
                                   documents: client.documents,offers:offers,
                                   refresh: { launch { form.result = nil; await refresh() } },
-                                  inboxMode:inbox != nil, highlightedRecord:highlight)
+                                  inboxMode:inbox != nil, selectMessages:selectMessages, highlightedRecord:highlight)
                     .disabled(busy || waiting != nil || uncertain)
                 if let output = form.result, !page.rendersResult {
                     ComponentResult(output: output)
@@ -432,6 +437,34 @@ private struct ComponentPanel: View {
             work?.cancel()
             work = nil
         }
+    }
+
+    private var selectMessages: (() -> Void)? {
+        guard let inbox, let page,
+              let draft = InboxReview(epoch:client.epoch,account:inbox,rows:data["inbox"]?.items("items") ?? [],
+                                      actions:page.content.items("actions")) else { return nil }
+        return { form.result = nil; review = draft }
+    }
+
+    private func closeReview() {
+        guard !busy, waiting == nil else { return }
+        let changed = review?.action != nil
+        review = nil
+        if changed {
+            form.result = nil
+            form.fields = form.fields.updating("destination",.string(""))
+            data["inbox"] = nil
+            launch { await refresh() }
+        }
+    }
+
+    private func submitReviewed() {
+        guard !busy, work == nil, waiting == nil, !uncertain,
+              let action = review?.action, let row = review?.take(epoch:client.epoch,binding:binding) else { return }
+        if action.fieldID == "move" {
+            form.fields = form.fields.updating("destination",.string(review?.destination ?? ""))
+        }
+        perform(action.fieldID,row:row)
     }
 
     private var displayData: [String:ComponentJSON] {
@@ -567,6 +600,7 @@ private struct ComponentPanel: View {
                 for id in ["folders","inbox"] {
                     if let value = data[id], !["ok","empty","partial"].contains(value.text("status")) {
                         data[id] = value.updating("items",.array([])).updating("next",nil)
+                        if id == "inbox" { form.result = nil; contentPreview = nil }
                     }
                 }
                 if let notice = InboxAccount.notice(for:data["folders"]) {
@@ -601,6 +635,7 @@ private struct ComponentPanel: View {
     }
 
     private func revoke() async {
+        review = nil
         stopReading()
         fileReceipt = nil
         filePreview = nil
@@ -650,12 +685,12 @@ private struct ComponentPanel: View {
     private func resolve(_ approval: ComponentJSON, allow: Bool) {
         guard let id = approval["approval"] else { return }
         launch {
-            await apply(approval: allow ? id : nil) { try await client.pageRequest("approve", binding: binding,
+            await apply(approval: allow ? id : nil, rejected: !allow) { try await client.pageRequest("approve", binding: binding,
                 fields: ["approval": id, "allow": .bool(allow)]) }
         }
     }
 
-    private func apply(approval: ComponentJSON? = nil, _ operation: () async throws -> ComponentJSON) async {
+    private func apply(approval: ComponentJSON? = nil, rejected: Bool = false, _ operation: () async throws -> ComponentJSON) async {
         busy = true
         let submitted = form.fields
         let epoch = client.epoch
@@ -665,8 +700,21 @@ private struct ComponentPanel: View {
             try Task.checkCancellation()
             busy = false
             form.result = nil
-            if response.text("status") == "denied" { await revoke(); return }
+            if response.text("status") == "denied" {
+                if review != nil, rejected {
+                    message = L10n.text("Permission denied.")
+                    return
+                }
+                await revoke()
+                return
+            }
             if try process(response) {
+                if review != nil {
+                    if review?.acknowledge(response["data"]) != true {
+                        message = L10n.text("Delivery is unconfirmed. Check the destination before retrying.")
+                    }
+                    return
+                }
                 let action = form.actionID.flatMap { page?.action($0) }
                 if var output = response["data"], output["contentPreview"] != nil {
                     guard submitted == form.fields, epoch == client.epoch,
