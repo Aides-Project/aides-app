@@ -204,8 +204,11 @@ final class ComponentClient {
         body["binding"] = id
         body["version"] = version
         body["area"] = .string(area.uuidString)
-        body["timeZone"] = .string(TimeZone.current.identifier)
-        body["locale"] = .string(Locale.current.identifier(.bcp47))
+        // Approval reuses the original request, including its time zone and locale.
+        if action == "invoke" {
+            body["timeZone"] = .string(TimeZone.current.identifier)
+            body["locale"] = .string(Locale.current.identifier(.bcp47))
+        }
         let item = installations.first { $0.fieldID == binding.text("installation") }
         let required = item?["presentations"]?[binding.text("kind") + "." + binding.text("entry")]?.intValue
         if let required, !NativePresentation.supported.contains(required) {
