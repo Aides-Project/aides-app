@@ -32,9 +32,10 @@ struct FileSaveFixture {
         "widgets":[{"id":"card","name":"Card","entry":"widgets/card.json","requires":["connector:source"]}],
         "views":[{"id":"panel","name":"Panel","entry":"views/panel.json","requires":["connector:source"]}]}
         """#
-        let reads = ["list","plan","receipt","compare","transform","scope","pinned","rename"], writes = ["create","move","update","delete"]
+        let rules = ["rename","duplicates"]
+        let reads = ["list","plan","receipt","compare","transform","scope","pinned"] + rules, writes = ["create","move","update","delete"]
         func descriptor(_ name: String) -> String {
-            let operation = ["plan","receipt","compare","scope","rename"].contains(name) ? "read" : (name == "pinned" ? "list" : name)
+            let operation = (["plan","receipt","compare","scope"] + rules).contains(name) ? "read" : (name == "pinned" ? "list" : name)
             let availability = name == "pinned" ? #""view","widget""# : #""view""#
             let capability = name == "transform" ? "format" : "file"
             let effect = reads.contains(name) ? "read" : (name == "move" ? "update" : name)
@@ -53,7 +54,7 @@ struct FileSaveFixture {
         {"resources":[{"id":"file","type":"directory"}],"operations":[\#((reads + writes).map(descriptor).joined(separator: ","))]}
         """#
         let view = #"""
-        {"title":"Panel","dataSources":[\#(controls(reads.filter { $0 != "rename" }))],"actions":[{"id":"explicit","operation":"scope"},\#(controls(writes + ["rename"]))],"layout":[{"type":"text","text":"Files"}]}
+        {"title":"Panel","dataSources":[\#(controls(reads.filter { !rules.contains($0) }))],"actions":[{"id":"explicit","operation":"scope"},\#(controls(writes + rules))],"layout":[{"type":"text","text":"Files"}]}
         """#
         let card = #"""
         {"title":"Card","dataSources":[{"id":"pin","operation":"pinned"}],"layout":[{"type":"list","source":"pin","fields":["name"]}]}
