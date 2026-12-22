@@ -107,6 +107,25 @@ struct ScheduledComponentTests {
         #expect(state.components.rules[id]?["spent"] == .int(0))
         try state.advanceNotices(id,now:time)
         let poll = CJ.object(["action":.string("notices"),"workspace":.id(workspace)])
+        var edited = state
+        var raw = try #require(edited.components.rules[id]?.objectValue)
+        raw["budget"] = .int(2)
+        let plan = try edited.automation(.object(raw))
+        let first = try #require(plan.notification?.items.first { $0.record == "1" })
+        edited.components.rules[id] = try .encoding(plan)
+        var updated = try #require(record("1","09:00",2).objectValue)
+        updated["title"] = .string("Revised title")
+        edited.components.datasets[data]?.records["reminders"] = [.object(updated),record("2","09:00")]
+        edited.components.datasets[data]?.revision += 1
+        try edited.advanceNotices(id,now:time+1)
+        let queue = try edited.automation(#require(edited.components.rules[id]))
+        let replacement = try #require(queue.notification?.items.first { $0.record == "1" })
+        #expect(queue.spent == 2 && replacement.version == 2 && replacement.id != first.id)
+        #expect(try edited.notices(poll,device:f.device.id,now:time+1)["items"]?.list.count == 2)
+        edited.components.datasets[data]?.records["reminders"] = [record("1","09:00",3),record("2","09:00")]
+        edited.components.datasets[data]?.revision += 1
+        try edited.advanceNotices(id,now:time+2)
+        #expect(try edited.notices(poll,device:f.device.id,now:time+2)["items"]?.list.count == 0)
         #expect(try state.notices(poll,device:f.peer.id,now:time)["items"]?.list.count == 0)
         let response = try state.notices(poll,device:f.device.id,now:time)
         let items = try #require(response["items"]?.list)

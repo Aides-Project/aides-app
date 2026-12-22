@@ -113,6 +113,19 @@ extension ServerState {
             plan.next = nil
             for i in plan.items.indices {
                 let item = plan.items[i]
+                if item.status == "offline", now >= item.due, now-item.due < 3600 {
+                    // A title edit before pickup supersedes the queued event even at the budget limit.
+                    // Never reissue an event that a client may already have displayed.
+                    var lookup = plan.execution.objectValue ?? [:]
+                    lookup["action"] = .string("get")
+                    let match = try? access.dataset.query(.object(lookup),input:.object(["id":.string(item.record)]),
+                        projection:access.projection)
+                    if let row = match?["item"], let version = row["version"]?.intValue, version > item.version,
+                       plan.due(row,zone:rule.timeZone) == item.due {
+                        plan.items[i] = .init(id:UUID(),record:item.record,version:version,due:item.due,status:"offline")
+                        continue
+                    }
+                }
                 if (try? plan.current(item,state:self,rule:rule,now:now)) == nil { plan.items[i].status = "expired" }
                 else if item.status == "offline" && now-item.due >= 3600 { plan.items[i].status = "missed" }
             }
