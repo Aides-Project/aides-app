@@ -4,7 +4,7 @@ import Foundation
 import Testing
 @testable import AidesServer
 
-private struct AccountFixture {
+struct AccountFixture {
     let service: AidesService
     let owner = PairedDevice(name:"Host")
     let remote = PairedDevice(name:"Viewer")

@@ -249,6 +249,8 @@ extension OperationGateway {
         let state = await service.store.snapshot()
         let principal = try policy.page(device,in:state)
         switch action {
+        case "oauthProfiles","oauthBegin","oauthPoll","oauthCancel":
+            return try await OAuthCoordinator.current.manage(p,gateway:self,device:device,service:service)
         case "revision": return .object(["backgroundUpdates":.bool(true),"revision":.int(state.contextRevision ?? 0),
                                          "widgetRevision":.int(state.components.widgetRevision ?? 0)])
         case "updates":
@@ -317,6 +319,12 @@ extension OperationGateway {
         default: break
         }
         guard let revision = p["revision"]?.intValue, revision == state.contextRevision else { throw Abort(.conflict) }
+        if action == "disconnect", let id = p["connection"]?.uuid,
+           let row = state.components.connections[id], row["method"] == .string("oauth") {
+            let account = try HostAccount.decode(row)
+            guard account.id == id else { throw ComponentAdapterError.denied }
+            return try await OAuthCoordinator.current.disconnect(account,device:device,service:service,revision:revision)
+        }
         if action == "rotateAccount" || (action == "connect" && (p["declaration"] != nil || p["method"] != nil)) {
             return try await registerHostAccount(p,device:device,service:service)
         }
