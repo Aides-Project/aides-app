@@ -4,6 +4,11 @@ import Foundation
 import Testing
 @testable import AidesServer
 
+private actor ServiceSink {
+    var data = Data()
+    func append(_ bytes: Data) { data.append(bytes) }
+}
+
 private enum SyntheticService: ServiceAdapter {
     static let routes: [ServiceRoute] = ["read", "update", "forbidden", "downgrade"].map { name in
         ServiceRoute(profile: "test", operation: name,
@@ -19,6 +24,14 @@ private enum SyntheticService: ServiceAdapter {
               key == "a" else { throw ComponentAdapterError.denied }
         switch request.action {
         case "read":
+            if let tag = request.input["version"]?.stringValue {
+                let sink = ServiceSink()
+                try await session.stream(path: [key], etag: tag, total: 1_048_578, limit: 2 << 20) {
+                    await sink.append($0)
+                }
+                let expected = Data(repeating: 65, count: 1 << 20) + Data("BC".utf8)
+                return .object(["ok": .bool(await sink.data == expected)])
+            }
             let first = try await session.send(.get, path: [key])
             try first.requireSuccess()
             let initial = try session.endpoint().url(segments: [key])
@@ -157,6 +170,11 @@ struct ServiceGatewayTests {
         #expect(try await call("approve", key:deny, allow:false)["status"] == .string("denied"))
         #expect(!FileManager.default.fileExists(atPath:calls.path))
         #expect(try await call("read")["data"]?["ok"] == .bool(true))
+        let streamed = try await call("read", ["version": .string(#""before""#)])
+        #expect(streamed["data"]?["ok"] == .bool(true))
+        await #expect(throws: ComponentAdapterError.conflict) {
+            try await call("read", ["version": .string(#""changed""#)])
+        }
         let success = UUID()
         let review = try await call("update", change, key:success)
         #expect(review["review"]?["target"]?.text.contains("https://origin.test") == true)
@@ -181,7 +199,7 @@ struct ServiceGatewayTests {
         #expect(try await call("update", change, key:stale)["status"] == .string("waiting"))
         _ = try await manage("disconnect", ["connection":.id(id)])
         await #expect(throws: (any Error).self) { try await call("approve", key:stale) }
-        #expect(try String(contentsOf: calls, encoding: .utf8) == "GET\nGET\nPUT\nPUT\nPUT\n")
+        #expect(try String(contentsOf: calls, encoding: .utf8) == "GET\nGET\nGET\nGET\nGET\nPUT\nPUT\nPUT\n")
     }
 }
 #endif
