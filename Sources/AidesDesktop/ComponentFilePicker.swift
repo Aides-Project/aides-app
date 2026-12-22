@@ -46,10 +46,12 @@ struct ComponentFilePicker: View {
         }.disabled(!local)
         selection("source")
         if choices.pins["source"] != nil {
-            ForEach(["list","read","update","move","delete"], id: \.self) { action in
+            ForEach(["list","read","transfer","update","move","delete"], id: \.self) { action in
                 Toggle(L10n.lookup(title(action)), isOn: Binding(get: { choices.actions.contains(action) }, set: {
                     if $0 { choices.actions.insert(action) } else { choices.actions.remove(action) }
+                    if !choices.actions.contains("read") { choices.actions.remove("transfer") }
                 })).toggleStyle(.switch)
+                    .disabled(action == "transfer" && !choices.actions.contains("read"))
             }
         }
         Button(L10n.text("Choose output folder for new files…")) { choose("output", folder: true) }
@@ -61,6 +63,7 @@ struct ComponentFilePicker: View {
         switch action {
         case "list": "List files"
         case "read": "Read file contents"
+        case "transfer": "Allow transfers to paired devices"
         case "update": "Edit original files"
         case "move": "Move original files"
         case "delete": "Remove original files"

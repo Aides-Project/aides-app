@@ -187,6 +187,7 @@ extension ComponentRegistry {
 }
 
 func registerComponentRoutes(_ api: RoutesBuilder, service: AidesService) {
+    registerHostFileTransfer(api, service: service)
     #if DEBUG
     let testing = service.host.bind == "127.0.0.1" && ["AIDES_TEST_COMPONENT_ROOT", "AIDES_DATA_DIR"].allSatisfy {
         guard let path = ProcessInfo.processInfo.environment[$0], path.hasPrefix("/") else { return false }

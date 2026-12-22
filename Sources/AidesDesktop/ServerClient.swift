@@ -1,3 +1,5 @@
+import AidesCore
+import CryptoKit
 import Foundation
 import Security
 
@@ -301,6 +303,70 @@ struct LocalKeychain {
         let status = SecItemDelete(query as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw ServerError.keychain(status)
+        }
+    }
+}
+
+extension ServerClient {
+    /// The sink is temporary. Publish it only after the final digest matches.
+    /// Each request belongs to the current connection, including the final block.
+    @MainActor func streamComponentFile(_ metadata: ComponentJSON, limit: Int,
+        consume: @escaping @Sendable (Data) async throws -> Void,
+        progress: @escaping @Sendable (Int, Int) async throws -> Void = { _,_ in }) async throws {
+        guard let requests, let credential else { throw CancellationError() }
+        try await requests.run {
+            try await Self.receiveComponentFile(metadata, limit: limit, fetch: { payload, count in
+                let url = endpoint.url.appending(path: "api/v1/components/file-range")
+                var request = URLRequest(url: url)
+                request.httpMethod = "POST"
+                request.setValue("Bearer \(credential.token)", forHTTPHeaderField: "Authorization")
+                request.setValue("application/octet-stream", forHTTPHeaderField: "Accept")
+                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                request.httpBody = try JSONEncoder().encode(payload)
+                let (bytes, response) = try await Self.session.bytes(for: request)
+                guard let http = response as? HTTPURLResponse else { throw ServerError.invalidResponse }
+                guard http.statusCode == 200 else {
+                    throw ServerError.response(status: http.statusCode, message: "File transfer unavailable.")
+                }
+                guard http.mimeType == "application/octet-stream", http.expectedContentLength == count,
+                      let digest = http.value(forHTTPHeaderField: "X-Aides-SHA256") else { throw ServerError.invalidResponse }
+                var data = Data(capacity: count)
+                for try await byte in bytes {
+                    guard data.count < count else { throw ServerError.invalidResponse }
+                    data.append(byte)
+                }
+                guard LocalImport.digest(data) == digest else { throw ServerError.invalidResponse }
+                return data
+            }, consume: consume, progress: progress)
+        }
+    }
+
+    static func receiveComponentFile(_ metadata: ComponentJSON, limit: Int,
+        fetch: @Sendable (ComponentJSON, Int) async throws -> Data,
+        consume: @Sendable (Data) async throws -> Void,
+        progress: @Sendable (Int, Int) async throws -> Void) async throws {
+        guard let transfer = metadata["transfer"]?.stringValue, transfer.utf8.count == 64,
+              let size = metadata["size"]?.intValue, size >= 0, size <= min(limit, 1 << 30),
+              let digest = metadata["digest"]?.stringValue, digest.utf8.count == 64 else {
+            throw ServerError.invalidResponse
+        }
+        var offset = 0, hash = SHA256()
+        repeat {
+            try Task.checkCancellation()
+            let count = min(size - offset, 256 << 10)
+            let payload = ComponentJSON.object(["transfer":.string(transfer), "offset":.number(Double(offset)),
+                                                "count":.number(Double(count))])
+            let data = try await fetch(payload, count)
+            try Task.checkCancellation()
+            guard data.count == count else { throw ServerError.invalidResponse }
+            hash.update(data: data)
+            if count > 0 { try await consume(data) }
+            offset += count
+            try await progress(offset, size)
+        } while offset < size
+        try Task.checkCancellation()
+        guard hash.finalize().map({ String(format: "%02x", $0) }).joined() == digest else {
+            throw ServerError.invalidResponse
         }
     }
 }

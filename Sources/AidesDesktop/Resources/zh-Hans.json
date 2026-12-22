@@ -2,6 +2,7 @@
   "Copy verification failed. Access is paused until the collection can be verified on restart.": "资料副本校验失败，已暂停访问。重启时将再次校验。",
   "This local time is missing or ambiguous. Choose another time.": "此当地时间不存在或有歧义。请选择其他时间。",
   "Files on the workspace host": "工作区主机上的文件",
+  "Allow transfers to paired devices": "允许传输到已配对的设备",
   "Read file contents": "读取文件内容",
   "Edit original files": "编辑原件",
   "Move original files": "移动原件",
