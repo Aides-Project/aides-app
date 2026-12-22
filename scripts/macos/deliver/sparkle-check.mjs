@@ -40,13 +40,13 @@ function stage(tag,build,channel='production') {
   return result
 }
 try {
-  const old=stage('0.7.2',14,'github'),next=stage('0.7.3',15,'github')
+  const old=stage('0.7.3',15,'github'),next=stage('0.7.4',16,'github')
   assert.ok(feed(next.xml,publicKey).build>feed(old.xml,publicKey).build)
-  assert.equal(next.m.downloadURL,oldBase+'download/0.7.3/Aides-0.7.3-arm64.dmg')
-  assert.equal(next.m.releaseNotesURL,oldBase+'tag/0.7.3')
+  assert.equal(next.m.downloadURL,oldBase+'download/0.7.4/Aides-0.7.4-arm64.dmg')
+  assert.equal(next.m.releaseNotesURL,oldBase+'tag/0.7.4')
   const first=stage('v1.2.3',21),second=stage('1.2.4',22)
   assert.ok(feed(second.xml,publicKey).build>feed(first.xml,publicKey).build)
-  console.log('Verified GitHub 0.7.2 → 0.7.3 and production signed feeds and arm64 DMGs. Production key rejected all test signatures.')
+  console.log('Verified GitHub 0.7.3 → 0.7.4 and production signed feeds and arm64 DMGs. Production key rejected all test signatures.')
 } finally {
   rmSync(scratch,{force:true,recursive:true})
 }

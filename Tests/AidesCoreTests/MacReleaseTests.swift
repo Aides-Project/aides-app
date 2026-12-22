@@ -6,10 +6,10 @@ struct MacReleaseTests {
     @Test func manualGitHubChecksOnlyOfferCompleteStableUpgrades() throws {
         let channel = MacRelease.Channel.github
         #expect(channel.latestURL.absoluteString == "https://api.github.com/repos/Aides-Project/aides-app/releases/latest")
-        if AidesVersion.current == "0.7.3" { #expect(MacRelease.Channel.current == channel) }
+        if AidesVersion.current == "0.7.4" { #expect(MacRelease.Channel.current == channel) }
         func check(_ tag: String, installed: String = "0.5.0", arch: String = "arm64",
                    draft: Bool = false, preview: Bool = false, state: String = "uploaded") throws -> MacRelease.Available? {
-            let names = ["Aides-0.7.3-arm64.dmg", "appcast.xml", "SHA256SUMS.txt"]
+            let names = ["Aides-0.7.4-arm64.dmg", "appcast.xml", "SHA256SUMS.txt"]
             let assets: [[String: Any]] = names.map { ["name": $0, "size": 100, "state": state] }
             let data = try JSONSerialization.data(withJSONObject: [
                 "tag_name": tag, "draft": draft, "prerelease": preview,
@@ -18,19 +18,19 @@ struct MacReleaseTests {
             return try channel.update(from: data, after: installed, build: 10, architecture: arch,
                                       system: .init(majorVersion: 15, minorVersion: 0, patchVersion: 0))
         }
-        for tag in ["0.7.3", "v0.7.3"] {
-            let result = try check(tag, installed: "0.7.2")
-            #expect(try check(tag, installed: "0.5.0")?.version == "0.7.3")
-            #expect(result?.version == "0.7.3")
+        for tag in ["0.7.4", "v0.7.4"] {
+            let result = try check(tag, installed: "0.7.3")
+            #expect(try check(tag, installed: "0.5.0")?.version == "0.7.4")
+            #expect(result?.version == "0.7.4")
             #expect(result?.releaseURL.absoluteString == "https://github.com/Aides-Project/aides-app/releases/tag/" + tag)
         }
-        #expect(try check("0.7.3", installed: "0.7.3") == nil)
-        #expect(try check("0.7.3", installed: "0.10.0") == nil)
-        #expect(try check("0.7.3", arch: "x86_64") == nil)
-        #expect(throws: (any Error).self) { try check("0.7.3", draft: true) }
-        #expect(throws: (any Error).self) { try check("0.7.3", preview: true) }
-        #expect(throws: (any Error).self) { try check("0.7.3", state: "new") }
-        #expect(throws: (any Error).self) { try check("0.7.3/../") }
+        #expect(try check("0.7.4", installed: "0.7.4") == nil)
+        #expect(try check("0.7.4", installed: "0.10.0") == nil)
+        #expect(try check("0.7.4", arch: "x86_64") == nil)
+        #expect(throws: (any Error).self) { try check("0.7.4", draft: true) }
+        #expect(throws: (any Error).self) { try check("0.7.4", preview: true) }
+        #expect(throws: (any Error).self) { try check("0.7.4", state: "new") }
+        #expect(throws: (any Error).self) { try check("0.7.4/../") }
         #expect(throws: (any Error).self) { try check("0.6.2") }
     }
 

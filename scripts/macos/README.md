@@ -33,7 +33,7 @@ requires confirmation. Older clients without Sparkle use the latest stable
 [GitHub Release](https://github.com/Aides-Project/aides-app/releases/latest)
 to download a matching DMG manually.
 
-Versions 0.6.0 through 0.7.3 keep the same GitHub feed and check the GitHub Releases API
+Versions 0.6.0 through 0.7.4 keep the same GitHub feed and check the GitHub Releases API
 when Sparkle is unavailable. They use ad hoc signing without Apple notarization.
 The first notarized transition release must keep both GitHub entry points
 working. Its signed appcast points to the same DMG on the download domain.
@@ -130,19 +130,19 @@ AIDES_ENABLE_SPARKLE=1 swift package --force-resolved-versions resolve
 node scripts/macos/deliver/sparkle-check.mjs
 ```
 
-## GitHub release for 0.7.3
+## GitHub release for 0.7.4
 
-After macOS CI passes, push only one of `0.7.3` and `v0.7.3`. The workflow
+After macOS CI passes, push only one of `0.7.4` and `v0.7.4`. The workflow
 selects `AIDES_RELEASE_CHANNEL=github` only for those tags. It needs the
 two Sparkle settings in `macos-release` and the workflow token. It verifies
-the public 0.7.2 build 14 and uses at least build 15. The same CI restore,
+the public 0.7.3 build 15 and uses at least build 16. The same CI restore,
 source fallback, MLX and runner checks apply. The GitHub release contains
-the DMG, signed appcast and checksum with [English notes](deliver/0.7.3.md).
+the DMG, signed appcast and checksum with [English notes](deliver/0.7.4.md).
 Write all GitHub release descriptions in English only.
 The internal release record stays in the workflow artifact. If delivery
 fails, retry the delivery job with that artifact.
 
-## Production releases after 0.7.3
+## Production releases after 0.7.4
 
 Only trusted tags from the default branch of `Aides-Project/aides-app` can
 run the production workflow. Protect release tags and both jobs with the
