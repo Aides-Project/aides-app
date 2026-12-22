@@ -192,5 +192,67 @@ struct IMAPTests {
             #expect(!peer.calls.contains("EXPUNGE"))
         }
     }
+
+    @Test func flagsReconcileWithoutReplay() async throws {
+        try await loopback { peer in
+            let ref = IMAPReference(folder: "INBOX", validity: 17, uid: 42)
+            for mode in ["reject","lost","drop","normal"] {
+                try peer.mode(mode)
+                let client = try await peer.client("change", action: "update", scopes: ["mail.organize"])
+                let item = try await client.message(ref)
+                let before = peer.calls.filter { $0 == "STORE" }.count
+                let flag: IMAPFlag = mode == "normal" ? .starred : .seen
+                do {
+                    let result = try await client.setFlag(ref, version: item.version, flag: flag, enabled: true)
+                    #expect(mode == "drop" || mode == "normal")
+                    #expect(flag.value(in: result) && client.session.possibleMutation)
+                    await #expect(throws: ComponentAdapterError.denied) {
+                        try await client.setFlag(ref, version: result.version, flag: flag, enabled: false)
+                    }
+                } catch IMAPError.rejected {
+                    #expect(mode == "reject" && !client.session.possibleMutation)
+                } catch ComponentAdapterError.unknown {
+                    #expect(mode == "lost" && client.session.possibleMutation)
+                }
+                #expect(peer.calls.filter { $0 == "STORE" }.count == before + 1)
+            }
+            let stale = try await peer.client("change", action: "update", scopes: ["mail.organize"])
+            await #expect(throws: ComponentAdapterError.conflict) {
+                try await stale.setFlag(ref, version: "old", flag: .starred, enabled: false)
+            }
+            #expect(!stale.session.possibleMutation)
+        }
+    }
+
+    @Test func verifyMoveAndTrashScope() async throws {
+        try await loopback { peer in
+            let ref = IMAPReference(folder: "INBOX", validity: 17, uid: 42)
+            let client = try await peer.client("change", action: "update", scopes: ["mail.organize"])
+            let item = try await client.message(ref)
+            await #expect(throws: ComponentAdapterError.denied) {
+                try await client.move(ref, version: item.version, destination: "Trash")
+            }
+            try peer.mode("nomove")
+            await #expect(throws: ComponentAdapterError.unavailable) {
+                try await client.move(ref, version: item.version, destination: "Archive")
+            }
+            #expect(!client.session.possibleMutation)
+            try peer.mode("normal")
+            let moved = try await client.move(ref, version: item.version, destination: "Archive")
+            #expect(moved.ref == IMAPReference(folder: "Archive", validity: 21, uid: 99))
+            try FileManager.default.removeItem(at: peer.root.appending(path: "moved"))
+            let trash = try await peer.client("trash", action: "update", scopes: ["mail.trash"])
+            let original = try await trash.message(ref)
+            await #expect(throws: ComponentAdapterError.denied) {
+                try await trash.move(ref, version: original.version, destination: "Archive")
+            }
+            try peer.mode("wrongmap")
+            await #expect(throws: ComponentAdapterError.unknown) {
+                try await trash.move(ref, version: original.version, destination: "Trash")
+            }
+            #expect(peer.calls.filter { $0 == "MOVE" }.count == 2)
+            #expect(Set(peer.calls).isDisjoint(with: ["EXPUNGE","COPY","DELETE","CLOSE","STORE"]))
+        }
+    }
 }
 #endif

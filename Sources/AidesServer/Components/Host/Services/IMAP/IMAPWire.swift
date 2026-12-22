@@ -296,3 +296,32 @@ extension IMAPWire {
         return try await search("UNDELETED OR HEADER MESSAGE-ID \(key) OR HEADER REFERENCES \(key) HEADER IN-REPLY-TO \(key)")
     }
 }
+
+extension IMAPWire {
+    private func write(_ text: String, continuation: Data? = nil) async throws -> [IMAPFrame] {
+        guard SyncBudget.current == nil else { throw ComponentAdapterError.denied }
+        try await session.beginSpecializedMutation()
+        do {
+            return try await command(text, continuation: continuation)
+        } catch IMAPError.rejected {
+            session.rejectSpecializedMutation()
+            throw IMAPError.rejected
+        }
+    }
+
+    func setFlag(_ ref: IMAPReference, flag: IMAPFlag, enabled: Bool) async throws {
+        let name = flag == .seen ? "\\Seen" : "\\Flagged"
+        _ = try await write("UID STORE \(ref.uid) \(enabled ? "+" : "-")FLAGS.SILENT (\(name))")
+    }
+
+    func move(_ ref: IMAPReference, destination: String, validity: UInt32) async throws -> IMAPReference {
+        guard rev2 || (capabilities.contains("MOVE") && capabilities.contains("UIDPLUS"))
+        else { throw ComponentAdapterError.unavailable }
+        let result = try await write("UID MOVE \(ref.uid) \(quote(destination, utf8: rev2))")
+        let mapping = result.compactMap { $0.code("COPYUID") }
+        guard mapping.count == 1, mapping[0].count == 3, UInt32(mapping[0][0]) == validity,
+              UInt32(mapping[0][1]) == ref.uid, let uid = UInt32(mapping[0][2]), uid > 0
+        else { throw ComponentAdapterError.unknown }
+        return IMAPReference(folder: destination, validity: validity, uid: uid)
+    }
+}
