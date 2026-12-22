@@ -17,7 +17,10 @@ private extension Policy {
         let invalid = StorageError("The requested source is not available for this operation.")
         let catalog = access.catalog
         switch read.operation {
-        case .read_operation:
+        case .search_operations, .search_components, .describe_operation:
+            if let target = read.target { _ = try catalog.operation(target) }
+            return .metadata
+        case .read_operation, .invoke_operation:
             // The asynchronous gateway owns component reads and their receipts.
             throw invalid
         case .list_resources, .search_skills, .search_memory, .search_history:
@@ -113,6 +116,7 @@ struct ComponentRead: ~Copyable {
               !record.directoryName.contains("/"), !record.directoryName.hasPrefix("."),
               path.split(separator: "/", omittingEmptySubsequences: false).allSatisfy({ !$0.isEmpty && !$0.hasPrefix(".") })
         else { throw StorageError("Undeclared component entry.") }
+        registry.onPackageRead?(path)
         let url = registry.root.appending(path: record.directoryName).appending(path: path)
         let bytes = try LocalImport.read(url, limit: 524_288)
         guard hash == LocalImport.digest(bytes) else { throw StorageError("Component changed. Reinstall it.") }
@@ -219,6 +223,8 @@ extension OperationGateway {
                 let grant = ComponentRead(.document(resource), registry: registry, until: .now + .seconds(12))
                 return try grant.passages(resource.document).map { $0.location.position + "\n" + $0.text }.joined(separator: "\n")
             }
+            let actions = catalog.operations.filter { $0.binding.id == target }
+            if !actions.isEmpty { return actions.map { $0.title + " · " + $0.effects + " {" + $0.parameters + "}" }.joined(separator: "\n") }
             throw Abort(.notFound)
         }
     }

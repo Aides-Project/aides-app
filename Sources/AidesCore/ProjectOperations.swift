@@ -170,7 +170,9 @@ public struct OperationDetail: Codable, Sendable {
 public struct OperationDetails: Codable, Sendable {
     public let entries: [OperationDetail]
     public let sequence: Int?
-    public init(entries: [OperationDetail], sequence: Int? = nil) {
+    public var componentReview: ComponentJSON?
+    public init(entries: [OperationDetail], sequence: Int? = nil, componentReview: ComponentJSON? = nil) {
+        self.componentReview = componentReview
         self.entries = entries
         self.sequence = sequence
     }

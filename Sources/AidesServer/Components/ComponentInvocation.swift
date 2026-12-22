@@ -2,7 +2,7 @@ import AidesCore
 import Foundation
 import Vapor
 
-private enum InvocationSource: Sendable {
+enum InvocationSource: Sendable {
     case page(ComponentBinding), rule(UUID), agent(ContextRequest)
     var name: String {
         switch self {
@@ -13,7 +13,7 @@ private enum InvocationSource: Sendable {
     }
 }
 
-private struct ComponentInvocation: Sendable {
+struct ComponentInvocation: Sendable {
     let device: UUID
     let source: InvocationSource
     let binding: ComponentBinding
@@ -37,7 +37,7 @@ private struct ComponentInvocation: Sendable {
               settings["expires"]?.intValue ?? Int.max > Int(Date().timeIntervalSince1970),
               settings["operations"]?.strings.contains(name) == true,
               let op = package.definition(binding)?["operations"]?.list.first(where: { $0["id"]?.text == name }),
-              op["availability"]?.strings.contains(child ? "script" : source.name) == true,
+              OperationEligibility.permits(op,child ? "script" : source.name),
               let execution = op["execution"], let effects = op["effects"]?.strings, !effects.isEmpty else { throw invalid }
         _ = try gateway.policy.page(device,in:state)
         if let connection = settings["connection"]?.uuid {
@@ -62,10 +62,12 @@ private struct ComponentInvocation: Sendable {
             if !child && definition[key]?.list.contains(where: { $0["operation"]?.text == name }) != true { throw invalid }
         case .agent(let request):
             let scope = try gateway.policy.scope(for:request,in:state)
-            guard scope.area == binding.area, binding.projects.isEmpty || binding.projects.contains(where: { $0 == scope.project }),
-                  request.basis?.operationGrants?[binding.id.uuidString] == (try TaskBasis.fingerprint(settings)),
-                  request.basis?.allows(binding,package:package) == true, request.basis?.target.provider.isLocal == true,
-                  effects == ["read"], ["storage","javascript"].contains(execution["adapter"]?.text ?? "") else { throw invalid }
+            guard scope.area == binding.area, request.deviceID == device else { throw invalid }
+            let parent = try gateway.policy.agentAction(request, binding: binding, payload: payload, id: id, in: state)
+            if child {
+                guard parent["execution"]?["reads"]?.strings.contains(name) == true,
+                      ["http","storage"].contains(execution["adapter"]?.text) else { throw invalid }
+            } else if op != parent { throw invalid }
         case .rule(let key):
             guard let rule = state.components.rules[key], rule["enabled"] == .bool(true), rule["device"]?.uuid == device,
                   rule["binding"]?.uuid == binding.id, rule["bindingVersion"]?.intValue == binding.version,
@@ -81,6 +83,19 @@ private struct ComponentInvocation: Sendable {
         let op = try resolve(state,name:name,child:child)
         guard let execution = op["execution"], let schema = op["input"], let output = op["output"],
               let record = state.installed?[binding.component] else { throw ComponentAdapterError.invalid }
+        if case .agent = source, !child {
+            guard let entry = record.manifest.connectors?.first(where: { $0.id == binding.entry }) else {
+                throw ComponentAdapterError.denied
+            }
+            _ = try ComponentRead.entry(record, path: "component.json", registry: gateway.registry)
+            _ = try ComponentRead.entry(record, path: entry.entry, registry: gateway.registry)
+        }
+        if case .agent = source, payload["readOnly"] != .bool(true) {
+            guard state.components.receipts[id]?["status"] == .string("dispatching"),
+                  state.components.receipts[id]?["digest"]?.text == (try TaskBasis.fingerprint(payload)) else {
+                throw ComponentAdapterError.denied
+            }
+        }
         try ComponentSchema.check(args,schema)
         let adapter = execution["adapter"]?.text
         var client = ComponentAdapterHost()
@@ -90,13 +105,25 @@ private struct ComponentInvocation: Sendable {
         #endif
         client.bindingID = binding.generation ?? binding.id
         client.operationID = id
+        if adapter == "javascript" {
+            let zone: String?, locale:String?
+            switch source {
+            case .rule(let rule):
+                zone = state.components.rules[rule]?["timeZone"]?.stringValue
+                locale = nil
+            case .agent(let request):
+                zone = settings["timeZone"]?.stringValue ?? request.componentTimeZone
+                locale = request.componentLocale
+            case .page:
+                zone = settings["timeZone"]?.stringValue ?? payload["timeZone"]?.stringValue
+                locale = payload["locale"]?.stringValue
+            }
+            client.context = try ComponentClock.context(zone:zone,locale:locale)
+        }
         client.config = settings["configuration"] ?? .object([:])
         client.directory = state.components.directories[binding.id].map { URL(fileURLWithPath:$0) }
         var resource = [String:CJ]()
         resource["directoryID"] = settings["directoryID"]
-        if let url = execution["url"]?.text, let domain = URL(string:url)?.host {
-            resource["origin"] = .string("https://"+domain)
-        }
         if adapter == "mcp" {
             guard let pin = settings["mcpPins"]?[name], pin["schema"] == execution["schemaDigest"],
                   pin["program"] == execution["program"] else { throw ComponentAdapterError.denied }
@@ -104,13 +131,15 @@ private struct ComponentInvocation: Sendable {
             resource["program"] = pin["program"]
             resource["programDigest"] = pin["digest"]
         }
+        let legacy = try PackageContract.precedes(record.manifest.minAidesVersion ?? "0.5.0","0.8.0")
         let resources = settings["resources"]?.strings ?? []
-        if let selector = args["resource"]?.stringValue ?? (resources.count == 1 ? resources.first : nil) {
+        let selector = args["resource"]?.stringValue ?? (resources.count == 1 ? resources.first : nil)
+        if let selector {
             guard resources.contains(selector) else { throw ComponentAdapterError.denied }
-            let pair = selector.components(separatedBy:"/")
-            resource["resource"] = .string(selector)
-            if pair.count == 2 { resource["owner"] = .string(pair[0]); resource["repo"] = .string(pair[1]) }
         } else if op["resources"]?.list.isEmpty == false { throw ComponentAdapterError.denied }
+        let resolved = try BoundService.resolve(execution,selector:selector,config:client.config,legacy:legacy)
+        resource.merge(resolved.objectValue ?? [:]) { current,_ in current }
+        if case .rule = source { client.conditional = delivery.conditional }
         client.resource = .object(resource)
         client.publicResources = settings["resources"] ?? .array([])
         client.check = { _ in _ = try resolve(await store.snapshot(),name:name,child:child) }
@@ -130,9 +159,7 @@ private struct ComponentInvocation: Sendable {
                 if next["effects"]?.strings.contains("outbound") == true {
                     guard op["effects"]?.strings.contains("outbound") == true,
                           next["execution"]?["adapter"]?.text == "http",
-                          input.objectValue?.allSatisfy({ key,value in
-                              args[key] == value || (["page","per_page"].contains(key) && (1...100).contains(value.intValue ?? 0))
-                          }) == true else { throw ComponentAdapterError.denied }
+                          let mapping = next["execution"], BoundService(mapping,legacy:legacy).permits(input,from:args) else { throw ComponentAdapterError.denied }
                 }
                 return try await execute(name:operation,args:input,child:true)
             }
@@ -142,10 +169,23 @@ private struct ComponentInvocation: Sendable {
             if execution["action"]?.text == "documents" {
                 let current = await store.snapshot()
                 _ = try resolve(current,name:name,child:child)
-                guard case .page = source, !child else { throw ComponentAdapterError.denied }
+                let slot = execution["slot"]?.stringValue
+                if case .rule = source { throw ComponentAdapterError.denied }
+                if child || source.name == "agent" {
+                    guard let slot, let granted = settings["slots"]?[slot]?["permissions"]?.strings,
+                          granted.contains("reference"), input["metadata"] == nil,
+                          input["query"]?.stringValue != nil || (input["location"]?.stringValue != nil &&
+                            input["document"]?.uuid != nil && input["version"]?.intValue != nil) else { throw ComponentAdapterError.denied }
+                    if case .agent(let request) = source, request.basis?.target.provider.isLocal != true,
+                       !granted.contains("outbound") { throw ComponentAdapterError.denied }
+                    if child, input["document"] != nil {
+                        guard self.input["document"] == input["document"], self.input["version"] == input["version"],
+                              self.input["location"] == input["location"] else { throw ComponentAdapterError.denied }
+                    }
+                }
                 let preview = input["document"] != nil || input["version"] != nil
                 let detailed = input["metadata"]?.boolValue == true
-                if preview || detailed {
+                if (preview || detailed) && !child && source.name != "agent" {
                     guard case .page(let page) = source, let definition = record.definition(page),
                           definition["presentationVersion"] != nil,
                           NativePresentation.accepts(definition, capability: payload["presentationVersion"]),
@@ -158,22 +198,25 @@ private struct ComponentInvocation: Sendable {
                     }
                 }
                 return try await gateway.documentRows(binding:binding, device:device, query:input["query"]?.stringValue,
-                    document:input["document"]?.uuid, version:input["version"]?.intValue, detailed:detailed, store:store)
+                    document:input["document"]?.uuid, version:input["version"]?.intValue, detailed:detailed, slot:slot, location:input["location"]?.stringValue, bounded:child || source.name == "agent", store:store)
             }
-            guard let key = settings["dataset"]?.uuid, let owner = UUID(uuidString:binding.component) else { throw ComponentAdapterError.denied }
+            guard let owner = UUID(uuidString:binding.component) else { throw ComponentAdapterError.denied }
             if effects.isSubset(of:["read"]) {
                 let current = await store.snapshot()
                 _ = try resolve(current,name:name,child:child)
-                guard var copy = current.components.datasets[key], copy.area == binding.area else { throw ComponentAdapterError.denied }
-                return try copy.perform(execution,input:input,effects:effects,installation:owner)
+                let access = try current.storageAccess(binding,execution:execution)
+                return try access.dataset.query(execution,input:input,projection:access.projection)
             }
             return try await store.update { current in
                 _ = try resolve(current,name:name,child:child)
-                guard var set = current.components.datasets[key], set.area == binding.area,
-                      current.components.receipts[id]?["status"]?.text == "dispatching" else { throw ComponentAdapterError.denied }
+                var set = try current.grantedDataset(binding,execution:execution)
+                guard current.components.receipts[id]?["status"]?.text == "dispatching" else { throw ComponentAdapterError.denied }
                 let result = try set.perform(execution,input:input,effects:effects,installation:owner)
                 try ComponentSchema.check(result,output,strict:false)
-                current.components.datasets[key] = set
+                if case .agent = source {
+                    try set.verifyAgentChange(execution, input: input, result: result)
+                }
+                current.components.datasets[set.id] = set
                 current.components.receipts[id] = try receipt("ok",result:result)
                 current.contextRevision = (current.contextRevision ?? 0)+1
                 current.revise()
@@ -199,6 +242,17 @@ private struct ComponentInvocation: Sendable {
             row["pageGeneration"] = page.generation.map(CJ.id) ?? .null
             row["area"] = .id(page.area)
         }
+        if case .agent(let request) = source {
+            row["task"] = .id(request.taskID)
+            row["actionKey"] = payload["actionKey"]
+            row["revisions"] = payload["revisions"]
+            row["requestDigest"] = payload["requestDigest"]
+            if let result, status == "ok" {
+                // Private bounded recovery evidence. Never present in task events.
+                let bytes = try JSONEncoder.sortedComponent(result)
+                row["evidence"] = bytes.count <= 8192 ? result : .object(["truncated":.bool(true)])
+            }
+        }
         if let result { row["resultDigest"] = .string(try TaskBasis.fingerprint(result)) }
         if status == "waiting" { row["payload"] = payload }
         return .object(row)
@@ -222,6 +276,11 @@ private struct ComponentInvocation: Sendable {
                         return .object(["status":previous["status"] == .string("dispatching") ? .string("unknown") : previous["status"] ?? .null])
                     }
                     guard let approval, let time = previous["timestamp"]?.intValue, Date().timeIntervalSince1970 < Double(time)+300 else { throw Abort(.conflict) }
+                    if case .agent = source {
+                        guard approval == true, previous["approved"] == .bool(true), previous["source"] == .string("agent") else {
+                            throw Abort(.conflict)
+                        }
+                    }
                     state.components.receipts[id] = try receipt(approval ? "dispatching" : "denied")
                     return approval ? nil : .object(["status":.string("denied")])
                 }
@@ -246,11 +305,18 @@ private struct ComponentInvocation: Sendable {
                     if !arguments.isEmpty { target += " " + arguments.joined(separator:" ") }
                     if let folder = state.components.directories[binding.id] { target += "\n" + folder }
                 }
-                if let key = settings["dataset"]?.uuid, let set = state.components.datasets[key], set.area == binding.area {
-                    target += "\n" + set.name + " · " + key.uuidString
+                if let execution = op["execution"], execution["adapter"] == .string("storage") {
+                    let set = try state.grantedDataset(binding,execution:execution)
+                    target += "\n" + set.name + " · " + set.id.uuidString
                 }
                 let account = settings["connection"]?.uuid.flatMap { state.components.connections[$0]?["name"]?.text } ?? ""
                 let resources = settings["resources"]?.strings ?? []
+                if op["execution"]?["adapter"] == .string("cli"), case .page = source {
+                    target = ProcessInfo.processInfo.hostName + "\n" + target
+                }
+                if case .agent(let request) = source {
+                    target = try agentDestination(op, state: state, request: request, fallback: target)
+                }
                 let summary = [name, effects.sorted().joined(separator: ", "), target, account,
                                resources.joined(separator: ", "), fields]
                 let display = CJ.string(summary.joined(separator: "\n"))
@@ -262,6 +328,15 @@ private struct ComponentInvocation: Sendable {
                 var pending = stamp.objectValue ?? [:]
                 pending["summary"] = display
                 pending["review"] = review
+                if case .agent(let request) = source {
+                    guard let run = state.runs.first(where: { $0.id == request.taskID }),
+                          let attempt = request.attemptID, request.projectWork == nil else { throw Abort(.conflict) }
+                    let owner = AttemptToken(workspaceID: request.scope.workspaceID, taskID: request.taskID, attemptID: attempt)
+                    let claim = ClaimedReply(owner: owner, run: run, reviewModelID: request.reviewModelID)
+                    pending["attempt"] = .id(attempt)
+                    pending["operationID"] = .id(id)
+                    try state.stopReply(claim, status: .waiting, reason: "componentApproval")
+                }
                 state.components.receipts[id] = .object(pending)
                 return .object(["status":.string("waiting"),"approval":.id(id),"summary":display,"review":review])
             }
@@ -286,7 +361,8 @@ private struct ComponentInvocation: Sendable {
                         // A transaction that failed before commit did not mutate
                         // the local dataset. External delivery is conservative.
                         let local = op["execution"]?["adapter"] == .string("storage")
-                        state.components.receipts[id] = try receipt(local ? "failed" : "unknown")
+                        let conflict = (error as? ComponentAdapterError) == .conflict
+                        state.components.receipts[id] = try receipt(local || conflict ? "failed" : "unknown")
                     }
                 }
             }
@@ -295,21 +371,11 @@ private struct ComponentInvocation: Sendable {
     }
 }
 
-extension OperationGateway {
-    func invokeAgent(store:StateStore<ServerState>, request:ContextRequest, binding:ComponentBinding, operation:String,input:CJ) async throws -> CJ {
-        let state = await store.snapshot()
-        guard let settings = state.components.settings[binding.id] else { throw ComponentAdapterError.denied }
-        let payload = CJ.object(["area":.id(binding.area),"operation":.string(operation),"input":input,"readOnly":.bool(true)])
-        return try await ComponentInvocation(device:request.deviceID,source:.agent(request),binding:binding,payload:payload,
-            settings:settings,id:UUID(),store:store,gateway:self,host:nil,areaEpoch:request.basis?.componentEpoch).execute(name:operation,args:input)
-    }
-}
-
 extension AidesService {
-    func invokeAutomation(_ payload:CJ, device:UUID, rule:UUID) async throws -> CJ {
+    func invokeAutomation(_ payload:CJ, device:UUID, rule:UUID, delivery:ComponentDelivery = .init()) async throws -> CJ {
         let state = await store.snapshot()
         let binding = try state.activeBinding(payload.identifier("binding"))
-        return try await invoke(payload,from:.rule(rule),binding:binding,device:device,in:state)
+        return try await invoke(payload,from:.rule(rule),binding:binding,device:device,in:state,delivery:delivery)
     }
 
     fileprivate func invoke(_ payload:CJ, from source:InvocationSource,binding:ComponentBinding, device:UUID,in state:ServerState,approval:Bool? = nil,delivery:ComponentDelivery = .init()) async throws -> CJ {
@@ -324,7 +390,8 @@ extension AidesService {
         let name = try payload.field("operation")
         func authorizedKey(_ snapshot:ServerState) throws -> String {
             let operation = try invocation.resolve(snapshot,name:name)
-            return try WidgetReads.key(page:page,connector:binding,operation:operation,input:invocation.input,state:snapshot)
+            let context = CJ.array([invocation.input,payload["timeZone"] ?? .null,payload["locale"] ?? .null])
+            return try WidgetReads.key(page:page,connector:binding,operation:operation,input:context,state:snapshot)
         }
         let key = try authorizedKey(state)
         let response = try await widgetReads.join(key:key) { try await invocation.dispatch() }
@@ -347,7 +414,8 @@ extension AidesService {
                   original["area"] == p["area"], original["version"] == p["version"], let allow = p["allow"]?.boolValue else { throw Abort(.conflict) }
             return try await invoke(original,from:.page(page),binding:binding,device:device,in:state,approval:allow,delivery:delivery)
         }
-        return try await invoke(p,from:.page(page),binding:binding,device:device,in:state,delivery:delivery)
+        let result = try await invoke(p,from:.page(page),binding:binding,device:device,in:state,delivery:delivery)
+        return try RecordEvidence.shared.issue(result,payload:p,device:device,page:page,connector:binding,state:state)
     }
 }
 

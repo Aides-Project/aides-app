@@ -63,6 +63,8 @@ public struct TurnSelection: Codable, Sendable {
     public var revision: Int
     public var skill: UUID?
     public var reference: UUID?
+    public var record: UUID?
+    public var approveRecord: Bool?
     public var documents: [UUID] = []
     public var approved: [UUID] = []
     public var lookup = false

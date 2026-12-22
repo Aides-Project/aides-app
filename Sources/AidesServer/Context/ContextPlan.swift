@@ -34,6 +34,8 @@ struct ContextRequest: Codable, Sendable {
     var basis: TaskBasis?
     var projectWork: ProjectAuthority?
     var deviceTurn: DeviceTurn?
+    var componentTimeZone: String?
+    var componentLocale: String?
 
     func accepts(_ current: ResolvedScope) -> Bool {
         if basis == nil { return basisVersion == nil && scope == current }

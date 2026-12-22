@@ -112,7 +112,7 @@ struct ComponentDeliveryTests {
             let page = pages[index]
             return try await service.invokePage(.object(["presentationVersion": version, "action": .string("invoke"), "operation": .string(operation),
                 "area": .id(area.id), "binding": .id(page.id), "version": .int(page.version), "requestID": .id(UUID()),
-                "readOnly": .bool(readOnly), "input": input]), device: user.id, delivery: io)
+                "source":.string("pulls"), "readOnly": .bool(readOnly), "input": input]), device: user.id, delivery: io)
         }
         let work = pages[0]
         func approve(_ key: UUID, _ device: UUID) async throws -> CJ {
@@ -144,6 +144,23 @@ struct ComponentDeliveryTests {
             #expect(response["data"]?["items"]?.list.count == 15)
             #expect(response["data"]?["items"]?.list.first?["title"]?.text == account + "-row-1")
             #expect(response["data"]?["pages"]?.intValue == 2)
+            if version == .int(4) {
+                let offer = try #require(response["recordOffers"]?.list.first)
+                let record = try offer.identifier("token")
+                let before = await service.store.snapshot()
+                var selection = TurnSelection(revision:before.contextRevision ?? 0)
+                selection.record = record
+                let scope = ResolvedScope(workspaceID:try #require(before.workspaceID),areaID:area.id,
+                    projectID:nil,chatID:UUID(),revision:0)
+                let pin = ContextRequest(scope:scope,deviceID:user.id,taskID:UUID(),origin:UUID(),modelID:UUID(),
+                    connectionID:nil,credentialRevision:nil,preferenceRevision:0,cutoff:0,selection:selection)
+                let entry = try #require(try RecordEvidence.shared.read(pin,state:before,local:true,claim:true))
+                #expect(entry.text.contains(account+"-row-1") && !entry.text.contains(account+"-row-2"))
+                #expect(entry.rowID == account+"/demo#1" && entry.label.contains("T"))
+                var revoked = before
+                revoked.components.connections = [:]
+                #expect(throws:(any Error).self) { try RecordEvidence.shared.read(pin,state:revoked,local:true) }
+            }
             #expect(!String(decoding: try JSONEncoder().encode(response), as: UTF8.self).contains("fixture-"))
         }
         #expect(await server.gets.count == 4)

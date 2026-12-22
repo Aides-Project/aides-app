@@ -79,7 +79,7 @@ extension Run {
     func summary() -> RunSummary {
         var result = RunSummary(replyID: id, chat: chatID, input: inputMessageID, model: modelID,
                    created: createdAt, updated: updatedAt, status: status)
-        result.hasOperations = operationSeal == nil ? nil : true
+        result.hasOperations = operationSeal != nil || (status == .waiting && ["componentApproval","componentUnknown"].contains(error)) ? true : nil
         return result
     }
 }

@@ -74,6 +74,12 @@ struct ChatContextPicker: View {
                                             }
                                         }))
                                 }
+                                if item.kind == .progress {
+                                    Text(model.kind.isLocal
+                                         ? L10n.text("Select the component for this turn. Changes require approval.")
+                                         : L10n.text("Allow lookup to share operation descriptions and results with this model once. Changes require approval."))
+                                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+                                }
                                 if !item.eligible && !model.kind.isLocal { Text(L10n.text("Local only")).desktopUIFont(.caption) }
                                 if !item.preview.isEmpty { Text(item.preview).desktopUIFont(.caption).foregroundStyle(.secondary) }
                                 Button {
@@ -204,6 +210,7 @@ struct ChatContextPicker: View {
             selection.documents.removeAll { $0 == item.id }
             if on {
                 selection.approved.append(item.id)
+                if item.kind == .progress && !model.kind.isLocal { selection.lookup = true }
                 if item.kind == .reference && model.kind.isLocal { selection.documents.append(item.id) }
             }
         })

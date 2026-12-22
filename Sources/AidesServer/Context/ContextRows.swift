@@ -80,7 +80,7 @@ extension ServerState: WorkspaceRows {
             guard parts.count == 2, let id = UUID(uuidString: String(parts[1])) else { throw StorageError("Invalid context row") }
             switch parts[0] {
             case "catalog":
-                guard id == workspaceID, installed == nil, externalCatalog == LocalImport.digest(data) else {
+                guard id == workspaceID, installed == nil, let digest = externalCatalog, digest == LocalImport.digest(data) else {
                     throw StorageError("Mismatched component catalog.")
                 }
                 let packages = try decoder.decode(InstalledCatalog.Value.self, from: data)
@@ -88,6 +88,7 @@ extension ServerState: WorkspaceRows {
                     throw StorageError("Invalid component installation identity.")
                 }
                 installed = packages
+                $installed.rememberVerifiedRow(data, digest: digest)
                 externalCatalog = nil
             case "dataset":
                 guard var set = components.datasets[id], set.externalRecords == set.revision, set.records.isEmpty else {

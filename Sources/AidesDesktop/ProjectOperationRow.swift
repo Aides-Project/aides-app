@@ -59,7 +59,7 @@ struct ProjectOperationRow: View {
                     ProgressView().controlSize(.small)
                 }
                 if task.status == .waiting, !archived {
-                    Button(L10n.text("Cancel project check")) {
+                    Button(loaded?.details?.componentReview != nil ? L10n.text("Cancel") : L10n.text("Cancel project check")) {
                         Task { await workspace.cancel(task.id) }
                     }
                     .desktopLink()
@@ -83,11 +83,34 @@ struct ProjectOperationRow: View {
     }
 
     @ViewBuilder private func entries(_ details: OperationDetails) -> some View {
-        if let chat = workspace.state.chats.first(where: { $0.id == task.chatID }),
+        if let row = details.componentReview, row.text("status") == "unknown" {
+            Text(L10n.text("The component result is unknown. Verify it with the service before starting another request."))
+            Text(verbatim: row.text("operationID")).desktopCodeFont().textSelection(.enabled)
+        } else if let row = details.componentReview,
+           let review = OperationReview(summary: row.text("summary"), detail: row["review"]) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(L10n.text("Aides · Review operation")).desktopUIFont(.headline)
+                Text(verbatim: review.operation).fontWeight(.medium)
+                Text(verbatim: review.effects.map(OperationReview.label).joined(separator: " · "))
+                Text(L10n.text("Destination")).fontWeight(.medium)
+                Text(verbatim: review.destination)
+                if !review.account.isEmpty {
+                    Text(L10n.text("Account")).fontWeight(.medium)
+                    Text(verbatim: review.account)
+                }
+                if !review.resources.isEmpty {
+                    Text(L10n.text("Resources")).fontWeight(.medium)
+                    Text(verbatim: review.resources.joined(separator: "\n"))
+                }
+                Text(L10n.text("Content")).fontWeight(.medium)
+                Text(verbatim: review.arguments).desktopCodeFont()
+            }
+            .textSelection(.enabled).foregroundStyle(.primary)
+        } else if let chat = workspace.state.chats.first(where: { $0.id == task.chatID }),
            let project = workspace.project(for: chat) {
             Text(L10n.text("Project folder · \(project.name)"))
         }
-        if details.entries.isEmpty {
+        if details.entries.isEmpty && details.componentReview == nil {
             Text(L10n.text("No operation recorded yet."))
         }
         ForEach(details.entries, id: \.id) { entry in
@@ -121,7 +144,7 @@ struct ProjectOperationRow: View {
             .padding(10)
             .background(.quaternary.opacity(0.4), in: .rect(cornerRadius: 10))
         }
-        if task.status == .waiting && !archived {
+        if task.status == .waiting && !archived && details.componentReview?.text("status") != "unknown" {
             TimelineView(.periodic(from: .now, by: 1)) { tick in
                 controls(details, at: tick.date)
             }

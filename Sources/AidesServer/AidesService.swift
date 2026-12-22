@@ -305,11 +305,19 @@ struct AidesService: Sendable {
                 throw Abort(.conflict,reason:"The project is bound to the workspace host. Review the target.")
             }
             request.deviceTurn = turn
+            if let zone = input.componentTimeZone, zone.utf8.count <= 80, TimeZone(identifier:zone) != nil {
+                request.componentTimeZone = zone
+            }
+            if let locale = input.componentLocale, locale.utf8.count <= 80,
+               locale.wholeMatch(of:/[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*/) != nil {
+                request.componentLocale = locale
+            }
             var board = state.devices ?? DeviceBoard()
             board.turns.removeAll { $0.chat == id }
             board.turns.append(turn)
             state.devices = board
             try request.freeze(work: reply, model: model, in: state)
+            _ = try RecordEvidence.shared.read(request,state:state,local:model.kind.isLocal,claim:true)
             state.context.requests[reply.id] = request
             state.context.replyRevision = state.app.revision + 1
         }

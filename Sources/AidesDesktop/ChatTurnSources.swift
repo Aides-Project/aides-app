@@ -104,7 +104,7 @@ extension TurnSelection {
     }
 
     var hasChoices: Bool {
-        !approved.isEmpty || !documents.isEmpty || skill != nil || reference != nil || lookup || approvePreference == true
+        !approved.isEmpty || !documents.isEmpty || skill != nil || reference != nil || record != nil || lookup || approvePreference == true
     }
 }
 
@@ -206,6 +206,31 @@ struct ChatTurnBar: View {
                     }
                     Button(L10n.text("Clear")) { sources.failure = nil; sources.mention = nil; document = nil }
                 }.foregroundStyle(.secondary).desktopUIFont(.callout)
+            } else if let incoming, let offer = incoming.offer {
+                VStack(alignment:.leading,spacing:6) {
+                    Text(offer.text("details")).desktopUIFont(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                    Text(offer.text("label")).desktopUIFont(.callout,weight:.medium)
+                    ScrollView {
+                        Text(offer.text("preview")).desktopContentFont().textSelection(.enabled)
+                            .frame(maxWidth:.infinity,alignment:.leading)
+                    }.frame(maxHeight:125)
+                    HStack {
+                        if scoped, let target, let options = sources.options {
+                            if target.route.kind.isLocal || offer.flag("eligible") {
+                                Button(target.route.kind.isLocal ? L10n.text("Use in a Chat") : L10n.text("Send this record to the cloud model once")) {
+                                    guard ChatSession(workspace) == target.session, target.route.available(in:workspace.state),
+                                          target.revision == workspace.state.revision, valid else { return }
+                                    var choice = selection ?? target.initialSelection(options.revision)
+                                    choice.record = incoming.document
+                                    choice.approveRecord = !target.route.kind.isLocal
+                                    workspace.turnSelections[chat.id] = choice
+                                    document = nil
+                                }
+                            } else { Text(L10n.text("Permission denied.")) }
+                        } else if target == nil { Text(L10n.text("Choose model")) }
+                        Button(L10n.text("Cancel")) { document = nil }
+                    }
+                }
             } else if incoming != nil && target == nil {
                 HStack {
                     Text(L10n.text("Choose a model to review the selected document."))
@@ -265,6 +290,7 @@ struct ChatTurnBar: View {
                 ForEach(items.filter { selection.approved.contains($0.id) }) { item in
                     chip(item.displayTitle, icon: item.kind == .skill ? "sparkles" : "doc.text", id: item.id)
                 }
+                if selection.record != nil { Label(L10n.text("Selected record"),systemImage:"doc.text") }
                 if let id = selection.reference {
                     chip(L10n.text("Reference one message"), icon: "quote.bubble", id: id)
                 }
@@ -311,7 +337,7 @@ struct ChatTurnBar: View {
             guard !Task.isCancelled, requested == scope, ChatSession(workspace) == target.session else { return }
             sources.options = options
             sources.loaded = target
-            if let incoming {
+            if let incoming, incoming.offer == nil {
                 guard let item = incoming.find(in: options, for: target),
                       target.route.kind.isLocal || item.eligible else {
                     sources.failure = L10n.text("Document unavailable for this model. Check access and the document version.")

@@ -1,0 +1,166 @@
+import AidesCore
+import Foundation
+import Vapor
+
+extension ServerState {
+    /// These commitments are deliberately independent of the attempt ID. An
+    /// approval can survive handoff to a new attempt of this same frozen run.
+    func actionStamp(_ request: ContextRequest) throws -> String {
+        let chat = app.chats.first { $0.id == request.scope.chatID }
+        return try TaskBasis.fingerprint([request.taskID.uuidString, request.deviceID.uuidString,
+            TaskBasis.fingerprint(request.basis), chat?.approval?.version.uuidString ?? "",
+            devices?.host?.uuidString ?? ""])
+    }
+
+    func revisions(_ binding: ComponentBinding) throws -> CJ {
+        .object(try datasetRevisions(binding).mapValues(CJ.int))
+    }
+
+    func agentReceipts(_ task: UUID) -> [(UUID,CJ)] {
+        components.receipts.compactMap { id, row in
+            guard row["source"] == .string("agent"), row["task"]?.uuid == task else { return nil }
+            return (id,row)
+        }.sorted { ($0.1["timestamp"]?.intValue ?? 0) < ($1.1["timestamp"]?.intValue ?? 0) }
+    }
+}
+
+extension Policy {
+    func agentAction(_ request: ContextRequest, binding: ComponentBinding, payload: CJ,
+                     id: UUID, in state: ServerState) throws -> CJ {
+        let denied = ComponentAdapterError.denied
+        guard let basis = request.basis, let package = state.installed?[binding.component],
+              basis.componentEpoch == state.components.areaEpochs?[binding.area],
+              basis.allows(binding, package: package), request.scope.areaID == binding.area,
+              binding.projects.isEmpty || binding.projects.contains(where: { $0 == request.scope.projectID }),
+              payload["binding"]?.uuid == binding.id, payload["requestDigest"]?.text == (try state.actionStamp(request)),
+              let item = try ComponentContextRead.available(binding, package: package, state: state, basis: basis, offset: 0)
+                .first(where: { $0.id == payload["operation"]?.text }) else { throw denied }
+        if let target = request.deviceTurn?.target, target != request.deviceTurn?.host { throw denied }
+        guard request.deviceTurn?.clarify != true else { throw denied }
+        let execution = item.descriptor["execution"]
+        if execution?["adapter"] == .string("cli") {
+            guard let path = state.components.directories[binding.id],
+                  state.components.settings[binding.id]?["directoryID"]?.text ==
+                    (try ComponentAdapterHost.directoryID(URL(fileURLWithPath: path))) else { throw denied }
+        }
+        if payload["revisions"] != (try state.revisions(binding)) {
+            // Post-commit adapter checks see the new revision. Only permit
+            // this operation's already durable, host-verified local receipt.
+            guard let row = state.components.receipts[id], row["status"] == .string("ok"),
+                  row["digest"]?.text == (try TaskBasis.fingerprint(payload)),
+                  execution?["adapter"] == .string("storage"),
+                  let execution, let data = try? state.grantedDataset(binding, execution: execution),
+                  row["evidence"]?["revision"]?.intValue == data.revision else { throw ComponentAdapterError.conflict }
+        }
+        return item.descriptor
+    }
+}
+
+extension ComponentInvocation {
+    func agentDestination(_ op: CJ, state: ServerState, request: ContextRequest, fallback: String) throws -> String {
+        guard let execution = op["execution"] else { throw ComponentAdapterError.invalid }
+        var target = fallback
+        if execution["adapter"] == .string("storage") {
+            let dataset = try state.grantedDataset(binding, execution: execution)
+            target = dataset.name + " · " + dataset.id.uuidString + " · " + (execution["collection"]?.text ?? "")
+                + " · v" + String(dataset.revision)
+        }
+        if execution["adapter"] == .string("http") {
+            var client = ComponentAdapterHost()
+            let allowed = settings["resources"]?.strings ?? []
+            let key = input["resource"]?.stringValue ?? (allowed.count == 1 ? allowed.first : nil)
+            if let key { guard allowed.contains(key) else { throw ComponentAdapterError.denied } }
+            else if op["resources"]?.list.isEmpty == false { throw ComponentAdapterError.denied }
+            let legacy = try PackageContract.precedes(state.installed?[binding.component]?.manifest.minAidesVersion ?? "0.5.0", "0.8.0")
+            client.resource = try BoundService.resolve(execution, selector: key, config: settings["configuration"] ?? .object([:]), legacy: legacy)
+            target = try execution.field("method") + " " + client.endpoint(execution, input).absoluteString
+            if let body = execution["body"]?.strings, !body.isEmpty { target += " · " + body.joined(separator: ", ") }
+        }
+        if execution["adapter"] == .string("javascript") {
+            let operations = state.installed?[binding.component]?.definition(binding)?["operations"]?.list ?? []
+            target = operations.filter { execution["reads"]?.strings.contains($0["id"]?.text ?? "") == true }
+                .compactMap { $0["execution"]?["url"]?.stringValue }.joined(separator: "\n")
+        }
+        let origin = state.devices?.profiles.first(where: { $0.id == device })?.alias ?? device.uuidString
+        return origin + " → " + ProcessInfo.processInfo.hostName + "\n" + target
+    }
+
+    func executeAgent(approval: Bool = false) async throws -> CJ {
+        let value = try await dispatch(approval: approval ? true : nil)
+        if value["status"] == .string("waiting") { throw ApprovalWait() }
+        guard value["status"] == .string("ok"), let data = value["data"] else { throw UnconfirmedEffect() }
+        return data
+    }
+}
+
+extension OperationGateway {
+    func invokeAgent(store: StateStore<ServerState>, request: ContextRequest, binding: ComponentBinding,
+                     operation: String, input: CJ, host: Host? = nil, delivery: ComponentDelivery = .init(),
+                     requestKey: String? = nil, proposed: Bool = false) async throws -> CJ {
+        let state = await store.snapshot()
+        let local = request.basis?.target.provider.isLocal == true
+        let (_, catalog) = try runCatalog(for: request, in: state, local: local, checking: nil)
+        let target = SourceLocation(binding.id, version: binding.version, position: operation)
+        let item = try catalog.operation(target)
+        guard catalog.unambiguous(item), let settings = state.components.settings[binding.id],
+              let schema = item.descriptor["input"], let execution = item.descriptor["execution"],
+              let values = input.objectValue else { throw ComponentAdapterError.denied }
+        try ComponentSchema.check(input, schema)
+        let outbound = item.descriptor["effects"]?.strings.contains("outbound") == true
+        let review = (item.mutatingAction && execution["proposes"] == nil) || (outbound && !values.isEmpty)
+        if review {
+            guard request.basis?.agentVersion == 1, request.projectWork == nil, requestKey != nil,
+                  try JSONEncoder.sortedComponent(input).count <= 8192 else { throw ComponentAdapterError.denied }
+        }
+        if let resources = settings["resources"]?.strings, resources.count > 1, item.descriptor["resources"]?.list.isEmpty == false {
+            guard let resource = values["resource"]?.stringValue, resources.contains(resource) else { throw ComponentAdapterError.denied }
+        }
+        if execution["adapter"] == .string("storage"), review {
+            let data = try state.grantedDataset(binding, execution: execution)
+            guard data.manager?.uuidString == binding.component,
+                  input["revision"]?.intValue == data.revision else { throw ComponentAdapterError.conflict }
+        }
+        let identity = try TaskBasis.fingerprint([request.taskID.uuidString, binding.id.uuidString, operation, TaskBasis.fingerprint(input)])
+        let id = try Self.operationID(identity)
+        let payload = CJ.object(["area":.id(binding.area), "binding":.id(binding.id), "operation":.string(operation),
+            "input":input, "readOnly":.bool(!review), "actionKey":.string(requestKey ?? identity),
+            "revisions":try state.revisions(binding), "requestDigest":.string(try state.actionStamp(request))])
+        let call = ComponentInvocation(device: request.deviceID, source: .agent(request), binding: binding,
+            payload: payload, settings: settings, id: id, store: store, gateway: self, host: host,
+            areaEpoch: request.basis?.componentEpoch, delivery: delivery)
+        let value = try await call.executeAgent()
+        if let target = execution["proposes"]?.stringValue {
+            guard !proposed, let proposal = value["proposal"], proposal["operation"] == .string(target),
+                  let args = proposal["input"], args.objectValue != nil else { throw ComponentAdapterError.invalid }
+            return try await invokeAgent(store: store, request: request, binding: binding, operation: target,
+                input: args, host: host, delivery: delivery, requestKey: requestKey, proposed: true)
+        }
+        return value
+    }
+}
+
+extension ComponentDataset {
+    /// A local mutation and the receipt share a transaction. Compare the
+    /// resulting business fields with the approved values before publishing it.
+    func verifyAgentChange(_ execution: CJ, input: CJ, result: CJ) throws {
+        let conflict = ComponentAdapterError.conflict
+        let rows = records[try execution.field("collection")] ?? []
+        guard result["revision"]?.intValue == revision, result["changed"]?.intValue != nil else { throw conflict }
+        if execution["action"]?.text == "delete" {
+            guard let id = input["id"], !rows.contains(where: { $0["id"] == id }) else { throw conflict }
+            return
+        }
+        var pending = [String:CJ]()
+        for record in input["records"]?.list ?? [] {
+            let id = try record.field("id")
+            guard pending.updateValue(record, forKey: id) == nil else { throw conflict }
+        }
+        guard !pending.isEmpty else { throw conflict }
+        for row in rows {
+            guard let id = row["id"]?.stringValue, let expected = pending.removeValue(forKey: id) else { continue }
+            guard let actual = row.objectValue, let desired = expected.objectValue,
+                  actual.filter({ $0.key != "version" }) == desired.filter({ $0.key != "version" }) else { throw conflict }
+        }
+        guard pending.isEmpty else { throw conflict }
+    }
+}

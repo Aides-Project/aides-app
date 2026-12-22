@@ -47,13 +47,16 @@ struct TurnCatalog: Sendable {
         let allowed = Set(selection?.approved ?? [])
         var filter = checking
         if requireSelections { filter?.include(selection) }
-        let includeOperations = local && basis?.operationGrants != nil && scope.areaID != nil && filter?.operations.isEmpty != true
+        let includeOperations = (browsing || basis?.operationGrants != nil) && scope.areaID != nil && filter?.operations.isEmpty != true
         let includeDocuments = scope.areaID != nil && filter?.documents.isEmpty != true
         let includeSkills = scope.areaID != nil && filter?.skills.isEmpty != true
-        let documentsInScope = includeDocuments ? (state.documents ?? []).filter {
-            filter?.documents.contains($0.id) != false
-        } : []
-        let byBinding = Dictionary(grouping: documentsInScope, by: \.binding)
+        var byBinding = [UUID:[LibraryDocument]]()
+        if includeDocuments {
+            for connector in state.bindings ?? [] where connector.kind == .connector && connector.area == scope.areaID {
+                let copies = state.contextDocuments(connector,local:local).filter { filter?.documents.contains($0.id) != false }
+                if !copies.isEmpty { byBinding[connector.id] = copies }
+            }
+        }
         let bindings = (includeSkills || includeDocuments || includeOperations ? state.bindings ?? [] : []).filter { binding in
             guard binding.enabled, state.componentsAllowed(binding), state.bindingInTime(binding.id), binding.area == scope.areaID,
                   basis == nil || basis?.componentEpoch == state.components.areaEpochs?[binding.area],
@@ -69,15 +72,16 @@ struct TurnCatalog: Sendable {
         var available = [ComponentContextRead]()
         var methods = [Skill]()
         var documents = [Resource]()
-        for binding in bindings {
+        for binding in bindings.sorted(by: { $0.id.uuidString < $1.id.uuidString }) {
             guard let package = state.installed?[binding.component],
                   let (_, entry) = package.manifest.entries.first(where: { $0.0 == binding.kind && $0.1.id == binding.entry }) else { continue }
             if binding.kind == .connector {
-                if includeOperations, let basis, filter?.operations.contains(binding.id) != false {
+                if includeOperations, filter?.operations.contains(binding.id) != false {
                     available += try ComponentContextRead.available(binding, package: package, state: state, basis: basis, offset: available.count)
                 }
                 for doc in byBinding[binding.id] ?? [] {
                     guard basis?.allows(doc) != false, local || (binding.eligible && allowed.contains(doc.id)) else { continue }
+                    guard !documents.contains(where:{ $0.document.id == doc.id }) else { continue }
                     documents.append(Resource(binding: binding, document: doc, handle: "r\(documents.count + 1)"))
                 }
             } else if binding.kind == .skill {
@@ -95,6 +99,10 @@ struct TurnCatalog: Sendable {
         }
         guard !requireSelections || Set(selection?.documents ?? []).isSubset(of: Set(documents.map { $0.document.id })) else {
             throw StorageError("Selected material is unavailable or has not been approved.")
+        }
+        if let selected = basis?.selectedConnectors, filter == nil, requireSelections,
+           !Set(selected).isSubset(of: Set(available.map(\.binding.id))) {
+            throw StorageError("Selected component is unavailable. Check its permissions and select it again.")
         }
         operations = available
         skills = methods
@@ -134,6 +142,14 @@ struct TurnCatalog: Sendable {
             options.append(TurnOption(resource.document.id, .reference, resource.document.name, "",
                                       eligible: resource.binding.eligible, version: resource.document.version))
         }
+        let cloudCandidates = Set(operations.compactMap { item in
+            item.descriptor["execution"]?["adapter"] == .string("cli") ? nil : item.binding.id
+        })
+        var seen = Set<UUID>()
+        for op in operations where seen.insert(op.binding.id).inserted {
+            options.append(TurnOption(op.binding.id, .progress, op.choiceTitle, "",
+                                      eligible: op.binding.eligible && cloudCandidates.contains(op.binding.id), version: op.binding.version))
+        }
         return options
     }
 }
@@ -170,6 +186,7 @@ extension OperationGateway {
             filter.notes?.insert(target)
             filter.documents.insert(target)
             filter.skills.insert(target)
+            filter.operations.insert(target)
         }
         return try observed("page_catalog", scope: subject, target: target, key: String(scope.revision)) {
             try TurnCatalog(state: state, scope: scope, browsing: true, checking: target == nil ? nil : filter)
@@ -233,7 +250,9 @@ extension ServerState {
         case .skill:
             return .method(try catalog.skill(location.id, version: location.version), nil, local)
         case .reference:
-            if local, location.position.hasPrefix("operation/") {
+            if location.position == "record", pin.selection?.record == location.id,
+               let item = try RecordEvidence.shared.read(pin,state:self,local:local) { return .text(item.text) }
+            if location.position.hasPrefix("operation/") {
                 let parts = location.position.split(separator:"/")
                 guard parts.count == 4, let revision = Int(parts[2]), parts[3].count == 64,
                       let operation = catalog.operations.first(where: {

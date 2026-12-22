@@ -1112,6 +1112,8 @@ private struct MessageRequest: Encodable {
     let expectedRoute: ChatModelRoute
     let targetDevice: UUID?
     let senderDescription = DeviceDescription.current
+    let componentTimeZone = TimeZone.current.identifier
+    let componentLocale = Locale.current.identifier(.bcp47)
 }
 private struct ReplyPreferenceRequest: Encodable { let preference: String }
 

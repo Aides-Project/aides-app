@@ -33,6 +33,9 @@ struct VerifiedEvidence: Codable, Sendable {
                 .trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"“”")))
                 .lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
             let parameter = try op.input.map(TaskBasis.fingerprint) ?? TaskBasis.fingerprint(op.filter)
+            if let offset = op.offset, offset > 0 {
+                return try TaskBasis.fingerprint([op.op.rawValue, TaskBasis.fingerprint(target), query, String(offset)])
+            }
             return try TaskBasis.fingerprint([op.op.rawValue, TaskBasis.fingerprint(target), query, parameter])
         }
     }
@@ -41,6 +44,7 @@ struct VerifiedEvidence: Codable, Sendable {
     /// no paths, and no package contents. Resolve against the *new* authorized view.
     enum Dependency: Codable, Sendable {
         case operation(SourceLocation, Int?)
+        case record(UUID)
         case directory(UUID, Int), excerpt(UUID, Int), full(UUID, Int)
         case skill(UUID, Int), entry(UUID, Int), supplement(UUID, Int, String)
         case note(UUID, Int), history(UUID, String), historyAvailable, memoryAvailable
@@ -59,6 +63,7 @@ struct VerifiedEvidence: Codable, Sendable {
             case let .history(id, role, text): self = .history(id, try TaskBasis.fingerprint([role.rawValue, text]))
             case .memoryAvailable: self = .memoryAvailable
             case .historyAvailable: self = .historyAvailable
+            case let .record(token): self = .record(token)
             case .attachmentStatus, .selectedMessage, .summary:
                 // The planner never receives attachments, cross-chat references or summaries.
                 throw CheckpointError()
@@ -67,6 +72,9 @@ struct VerifiedEvidence: Codable, Sendable {
 
         func resolve(in access: TurnAccess) throws -> SourceUse {
             switch self {
+            case let .record(token):
+                guard access.record?.token == token else { throw CheckpointError() }
+                return .record(token)
             case let .operation(location, revision): return .operation(location, revision)
             case let .directory(id, version): return .document(id, version, .directory)
             case let .excerpt(id, version): return .document(id, version, .excerpt)

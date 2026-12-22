@@ -50,6 +50,14 @@ extension OperationDetails {
     /// Only the authorized detail response carries the current waiting version.
     /// A progress event or a cached draft must never enable an approval.
     func control(at date: Date) -> Control {
+        if let row = componentReview {
+            guard let sequence, sequence > 0, entries.isEmpty, row["operationID"]?.stringValue.flatMap(UUID.init(uuidString:)) != nil,
+                  row["digest"]?.stringValue?.count == 64, let time = row["timestamp"]?.intValue,
+                  let summary = row["summary"]?.stringValue, OperationReview(summary: summary, detail: row["review"]) != nil else {
+                return .stop
+            }
+            return Date(timeIntervalSince1970: Double(time) + 300) > date ? .review : .expired
+        }
         guard let sequence, sequence > 0, entries.allSatisfy({ $0.sequence == sequence }),
               entries.dropLast().allSatisfy({ $0.status == .verified }) else { return .stop }
         guard let last = entries.last else { return .resume }
@@ -69,6 +77,10 @@ extension OperationDetails {
     }
 
     func decision(approve: Bool, at date: Date) -> OperationDecision? {
+        if let row = componentReview, control(at: date) == .review, let id = row["operationID"]?.stringValue.flatMap(UUID.init(uuidString:)),
+           let digest = row["digest"]?.stringValue, let sequence {
+            return OperationDecision(id: id, fingerprint: digest, sequence: sequence, approve: approve)
+        }
         guard control(at: date) == .review, let last = entries.last, let sequence else { return nil }
         return OperationDecision(id: last.id, fingerprint: last.fingerprint, sequence: sequence, approve: approve)
     }

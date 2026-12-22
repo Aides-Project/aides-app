@@ -45,6 +45,9 @@ struct TaskBasis: Codable, Sendable {
     let documents: [String: String]
     // Absent on older runs. Never grant operations from current settings on resume.
     let operationGrants: [String: String]?
+    // Legacy settings-only grants never acquire a network or mutation capability on retry.
+    var agentVersion: Int?
+    var selectedConnectors: [UUID]?
     var deviceDigest: String?
     var componentEpoch: UUID?
 
@@ -106,27 +109,35 @@ extension ContextRequest {
         var packages = [String: String]()
         var documents = [String: String]()
         var grants = [String: String]()
+        var selected = [UUID]()
         for note in state.context.notes.values where scope.path.contains(note.scope) &&
             note.status == .confirmed && note.revision <= cutoff && (note.expires ?? .distantFuture) > .now &&
             (local || (note.eligible && approved.contains(note.id))) {
             notes[note.id.uuidString] = try TaskBasis.fingerprint(note)
         }
-        for binding in state.bindings ?? [] where binding.enabled && state.componentsAllowed(binding) && state.bindingInTime(binding.id) && binding.area == scope.areaID &&
+        // Greetings never enter lookup. Do not hash the full installation set
+        // to grant capabilities this turn cannot use.
+        let skipCatalog = selection == nil && TurnSession.isGreeting(message.text)
+        for binding in skipCatalog ? [] : state.bindings ?? [] where binding.enabled && state.componentsAllowed(binding) && state.bindingInTime(binding.id) && binding.area == scope.areaID &&
             (binding.projects.isEmpty || binding.projects.contains(where: { $0 == scope.projectID })) {
             guard let package = state.installed?[binding.component] else { continue }
             if packages[binding.component] == nil {
                 packages[binding.component] = try TaskBasis.fingerprint(package)
             }
             bindings[binding.id.uuidString] = try TaskBasis.fingerprint(binding)
-            if local, binding.kind == .connector, let settings = state.components.settings[binding.id] {
-                grants[binding.id.uuidString] = try TaskBasis.fingerprint(settings)
+            if binding.kind == .connector, let settings = state.components.settings[binding.id],
+               local || (binding.eligible && selection?.lookup == true && approved.contains(binding.id)) {
+                if approved.contains(binding.id) { selected.append(binding.id) }
+                grants[binding.id.uuidString] = try state.agentGrant(binding, settings)
             }
         }
         let connectors = Set((state.bindings ?? []).filter {
             $0.kind == .connector && bindings[$0.id.uuidString] != nil && (local || $0.eligible)
         }.map(\.id))
-        for doc in state.documents ?? [] where connectors.contains(doc.binding) && (local || approved.contains(doc.id)) {
-            documents[doc.id.uuidString] = try TaskBasis.fingerprint(doc)
+        for binding in state.bindings ?? [] where connectors.contains(binding.id) {
+            for doc in state.contextDocuments(binding,local:local) where local || approved.contains(doc.id) {
+                documents[doc.id.uuidString] = try TaskBasis.fingerprint(doc)
+            }
         }
         var reference: TaskBasis.Reference?
         if let id = selection?.reference {
@@ -146,7 +157,8 @@ extension ContextRequest {
             selectionDigest: try TaskBasis.fingerprint(selection), originDigest: try TaskBasis.fingerprint(message),
             attachmentDigest: try state.pendingChatAttachments?[taskID].map { try TaskBasis.fingerprint($0) },
             reference: reference, notes: notes, bindings: bindings, packages: packages, documents: documents,
-            operationGrants: grants.isEmpty ? nil : grants, deviceDigest: try deviceTurn.map(TaskBasis.fingerprint),
+            operationGrants: grants.isEmpty ? nil : grants, agentVersion: 1,
+            selectedConnectors: selected.isEmpty ? nil : selected, deviceDigest: try deviceTurn.map(TaskBasis.fingerprint),
             componentEpoch: scope.areaID.flatMap { state.components.areaEpochs?[$0] })
     }
 

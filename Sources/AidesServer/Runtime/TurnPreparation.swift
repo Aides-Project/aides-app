@@ -31,11 +31,12 @@ struct TurnPreparation: Sendable {
         let operations = OperationGateway(registry: registry)
         let steps = pin.projectWork?.steps ?? []
         var decision = AgentLoop()
+        let hasActions = state.agentReceipts(pin.taskID).contains { $0.1["status"] != .string("excerpt") }
         var turn: TurnSession
         do {
             turn = try await TurnSession(pin, latest: latestState, work: claim.run, model: model,
-                                         registry: registry, base: base, recovering: checkpoint != nil, now: clock.now,
-                                         componentStore: enabled ? gateway.store : nil)
+                                         registry: registry, base: base, recovering: checkpoint != nil || hasActions, now: clock.now,
+                                         componentStore: enabled ? gateway.store : nil, componentHost: gateway.host)
             if let checkpoint {
                 guard let evidence = checkpoint.evidence, let prior = checkpoint.decision,
                       let consumed = checkpoint.accounted, consumed <= state.consumedLookups(for: pin.taskID),
@@ -43,6 +44,7 @@ struct TurnPreparation: Sendable {
                 try await turn.restore(evidence, latest: latestState)
                 decision = prior
             }
+            if hasActions { try await turn.continueActions(latest: latestState) }
         } catch let error as StorageError { throw ApprovalExpired(error) }
 
         var step = 0

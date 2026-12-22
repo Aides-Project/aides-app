@@ -14,6 +14,7 @@ enum SourceUse: Hashable, Sendable {
     case history(UUID, MessageRole, String)
     case summary(UUID, Int)
     case selectedMessage(UUID)
+    case record(UUID)
     case attachmentStatus(UUID)
     case memoryAvailable, historyAvailable
 
@@ -118,6 +119,7 @@ struct TurnAccess {
     let expiry: ContinuousClock.Instant
     let lookupAllowed: Bool
     let selectedSkill: UUID?
+    let record: RecordEvidence.Entry?
 
     func check(_ registry: ComponentRegistry) throws {
         try Task.checkCancellation()
@@ -138,6 +140,7 @@ struct TurnAccess {
         self.local = local
         lookupAllowed = local || request.selection?.lookup == true
         selectedSkill = request.selection?.skill
+        record = try RecordEvidence.shared.read(request,state:state,local:local)
         fullDocuments = Set(request.selection?.documents ?? [])
         var filter = uses.map(TurnCatalog.Filter.init)
         if !discover {
@@ -186,7 +189,7 @@ struct TurnAccess {
             switch use {
             case let .operation(location, revision):
                 let entry = try catalog.operation(location)
-                guard local, revision == nil || entry.revision == revision else { throw changed }
+                guard lookupAllowed, revision == nil || entry.revision == revision else { throw changed }
             case let .document(id, version, access):
                 guard access != .full || fullDocuments.contains(id) else { throw changed }
                 _ = try catalog.resource(id, version: version)
@@ -209,6 +212,8 @@ struct TurnAccess {
                 guard let message = messages[id], message.role == role, message.text == text else { throw changed }
             case let .summary(id, revision):
                 guard summaries[id]?.revision == revision else { throw changed }
+            case let .record(token):
+                guard record?.token == token else { throw changed }
             case let .selectedMessage(id):
                 guard reference?.id == id else { throw changed }
             case let .attachmentStatus(id):

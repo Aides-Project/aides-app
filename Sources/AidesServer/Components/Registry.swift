@@ -50,6 +50,7 @@ struct ComponentRegistry: Sendable {
     var testImports = false
     #endif
     var onDocumentRead: (@Sendable (UUID) -> Void)?
+    var onPackageRead: (@Sendable (String) -> Void)?
     var onOperation: (@Sendable (OperationAudit) -> Void)?
     var root: URL { workspace.appending(path: "Components") }
     var data: URL { workspace.appending(path: "Context") }

@@ -66,7 +66,13 @@ struct ServerState: Codable, Sendable {
     mutating func recoverChatQueue() {
         for index in runs.indices where runs[index].status == .running {
             transitionRun(at: index, to: .waiting)
-            runs[index].error = "The server stopped during this reply. Try again to continue."
+            let unknown = agentReceipts(runs[index].id).filter { ["unknown","dispatching"].contains($0.1["status"]?.text) }
+            for (id,row) in unknown {
+                var fields = row.objectValue ?? [:]
+                fields["status"] = .string("unknown")
+                components.receipts[id] = .object(fields)
+            }
+            runs[index].error = unknown.isEmpty ? "The server stopped during this reply. Try again to continue." : "componentUnknown"
             runs[index].updatedAt = .now
         }
     }
@@ -116,6 +122,7 @@ struct ServerState: Codable, Sendable {
     mutating func transitionRun(at index: Int, to status: WorkStatus) {
         guard runs[index].status != status else { return }
         runs[index].status = status
+        if status.isTerminal { finishAgentReceipts(runs[index].id) }
         let revision = app.revision + 1
         if context.transitions?.revision != revision { context.transitions = (revision, []) }
         context.transitions?.indices.insert(index)

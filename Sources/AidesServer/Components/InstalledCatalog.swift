@@ -23,6 +23,11 @@ struct InstalledCatalog: Sendable, Codable {
 
     var large: Bool { (wrappedValue?.count ?? 0) >= 24 }
     var projectedValue: InstalledCatalog { self }
+    // Call only immediately after assigning a decoded and verified private
+    // row. Assignment creates a fresh cache and detaches older snapshots.
+    func rememberVerifiedRow(_ bytes: Data, digest: String) {
+        cache.row.withLock { $0 = Split(bytes: bytes, digest: digest) }
+    }
     func split() throws -> Split? {
         guard large, let wrappedValue else { return nil }
         return try cache.row.withLock { row in

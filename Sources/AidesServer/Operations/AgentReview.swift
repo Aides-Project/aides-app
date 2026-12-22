@@ -1,0 +1,60 @@
+import AidesCore
+import Foundation
+import Vapor
+
+extension ServerState {
+    func componentReview(_ id: UUID, device: UUID) throws -> (UUID, CJ) {
+        try requirePairedDevice(device)
+        guard let run = runs.first(where: { $0.id == id && $0.status == .waiting && $0.error == "componentApproval" }),
+              let request = context.requests[id], request.deviceID == device, request.projectWork == nil,
+              let model = app.models.first(where: { $0.id == request.modelID }),
+              let (key, row) = agentReceipts(id).first(where: { $0.1["status"] == .string("waiting") }),
+              row["device"]?.uuid == device, row["approved"] == nil, row["attempt"]?.uuid == request.attemptID,
+              let payload = row["payload"], row["digest"]?.text == (try TaskBasis.fingerprint(payload)),
+              let bindingID = row["binding"]?.uuid else { throw Abort(.conflict) }
+        try validateRequest(run, model: model)
+        let binding = try activeBinding(bindingID)
+        _ = try Policy().agentAction(request, binding: binding, payload: payload, id: key, in: self)
+        return (key, row)
+    }
+
+    mutating func finishAgentReceipts(_ taskID: UUID) {
+        for (id, row) in agentReceipts(taskID) {
+            if row["status"] == .string("excerpt") { components.receipts[id] = nil; continue }
+            var fields = row.objectValue ?? [:]
+            if row["status"] == .string("waiting") { fields["status"] = .string("denied") }
+            if row["status"] == .string("dispatching") { fields["status"] = .string("unknown") }
+            for name in ["evidence", "payload", "review", "summary", "approved"] { fields[name] = nil }
+            components.receipts[id] = .object(fields)
+        }
+    }
+}
+
+extension AidesService {
+    func decideComponent(_ id: UUID, input: OperationDecision, device: UUID) async throws -> AppState {
+        try await store.checkedUpdate(check: { state, transaction in
+            guard let summary = try TaskLedger(transaction).summary(id)?.display, summary.status == .waiting,
+                  summary.workspaceID == state.workspaceID, summary.sequence == input.sequence,
+                  summary.attemptID == state.context.requests[id]?.attemptID else { throw Abort(.conflict) }
+        }) { next in
+            let (key, row) = try next.componentReview(id, device: device)
+            guard input.id == key, row["digest"]?.text == input.fingerprint,
+                  let index = next.runs.firstIndex(where: { $0.id == id }) else { throw Abort(.conflict) }
+            if input.approve {
+                guard ProcessInfo.processInfo.environment["AIDES_DISABLE_AGENT_LOOP"] != "1",
+                      let time = row["timestamp"]?.intValue, Date().timeIntervalSince1970 < Double(time) + 300,
+                      var fields = row.objectValue else { throw Abort(.conflict) }
+                fields["approved"] = .bool(true)
+                next.components.receipts[key] = .object(fields)
+                next.transitionRun(at: index, to: .queued)
+                next.runs[index].error = nil
+                next.runs[index].updatedAt = .now
+                next.context.replyRevision = next.app.revision + 1
+                next.revise()
+            } else {
+                _ = try next.cancelReply(id)
+            }
+            return next.chatState
+        }
+    }
+}

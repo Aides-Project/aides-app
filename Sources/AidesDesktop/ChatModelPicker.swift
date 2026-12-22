@@ -8,6 +8,7 @@ struct ChatDocumentRequest: Equatable {
     let document: UUID
     let version: Int
     let chatID: UUID
+    var offer: ComponentJSON? = nil
     private let nonce = UUID()
 }
 

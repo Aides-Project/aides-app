@@ -29,6 +29,8 @@ struct NewMessage: Decodable {
     var operation: ProjectIntent? = nil
     var targetDevice: UUID? = nil
     var senderDescription: DeviceDescription? = nil
+    var componentTimeZone: String? = nil
+    var componentLocale: String? = nil
     var expectedRoute: ChatModelRoute? = nil
 }
 struct ChatModelSelection: Decodable {

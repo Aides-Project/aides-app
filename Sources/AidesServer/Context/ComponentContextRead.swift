@@ -1,8 +1,18 @@
 import AidesCore
 import Foundation
 
-/// A lookup handle names one operation on one binding. No account, script,
-/// endpoint, raw configuration or installation identifier is sent to the model.
+extension ServerState {
+    /// Account and folder state are outside the binding row. A same-ID replacement
+    /// must invalidate the ceiling even if the connector did not change.
+    func agentGrant(_ binding: ComponentBinding, _ settings: CJ) throws -> String {
+        let account = settings["connection"]?.uuid.flatMap { components.connections[$0] }
+        return try TaskBasis.fingerprint([settings, account ?? .null,
+            components.directories[binding.id].map(CJ.string) ?? .null])
+    }
+}
+
+/// Only opaque handles and approved operation metadata appear in a prompt.
+/// choiceTitle is exclusively for the authenticated, human-facing chooser.
 struct ComponentContextRead: Sendable {
     let binding: ComponentBinding
     let id: String
@@ -10,56 +20,124 @@ struct ComponentContextRead: Sendable {
     let title: String
     let parameters: String
     let revision: Int?
+    let choiceTitle: String
+    let component: String
+    let searchable: String
+    let effects: String
+    let descriptor: CJ
+    let explicit: Bool
 
-    var location: SourceLocation { .init(binding.id, version:binding.version, position:id) }
+    var location: SourceLocation { .init(binding.id, version: binding.version, position: id) }
     var dependency: SourceUse { .operation(location, revision) }
+    var directory: SourceUse { .operation(location, nil) }
+    var mutatingAction: Bool {
+        !Set(descriptor["effects"]?.strings ?? []).isSubset(of: ["read","outbound"]) ||
+            descriptor["execution"]?["proposes"] != nil
+    }
 
     static func available(_ binding: ComponentBinding, package: InstalledComponent,
-                          state: ServerState, basis: TaskBasis, offset: Int) throws -> [Self] {
-        guard let settings = state.components.settings[binding.id],
-              !binding.manual, binding.kind == .connector, basis.target.provider.isLocal,
-              basis.operationGrants?[binding.id.uuidString] == (try TaskBasis.fingerprint(settings)),
+                          state: ServerState, basis: TaskBasis?, offset: Int) throws -> [Self] {
+        guard let settings = state.components.settings[binding.id], binding.kind == .connector,
               let definition = package.definition(binding) else { return [] }
-        if let expiry = settings["expires"] {
-            guard let seconds = expiry.intValue, Double(seconds) > Date.now.timeIntervalSince1970 else { return [] }
+        let local = basis?.target.provider.isLocal != false
+        let explicit = basis == nil || basis?.selectedConnectors?.contains(binding.id) == true
+        guard !binding.manual || explicit, local || (binding.eligible && explicit) else { return [] }
+        if let basis {
+            let stamp = try basis.agentVersion == 1 ? state.agentGrant(binding, settings) : TaskBasis.fingerprint(settings)
+            guard basis.operationGrants?[binding.id.uuidString] == stamp else { return [] }
         }
-        let dataset = settings["dataset"]?.uuid.flatMap { state.components.datasets[$0] }
-        if let dataset {
-            guard dataset.area == binding.area, definition["datasets"]?.list.contains(dataset.definition) == true else { return [] }
-        } else if settings["dataset"] != nil { return [] }
-        var result: [Self] = []
+        let current = basis == nil || basis?.agentVersion == 1
+        let account = settings["connection"]?.uuid.flatMap { state.components.connections[$0] }
+        if settings["connection"] != nil {
+            guard account?["installation"]?.text == binding.component,
+                  account?["entry"]?.text == binding.entry else { return [] }
+        }
         let permitted = Set(settings["operations"]?.strings ?? [])
         let declarations = definition["operations"]?.list ?? []
-        for operation in declarations {
-            guard let id = operation["id"]?.stringValue, permitted.contains(id),
-                  operation["availability"]?.strings.contains("agent") == true,
-                  operation["effects"]?.strings == ["read"], operation["connection"] == nil,
-                  let execution = operation["execution"] else { continue }
-            switch execution["adapter"]?.stringValue {
+        let label = settings["name"]?.stringValue ?? package.manifest.name
+        let display = [label, account?["name"]?.stringValue, settings["dataset"]?.uuid.flatMap {
+            state.components.datasets[$0]?.name
+        }].compactMap { $0 }.joined(separator: " · ")
+        let component = local ? label : package.manifest.name
+        let entry = package.manifest.connectors?.first { $0.id == binding.entry }?.searchable ?? ""
+        let allowed = declarations.filter { permitted.contains($0["id"]?.text ?? "") }
+        func eligible(_ op: CJ, child: Bool) -> Bool {
+            guard let exec = op["execution"], let adapter = exec["adapter"]?.stringValue,
+                  let effects = op["effects"]?.strings, !effects.isEmpty,
+                  (op["connection"] == nil || account != nil),
+                  OperationEligibility.permits(op, child ? "script" : "agent") else { return false }
+            if let origin = account?["origin"]?.stringValue, let url = exec["url"]?.stringValue,
+               !url.hasPrefix(origin + "/") { return false }
+            switch adapter {
             case "storage":
-                guard dataset != nil, ["list","summary","get"].contains(execution["action"]?.text) else { continue }
-            case "javascript":
-                let reads = execution["reads"]?.strings ?? []
-                guard reads.allSatisfy({ name in
-                    permitted.contains(name) && dataset != nil && declarations.contains { child in
-                        child["id"] == .string(name) && child["effects"]?.strings == ["read"] &&
-                        child["availability"]?.strings.contains("script") == true &&
-                        child["execution"]?["adapter"] == .string("storage") &&
-                        ["list","summary","get"].contains(child["execution"]?["action"]?.text)
+                guard let data = try? state.grantedDataset(binding, execution: exec),
+                      data.area == binding.area else { return false }
+                switch exec["action"]?.text {
+                case "documents":
+                    guard current, effects == ["read"] else { return false }
+                    let permissions = local ? ["search","reference"] : ["search","reference","outbound"]
+                    return permissions.allSatisfy { permission in
+                        (try? state.grantedDocuments(binding, slot: exec["slot"]?.stringValue, permission: permission)) != nil
                     }
-                }) else { continue }
-            default: continue
+                case "list","get","summary": return effects == ["read"]
+                case "commit": return !child && current && !Set(effects).isDisjoint(with: ["create", "update"])
+                case "delete": return !child && current && explicit && effects.contains("delete")
+                default: return false
+                }
+            case "javascript":
+                guard !child, effects == ["read"] || (explicit && current && Set(effects) == ["read","outbound"]) else { return false }
+                if let proposal = exec["proposes"] {
+                    guard current, allowed.contains(where: {
+                        $0["id"] == proposal && $0["execution"]?["adapter"] != .string("javascript") && eligible($0, child: false)
+                    }) else { return false }
+                }
+                return (exec["reads"]?.strings ?? []).allSatisfy { name in
+                    allowed.contains { candidate in
+                        candidate["id"] == .string(name) && eligible(candidate, child: true) &&
+                            (candidate["effects"]?.strings.contains("outbound") != true || effects.contains("outbound"))
+                    }
+                }
+            case "http":
+                guard current, explicit, effects.contains("outbound") else { return false }
+                if exec["method"] == .string("GET") { return Set(effects) == ["read","outbound"] }
+                return !child && (op["verification"]?["id"] != nil || op["verification"]?["equals"] != nil)
+            case "cli":
+                return current && local && !child && settings["directoryID"] != nil &&
+                    Set(effects) == ["read","execute"] && ComponentExecutionContract.allowsProgram(
+                        exec["program"]?.text ?? "", arguments: exec["arguments"]?.strings ?? [])
+            default: return false
             }
-            let label = settings["name"]?.stringValue ?? package.manifest.name
-            let title = String((label + " · " + (operation["name"]?.text ?? id)).prefix(160))
-            let schema = operation["input"]
+        }
+        var result: [Self] = []
+        for op in allowed where eligible(op, child: false) {
+            guard let id = op["id"]?.stringValue, let execution = op["execution"] else { continue }
+            let title = String((component + " · " + (op["name"]?.text ?? id)).prefix(160))
+            let schema = op["input"]
             let keys = schema?["properties"]?.objectValue ?? [:]
             let fields = keys.keys.sorted().prefix(16).map { key in
                 let required = schema?["required"]?.strings.contains(key) == true
                 return key + (required ? ":" : "?:") + (keys[key]?["type"]?.text ?? "")
             }
-            result.append(.init(binding:binding, id:id, handle:"o" + String(offset + result.count + 1),
-                title:title, parameters:String(fields.joined(separator:",").prefix(240)), revision:dataset?.revision))
+            let extras = ["aliases","keywords","examples"].flatMap { op[$0]?.strings ?? [] }
+            if !local {
+                let visible = CJ.object(["title": .string(title), "schema": schema ?? .null,
+                                         "description": op["description"] ?? .null])
+                guard try AgentProjection.publicResult(visible) == visible else { continue }
+                let text = String(decoding: try JSONEncoder.sortedComponent(visible), as: UTF8.self)
+                guard (try? CloudBoundary.validate(text)) != nil else { continue }
+            }
+            let searchable = ([title, entry, package.manifest.name, id, op["description"]?.text ?? ""] + extras).joined(separator: " ")
+            let revision: Int?
+            if execution["adapter"] == .string("storage") {
+                revision = try? state.grantedDataset(binding, execution: execution).revision
+            } else if execution["adapter"] == .string("javascript") {
+                let revisions = try state.datasetRevisions(binding)
+                revision = Int(try TaskBasis.fingerprint(revisions).prefix(15), radix: 16)
+            } else { revision = nil }
+            result.append(Self(binding: binding, id: id, handle: "o" + String(offset + result.count + 1),
+                title: title, parameters: String(fields.joined(separator: ",").prefix(240)), revision: revision,
+                choiceTitle: display, component: component, searchable: searchable,
+                effects: (op["effects"]?.strings ?? []).joined(separator: ","), descriptor: op, explicit: explicit))
         }
         return result
     }
@@ -67,9 +145,31 @@ struct ComponentContextRead: Sendable {
 
 extension TurnCatalog {
     func operation(_ location: SourceLocation) throws -> ComponentContextRead {
-        guard let operation = operations.first(where:{ $0.location == location }) else {
+        guard let operation = operations.first(where: { $0.location == location }) else {
             throw StorageError("A component permission changed. Review the binding before continuing.")
         }
         return operation
+    }
+
+    func unambiguous(_ action: ComponentContextRead) -> Bool {
+        let peers = operations.filter {
+            $0.id == action.id && ($0.binding.component == action.binding.component ||
+                $0.title.lowercased() == action.title.lowercased())
+        }
+        let selected = peers.filter(\.explicit)
+        return Set((selected.isEmpty ? peers : selected).map(\.binding.id)) == [action.binding.id]
+    }
+
+    func ranked(_ query: String, all: Bool = false, binding: UUID? = nil) -> [ComponentContextRead] {
+        operations.compactMap { item -> (Int, ComponentContextRead)? in
+            guard binding == nil || item.binding.id == binding else { return nil }
+            let score = query == "*" ? 1 : ContextBuilder.score(query, in: item.searchable)
+            return all || score > 0 ? (score, item) : nil
+        }.sorted { a, b in
+            if a.0 != b.0 { return a.0 > b.0 }
+            if a.1.title != b.1.title { return a.1.title < b.1.title }
+            if a.1.id != b.1.id { return a.1.id < b.1.id }
+            return a.1.binding.id.uuidString < b.1.binding.id.uuidString
+        }.map(\.1)
     }
 }

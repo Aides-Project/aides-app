@@ -89,7 +89,7 @@ struct OperationGateway: Sendable {
 
     struct Denied: Error {}
 
-    private static func operationID(_ digest: String) throws -> UUID {
+    static func operationID(_ digest: String) throws -> UUID {
         let bytes = Array(digest.prefix(32))
         let groups = [0..<8, 8..<12, 12..<16, 16..<20, 20..<32]
         guard bytes.count == 32, let id = UUID(uuidString: groups.map({ String(bytes[$0]) }).joined(separator: "-"))

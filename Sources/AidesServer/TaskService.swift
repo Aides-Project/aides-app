@@ -15,6 +15,9 @@ extension AidesService {
             if let deviceID { try state.requirePairedDevice(deviceID) }
             let ledger = TaskLedger(tx)
             let summary = try ledger.summary(id)
+            guard !state.runs.contains(where: { $0.id == id && ["componentApproval","componentUnknown"].contains($0.error) }) else {
+                throw Abort(.conflict, reason: "Review this component action on the requesting device.")
+            }
             if let run = state.runs.first(where: { $0.id == id }), run.operationSeal != nil {
                 let book = try ledger.operations(run, in: state)
                 guard sequence != nil, deviceID != nil, book.attempts < OperationLimits.attempts,

@@ -137,8 +137,9 @@ actor AgentRuntime {
         do {
             try await gateway.store.update { state in
                 if invalid { state.context.checkpointFailure = self.claim.run.id }
+                let unknown = state.agentReceipts(self.claim.run.id).contains { ["unknown","dispatching"].contains($0.1["status"]?.text) }
                 try state.stopReply(self.claim, status: status,
-                                    reason: invalid ? "Saved progress is invalid. Review and resend." : message,
+                                    reason: unknown ? "componentUnknown" : invalid ? "Saved progress is invalid. Review and resend." : message,
                                     needsApproval: requiresApproval)
             }
             return status

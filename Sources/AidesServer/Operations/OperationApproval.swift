@@ -34,6 +34,19 @@ extension AidesService {
             guard let run = state.runs.first(where: { $0.id == id }) else { throw Abort(.notFound) }
             let ledger = TaskLedger(tx)
             let sequence = try ledger.summary(id)?.display.sequence
+            if run.error == "componentUnknown" {
+                guard let (key, row) = state.agentReceipts(id).first(where: { $0.1["status"] == .string("unknown") }),
+                      row["device"]?.uuid == device else { throw Abort(.forbidden) }
+                return OperationDetails(entries: [], sequence: sequence,
+                    componentReview: .object(["status":.string("unknown"),"operationID":.id(key)]))
+            }
+            if run.error == "componentApproval" {
+                let (_, row) = try state.componentReview(id, device: device)
+                let review = CJ.object((row.objectValue ?? [:]).filter {
+                    ["operationID", "digest", "summary", "review", "timestamp"].contains($0.key)
+                })
+                return OperationDetails(entries: [], sequence: sequence, componentReview: review)
+            }
             guard let pin = state.context.requests[id], let plan = pin.projectWork else {
                 return OperationDetails(entries: [], sequence: sequence)
             }
@@ -61,6 +74,9 @@ extension AidesService {
     }
 
     func decide(_ id: UUID, input: OperationDecision, device: UUID) async throws -> AppState {
+        if await store.snapshot().runs.contains(where: { $0.id == id && $0.error == "componentApproval" }) {
+            return try await decideComponent(id, input: input, device: device)
+        }
         let gateway = OperationGateway(registry: ComponentRegistry(workspace: host.directory))
         let (state, book) = try await store.inspect { state, tx -> (ServerState, OperationBook) in
             try state.requirePairedDevice(device)
