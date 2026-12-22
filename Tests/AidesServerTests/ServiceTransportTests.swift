@@ -20,7 +20,7 @@ struct ServiceTransportTests {
         defer { server.terminate(); server.waitUntilExit() }
         let line = String(decoding: pipe.fileHandleForReading.availableData, as: UTF8.self)
         let port = try #require(Int(line.trimmingCharacters(in: .whitespacesAndNewlines)))
-        let anchor = try Data(contentsOf: root.appending(path: "ca.der"))
+        let anchor = try Data(contentsOf: root.appending(path: mode == "untrusted" ? "other.der" : "ca.der"))
         try await body(ServiceTransport(loopbackTestAnchor: anchor, port: port))
     }
 
@@ -101,6 +101,25 @@ struct ServiceTransportTests {
             }
             let final = try await transport.download(api, url: url, headers: headers, ticketHosts: hosts, limit: 100)
             #expect(final.body == Data("clean".utf8))
+        }
+    }
+
+    @Test func untrustedCA() async throws {
+        try await fixture("untrusted") { transport in
+            let api = try ServiceEndpoint(official: "https://origin.test")
+            await #expect(throws: ServiceTransportError.connection) {
+                try await transport.send(api, url: api.url(), method: "GET")
+            }
+        }
+    }
+
+    @Test func cancelled() async throws {
+        try await fixture { transport in
+            let api = try ServiceEndpoint(official: "https://origin.test")
+            let task = Task { try await transport.send(api, url: api.url(segments: ["slow"]), method: "GET") }
+            try await Task.sleep(for: .milliseconds(150))
+            task.cancel()
+            await #expect(throws: CancellationError.self) { try await task.value }
         }
     }
 

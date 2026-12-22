@@ -11,8 +11,7 @@ enum ServiceAddress {
         var info: UnsafeMutablePointer<addrinfo>?
         let name = endpoint.host.contains(":") ? endpoint.host : endpoint.host + "."
         if let literal = try? SocketAddress(ipAddress: endpoint.host, port: endpoint.port) {
-            try verify([literal], privateNetwork: endpoint.privateNetwork)
-            return literal
+            return try endpoint.select([literal])
         }
         guard getaddrinfo(name, String(endpoint.port), &hints, &info) == 0, let first = info
         else { throw ServiceTransportError.connection }
@@ -22,9 +21,7 @@ enum ServiceAddress {
             if let value = address(answer.ai_addr) { addresses.append(value) }
             info = answer.ai_next
         }
-        try verify(addresses, privateNetwork: endpoint.privateNetwork)
-        guard let result = addresses.first else { throw ServiceTransportError.address }
-        return result
+        return try endpoint.select(addresses)
     }
 
     private static func address(_ pointer: UnsafePointer<sockaddr>?) -> SocketAddress? {

@@ -48,6 +48,25 @@ struct ServiceEndpointTests {
         }
     }
 
+    @Test func rebinding() throws {
+        let endpoint = try ServiceEndpoint(bound: "https://nas.test:8443/records", privateNetwork: true)
+        let first = try SocketAddress(ipAddress: "192.168.241.199", port: 8443)
+        let changed = try SocketAddress(ipAddress: "10.39.5.2", port: 8443)
+        let publicIP = try SocketAddress(ipAddress: "93.184.216.34", port: 8443)
+        #expect(try endpoint.select([first]) == first)
+        let nextPage = endpoint
+        #expect(throws: ServiceTransportError.address) { try nextPage.select([changed]) }
+        #expect(throws: ServiceTransportError.address) { try nextPage.select([publicIP]) }
+        #expect(throws: ServiceTransportError.address) { try nextPage.select([first, changed]) }
+        #expect(throws: ServiceTransportError.address) {
+            try nextPage.select([SocketAddress(ipAddress: "192.168.241.199", port: 443)])
+        }
+        #expect(try endpoint.select([first]) == first)
+        let official = try ServiceEndpoint(official: "https://provider.test:8443/root")
+        #expect(try official.select([publicIP]) == publicIP)
+        #expect(throws: ServiceTransportError.address) { try official.select([first]) }
+    }
+
     @Test func nextLink() throws {
         let graph = try ServiceEndpoint(official: "https://graph.example/v1.0")
         let start = try graph.url(segments: ["me", "messages"])
