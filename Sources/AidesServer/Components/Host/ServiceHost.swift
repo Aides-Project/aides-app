@@ -1,8 +1,86 @@
 import AidesCore
 import Foundation
 
+/// Trusted protocol implementations only. Neither the manifest nor a response
+/// can register a provider, allocate credentials or define a request template.
+protocol ServiceAdapter: Sendable {
+    static var routes: [ServiceRoute] { get }
+    static func execute(_ session: ServiceSession) async throws -> CJ
+}
+
+struct ServiceRoute: Sendable {
+    enum Endpoint: Sendable {
+        case official(String), bound
+        case specialized // Separate driver (e.g. IMAP), no HTTP dispatcher.
+        case anonymous   // User-selected resources without an account.
+    }
+
+    let profile: String
+    let operation: String
+    let action: String
+    let origin: String
+    let endpoint: Endpoint
+    let methods: Set<String>
+    let scopes: Set<String>
+    let callers: Set<String>
+    let inputs: Set<String>
+    var requiresResource = true
+
+    func authorize(_ request: HostRequest, transport: ServiceTransport) async throws -> ServiceSession {
+        let denied = ComponentAdapterError.denied
+        guard request.capability == (action == "refresh" ? "sync" : "service"),
+              request.action == action, callers.contains(request.caller),
+              HostContract.permits(request.operation, request.caller),
+              let fields = request.input.objectValue, inputs.isSuperset(of: fields.keys),
+              !requiresResource || request.selector != nil else { throw denied }
+        if case .anonymous = endpoint {
+            guard origin.isEmpty, scopes.isEmpty, methods.isEmpty, request.operation["connection"] == nil,
+                  request.selector != nil, ["read", "refresh"].contains(action) else { throw denied }
+            return ServiceSession(request, route: self, transport: transport, account: nil, endpoint: nil)
+        }
+        let account = try await request.account()
+        guard account.origin == origin, !account.expired, methods.contains(account.method),
+              !scopes.isEmpty, scopes.isSubset(of: account.scopes) else { throw denied }
+        let target: ServiceEndpoint?
+        switch endpoint {
+        case .official(let base):
+            guard account.endpoint == nil, !account.privateNetwork,
+                  base == origin || base.hasPrefix(origin + "/") else { throw denied }
+            target = try ServiceEndpoint(official: base)
+        case .bound:
+            guard let base = account.endpoint else { throw denied }
+            target = try ServiceEndpoint(bound: base, privateNetwork: account.privateNetwork)
+        case .specialized: target = nil
+        case .anonymous: throw denied
+        }
+        if let target, target.scheme != "https" { throw denied }
+        return ServiceSession(request, route: self, transport: transport, account: account, endpoint: target)
+    }
+}
+
 enum ServiceHost {
-    static func execute(_ request: HostRequest) async throws -> CJ {
-        throw ComponentAdapterError.unavailable
+    static let adapters: [any ServiceAdapter.Type] = []
+
+    static func execute(_ request: HostRequest, adapters: [any ServiceAdapter.Type] = adapters,
+                        transport: ServiceTransport = .init()) async throws -> CJ {
+        try await request.check()
+        guard let profile = request.profile, let operation = request.operation["id"]?.stringValue else {
+            throw ComponentAdapterError.denied
+        }
+        let matches = adapters.flatMap { adapter in
+            adapter.routes.filter { $0.profile == profile && $0.operation == operation }.map { (adapter, $0) }
+        }
+        guard matches.count == 1, let (adapter, route) = matches.first else {
+            throw ComponentAdapterError.unavailable
+        }
+        let session = try await route.authorize(request, transport: transport)
+        do {
+            let result = try await adapter.execute(session)
+            try await session.check()
+            return result
+        } catch {
+            if session.possibleMutation { throw ComponentAdapterError.unknown }
+            throw error
+        }
     }
 }
