@@ -165,3 +165,29 @@ extension JMAPClient {
         return true
     }
 }
+
+struct JMAPSubmission: Sendable {
+    let id: String
+    let filed: Bool
+}
+
+extension JMAPClient {
+    func createDraft(state: String, email: [String:CJ]) async throws -> CJ {
+        guard action == "create", scopes.contains("mail.draft") else { throw ComponentAdapterError.denied }
+        try validateDraft(email)
+        return try await set(.email, state: state, update: false, key: "draft", object: email).0
+    }
+
+    func submit(emailID: String, identityID: String, state: String,
+                draftMailbox: String, sentMailbox: String) async throws -> JMAPSubmission {
+        guard action == "send", scopes.contains("mail.send"), service.canSubmit,
+              [emailID,identityID,draftMailbox,sentMailbox].allSatisfy(JMAPSession.validID),
+              draftMailbox != sentMailbox else { throw ComponentAdapterError.denied }
+        let (result, filed) = try await set(.emailSubmission, state: state, update: false, key: "send",
+            object: ["emailId":.string(emailID), "identityId":.string(identityID)],
+            filing: ["keywords/$draft":.null, "mailboxIds/" + draftMailbox:.null,
+                     "mailboxIds/" + sentMailbox:.bool(true)])
+        guard let id = result["created"]?["send"]?["id"]?.stringValue else { throw ComponentAdapterError.unknown }
+        return JMAPSubmission(id: id, filed: filed)
+    }
+}
