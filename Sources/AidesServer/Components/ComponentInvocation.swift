@@ -74,8 +74,9 @@ struct ComponentInvocation: Sendable {
                   rule["binding"]?.uuid == binding.id, rule["bindingVersion"]?.intValue == binding.version,
                   rule["current"]?.uuid == id, rule["status"]?.text == "running",
                   rule["operation"] == payload["operation"], rule["input"] == input,
-                  (effects == ["read"] || (!child && execution["refresh"] == .bool(true) &&
-                      rule["network"] == .bool(true) && rule["model"] == nil && execution["method"]?.text == "GET"))
+                  (effects == ["read"] || (!child && rule["network"] == .bool(true) && rule["model"] == nil &&
+                      (HostCapability.isSync(execution) ||
+                       (execution["refresh"] == .bool(true) && execution["method"]?.text == "GET"))))
             else { throw invalid }
         }
         return op
@@ -251,7 +252,7 @@ struct ComponentInvocation: Sendable {
         return result
     }
 
-    func receipt(_ status:String, result:CJ? = nil) throws -> CJ {
+    func receipt(_ status:String, result:CJ? = nil, grant:String? = nil) throws -> CJ {
         var row:[String:CJ] = ["status":.string(status),"device":.id(device),"binding":.id(binding.id),
             "version":.int(binding.version),"digest":.string(try TaskBasis.fingerprint(payload)),
             "generation":binding.generation.map(CJ.id) ?? .null, "source":.string(source.name),
@@ -274,24 +275,34 @@ struct ComponentInvocation: Sendable {
             }
         }
         if let result { row["resultDigest"] = .string(try TaskBasis.fingerprint(result)) }
+        row["hostGrant"] = grant.map(CJ.string)
         if status == "waiting" { row["payload"] = payload }
         return .object(row)
     }
 
+    static func needsApproval(_ op:CJ, payload:CJ) -> Bool {
+        let effects = Set(op["effects"]?.strings ?? [])
+        return !effects.isSubset(of:["read","outbound"]) || op["execution"]?["adapter"]?.text == "mcp" ||
+            (effects.contains("outbound") && payload["readOnly"] != .bool(true))
+    }
+
     func dispatch(approval:Bool? = nil) async throws -> CJ {
         let name = try payload.field("operation")
-        let op = try resolve(await store.snapshot(),name:name)
+        let initial = await store.snapshot()
+        let op = try resolve(initial,name:name)
+        let grant = try op["execution"]?["adapter"] == .string("host") ? hostGrant(op,in:initial) : nil
         let effects = Set(op["effects"]?.strings ?? [])
-        let sensitive = !effects.isSubset(of:["read","outbound"]) || op["execution"]?["adapter"]?.text == "mcp" ||
-            (effects.contains("outbound") && payload["readOnly"] != .bool(true))
+        let sensitive = Self.needsApproval(op,payload:payload)
+        if !sensitive && approval != nil { throw Abort(.conflict) }
         if sensitive {
             let decision: CJ? = try await store.update { state in
-                _ = try resolve(state,name:name)
+                guard try resolve(state,name:name) == op else { throw Abort(.conflict) }
+                if let grant, try hostGrant(op,in:state) != grant { throw Abort(.conflict) }
                 let previous = state.components.receipts[id]
-                let stamp = try receipt("waiting")
+                let stamp = try receipt("waiting",grant:grant)
                 if let previous {
                     guard previous["digest"] == stamp["digest"], previous["device"]?.uuid == device,
-                          previous["generation"] == stamp["generation"] else { throw Abort(.conflict) }
+                          previous["generation"] == stamp["generation"], previous["hostGrant"] == stamp["hostGrant"] else { throw Abort(.conflict) }
                     guard previous["status"]?.text == "waiting" else {
                         return .object(["status":previous["status"] == .string("dispatching") ? .string("unknown") : previous["status"] ?? .null])
                     }
@@ -301,7 +312,7 @@ struct ComponentInvocation: Sendable {
                             throw Abort(.conflict)
                         }
                     }
-                    state.components.receipts[id] = try receipt(approval ? "dispatching" : "denied")
+                    state.components.receipts[id] = try receipt(approval ? "dispatching" : "denied",grant:grant)
                     return approval ? nil : .object(["status":.string("denied")])
                 }
                 guard approval == nil else { throw Abort(.conflict) }
@@ -316,6 +327,15 @@ struct ComponentInvocation: Sendable {
                     fields = String(decoding:bytes,as:UTF8.self)
                 }
                 var target = op["execution"]?["url"]?.text ?? op["execution"]?["program"]?.text ?? op["execution"]?["collection"]?.text ?? name
+                if grant != nil, let execution = op["execution"], let package = state.installed?[binding.component] {
+                    let account = settings["connection"]?.uuid.flatMap { state.components.connections[$0] }
+                    let machine = state.devices?.profiles.first { $0.id == state.devices?.host }?.alias ?? ProcessInfo.processInfo.hostName
+                    let details = [machine, package.manifest.name + " " + package.manifest.version,
+                        execution["capability"]?.stringValue, execution["action"]?.stringValue,
+                        execution["profile"]?["id"]?.stringValue, account?["origin"]?.stringValue,
+                        state.components.directories[binding.id]].compactMap { $0 }
+                    target = details.joined(separator:" · ")
+                }
                 if let tool = op["execution"]?["tool"]?.stringValue {
                     target += " · " + tool
                     if let pin = settings["mcpPins"]?[name]?["digest"]?.stringValue { target += " · SHA-256 " + pin }
@@ -363,16 +383,20 @@ struct ComponentInvocation: Sendable {
             if let decision { return decision }
         }
         do {
-            let data = try await execute(name:name,args:input)
+            let data:CJ
+            if let grant { data = try await executeHost(op,state:initial,grant:grant) }
+            else { data = try await execute(name:name,args:input) }
             if sensitive {
                 try await store.update { state in
                     // A completed effect is final even if authority changed during delivery.
                     if state.components.receipts[id]?["status"] == .string("dispatching") {
-                        state.components.receipts[id] = try receipt("ok",result:data)
+                        state.components.receipts[id] = try receipt("ok",result:data,grant:grant)
                     }
                 }
             }
-            _ = try resolve(await store.snapshot(), name:name)
+            let latest = await store.snapshot()
+            _ = try resolve(latest,name:name)
+            if let grant, try hostGrant(op,in:latest) != grant { throw ComponentAdapterError.denied }
             return .object(["status":.string("ok"),"data":data])
         } catch {
             if sensitive {
@@ -382,7 +406,7 @@ struct ComponentInvocation: Sendable {
                         // the local dataset. External delivery is conservative.
                         let local = op["execution"]?["adapter"] == .string("storage")
                         let conflict = (error as? ComponentAdapterError) == .conflict
-                        state.components.receipts[id] = try receipt(local || conflict ? "failed" : "unknown")
+                        state.components.receipts[id] = try receipt(local || conflict ? "failed" : "unknown",grant:grant)
                     }
                 }
             }
@@ -410,7 +434,9 @@ extension AidesService {
         let name = try payload.field("operation")
         func authorizedKey(_ snapshot:ServerState) throws -> String {
             let operation = try invocation.resolve(snapshot,name:name)
-            let context = CJ.array([invocation.input,payload["timeZone"] ?? .null,payload["locale"] ?? .null])
+            // Host grants may depend on the origin device, even for the same binding.
+            let origin = operation["execution"]?["adapter"] == .string("host") ? CJ.id(device) : .null
+            let context = CJ.array([invocation.input,payload["timeZone"] ?? .null,payload["locale"] ?? .null,origin])
             return try WidgetReads.key(page:page,connector:binding,operation:operation,input:context,state:snapshot)
         }
         let key = try authorizedKey(state)

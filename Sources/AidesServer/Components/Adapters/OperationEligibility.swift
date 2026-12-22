@@ -5,6 +5,7 @@ enum OperationEligibility {
     static func permits(_ op: CJ, _ caller: String) -> Bool {
         guard op["availability"]?.strings.contains(caller) == true, let e = op["execution"],
               let adapter = e["adapter"]?.text else { return false }
+        if adapter == "host" { return HostContract.permits(op,caller) }
         let effects = Set(op["effects"]?.strings ?? [])
         let read = effects.contains("read") && effects.isSubset(of: ["read","outbound"])
         switch caller {

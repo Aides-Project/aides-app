@@ -68,7 +68,7 @@ struct PackageContract {
 
     // The component ABI evolves independently from packaging and Sparkle.
     static var componentHostVersion: String {
-        (try? precedes(AidesVersion.current, "0.8.0")) == true ? "0.8.0" : AidesVersion.current
+        (try? precedes(AidesVersion.current, HostCapability.minimum)) == true ? HostCapability.minimum : AidesVersion.current
     }
 
     static func supports(_ minimum: String, host: String = componentHostVersion) throws -> Bool {
@@ -191,9 +191,9 @@ struct PackageContract {
                             try PackageSchema.validate(op["input"],path:loc+"/input")
                             try PackageSchema.validate(op["output"],path:loc+"/output")
                             guard let execution = op["execution"], let adapter = execution["adapter"]?.stringValue,
-                                  ["http","files","storage","javascript","cli","mcp","browser"].contains(adapter)
+                                  ["http","files","storage","javascript","cli","mcp","browser","host"].contains(adapter)
                             else { throw StorageError("adapter: \(loc)/execution/adapter") }
-                            try ComponentExecutionContract.validate(op, in:body, path:loc)
+                            try ComponentExecutionContract.validate(op, in:body, path:loc, minimum:manifest.field("minAidesVersion"))
                             try OperationEligibility.validate(op,connector:body,modern:modern,path:loc)
                             if adapter == "javascript" {
                                 let script = try execution.field("script")

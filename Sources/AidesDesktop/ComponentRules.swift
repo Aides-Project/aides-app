@@ -103,7 +103,7 @@ private struct ComponentRuleEditor: View {
     }
     private var operations: [ComponentJSON] {
         (connector?.items("operations") ?? []).filter {
-            $0.strings("availability").contains("automation") && ($0.strings("effects") == ["read"] || $0["execution"]?["refresh"] == .bool(true)) && binding?.strings("operations").contains($0.fieldID) == true
+            $0.strings("availability").contains("automation") && ($0.strings("effects") == ["read"] || $0["execution"]?["refresh"] == .bool(true) || HostCapability.isSync($0["execution"])) && binding?.strings("operations").contains($0.fieldID) == true
         }
     }
     private var notices:[ComponentJSON] {
@@ -112,7 +112,7 @@ private struct ComponentRuleEditor: View {
             $0["collection"] == e["collection"] && (e["slot"] == nil || $0["slot"] == e["slot"])
         }
     }
-    private var refresh: Bool { selected?["execution"]?["refresh"] == .bool(true) }
+    private var refresh: Bool { selected?["execution"]?["refresh"] == .bool(true) || HostCapability.isSync(selected?["execution"]) }
     private var modes: [String] {
         if refresh { return ["schedule"] }
         return ["manual","schedule","data","external"] + (notices.isEmpty ? [] : ["record"])
