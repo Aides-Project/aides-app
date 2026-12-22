@@ -65,6 +65,7 @@ func configureRoutes(_ app: Application, service: AidesService) {
     registerMemoryRoutes(api, service: service)
     registerAreaRoutes(api, service: service)
     registerProjectOperations(api, service: service)
+    registerServiceApprovals(api, service: service)
     api.post("device-files") { req in
         let device = try await service.authenticatedDevice(req)
         let response = try await service.deviceCall(decode(DeviceCall.self,req),device:device)

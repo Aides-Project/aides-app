@@ -1,0 +1,58 @@
+import Foundation
+
+/// Ephemeral, device-bound questions. These are never included in AppState,
+/// task history, model context or component payloads.
+package struct ServiceApprovalChoice: Codable, Equatable, Sendable, Identifiable {
+    package let id: String
+    package let label: String
+    package let persistent: Bool
+    package let denies: Bool
+
+    package init(id: String, label: String, persistent: Bool, denies: Bool) {
+        self.id = id
+        self.label = label
+        self.persistent = persistent
+        self.denies = denies
+    }
+}
+
+package struct ServiceApprovalPrompt: Codable, Equatable, Sendable, Identifiable {
+    package let id: UUID
+    package let operationID: UUID
+    package let provider: String
+    package let account: String
+    package let tool: String
+    package let message: String
+    package let question: String
+    package let choices: [ServiceApprovalChoice]
+    package let expiresAt: Date
+
+    package init(id: UUID, operationID: UUID, provider: String, account: String, tool: String,
+                 message: String, question: String, choices: [ServiceApprovalChoice], expiresAt: Date) {
+        self.id = id
+        self.operationID = operationID
+        self.provider = provider
+        self.account = account
+        self.tool = tool
+        self.message = message
+        self.question = question
+        self.choices = choices
+        self.expiresAt = expiresAt
+    }
+}
+
+package struct ServiceApprovalState: Codable, Equatable, Sendable {
+    package let prompt: ServiceApprovalPrompt?
+    package init(prompt: ServiceApprovalPrompt?) { self.prompt = prompt }
+}
+
+package struct ServiceApprovalAnswer: Codable, Equatable, Sendable {
+    package let id: UUID
+    package let operationID: UUID
+    package let choice: String?
+    package init(id: UUID, operationID: UUID, choice: String?) {
+        self.id = id
+        self.operationID = operationID
+        self.choice = choice
+    }
+}
