@@ -173,6 +173,16 @@ internal sealed partial class Pptx
     internal static OfficeResult Run(string action, JsonElement parameters, byte[][] files)
     {
         bool notes = parameters.TryGetProperty("includeNotes", out var flag) && flag.GetBoolean();
+        if (action == "transform")
+        {
+            Fields(parameters, "includeNotes", "edits");
+            if (!OfficeJob.HasSource) throw new NotSupportedException();
+            using var original = new Pptx(files[0], notes);
+            original.Apply(parameters.GetProperty("edits"), files[1..]);
+            var output = original.Save();
+            using var readback = new Pptx(output, notes);
+            return new OfficeResult(readback.Project(), output);
+        }
         if (action != "inspect") throw new NotSupportedException();
         Fields(parameters, "includeNotes");
         if (files.Length != 1 || !OfficeJob.HasSource) throw new InvalidDataException();

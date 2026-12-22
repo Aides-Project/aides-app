@@ -90,3 +90,54 @@ run(error="invalid")
 run(patch(deck, lambda p, b: b.replace(b"slide1.xml", b"absent.xml")
           if p == "ppt/_rels/presentation.xml.rels" else b), error="invalid")
 print("PPTX inspection passed, including notes opt-in and six refusals")
+
+
+def transform(edits, source=deck, notes=False, images=(), error=None):
+    return run(source, {"edits": edits, "includeNotes": notes}, images, error, "transform")
+
+
+order = dict(op="order", slides=[258, 256, 257])
+image = dict(op="image", slide=257, shape=3, attachment=0)
+projection, saved = transform([order, image], images=[red])
+assert run(saved)[0] == projection
+p = Presentation(io.BytesIO(saved))
+assert [s.slide_id for s in p.slides] == order["slides"]
+assert [s.shapes[1].image.blob for s in p.slides] == [blue, blue, red]
+assert [s.notes_slide.notes_text_frame.text for s in p.slides] == ["Speaker 3", "Speaker 1", "Speaker 2"]
+assert p.slides[0].shapes.title.click_action.target_slide == p.slides[1]
+with zipfile.ZipFile(io.BytesIO(deck)) as before, zipfile.ZipFile(io.BytesIO(saved)) as after:
+    allowed = {"[Content_Types].xml", "ppt/presentation.xml", "ppt/slides/slide2.xml",
+               "ppt/slides/_rels/slide2.xml.rels"}
+    assert all(before.read(path) == after.read(path) for path in set(before.namelist()) - allowed)
+    sx = etree.fromstring(before.read("ppt/slides/slide2.xml"))
+    sy = etree.fromstring(after.read("ppt/slides/slide2.xml"))
+    for node in [sx, sy]:
+        node.xpath("//*[local-name()='blip']")[0].attrib.clear()
+    assert etree.tostring(sx, method="c14n") == etree.tostring(sy, method="c14n")
+text = dict(op="text", slide=257, shape=2, text="超长标题" * 250)
+note = dict(op="notes", slide=257, text="Correct page\n第二页")
+projection, changed = transform([text, note], saved, notes=True)
+assert "text-overflow:257:2" in projection["warnings"]
+slide = Presentation(io.BytesIO(changed)).slides[2]
+assert slide.shapes.title.text == text["text"] and slide.notes_slide.notes_text_frame.text == note["text"]
+remove = dict(op="remove", slide=257)
+result, fewer = transform([remove], changed, notes=True)
+assert [s.slide_id for s in Presentation(io.BytesIO(fewer)).slides] == [258, 256]
+with zipfile.ZipFile(io.BytesIO(fewer)) as z:
+    assert "ppt/slides/slide2.xml" not in z.namelist() and "ppt/notesSlides/notesSlide2.xml" not in z.namelist()
+    assert not any(n.startswith("ppt/media/aides") for n in z.namelist())
+transform([note], error="denied")
+transform([remove], error="denied")
+transform([dict(op="remove", slide=256)], notes=True, error="denied")
+transform([dict(order, slides=[257, 257, 258])], error="invalid")
+transform([dict(text, slide=999)], error="invalid")
+transform([dict(text, shape=3)], error="invalid")
+transform([image], images=[red[:-1]], error="invalid")
+transform([image], images=[b"not PNG"], error="invalid")
+transform([text], images=[red], error="invalid")
+transform([dict(image, path="unsafe")], images=[red], error="invalid")
+animated = patch(deck, lambda p, b: b.replace(b"</p:sld>", b"<p:timing/></p:sld>")
+                 if p == "ppt/slides/slide2.xml" else b)
+transform([text], animated, error="denied")
+assert not run(animated)[0]["slides"][1]["shapes"][0]["editable"]
+print("PPTX reorder, image isolation, notes, jump, overflow, removal and eleven refusals passed")

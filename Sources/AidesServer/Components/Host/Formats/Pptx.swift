@@ -1,4 +1,4 @@
 extension FormatRegistration {
     static let pptx = Self(id: "pptx", engine: .office, extensions: ["pptx"],
-                              actions: ["inspect"], enabled: true)
+                              actions: ["inspect", "transform"], enabled: true)
 }
