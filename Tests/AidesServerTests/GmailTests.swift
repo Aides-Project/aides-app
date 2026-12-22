@@ -123,12 +123,9 @@ struct GmailTests {
         }
     }
 
-    // Test only. The shared incoming attachment surface owns these routes.
+    // Keep the provider-specific negative checks alongside the shared H1 path.
     private enum Incoming: ServiceAdapter {
-        static let routes = [
-            GmailService.route("attachments",["mail.attachment"],["id","version"]),
-            GmailService.route("attachmentpreview",["mail.attachment"],["id","version","attachment"])
-        ]
+        static let routes = GmailAttachmentService.routes
         static func execute(_ session: ServiceSession) async throws -> CJ {
             if session.route.operation == "attachments" {
                 let mail = try GmailMail(session)
@@ -148,17 +145,19 @@ struct GmailTests {
                 #expect(throws:ComponentAdapterError.denied) {
                     try GmailMail(other).resolve("message",token) as String
                 }
-                return try await GmailService.attachmentRows(session)
+                return try await MailAttachmentService.execute(session)
             }
+            let (ticket,pin) = try await MailAttachmentTicket.open(session)
+            var fields = session.request.input.objectValue ?? [:]
+            fields["attachment"] = .string(pin)
+            let original = MailAttachmentService.derived(session,input:.object(fields),ticket:ticket)
             let falseSave = GmailService.route("attachmentsave",["mail.attachment"],["id","version","attachment"])
-            let readOnly = try ServiceSession(session.request,route:falseSave,transport:session.transport,
+            let readOnly = try ServiceSession(original,route:falseSave,transport:session.transport,
                 account:session.principal(),endpoint:session.endpoint())
             await #expect(throws:ComponentAdapterError.denied) {
                 try await GmailService.attachmentBytes(readOnly)
             }
-            let file = try await GmailService.attachmentBytes(session)
-            #expect(file.name == "sample.txt" && file.data == Data("attachment".utf8))
-            return .object(["status":.string("ok")])
+            return try await MailAttachmentService.execute(session)
         }
     }
 
@@ -186,7 +185,7 @@ struct GmailTests {
             compose || !GmailService.composeRoutes.contains { $0.operation == route.operation }
         } + (incoming ? Incoming.routes : [])
         let archive: LocalImport
-        if !incoming, let path = ProcessInfo.processInfo.environment["AIDES_TEST_GMAIL_ARCHIVE"] {
+        if let path = incoming ? MailAttachmentTests.path : ProcessInfo.processInfo.environment["AIDES_TEST_GMAIL_ARCHIVE"] {
             archive = try ComponentArchive.unpack(Data(contentsOf:URL(filePath:path)))
         } else { archive = try fixture(routes,compose:compose) }
         let registry = ComponentRegistry(workspace:host.directory)
@@ -238,6 +237,7 @@ struct GmailTests {
                 options["resources"] = .array([.string("attachments")])
                 options["fileTokens"] = .object(["source":.id(token)])
             }
+            if incoming { try MailAttachmentTests.output(&options,registry:registry,root:peer.root) }
             try state.saveBinding(.object(options),registry:registry)
             let source = try #require(state.bindings?.last)
             try state.saveBinding(.object(["installation":.id(installation),"area":.id(area.id),"kind":.string("view"),
@@ -281,16 +281,12 @@ struct GmailTests {
         try peer.scenario("normal")
         let target = ["id":try #require(row["id"]), "version":try #require(row["version"])]
         if incoming {
-            let rows = try await call("attachments",target)
-            let pin = try #require(rows["data"]?["items"]?.list.first)
-            #expect(pin["name"] == .string("sample.txt") && pin["size"] == .int(10))
-            var args = target
-            args["attachment"] = pin["attachment"]
-            #expect(try await call("attachmentpreview",args)["data"]?["status"] == .string("ok"))
-            try peer.scenario("swapped")
-            await #expect(throws:ComponentAdapterError.conflict) { try await call("attachmentpreview",args) }
             try peer.scenario("unsafe")
             await #expect(throws:(any Error).self) { try await call("attachments",target) }
+            try peer.scenario("normal")
+            try await MailAttachmentTests.exercise(service,page:page,device:remote.id,delivery:delivery,
+                root:peer.root,row:row,name:"sample.txt",value:"attachment",
+                swap:{ try peer.scenario("swapped") },restore:{ try peer.scenario("normal") })
             return
         }
         #expect(try await call("thread",target)["data"]?["items"]?.list.count == 1)
@@ -358,9 +354,10 @@ struct GmailTests {
         """#
         var operations = routes.map { route in
             let method = route.action == "refresh" ? "read" : route.action == "send" ? "create" : route.action
-            let resource = route.operation == "attach" ? #""resources":["attachments"],"# : ""
+            let resource = route.requiresResource ? #""resources":["attachments"],"# : ""
             let capability = route.action == "refresh" ? "sync" : "service"
-            let output = route.operation == "open" ? #""properties":{"title":{"type":"string"},"status":{"type":"string"},"contentPreview":{"type":"object","additionalProperties":true}},"# : ""
+            let output = route.operation == "attachmentpreview" ?
+                MailAttachmentTests.previewSchema : route.operation == "open" ? #""properties":{"title":{"type":"string"},"status":{"type":"string"},"contentPreview":{"type":"object","additionalProperties":true}},"# : ""
             return #"""
             {\#(resource)"id":"\#(route.operation)","name":"Test","effects":["\#(method)","outbound"],"availability":["\#(route.callers.sorted().last!)"],
             "connection":"gmail","input":{"type":"object","additionalProperties":true},
@@ -368,8 +365,9 @@ struct GmailTests {
             "execution":{"adapter":"host","capability":"\#(capability)","action":"\#(route.action)","version":1,"profile":{"id":"gmail"}}}
             """#
         }
-        let resources = compose ? #""resources":[{"id":"attachments","type":"directory"}],"# : ""
-        if compose {
+        let incoming = routes.contains { $0.operation == "attachments" }
+        let resources = compose || incoming ? #""resources":[{"id":"attachments","type":"directory"}],"# : ""
+        if compose || incoming {
             for (id,action) in [("filelist","list"),("fileinspect","read")] {
                 operations.append(#"""
                 {"id":"\#(id)","name":"File","resources":["attachments"],"effects":["read"],"availability":["view"],
@@ -381,7 +379,7 @@ struct GmailTests {
         let body = #"""
         {\#(resources)"connections":[{"id":"gmail","origin":"https://gmail.googleapis.com"}],"operations":[\#(operations.joined(separator:","))]}
         """#
-        let reads = ["folders","inbox"] + (compose ? ["filelist","localdrafts","identities"] : [])
+        let reads = ["folders","inbox"] + (compose ? ["filelist","localdrafts","identities"] : incoming ? ["filelist"] : [])
         let sources = reads.map { #"{"id":"\#($0)","operation":"\#($0)"}"# }
         var actions = routes.filter { $0.callers.contains("view") && !reads.contains($0.operation) }
             .map { #"{"id":"\#($0.operation)","operation":"\#($0.operation)"}"# }

@@ -4,7 +4,7 @@ import pathlib
 
 messages = {}
 submissions = {}
-uploads = {}
+uploads = {"received": b"attachment"}
 
 
 def download(peer):
@@ -50,7 +50,8 @@ def handle(peer, raw, mode, basic, submission):
         for mid in args["ids"]:
             if mid == "original":
                 part = dict(type="text/html", partId="1")
-                found.append(dict(id=mid, threadId="thread", keywords={}, mailboxIds={"Inbox": True},
+                files = [dict(blobId="received", size=10, name="sample.txt")]
+                found.append(dict(id=mid, attachments=files, threadId="thread", keywords={}, mailboxIds={"Inbox": True},
                     receivedAt="2026-01-01T01:00:00Z", subject="Agenda", bodyStructure=part, textBody=[], htmlBody=[part],
                     bodyValues={"1":dict(value="<p>Hi</p><script>evil</script>" if mode != "compose-origin" else "changed",
                                          isTruncated=False, isEncodingProblem=False)},
