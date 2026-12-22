@@ -102,8 +102,12 @@ class Peer(http.server.BaseHTTPRequestHandler):
                     result.append(["error", {"type": "stateMismatch"}, tag])
                     continue
                 row.update(oldState="S", newState="T")
-                assert set(args["update"]) == {"m"}
-                if mode == "refused":
+                if "destroy" in args:
+                    assert name == "Mailbox/set" and args["destroy"] == ["m"]
+                    assert args["onDestroyRemoveEmails"] is False
+                    assert "create" not in args
+                    row["destroyed"] = ["m"]
+                elif mode == "refused":
                     row["notUpdated"] = {"m": {"type": "forbidden"}}
                 else:
                     row["updated"] = {"m": None}
@@ -114,6 +118,12 @@ class Peer(http.server.BaseHTTPRequestHandler):
                 if mode == "id":
                     ids = ["unrequested"]
                 row.update(state="S", list=[{"id": x, "subject": "Demo", "bodyValues": {}} for x in ids], notFound=[])
+                if name == "Mailbox/get":
+                    row["list"] = [dict(id="m", role="sent" if mode == "system" else None,
+                                        parentId=None, totalEmails=1 if mode == "nonempty" else 0,
+                                        myRights=dict(mayDelete=True))]
+                    if mode == "child":
+                        row["list"].append(dict(id="sub", parentId="m"))
             elif name == "Email/query":
                 row.update(queryState="Q", ids=["m"], position=args["position"])
             elif name.endswith("/changes"):
@@ -129,6 +139,7 @@ class Peer(http.server.BaseHTTPRequestHandler):
         if mode == "extra":
             result.append(["Email/set", {"accountId": "A"}, "c2"])
         self.reply(dict(methodResponses=result))
+
 
 
 
