@@ -48,6 +48,7 @@ final class RecordEvidence: @unchecked Sendable {
             if let key = config["connection"]?.uuid {
                 guard let account = state.components.connections[key], account["installation"]?.text == active.component,
                       account["entry"]?.text == active.entry, try TaskBasis.fingerprint(account) == accountStamp else { throw error }
+                guard !ContentUse.mail(execution, account: account) else { throw error }
                 if account["generation"] != nil {
                     let principal = try HostAccount.decode(account)
                     try principal.validateOwner(in:state)
@@ -126,6 +127,7 @@ final class RecordEvidence: @unchecked Sendable {
         let stamp = now.ISO8601Format()
         let configHash = try TaskBasis.fingerprint(config)
         let account = config["connection"]?.uuid.flatMap { state.components.connections[$0] }
+        guard !ContentUse.mail(execution, account: account) else { return result }
         let accountStamp = try account.map { try TaskBasis.fingerprint($0) }
         let bindingLabel = [config["name"]?.stringValue, account?["name"]?.stringValue,
                             String(connector.id.uuidString.prefix(8))].compactMap { $0 }.joined(separator:" · ")
