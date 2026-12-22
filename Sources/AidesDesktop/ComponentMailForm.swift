@@ -59,9 +59,7 @@ struct ComponentMailForm: View {
             if profile.preset {
                 Text(L10n.text("Enable two-factor authentication for your Apple Account and create a separate app-specific password for this connection."))
                     .desktopUIFont(.callout)
-                if let url = URL(string:"https://account.apple.com/") {
-                    Link(L10n.text("Manage app-specific passwords"), destination:url).desktopLink()
-                }
+                profile.managePassword
             } else {
                 Text(L10n.text("Use two-factor authentication and a separate app-specific password for each connection."))
                     .desktopUIFont(.callout)
