@@ -3,6 +3,6 @@ extension OAuthProvider {
     /// ambiguous origin/declaration pairs must never start authorization.
     static let installed: [OAuthProvider] = [
         try? CloudflareOAuth.profile(CloudflareOAuth.reviewed), try? FastmailOAuth.profile(),
-        try? OutlookOAuth.profile(OutlookOAuth.reviewed)
+        try? OutlookOAuth.profile(OutlookOAuth.reviewed), GmailOAuth.installed
     ].compactMap { $0 }
 }
