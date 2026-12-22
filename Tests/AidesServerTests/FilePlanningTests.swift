@@ -88,4 +88,31 @@ struct FilePlanningTests {
         #expect(try JSONEncoder.sortedComponent(page.planning).count <= 8192)
         #expect(items.map { $0["name"] } == value["items"]?.list.prefix(items.count).map { $0["name"] })
     }
+
+    @Test func oversizedPreviewDoesNotOfferAnUnreviewableBatch() throws {
+        var current = FilePlanning()
+        let rows = (0..<32).map { _ in CJ.object(["status":.string("ready")]) }
+        let proposals = (0..<32).map { i in
+            CJ.object(["name":.string(String(repeating:"x",count:160) + String(i)),
+                       "handle":.string(Host.token()),"directory":directory])
+        }
+        let value = CJ.object(["items":.array(rows),"proposals":.array(proposals)])
+        let result = try current.project(value,input:.object([:]),scope:scope,execution:operation("read","rename"))
+        #expect(result.partial && result.planning["proposals"] == nil)
+        #expect(result.evidence["reason"]?.text.contains("fewer") == true)
+    }
+
+    @Test func stagedFormatFileUsesOnlyTheHostIssuedReference() throws {
+        var current = FilePlanning()
+        let page = try current.project(listing(1),input:.object([:]),scope:scope,execution:operation("list"))
+        let format = CJ.object(["adapter":.string("host"), "capability":.string("format"), "action":.string("transform")])
+        let token = CJ.string(Host.token())
+        let raw = CJ.object(["file":.object(["name":.string("A.docx"),"handle":token,"kind":.string("staged")])])
+        let result = try current.project(raw,input:.object([:]),scope:scope,execution:format)
+        let alias = try #require(result.planning["file"]?["handle"])
+        #expect(alias != token && result.evidence["file"]?["handle"] == nil)
+        let save = CJ.object(["handle":alias,"name":.string("B.docx"),"directory":try #require(page.planning["directory"])])
+        let expanded = try current.resolve(save,scope:scope,execution:operation("create"))
+        #expect(expanded["handle"] == token && expanded["directory"] == directory)
+    }
 }
