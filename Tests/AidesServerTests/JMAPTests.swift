@@ -276,5 +276,48 @@ struct JMAPTests {
             }
         }
     }
+
+    @Test func permissionsAndThrottling() async throws {
+        try await loopback { peer in
+            try peer.scenario("readonly")
+            let (client, record) = try await writer(peer)
+            await #expect(throws: ComponentAdapterError.denied) {
+                try await client.updateEmail(id: "m", state: "S", patch: ["keywords/$seen": .bool(true)])
+            }
+            #expect(!record.possibleMutation && peer.posts == 0)
+            try peer.scenario("body")
+            let reader = try await JMAPClient.fixture(subject: "A", action: "read", scopes: ["mail.body"],
+                                                      transport: peer.transport)
+            await #expect(throws: ComponentAdapterError.denied) {
+                try await reader.query(filter: [:], position: 0, limit: 50)
+            }
+            _ = try await reader.get(.email, ids: ["m"], properties: ["id","bodyStructure","bodyValues"],
+                                     bodyBytes: 1024)
+            try peer.scenario("throttle")
+            await #expect(throws: JMAPError.rateLimited(35)) {
+                try await reader.get(.email, ids: ["m"], properties: ["id"])
+            }
+            let (other, receipt) = try await writer(peer)
+            await #expect(throws: JMAPError.rateLimited(35)) {
+                try await other.updateEmail(id: "m", state: "S", patch: ["keywords/$seen": .bool(true)])
+            }
+            #expect(!receipt.possibleMutation && peer.posts == 3)
+        }
+    }
+
+    @Test func lateRevocation() async throws {
+        try await loopback { peer in
+            let (_, record) = try await writer(peer)
+            let client = try await JMAPClient.fixture(subject: "A", action: "update", scopes: ["mail.organize"],
+                                                      transport: peer.transport, session: record) {
+                if record.possibleMutation { throw ComponentAdapterError.conflict }
+            }
+            await #expect(throws: ComponentAdapterError.unknown) {
+                try await client.updateEmail(id: "m", state: "S", patch: ["keywords/$seen": .bool(true)])
+            }
+            #expect(record.possibleMutation && peer.posts == 1)
+            await #expect(throws: ComponentAdapterError.unknown) { try await record.check() }
+        }
+    }
 }
 #endif

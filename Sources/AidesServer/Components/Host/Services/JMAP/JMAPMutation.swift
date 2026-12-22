@@ -26,7 +26,6 @@ extension JMAPClient {
         return try await set(.mailbox, state: state, update: false, key: id, object: [:], destroy: true).0
     }
 
-
     /// A mutation always consists of one approved change to a single object.
     /// Never permit destroy, arbitrary PatchObject paths or creation references.
     func updateEmail(id: String, state: String, patch: [String:CJ]) async throws -> CJ {
@@ -57,8 +56,8 @@ extension JMAPClient {
         return map.allSatisfy { JMAPSession.validID($0.key) && $0.value == .bool(true) }
     }
 
-    fileprivate func mutate<T: Sendable>(url: URL, body: Data, type: String,
-                             decode: (CJ) throws -> T) async throws -> T {
+    private func mutate<T: Sendable>(url: URL, body: Data, type: String,
+                                     decode: (CJ) throws -> T) async throws -> T {
         guard service.writable, let session, session.route.action == action, session.route.scopes == scopes else {
             throw ComponentAdapterError.denied
         }
@@ -89,10 +88,10 @@ extension JMAPClient {
         }
     }
 
-    fileprivate func set(_ kind: JMAPKind, state: String, update: Bool, key: String,
+    private func set(_ kind: JMAPKind, state: String, update: Bool, key: String,
                          object: [String:CJ], destroy: Bool = false, filing: [String:CJ]? = nil) async throws -> (CJ, Bool) {
-        guard Self.state(.string(state)), service.limits["maxObjectsInSet"]?.intValue ?? 1 > 0,
-              service.limits["maxCallsInRequest"]?.intValue ?? 1 > 0 else { throw ComponentAdapterError.invalid }
+        guard Self.state(.string(state)), (service.limits["maxObjectsInSet"]?.intValue ?? 1) > 0,
+              (service.limits["maxCallsInRequest"]?.intValue ?? 1) > 0 else { throw ComponentAdapterError.invalid }
         let method = CJ.string(kind.rawValue + "/set")
         var args: [String:CJ] = [
             "accountId": .string(service.accountID), "ifInState": .string(state),

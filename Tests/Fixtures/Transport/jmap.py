@@ -107,6 +107,12 @@ class Peer(http.server.BaseHTTPRequestHandler):
                             type="application/octet-stream", size=4), 201)
             return
         assert self.path == "/jmap/api/"
+        if mode == "throttle":
+            self.send_response(429)
+            self.send_header("Retry-After", "35")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         packet = json.loads(data)
         result = []
         for index, (name, args, tag) in enumerate(packet["methodCalls"]):
@@ -163,6 +169,10 @@ class Peer(http.server.BaseHTTPRequestHandler):
                 else:
                     row["updated"] = {"m": None}
             elif name.endswith("/get"):
+                if mode == "body":
+                    assert args["fetchTextBodyValues"] and args["fetchHTMLBodyValues"]
+                    assert "fetchAllBodyValues" not in args and args["maxBodyValueBytes"] == 1024
+                    assert "subParts" in args["bodyProperties"]
                 if index > 0:
                     assert args["#ids"] == dict(resultOf="c0", name="Email/query", path="/ids")
                 ids = args.get("ids", ["m"])
@@ -190,6 +200,7 @@ class Peer(http.server.BaseHTTPRequestHandler):
         if mode == "extra":
             result.append(["Email/set", {"accountId": "A"}, "c2"])
         self.reply(dict(methodResponses=result))
+
 
 
 with http.server.HTTPServer(("127.0.0.1", 0), Peer) as server:
