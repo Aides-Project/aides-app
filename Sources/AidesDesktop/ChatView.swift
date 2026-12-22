@@ -331,6 +331,12 @@ struct ChatView: View {
 
     private var composerArea: some View {
         VStack(spacing: 0) {
+            if let review = workspace.serviceReview(for: chat.id) {
+                ServiceApprovalView(review: review)
+                    .id(review.operationID)
+                    .frame(maxWidth: chatWidth)
+                    .padding(.horizontal, DesktopSurface.pageInset)
+            }
             if availableModels.isEmpty && ChatSession(workspace) != nil {
                 VStack(spacing: 12) {
                     Text(L10n.text("Choose how to get started")).desktopUIFont(.title2, weight: .semibold)
