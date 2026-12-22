@@ -101,9 +101,10 @@ struct OCRHostTests {
                 "entry": .string("panel"), "connector": .id(source.id)]), registry: registry)
             return try #require(state.bindings?.last)
         }
+        let capacity = FormatCapacity()
         // Only the caller fields are synthetic in these additional scope
         // probes. The normal View path uses the unmodified gateway request.
-        func call(_ name: String, _ input: CJ = .object([:]), device: UUID? = nil,
+        @Sendable func call(_ name: String, _ input: CJ = .object([:]), device: UUID? = nil,
                   automatic: Bool = false, revoke: Bool = false, directory: URL = ocrBin,
                   as caller: String = "view", local: Bool? = nil) async throws -> CJ {
             let delivery = ComponentDelivery(testHostHandler: { original in
@@ -115,7 +116,7 @@ struct OCRHostTests {
                     store: original.store, selector: original.selector, localModel: local, conditional: nil,
                     check: original.check, credential: original.credential)
                 if request.capability == "file" { return try await FileHost.execute(request) }
-                let result = try await OCRHost.execute(request, directory: directory)
+                let result = try await OCRHost.execute(request, directory: directory, capacity: capacity)
                 if revoke {
                     try await request.store.update { state in state.components.settings[request.binding.id] = nil }
                 }
@@ -128,6 +129,7 @@ struct OCRHostTests {
         }
         let handle = try #require(try await call("list")["data"]?["items"]?.list.first?["handle"])
         let selection = CJ.object(["handle": handle, "page": .int(2)])
+        try await expectFormatLimit(capacity) { try await call("scan", selection) }
         let answer = try #require(try await call("scan", selection)["data"])
         #expect(answer.objectValue?.count == 4)
         #expect(answer["page"] == .int(2) && answer["ocr"] == .bool(true))

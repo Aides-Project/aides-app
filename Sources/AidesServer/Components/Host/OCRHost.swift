@@ -4,7 +4,7 @@ import Foundation
 import Vision
 
 enum OCRHost {
-    static func execute(_ request: HostRequest, directory: URL) async throws -> CJ {
+    static func execute(_ request: HostRequest, directory: URL, capacity: FormatCapacity = .shared) async throws -> CJ {
         guard request.capability == "system", request.action == "ocr", request.profile == nil
         else { throw ComponentAdapterError.denied }
         guard let input = request.input.objectValue, Set(input.keys).isSubset(of: ["resource", "handle", "page"]),
@@ -18,7 +18,7 @@ enum OCRHost {
         let check: @Sendable () async throws -> Void = {
             _ = try await HostFiles.stream(request, handle: handle, limit: 0, range: 0..<0) { _ in }
         }
-        return try await FormatCapacity.shared.withSlot {
+        return try await capacity.withSlot {
             // Allow Vision to compile its on-device model on first use, but
             // share one budget with PDF rendering under the client's timeout.
             let deadline = ContinuousClock.now + .seconds(30)

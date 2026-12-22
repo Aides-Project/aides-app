@@ -8,6 +8,17 @@ private final class FormatTestBundle {}
 private let workers = Bundle(for:FormatTestBundle.self).bundleURL.deletingLastPathComponent()
 private let officeAvailable = FileManager.default.isExecutableFile(atPath:workers.appending(path:"AidesOffice").path)
 
+// Nested acquisitions keep both slots occupied for the entire gateway call,
+// without depending on worker startup time or the order of concurrent tests.
+func expectFormatLimit(_ capacity: FormatCapacity, operation: @Sendable () async throws -> CJ) async throws {
+    _ = try await capacity.withSlot {
+        try await capacity.withSlot {
+            await #expect(throws: ComponentAdapterError.limit) { try await operation() }
+            return .null
+        }
+    }
+}
+
 struct FormatHostTests {
     @Test func registryRejectsUnknownPathsTypesAndMalformedReplies() throws {
         #expect(throws: ComponentAdapterError.unavailable) {
@@ -132,8 +143,11 @@ struct FormatHostTests {
                 "entry":.string("panel"),"connector":.id(source.id)]),registry:registry)
             return try #require(state.bindings?.last)
         }
-        let delivery = ComponentDelivery(testHostHandler:{ try await FormatHost.execute($0,directory:workers) })
-        func call(_ name:String, _ input:CJ, device:UUID? = nil) async throws -> CJ {
+        let capacity = FormatCapacity()
+        let delivery = ComponentDelivery(testHostHandler: {
+            try await FormatHost.execute($0, directory: workers, capacity: capacity)
+        })
+        @Sendable func call(_ name:String, _ input:CJ, device:UUID? = nil) async throws -> CJ {
             try await service.invokePage(.object(["action":.string("invoke"),"hostCapabilities":HostCapability.advertisement,
                 "binding":.id(page.id),"version":.int(page.version),"area":.id(area.id),"operation":.string(name),
                 "requestID":.id(UUID()),"readOnly":.bool(true),"input":input]),device:device ?? second.id,delivery:delivery)
@@ -142,6 +156,7 @@ struct FormatHostTests {
                                                          "params":.object(["text":.string("Hello 你好")])]))
         let handle = try #require(result["data"]?["file"]?["handle"])
         let input = CJ.object(["handle":handle])
+        try await expectFormatLimit(capacity) { try await call("inspect", input) }
         let read = try await call("inspect",input)
         #expect(read["data"]?["result"]?["text"] == .string("Hello 你好"))
         await #expect(throws:(any Error).self) { try await call("inspect",input,device:first.id) }

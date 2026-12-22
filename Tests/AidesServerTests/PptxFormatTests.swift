@@ -141,9 +141,10 @@ extension PptxFormatTests {
             return try #require(state.bindings?.last)
         }
 
+        let capacity = FormatCapacity()
         func call(_ name: String, _ input: CJ = .object([:]), _ id: UUID = UUID()) async throws -> CJ {
             let delivery = name == "transform"
-                ? ComponentDelivery(testHostHandler: { try await FormatHost.execute($0, directory: products) })
+                ? ComponentDelivery(testHostHandler: { try await FormatHost.execute($0, directory: products, capacity: capacity) })
                 : ComponentDelivery()
             return try await service.invokePage(.object(["action": .string(name == "approve" ? "approve" : "invoke"),
                 "hostCapabilities": HostCapability.advertisement, "binding": .id(page.id), "version": .int(page.version),

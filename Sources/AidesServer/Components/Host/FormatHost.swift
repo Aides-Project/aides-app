@@ -240,7 +240,7 @@ enum FormatHost {
         return try await execute(request, directory: directory)
     }
 
-    static func execute(_ request: HostRequest, directory: URL) async throws -> CJ {
+    static func execute(_ request: HostRequest, directory: URL, capacity: FormatCapacity = .shared) async throws -> CJ {
         if request.caller == "widget" {
             return try await WorkbookMetric.execute(request, directory: directory)
         }
@@ -250,7 +250,7 @@ enum FormatHost {
         if job.discovery {
             return .object(["result":job.registration.describe(target:scope.target, directory:directory)])
         }
-        return try await FormatCapacity.shared.withSlot {
+        return try await capacity.withSlot {
             var inputs = [Data]()
             var remaining = FormatRegistration.maxBytes
             for token in job.handles {

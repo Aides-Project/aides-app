@@ -170,7 +170,10 @@ struct FileSaveGatewayTests {
         let f = try await FileSaveFixture.make(root)
         let (a,b,_,dir) = try await f.listing()
         let workers = Bundle(for:FileSaveBundle.self).bundleURL.deletingLastPathComponent()
-        let runner = ComponentDelivery(testHostHandler:{ try await FormatHost.execute($0,directory:workers) })
+        let capacity = FormatCapacity()
+        let runner = ComponentDelivery(testHostHandler: {
+            try await FormatHost.execute($0, directory: workers, capacity: capacity)
+        })
         let reply = try await f.call("transform",.object(["name":.string("new.txt"),
             "params":.object(["text":.string("new")])]),delivery:runner)
         let staged = try #require(reply["data"]?["file"]?["handle"])
