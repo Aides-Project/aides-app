@@ -60,6 +60,7 @@ extension ComponentJSON {
     var canJoinArea: Bool { !flag("invalid") && !flag("incompatible") }
 
     var componentSummary: String {
+        if flag("upgradeClient") { return L10n.text("This page requires a newer Aides client.") }
         if flag("incompatible") { return L10n.text("Update the App Server to use this component.") }
         if flag("invalid") { return L10n.text("Check this package in Components → Installed.") }
         return componentCopy.message("component.description") ?? self["manifest"]?["description"]?.stringValue ?? sourceLabel
