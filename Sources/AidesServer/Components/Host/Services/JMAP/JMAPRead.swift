@@ -165,7 +165,8 @@ extension JMAPClient {
     private enum Read: String { case query, get, changes }
 
     private func read(_ kind: JMAPKind, calls: [(Read,[String:CJ])]) async throws -> [CJ] {
-        guard !scopes.isDisjoint(with: Self.mailScopes),
+        let folders = kind == .mailbox && !scopes.isDisjoint(with: ["mail.folderDelete", "mail.folderRename"])
+        guard folders || !scopes.isDisjoint(with: Self.mailScopes),
               !kind.submission || (service.canSubmit && scopes.contains("mail.send")),
               calls.count <= service.limits["maxCallsInRequest"]?.intValue ?? 2
         else { throw ComponentAdapterError.denied }

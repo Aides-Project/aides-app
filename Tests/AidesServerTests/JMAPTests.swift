@@ -107,5 +107,85 @@ struct JMAPTests {
             }
         }
     }
+
+    private func writer(_ peer: Peer, action: String = "update", scopes: Set<String> = ["mail.organize"])
+        async throws -> (JMAPClient, ServiceSession) {
+        let host = try Host(environment: ["AIDES_DATA_DIR":peer.root.appending(path: UUID().uuidString).path])
+        let store = try await AidesService(host: host).store
+        let route = ServiceRoute(profile: "fastmail", operation: "change", action: action,
+            origin: JMAPSession.origin, endpoint: .specialized, methods: ["oauth"], scopes: scopes,
+            callers: ["view"], inputs: [], requiresResource: false)
+        let binding = ComponentBinding(area: UUID(), component: "test", kind: .connector, entry: "mail")
+        let request = HostRequest(input: .object([:]), operation: .null, execution: .null, settings: .null,
+            action: action, capability: "service", caller: "view", profile: route.profile, binding: binding,
+            device: UUID(), id: UUID(), target: nil, directory: nil, host: host, store: store, selector: nil,
+            localModel: nil, conditional: nil, check: {}, credential: { nil })
+        let session = ServiceSession(request, route: route, transport: peer.transport, account: nil, endpoint: nil)
+        let client = try await JMAPClient.fixture(subject: "A", action: action, scopes: scopes, transport: peer.transport,
+                                                session: session, check: { try await session.check() })
+        return (client, session)
+    }
+
+    @Test func singleMutationAndErrors() async throws {
+        try await loopback { peer in
+            let patch: [String:CJ] = ["keywords/$seen": .bool(true)]
+            for action in ["read","refresh","send","create"] {
+                let (client, _) = try await writer(peer, action: action)
+                await #expect(throws: ComponentAdapterError.denied) {
+                    try await client.updateEmail(id: "m", state: "S", patch: patch)
+                }
+            }
+            let (client, session) = try await writer(peer)
+            for key in ["destroy","accountId","#ids","mailboxIds/b/c","keywords/$draft","keywords/$seen~1"] {
+                await #expect(throws: ComponentAdapterError.denied) {
+                    try await client.updateEmail(id: "m", state: "S", patch: [key:.bool(true)])
+                }
+            }
+            #expect(peer.posts == 0)
+            let result = try await client.updateEmail(id: "m", state: "S", patch: patch)
+            #expect(result["newState"] == .string("T") && session.possibleMutation)
+            await #expect(throws: ComponentAdapterError.denied) {
+                try await client.updateEmail(id: "m", state: "S", patch: patch)
+            }
+            #expect(peer.posts == 1)
+            for mode in ["conflict","refused","lost","extra","account"] {
+                try peer.scenario(mode)
+                let (other, record) = try await writer(peer)
+                let count = peer.posts
+                do {
+                    _ = try await other.updateEmail(id: "m", state: "S", patch: patch)
+                    Issue.record("Missing rejection")
+                } catch JMAPError.rejected {
+                    #expect(mode == "refused" && !record.possibleMutation)
+                } catch ComponentAdapterError.conflict {
+                    #expect(mode == "conflict" && !record.possibleMutation)
+                } catch ComponentAdapterError.unknown {
+                    #expect(["lost","extra","account"].contains(mode) && record.possibleMutation)
+                }
+                #expect(peer.posts == count + 1)
+            }
+        }
+    }
+
+    @Test func emptyCustomFolderOnly() async throws {
+        try await loopback { peer in
+            let (rename, _) = try await writer(peer, scopes: ["mail.folderRename"])
+            let renamed = try await rename.renameMailbox(id: "m", state: "S", name: "新名称")
+            #expect(renamed["newState"] == .string("T"))
+            let (delete, _) = try await writer(peer, action: "delete", scopes: ["mail.folderDelete"])
+            for mode in ["system","nonempty","child"] {
+                try peer.scenario(mode)
+                await #expect(throws: ComponentAdapterError.denied) {
+                    try await delete.deleteMailbox(id: "m", state: "S")
+                }
+            }
+            try peer.scenario("normal")
+            await #expect(throws: ComponentAdapterError.conflict) {
+                try await delete.deleteMailbox(id: "m", state: "stale")
+            }
+            let removed = try await delete.deleteMailbox(id: "m", state: "S")
+            #expect(removed["destroyed"] == .array([.string("m")]))
+        }
+    }
 }
 #endif
