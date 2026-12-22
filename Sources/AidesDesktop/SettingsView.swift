@@ -233,7 +233,6 @@ struct SettingsOverlay: View {
         case .models, .permissions:
             ModelSettingsView(workspace: workspace, permissions: pane == .permissions, cloudDialog: $cloudDialog,
                               showsLocalCatalog: $showsLocalCatalog, localModels: localModels)
-        case .components: ComponentSettings(workspace: workspace).id(workspace.workspaceResetRevision)
         case .memory: MemorySettingsView(workspace: workspace)
         case .server: ServerDeviceSettingsView(workspace: workspace)
         case .devices: ServerDeviceSettingsView(workspace: workspace, devicesOnly:true)
@@ -260,14 +259,14 @@ enum SettingsGroup: CaseIterable {
         switch self {
         case .app: [.general, .appearance]
         case .ai: [.models, .usage, .memory, .permissions]
-        case .workspace: [.server, .devices, .components, .archivedChats]
+        case .workspace: [.server, .devices, .archivedChats]
         case .about: [.application]
         }
     }
 }
 
 enum SettingsPane: String, CaseIterable {
-    case general, appearance, models, usage, memory, permissions, server, devices, components, archivedChats, application
+    case general, appearance, models, usage, memory, permissions, server, devices, archivedChats, application
 
     var title: String {
         switch self {
@@ -279,7 +278,6 @@ enum SettingsPane: String, CaseIterable {
         case .permissions: L10n.text("Permissions")
         case .server: L10n.text("Server")
         case .devices: L10n.text("Devices")
-        case .components: L10n.text("Components & Data")
         case .archivedChats: L10n.text("Archived Chats")
         case .application: L10n.text("About Aides")
         }
@@ -291,7 +289,6 @@ enum SettingsPane: String, CaseIterable {
         case .usage: "chart.bar"
         case .models: "cpu"
         case .permissions: "hand.raised"
-        case .components: "square.stack.3d.up"
         case .memory: "brain"
         case .server: "server.rack"
         case .devices: "desktopcomputer"
@@ -301,8 +298,8 @@ enum SettingsPane: String, CaseIterable {
         }
     }
 
-    var supportsPreview: Bool { self != .server && self != .devices && self != .permissions && self != .components && self != .memory }
-    var requiresConnection: Bool { self == .models || self == .permissions || self == .archivedChats || self == .components || self == .memory }
+    var supportsPreview: Bool { self != .server && self != .devices && self != .permissions && self != .memory }
+    var requiresConnection: Bool { self == .models || self == .permissions || self == .archivedChats || self == .memory }
 
     func isAvailable(connected: Bool, preview: Bool, previewHost: Bool) -> Bool {
         if previewHost && (self == .server || self == .devices || self == .models || self == .permissions) { return false }

@@ -318,7 +318,7 @@ struct WorkspaceTransitionTests {
     #expect(TurnOption(UUID(), .instruction, "defaults", "", eligible: false).displayTitle != "defaults")
     #expect(TurnOption(UUID(), .memory, "latest", "", eligible: false).displayTitle != "latest")
     #expect(SettingsPane.memory.requiresConnection)
-    #expect(SettingsPane.components.requiresConnection)
+    #expect(!SettingsPane.allCases.contains { $0.icon == "square.stack.3d.up" })
     let selection = TurnSelection(revision: 4)
     #expect(selection.approved.isEmpty && selection.documents.isEmpty)
     #expect(!selection.lookup && selection.approvePreference != true)

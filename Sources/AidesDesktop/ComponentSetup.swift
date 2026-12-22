@@ -18,9 +18,10 @@ struct ComponentSetupTarget: Identifiable, Equatable {
     let reset: Int
     let name: String
     let source: String
+    let icon: String
 
     init?(_ item: ComponentJSON, device: UUID?, reset: Int) {
-        guard let device, !item.flag("invalid"), let manifest = item["manifest"],
+        guard let device, item.canJoinArea, let manifest = item["manifest"],
               let id = UUID(uuidString: item.fieldID),
               let generation = UUID(uuidString: item.text("generation")) else { return nil }
         self.id = id
@@ -29,10 +30,11 @@ struct ComponentSetupTarget: Identifiable, Equatable {
         self.reset = reset
         name = item.componentCopy.message("component.name") ?? manifest.fieldName
         source = item.sourceLabel
+        icon = item.componentSymbol
     }
 
     func matches(_ item: ComponentJSON) -> Bool {
-        !item.flag("invalid") && item.fieldID == id.uuidString && item.text("generation") == generation.uuidString
+        item.canJoinArea && item.fieldID == id.uuidString && item.text("generation") == generation.uuidString
     }
 
     static func resolve(_ receipt: ComponentJSON, in items: [ComponentJSON], device: UUID?, reset: Int) -> Self? {
@@ -69,6 +71,7 @@ struct ComponentSetupFlow: View {
                         .accessibilityLabel(L10n.text("Choose an Area"))
                         .help(L10n.text("Choose an Area"))
                 }
+                ComponentSymbol(target.icon, size: 24)
                 PageHeading(target.name, description: [area?.name, target.source].compactMap { $0 }.joined(separator: " · "))
             }.padding(20)
             Divider()
@@ -82,7 +85,7 @@ struct ComponentSetupFlow: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
                         Text(L10n.text("Choose an Area")).desktopUIFont(.title3, weight: .semibold)
-                        Text(L10n.text("Choose features and permissions in the next step."))
+                        Text(L10n.text("Choose an Area, then add the component or edit its permissions."))
                             .desktopUIFont(.callout).foregroundStyle(.secondary)
                         ForEach(workspace.state.areas.sorted { $0.sortOrder < $1.sortOrder }) { item in
                             Button { areaID = item.id } label: {

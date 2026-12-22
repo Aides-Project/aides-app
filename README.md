@@ -25,14 +25,18 @@ and skips existing destinations. Check uncertain results before retrying.
 
 ## Try a component
 
-1. Open **Settings → Components**. Choose **Official catalog**, import a trusted ZIP or folder, or enter a community GitHub repository with a compatible release. The [Marketplace](https://aides.dev/marketplace) can open the same native confirmation sheet with an `aides://install/<id>` link. Check the target server, source, version and permissions before confirming.
-2. Open **Area Settings → Add Components**. Choose an installation, enable the entries you need and bind the account, dataset or folder. Review the allowed operations. Installation alone grants no access.
+The following steps describe this source revision. In version 0.7.3, the official catalog is in **Settings → Components**.
+
+1. Choose **Components** above Settings in the sidebar. Search the **Official catalog**. Check the workspace, host, publisher, version and capabilities before confirming. Where available, **Open in Aides** on the [Marketplace](https://aides.dev/marketplace) opens a native review.
+2. Choose **Area Settings → Manage components** to add an installation to an Area. Use **Components → Installed** to configure its entries for that Area. Choose only the accounts, datasets, folders and operations needed. Neither installation nor membership grants access.
 3. Open the Area dashboard to view widgets and switch pages. Choose a manual Skill under **Skills and references** in chat. After a connector changes, review the dependent page binding before using it again.
 4. Review pending and uncertain actions in **Operation receipts**. Check the destination independently before taking further action on an uncertain delivery. Uninstalling leaves workspace data available for export or explicit reassociation.
 
 The App Server verifies the Ed25519 signature, lifetime and revision of `https://registry.aides.dev/v1/index.json`. It checks the exact ZIP size, SHA-256, manifest and declared capabilities, then rechecks the current signed entry before installing, updating or repairing. A cached catalog is read-only. Withdrawn entries and changed repository identities stop distribution while preserving local data. A matching installed version and digest keep their original installation ID, data and grants.
 
-Community releases keep their own GitHub distribution path. A Fork with the same component ID and a local ZIP are independent installations with separate permissions. Package your own checkout using the [component CLI](https://github.com/Aides-Project/components).
+Turn off **Enable components in this Area** to pause components and their automations together. The Area keeps its membership, entry settings, layout and data. Turning them back on checks current access and does not replay missed actions. Removing a member removes its bindings in this Area. Rejoining requires fresh configuration.
+
+New installations, updates and repairs require the official signed catalog. Previously installed local and community packages retain their own identities and data. They can be disabled or removed. An official component with a matching name cannot adopt their access. Developers can validate and package their checkouts with the [component CLI](https://github.com/Aides-Project/components).
 
 See the [Writing template](https://github.com/Aides-Project/template-comp-repo) and the source projects for [Library](https://github.com/Aides-Project/comp-library), [GitHub](https://github.com/Aides-Project/comp-github), [Finance](https://github.com/Aides-Project/comp-finance), [Terminal](https://github.com/Aides-Project/comp-terminal) and [Calendar](https://github.com/Aides-Project/comp-calendar).
 

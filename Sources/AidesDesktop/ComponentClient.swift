@@ -13,6 +13,7 @@ final class ComponentClient {
     // Explicit preferences are useful for independent offline and paired sessions.
     // Live clients read the local observable setting when rendering.
     var componentPreferences: [String]?
+    var includeLegacyIcons = false
     private(set) var catalog: ComponentJSON?
     private(set) var message: String?
     private(set) var busy = false
@@ -33,9 +34,13 @@ final class ComponentClient {
         self.init(area: area, project: project) { payload in
             // A settings window can exist before the initial pair has finished.
             guard workspace.isConnected, let device = workspace.deviceID,
-                  workspace.workspaceResetRevision == reset else { throw CancellationError() }
+                  workspace.workspaceResetRevision == reset, workspace.connectionError == nil,
+                  !workspace.hasPendingTransition else { throw CancellationError() }
             let result: ComponentJSON = try await workspace.authenticated().post(["components","manage"], body: payload)
-            guard workspace.isConnected, workspace.deviceID == device, workspace.workspaceResetRevision == reset else { throw CancellationError() }
+            guard workspace.isConnected, workspace.deviceID == device, workspace.workspaceResetRevision == reset,
+                  workspace.connectionError == nil, !workspace.hasPendingTransition else { throw CancellationError() }
+            if let id = result["workspaceID"]?.stringValue, let expected = workspace.currentWorkspaceID,
+               UUID(uuidString: id) != expected { throw CancellationError() }
             return result
         }
     }
@@ -110,6 +115,7 @@ final class ComponentClient {
             }
             var payload: Payload = ["localeCapability":.number(Double(NativePresentation.localizedVersion))]
             if languagesOnly { payload["languagesOnly"] = .bool(true) }
+            else if includeLegacyIcons { payload["includeIcons"] = .bool(true) }
             let cached = installations.filter { $0["locales"] != nil && !$0.text("localeStamp").isEmpty }
             if !cached.isEmpty {
                 var stamps = Payload()
@@ -219,7 +225,7 @@ struct ComponentPagePresentation {
 
     struct ReviewRequired: LocalizedError {
         var errorDescription: String? {
-            L10n.text("The connector changed. Open Area Settings, check the connection, then edit and save this view or widget again.")
+            L10n.text("The connector changed. Open Configure components in Area Settings, check the connection, then edit and save this view or widget again.")
         }
     }
 }

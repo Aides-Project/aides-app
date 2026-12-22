@@ -24,8 +24,6 @@ struct OfficialInstallTests {
             if let url = URL(string:"aides://" + path) { #expect(OfficialInstallRequest.link(url) == nil, "\(path)") }
         }
         #expect(OfficialInstallRequest.link(try #require(URL(string:"https://install/library"))) == nil)
-        #expect(OfficialInstallRequest.repository("Aides-Project/comp-library", version:"") == target)
-        #expect(OfficialInstallRequest.repository("fork/comp-library", version:"") == nil)
         #expect(AidesSite.page("docs/getting-started", language:.simplifiedChinese).absoluteString == "https://aides.dev/zh/docs/getting-started")
         #expect(AidesSite.page("marketplace", language:.english).absoluteString == "https://aides.dev/marketplace")
         #expect(AidesSite.source("test/abc?token=1") == nil)

@@ -2,6 +2,10 @@ import Foundation
 import AidesCore
 
 struct ComponentWorkspace: Codable, Sendable {
+    // nil denotes an older workspace. Explicit empty membership must stay empty.
+    var areaMembers: [UUID:[String]]?
+    var pausedAreas: Set<UUID>?
+    var areaEpochs: [UUID:UUID]?
     var widgetRevision: Int?
     var widgetLayout: [UUID:CJ]?
     var settings = [UUID:CJ]()
@@ -12,7 +16,7 @@ struct ComponentWorkspace: Codable, Sendable {
     var shares: [UUID:CJ]?
     var directories = [UUID:String]()
     var hasData: Bool {
-        !settings.isEmpty || !datasets.isEmpty || !connections.isEmpty || !rules.isEmpty || !receipts.isEmpty || shares?.isEmpty == false
+        areaMembers?.isEmpty == false || pausedAreas?.isEmpty == false || !settings.isEmpty || !datasets.isEmpty || !connections.isEmpty || !rules.isEmpty || !receipts.isEmpty || shares?.isEmpty == false
     }
 }
 
@@ -34,6 +38,9 @@ extension ServerState {
     /// Both management protocols must revoke the same grants. The caller
     /// removes the retired credential files only after the database commits.
     mutating func uninstallComponent(_ key: String) {
+        for area in components.areaMembers?.keys ?? [:].keys {
+            removeMember(key, from: area)
+        }
         let ids = Set((bindings ?? []).filter { $0.component == key }.map(\.id))
         detach(ids)
         bindings?.removeAll { ids.contains($0.id) }
@@ -45,6 +52,7 @@ extension ServerState {
     }
 
     mutating func detach(_ ids: Set<UUID>) {
+        cancelComponentReviews(ids)
         for binding in bindings ?? [] where ids.contains(binding.id) {
             let docs = (documents ?? []).filter { $0.binding == binding.id }
             // Prototype quarantine already saved the document set. Preserve

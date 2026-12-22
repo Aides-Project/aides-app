@@ -15,6 +15,15 @@ struct InstalledComponent: Codable, Sendable {
     var updatePolicy: String?
     var storageKey: String { installation?.uuidString ?? "" }
     var directoryName: String { storageKey + "-" + (generation?.uuidString ?? "") }
+    func verifiedLegacyIcon(in registry: ComponentRegistry) -> String? {
+        guard definitions != nil, !Task.isCancelled,
+              let bytes = try? ComponentRead.entry(self, path: "component.json", registry: registry),
+              let raw = try? PackageJSON.decode(bytes, path: "component.json"),
+              raw["id"]?.stringValue == manifest.id, raw["version"]?.stringValue == manifest.version
+        else { return nil }
+        return raw["icon"]?.stringValue
+    }
+
     func definition(_ binding:ComponentBinding) -> CJ? {
         guard let entry = manifest.entries.first(where: { $0.0 == binding.kind && $0.1.id == binding.entry }) else { return nil }
         return definitions?[entry.1.entry]
@@ -32,6 +41,9 @@ struct ComponentOrigin: Codable, Sendable {
 
 struct ComponentRegistry: Sendable {
     let workspace: URL
+    #if DEBUG
+    var testImports = false
+    #endif
     var onDocumentRead: (@Sendable (UUID) -> Void)?
     var onOperation: (@Sendable (OperationAudit) -> Void)?
     var root: URL { workspace.appending(path: "Components") }

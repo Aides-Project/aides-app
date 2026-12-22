@@ -21,6 +21,8 @@ public struct ComponentManifest: Codable, Identifiable, Sendable {
     public let name: String
     public let version: String
     public let minAidesVersion: String?
+    public let description: String?
+    public let icon: String?
     public let configuration: ComponentJSON?
     public let connectors: [ComponentEntry]?
     public let skills: [ComponentEntry]?

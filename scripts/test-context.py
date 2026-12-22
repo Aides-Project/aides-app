@@ -196,6 +196,7 @@ def race_resume(server, client, peer, task, chat, wait, records):
 
 
 def exercise(server, root, preview):
+    server.environment["AIDES_TEST_COMPONENT_ROOT"] = str(server.data.resolve())
     anonymous = server.start()
     owner = anonymous.post("/pair", {"code": server.invite(), "name": "Context Preview"})
     client = Client(server.port, owner["token"])
@@ -221,8 +222,17 @@ def exercise(server, root, preview):
 
     package = Path(__file__).resolve().parent.parent / "Tests/Fixtures/Components" / "library"
     edit("install", stage(server, package))
+    installation = client.post("/components/manage", {"action": "catalog"})["installations"][0]
+    workspace = client.request("GET", "/sync/bootstrap")["cursor"]["workspaceID"]
+    def join(area):
+        nonlocal revision
+        client.post("/components/manage", {"action":"join", "workspaceID":workspace, "revision":revision,
+                       "area":area, "installation":installation["id"], "generation":installation["generation"]})
+        revision += 1
+
     bindings = []
     for area, name, content in [(coding, "Coding", "离线启动、断网恢复"), (learning, "Learning", "OTHER-AREA-83")]:
+        join(area)
         folder = root / name
         folder.mkdir()
         (folder / "验收标准.md").write_text(content)
@@ -301,6 +311,7 @@ def exercise(server, root, preview):
     client.post("/areas", {"id": control, "name": "缺证对照", "icon": "book"})
     client.post("/projects", {"id": other_project, "areaID": control, "name": "Project B"})
     other = {**bindings[0], "id": uid(), "version": 0, "area": control}
+    join(control)
     edit("bind", other)
     for connector, record in [(bindings[2], "OTHER-AREA-83 断网恢复 重新连接"),
                               (bindings[0], "重新连接用时两秒"), (other, "离线启动用时三秒")]:

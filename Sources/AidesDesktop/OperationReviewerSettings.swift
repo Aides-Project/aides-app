@@ -36,6 +36,10 @@ struct OperationReviewerSettings: View {
                 } else {
                     Text(label(.disabled)).foregroundStyle(.secondary)
                 }
+                Toggle(L10n.text("Enable reviewer"), isOn: Binding(get: { status.selection != nil },
+                    set: { configure($0 ? .enable : .disable) }))
+                    .toggleStyle(.switch)
+                    .disabled(busy || library.isUpdating || (status.selection == nil && installation?.status != .downloaded))
                 SettingsActions {
                     if let variant, installation?.status != .downloaded {
                         if installation?.status == .downloading {
@@ -43,13 +47,12 @@ struct OperationReviewerSettings: View {
                         } else {
                             Button(L10n.text("Download")) { download = variant }
                         }
-                    } else if status.selection?.model != choice {
-                        Button(L10n.text("Enable reviewer")) { configure(.enable) }
-                    } else if status.state != .ready && status.state != .loading {
-                        Button(L10n.text("Retry loading")) { configure(.enable) }
-                    }
-                    if status.selection != nil {
-                        Button(L10n.text("Disable reviewer")) { configure(.disable) }
+                    } else if let active = status.selection {
+                        if active.model != choice {
+                            Button(L10n.text("Use selected reviewer")) { configure(.enable) }
+                        } else if status.state != .ready && status.state != .loading {
+                            Button(L10n.text("Retry loading")) { configure(.enable) }
+                        }
                     }
                 }
                 .disabled(busy || library.isUpdating)

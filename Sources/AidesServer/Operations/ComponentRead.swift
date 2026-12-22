@@ -278,7 +278,14 @@ extension OperationGateway {
                 catch { invalid.append(id) }
             }
             return ComponentCatalog(revision: state.contextRevision ?? 0, packages: packages.sorted { $0.id < $1.id },
-                bindings: state.bindings ?? [], documents: state.documents ?? [], invalid: invalid)
+                bindings: (state.bindings ?? []).map { binding in
+                    var projected = binding
+                    projected.enabled = binding.enabled && state.componentsAllowed(binding) && state.bindingInTime(binding.id)
+                    return projected
+                }, documents: (state.documents ?? []).filter { doc in
+                    guard let b = state.bindings?.first(where: { $0.id == doc.binding }) else { return true }
+                    return state.componentsAllowed(b)
+                }, invalid: invalid)
         }
     }
 

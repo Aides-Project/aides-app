@@ -8,14 +8,21 @@ struct WorkspaceChatCommand {
 }
 
 extension FocusedValues {
+    @Entry var manageComponents: WorkspaceChatCommand?
     @Entry var createWorkspaceChat: WorkspaceChatCommand?
 }
 
 struct WorkspaceCommands: Commands {
+    @FocusedValue(\.manageComponents) private var components
     @FocusedValue(\.createWorkspaceChat) private var newChat
     @Environment(\.openWindow) private var openWindow
 
     var body: some Commands {
+        CommandGroup(replacing: .help) {
+            Button(L10n.text("Aides Help")) { NSWorkspace.shared.open(AidesSite.page("docs/getting-started")) }
+            Button(L10n.text("Components")) { components?.perform() }.disabled(components == nil)
+            Button(L10n.text("Marketplace")) { NSWorkspace.shared.open(AidesSite.page("marketplace")) }
+        }
         CommandGroup(replacing: .newItem) {
             Button(L10n.text("New Chat")) { newChat?.perform() }
                 .keyboardShortcut("n")
@@ -74,10 +81,6 @@ struct AidesDesktopApp: App {
         .defaultSize(width: 1230, height: 800)
         .commands {
             WorkspaceCommands()
-            CommandGroup(replacing: .help) {
-                Button(L10n.text("Aides Help")) { NSWorkspace.shared.open(AidesSite.page("docs/getting-started")) }
-                Button(L10n.text("Marketplace")) { NSWorkspace.shared.open(AidesSite.page("marketplace")) }
-            }
             CommandGroup(after: .appInfo) {
                 if !ComponentPreview.requested && !workspace.isPreview && updates.isAvailable {
                     Button(L10n.text("Check for Updates…")) { updates.check() }

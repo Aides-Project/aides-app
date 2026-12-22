@@ -46,7 +46,7 @@ struct OfficialCatalogTests {
                 #expect(!ComponentDistribution.allowsRedirect(from:source, to:target))
             }
         }
-        #expect(ComponentDistribution.allowsRedirect(from:community, to:cdn))
+        #expect(!ComponentDistribution.allowsRedirect(from:community, to:cdn))
         for invalid in ["https://github.com.example.test/", "http://github.com/", "https://user@github.com/",
                         "https://github.com:9443/", "https://registry.aides.dev/"] {
             let target = try #require(URL(string:invalid))

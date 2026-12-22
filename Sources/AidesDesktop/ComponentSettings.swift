@@ -1,7 +1,6 @@
 import AidesCore
 import AppKit
 import SwiftUI
-import UniformTypeIdentifiers
 
 struct ComponentSettings: View {
     let workspace: Workspace
@@ -13,12 +12,12 @@ struct ComponentSettings: View {
     @ViewState private var confirmation: ComponentConfirmation?
 
     init(workspace: Workspace, areaID: UUID? = nil, projectID: UUID? = nil, installationID: String? = nil,
-         setup: ComponentSetupTarget? = nil, open: ((WorkspacePage) -> Void)? = nil) {
+         setup: ComponentSetupTarget? = nil, client: ComponentClient? = nil, open: ((WorkspacePage) -> Void)? = nil) {
         self.setup = setup
         self.open = open
         self.workspace = workspace
         _selected = ViewState(initialValue: installationID ?? "")
-        _client = ViewState(initialValue: ComponentClient(workspace: workspace, area: areaID, project: projectID))
+        _client = ViewState(initialValue: client ?? ComponentClient(workspace: workspace, area: areaID, project: projectID))
     }
 
     var body: some View {
@@ -31,8 +30,20 @@ struct ComponentSettings: View {
                     ComponentSources(workspace: workspace, client: client, revision: revision, confirmation: $confirmation, error: $error)
                 } else if let setup, let open {
                     if setup.valid(in: workspace), let item = client.installations.first(where: setup.matches) {
-                        ComponentNextStep(client: client, target: setup, open: open)
-                        entries(item, revision: revision)
+                        if client.isMember(item) {
+                            if client.areaEnabled {
+                                ComponentNextStep(client: client, target: setup, open: open)
+                            } else { Text(L10n.text("Components are paused in this Area.")) }
+                            entries(item, revision: revision)
+                        } else if client.supportsMembership {
+                            Text(L10n.text("Adding a component grants no access. Configure features and permissions separately."))
+                            Button(L10n.text("Add to Area")) {
+                                Task {
+                                    do { try await client.setMembership(item, joined: true, at: revision) }
+                                    catch { self.error = L10n.error(error.localizedDescription) }
+                                }
+                            }.buttonStyle(.desktopFlatProminent)
+                        } else { Text(L10n.text("Update the App Server to manage Area components.")) }
                     } else {
                         Label(L10n.text("This installation changed. Reopen the component to continue."),
                               systemImage: "exclamationmark.triangle")
@@ -50,12 +61,17 @@ struct ComponentSettings: View {
         .disabled(client.busy)
         .task(id: workspace.state.revision) {
             guard workspace.isConnected, workspace.connectionError == nil else { client.invalidate(); return }
-            await client.refresh()
+            if !client.busy { await client.refresh() }
         }
         .onChange(of: workspace.isConnected && workspace.connectionError == nil) {
             client.invalidate()
             confirmation = nil
             if workspace.isConnected && workspace.connectionError == nil { Task { await client.refresh() } }
+        }
+        .onChange(of: client.members.map(\.fieldID)) {
+            if client.revision != nil, !selected.isEmpty, !client.members.contains(where: { $0.fieldID == selected }) {
+                selected = ""
+            }
         }
         .onDisappear { client.invalidate() }
         .alert(confirmation?.title ?? "Aides", isPresented: Binding(get: { confirmation != nil },
@@ -80,29 +96,30 @@ struct ComponentSettings: View {
 
     @ViewBuilder
     private func areaContents(_ revision: Int) -> some View {
+        let members = client.members
         Section {
-            if client.installations.isEmpty {
-                Text(L10n.text("Install components in Settings → Components.")).foregroundStyle(.secondary)
+            if !client.areaEnabled { Text(L10n.text("Components are paused in this Area.")) }
+            if members.isEmpty {
+                Text(L10n.text("Add a component in Area Settings → Manage components.")).foregroundStyle(.secondary)
             } else {
                 Picker(L10n.text("Components"), selection: $selected) {
-                    Text(L10n.text("Enabled in this Area")).tag("")
-                    ForEach(client.installations, id: \.fieldID) { item in
-                        Text(item.packageLabel).tag(item.fieldID)
+                    Text(L10n.text("All added components")).tag("")
+                    ForEach(members, id: \.fieldID) { item in
+                        Label(item.packageLabel, systemImage: item.componentSymbol).tag(item.fieldID)
                     }
                 }.desktopSelectionControl()
             }
         }
-        ForEach(client.installations, id: \.fieldID) { item in
-            let bound = client.bindings.filter { $0.text("installation") == item.fieldID }
-            if selected == item.fieldID || (selected.isEmpty && !bound.isEmpty) {
+        ForEach(members, id: \.fieldID) { item in
+            if selected == item.fieldID || selected.isEmpty {
                 Section {
-                    if item.flag("invalid") {
-                        Text(L10n.text("Invalid package. Reinstall it.")).foregroundStyle(DesktopWarning())
+                    if !item.canJoinArea {
+                        Text(item.componentSummary).foregroundStyle(DesktopWarning())
                     } else {
                         entries(item, revision: revision)
                     }
                 } header: {
-                    DesktopSectionHeader(item.packageLabel)
+                    ComponentSectionHeader(item: item, title: item.packageLabel)
                 }
             }
         }
@@ -150,16 +167,12 @@ struct ComponentSources: View {
     @Binding var confirmation: ComponentConfirmation?
     @Binding var error: String?
     @Environment(\.reviewOfficialComponent) private var reviewOfficialComponent
-    @ViewState private var index: ComponentJSON?
-    @ViewState private var loading = false
-    @ViewState private var setup: ComponentSetupTarget?
     @Environment(\.componentSetupNavigation) private var setupNavigation
-    @ViewState private var repo = ""
-    @ViewState private var version = ""
+    @ViewState private var setup: ComponentSetupTarget?
     @ViewState private var notices: [ComponentJSON] = []
 
     private var updateKey: [String] {
-        client.installations.filter { $0.text("source") == "github" && $0.text("updatePolicy") != "manual" }
+        client.installations.filter { $0.isOfficial && $0.text("updatePolicy") != "manual" }
             .map { $0.fieldID + "|" + $0.text("digest") + "|" + $0.text("updatePolicy") }
     }
 
@@ -177,51 +190,9 @@ struct ComponentSources: View {
 
     var body: some View {
         Section {
-            Label(workspace.isLocalMode ? L10n.text("Runs on this Mac") :
-                    L10n.text("Runs on the remote Mac · \(workspace.address)"),
-                  systemImage: workspace.isLocalMode ? "desktopcomputer" : "network")
-                .textSelection(.enabled)
-            SettingsActions {
-                Button(L10n.text("Official catalog")) { loadIndex() }.disabled(loading)
-                Button(L10n.text("Import ZIP or folder…")) { pick(nil) }
-                Link(L10n.text("Marketplace"), destination: AidesSite.page("marketplace")).desktopLink()
-                if loading { ProgressView().controlSize(.small) }
-            }
-            if let index {
-                if index.flag("cached") {
-                    Text(L10n.text("Offline catalog · Read only")).foregroundStyle(DesktopWarning())
-                    Text(L10n.error(index.text("reason"))).foregroundStyle(.secondary)
-                    Text(L10n.text("Catalog issued at \(index.text("issuedAt"))")).desktopUIFont(.caption)
-                }
-                if index.items("entries").isEmpty { Text(L10n.text("No published components yet.")).foregroundStyle(.secondary) }
-                ForEach(index.items("entries"), id: \.fieldID) { entry in
-                    HStack {
-                        VStack(alignment: .leading) {
-                            Text(entry.fieldName + " · " + entry.text("version"))
-                            Text(entry.text("description")).desktopUIFont(.caption).foregroundStyle(.secondary)
-                            if let url = AidesSite.marketplace(entry.fieldID) {
-                                Link(L10n.text("View in Marketplace"), destination: url).desktopUIFont(.caption).desktopLink()
-                            }
-                        }
-                        Spacer()
-                        Button(L10n.text("Review component…")) {
-                            reviewOfficialComponent.wrappedValue = OfficialInstallRequest(id: entry.fieldID)
-                        }.disabled(index["cached"] != .bool(false))
-                    }
-                }
-            }
-            DisclosureGroup(L10n.text("Install directly from GitHub")) {
-                TextField("", text: $repo, prompt: Text("owner/repository")).desktopInput(label: L10n.text("Repository"))
-                TextField("", text: $version, prompt: Text(L10n.text("Latest release"))).desktopInput(label: L10n.text("Version"))
-                Button(L10n.text("Install")) { install(repo: repo.trimmed, version: version.trimmed) }
-                    .disabled(repo.trimmed.isEmpty)
-            }
-            Text(L10n.text("Installation grants no access. Choose resources and permissions in Area Settings."))
-                .desktopUIFont(.caption).foregroundStyle(.secondary)
-        } header: {
-            DesktopSectionHeader(L10n.text("Install"))
+            Text(L10n.text("Installation grants no access. Add a component to an Area before configuring it."))
+                .desktopUIFont(.callout).foregroundStyle(.secondary)
         }
-        .preference(key: SettingsDraftKey.self, value: !repo.trimmed.isEmpty || !version.trimmed.isEmpty)
         .sheet(item: $setup) { target in
             ComponentSetupFlow(workspace: workspace, target: target, close: { setup = nil }) { area, page in
                 setup = nil
@@ -238,8 +209,13 @@ struct ComponentSources: View {
                     Button(L10n.text("Set up in an Area")) { setup = target }
                         .accessibilityIdentifier("setup-installation-" + item.fieldID)
                 }
-                if item.flag("invalid") { Text(L10n.text("Invalid package. Reinstall it.")).foregroundStyle(DesktopWarning()) }
-                if item.text("source") == "github" {
+                if item.flag("incompatible") {
+                    Text(L10n.text("Update the App Server to use this component.")).foregroundStyle(DesktopWarning())
+                } else if item.flag("invalid") {
+                    Text(item.isOfficial ? L10n.text("Invalid package. Reinstall it.") :
+                         L10n.text("This package is unavailable. Your data stays in the workspace.")).foregroundStyle(DesktopWarning())
+                }
+                if item.isOfficial {
                     if let notice = notices.first(where: { $0.text("installation") == item.fieldID }) {
                         switch notice.text("status") {
                         case "available": Text(L10n.text("Update available · \(notice.text("version"))")).foregroundStyle(palette.link)
@@ -285,26 +261,26 @@ struct ComponentSources: View {
                     }
                 }
                 HStack {
-                    Button(item.flag("invalid") ? L10n.text("Repair…") : L10n.text("Update…")) {
-                        if item.isOfficial {
+                    if item.isOfficial {
+                        Button(item.flag("invalid") ? L10n.text("Repair…") : L10n.text("Update…")) {
                             guard let target = OfficialInstallRequest.installed(item) else {
                                 error = L10n.text("Update the App Server before installing this version.")
                                 return
                             }
                             reviewOfficialComponent.wrappedValue = target
-                        } else if item.text("source") == "github" {
-                            let notice = notices.first { $0.text("installation") == item.fieldID && $0.text("status") == "available" }
-                            install(repo: item.text("repository"), version: notice?.text("version") ?? "",
-                                    digest: notice?["digest"]?.stringValue, target: item)
-                        } else { pick(item) }
+                        }
+                    } else {
+                        Text(L10n.text("Existing package · Updates unavailable"))
+                            .desktopUIFont(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
                     Button(L10n.text("Uninstall…"), role: .destructive) {
-                        let areas = item.strings("areas").map { id in
+                        let areas = Set(item.strings("areas") + item.strings("memberAreas")).map { id in
                             let name = workspace.state.areas.first { $0.id.uuidString == id }?.name ?? id
                             return L10n.text("Area") + " · " + name
                         }.sorted()
                         let summary = [item.trustedPackageLabel] + areas + [
+                            L10n.text("Bindings") + " · " + String(item["bindingCount"]?.intValue ?? 0),
                             L10n.text("Bindings will be removed. Your data stays in the workspace.")
                         ]
                         confirmation = ComponentConfirmation(title: L10n.text("Uninstall component?"),
@@ -315,7 +291,7 @@ struct ComponentSources: View {
                     }
                 }
             } header: {
-                DesktopSectionHeader(item.componentCopy.message("component.name") ?? item["manifest"]?.fieldName ?? item.fieldID)
+                ComponentSectionHeader(item: item, title: item.componentName)
             }
         }
         if !client.connections.isEmpty {
@@ -339,99 +315,6 @@ struct ComponentSources: View {
         }
     }
 
-    private func installAndLocate(_ payload: ComponentClient.Payload) async throws {
-        let device = workspace.deviceID
-        let reset = workspace.workspaceResetRevision
-        let receipt = try await client.change("install", payload, at: revision)
-        guard device == workspace.deviceID, reset == workspace.workspaceResetRevision else { return }
-        // Older servers return no receipt. Leave their verified installation list
-        // available for explicit selection instead of guessing from the short ID.
-        setup = ComponentSetupTarget.resolve(receipt, in: client.installations, device: device, reset: reset)
-    }
-
-    private func loadIndex() {
-        loading = true
-        Task {
-            defer { loading = false }
-            index = nil
-            do {
-                let verified = try await client.request("index")
-                guard verified["catalogRevision"]?.intValue != nil, verified["cached"]?.boolValue != nil else {
-                    error = L10n.text("Update the App Server before installing this version.")
-                    return
-                }
-                index = verified
-                error = nil
-            } catch { self.error = L10n.error(error.localizedDescription) }
-        }
-    }
-
-    private var hostSummary: String {
-        let host = workspace.isLocalMode ? L10n.text("This Mac") : workspace.address
-        return host + "\n" + L10n.text("Installation grants no access. Choose resources and permissions in Area Settings.")
-    }
-
-    private func install(repo input: String, version: String, digest: String? = nil, target: ComponentJSON? = nil) {
-        var repo = input
-        if repo.lowercased().hasPrefix("https://github.com/") {
-            repo.removeFirst("https://github.com/".count)
-            if repo.hasSuffix("/") { repo.removeLast() }
-            if repo.hasSuffix(".git") { repo.removeLast(4) }
-        }
-        if target == nil, let candidate = OfficialInstallRequest.repository(repo, version: version) {
-            reviewOfficialComponent.wrappedValue = candidate
-            return
-        }
-        var body: ComponentClient.Payload = ["repository": .string(repo)]
-        if !version.isEmpty { body["version"] = .string(version) }
-        if let digest { body["expectedDigest"] = .string(digest) }
-        body["installation"] = target?["id"]
-        confirmation = ComponentConfirmation(title: L10n.text("Install component?"),
-            summary: [repo, version, digest, target?.trustedPackageLabel, hostSummary,
-                      target == nil ? nil : L10n.text("Updating pauses affected bindings until you review them.")].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n"),
-            button: L10n.text("Install")) {
-            try await installAndLocate(body)
-            if target == nil, self.repo.trimmed == input, self.version.trimmed == version {
-                self.repo = ""
-                self.version = ""
-            }
-        }
-    }
-
-    private func pick(_ target: ComponentJSON?) {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = workspace.isLocalMode
-        panel.allowedContentTypes = [.zip]
-        panel.resolvesAliases = false
-        panel.begin { result in
-            guard result == .OK, let url = panel.url else { return }
-            Task {
-                do {
-                    let summary = url.lastPathComponent + "\n" + (target?.trustedPackageLabel ?? L10n.text("New installation")) + "\n" + hostSummary
-                    if url.hasDirectoryPath {
-                        let batch = try await Task.detached { try LocalImport(at: url) }.value
-                        confirmation = ComponentConfirmation(title: L10n.text("Import selected folder?"),
-                            summary: summary + "\n" + batch.summary, button: L10n.text("Import")) {
-                            let workspace = try await workspace.componentHandoff()
-                            let token = UUID()
-                            try batch.stage(in: workspace, id: token)
-                            var body: ComponentClient.Payload = ["token": .string(token.uuidString)]
-                            body["installation"] = target?["id"]
-                            try await installAndLocate(body)
-                        }
-                    } else {
-                        let bytes = try LocalImport.read(url, limit: 5_242_880)
-                        confirmation = ComponentConfirmation(title: L10n.text("Send ZIP to the App Server?"),
-                            summary: summary + "\nSHA-256 · " + LocalImport.digest(bytes), button: L10n.text("Install")) {
-                            var body: ComponentClient.Payload = ["zip": .string(bytes.base64EncodedString())]
-                            body["installation"] = target?["id"]
-                            try await installAndLocate(body)
-                        }
-                    }
-                } catch { self.error = L10n.error(error.localizedDescription) }
-            }
-        }
-    }
 }
 
 extension LocalImport {

@@ -100,6 +100,48 @@ struct AutomationTests {
         await #expect(throws: (any Error).self) { try await f.service.triggerAutomation(manual, device: f.device.id) }
     }
 
+    @Test func areaPauseCancelsPendingWorkAndSkipsMissedTriggers() async throws {
+        let f = try await Fixture()
+        defer { f.dispose() }
+        let external = try await f.create("external", budget: 3)
+        let scheduled = try await f.create("schedule")
+        let data = try await f.create("data")
+        let event = CJ.object(["action":.string("event"), "rule":.id(external), "eventID":.string("queued")])
+        _ = try await f.service.triggerAutomation(event, device:f.device.id)
+        let now = Date.now
+        let later = now.addingTimeInterval(3 * 86400)
+        let registry = ComponentRegistry(workspace:f.host.directory)
+        func toggle(_ enabled: Bool, at time: Date) async throws {
+            try await f.service.store.update { state in
+                let request = CJ.object(["workspaceID":.id(try #require(state.workspaceID)), "action":.string("areaEnabled"),
+                    "area":.id(f.area.id), "enabled":.bool(enabled)])
+                try state.editAreaComponents(request, registry:registry, now:time)
+            }
+        }
+        try await toggle(false, at:now)
+        await #expect(throws:(any Error).self) { try await f.service.triggerAutomation(event,device:f.device.id) }
+        try await f.service.store.update { $0.components.datasets[f.dataset]?.revision += 1 }
+        try await f.tick(f.service, date:later)
+        let paused = await f.service.store.snapshot()
+        #expect(paused.components.rules.count == 3)
+        for raw in paused.components.rules.values {
+            let rule = try paused.automation(raw)
+            #expect(rule.enabled && rule.spent == 0 && rule.pending.isEmpty)
+            #expect(paused.automationProjection(raw)?["status"] == .string("paused"))
+        }
+        try await toggle(true, at:later)
+        try await f.tick(f.service, date:later)
+        let resumed = await f.service.store.snapshot()
+        #expect((resumed.components.rules[scheduled]?["next"]?.intValue ?? 0) > Int(later.timeIntervalSince1970))
+        #expect(resumed.components.rules[data]?["dataRevision"]?.intValue == resumed.components.datasets[f.dataset]?.revision)
+        #expect(resumed.components.rules.values.allSatisfy { $0["spent"] == .int(0) })
+        #expect(try await f.service.triggerAutomation(event,device:f.device.id)["status"] == .string("duplicate"))
+        let fresh = CJ.object(["action":.string("event"), "rule":.id(external), "eventID":.string("fresh")])
+        _ = try await f.service.triggerAutomation(fresh, device:f.device.id)
+        try await f.tick(f.service)
+        #expect(await f.service.store.snapshot().components.rules[external]?["status"] == .string("completed"))
+    }
+
     @Test func interruptedClaimKeepsTheBudgetWithoutReplay() async throws {
         let f = try await Fixture()
         defer { f.dispose() }

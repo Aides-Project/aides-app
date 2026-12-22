@@ -83,7 +83,7 @@ private struct ProjectFolderForm: View {
                             Toggle(L10n.text("I reviewed and trust this macOS script."), isOn: $trusted)
                         }
                         if platform != .untrustedMac {
-                            Toggle(L10n.text("Allow new Markdown reports here without overwriting files"), isOn: $canReport)
+                            Toggle(L10n.text("Allow new Markdown reports here without overwriting files"), isOn: $canReport).toggleStyle(.switch)
                         }
                         Button(L10n.text("Use this folder")) {
                             guard let device = workspace.deviceID else { return }

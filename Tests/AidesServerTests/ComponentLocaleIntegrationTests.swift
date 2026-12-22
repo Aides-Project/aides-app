@@ -11,7 +11,7 @@ struct ComponentLocaleIntegrationTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let host = try AidesServer.Host(environment: ["AIDES_DATA_DIR":root.appending(path:"workspace").path])
         let service = try await AidesService(host:host)
-        let registry = ComponentRegistry(workspace:host.directory)
+        let registry = ComponentRegistry(workspace:host.directory, testImports:true)
         let gateway = OperationGateway(registry:registry)
         let a = PairedDevice(name:"Desk"), b = PairedDevice(name:"Laptop")
         try await service.store.update { state in

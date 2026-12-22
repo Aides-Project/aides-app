@@ -116,7 +116,7 @@ struct AutomationRule: Codable, Sendable {
     }
 
     func due(in state: ServerState, now: Int) -> Bool {
-        guard enabled, current == nil, spent < budget else { return false }
+        guard enabled, state.componentsEnabled(area), current == nil, spent < budget else { return false }
         if !pending.isEmpty { return true }
         if trigger == .schedule, let next, next <= now { return true }
         if trigger == .data, let dataset { return dataRevision != state.components.datasets[dataset]?.revision }
@@ -185,7 +185,11 @@ extension ServerState {
             ["id","name","binding","trigger","schedule","weekday","timeZone","operation","status","enabled",
              "budget","spent","modelCalls","tokens"].contains(key)
         }
-        if rule.enabled {
+        result["configuredEnabled"] = .bool(rule.enabled)
+        if rule.enabled && !componentsEnabled(rule.area) {
+            result["enabled"] = .bool(false)
+            result["status"] = .string("paused")
+        } else if rule.enabled {
             do { try rule.validate(self); result["result"] = rule.result }
             catch { result["status"] = .string("revoked"); result["enabled"] = .bool(false) }
         }

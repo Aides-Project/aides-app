@@ -8,7 +8,7 @@ struct SettingsHistoryTests {
     @Test func everyPaneAppearsOnceInItsGroup() {
         #expect(SettingsGroup.app.panes == [.general, .appearance])
         #expect(SettingsGroup.ai.panes == [.models, .usage, .memory, .permissions])
-        #expect(SettingsGroup.workspace.panes == [.server, .devices, .components, .archivedChats])
+        #expect(SettingsGroup.workspace.panes == [.server, .devices, .archivedChats])
         #expect(SettingsGroup.about.panes == [.application])
         let panes = SettingsGroup.allCases.flatMap(\.panes)
         #expect(panes == SettingsPane.allCases)
@@ -49,7 +49,7 @@ struct SettingsHistoryTests {
     }
 
     @Test func startsAtActualEntryAndClearsOnClose() {
-        for entry in [SettingsPane.models, .components, .server, .devices] {
+        for entry in [SettingsPane.models, .memory, .server, .devices] {
             var history = SettingsHistory(entry: entry)
             #expect(history.pane == entry)
             #expect(history.target(.back, available: available) == nil)
@@ -117,9 +117,9 @@ struct SettingsHistoryTests {
             pane.isAvailable(connected: true, preview: false, previewHost: true)
         }
         var history = SettingsHistory(entry: .application)
-        #expect(history.leave(.pane(.components), available: available) == true)
-        #expect(history.leave(.pane(.models), available: available) == true)
         #expect(history.leave(.pane(.memory), available: available) == true)
+        #expect(history.leave(.pane(.models), available: available) == true)
+        #expect(history.leave(.pane(.permissions), available: available) == true)
         let back = try #require(history.target(.back, available: available))
         #expect(history.target(.back, available: preview) == back)
         #expect(history.target(.back, available: hostPreview) == .revisit(1))
@@ -127,7 +127,7 @@ struct SettingsHistoryTests {
         #expect(history.leave(back, available: available) == false)
         #expect(history.leave(back, discarding: true, available: offline) == false)
         #expect(history.dirty)
-        #expect(history.pane == .memory)
+        #expect(history.pane == .permissions)
         let reachable = try #require(history.target(.back, available: offline))
         #expect(history.leave(reachable, discarding: true, available: offline) == true)
         #expect(history.pane == .application)

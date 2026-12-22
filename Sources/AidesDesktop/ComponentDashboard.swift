@@ -111,9 +111,15 @@ struct AreaDashboard: View {
         return VStack(spacing: 12) {
             Image(systemName: locked ? "lock" : "square.grid.2x2")
                 .font(.system(size: 28, weight: .light)).foregroundStyle(.secondary)
-            if client.installations.isEmpty {
+            if !client.areaEnabled {
+                Text(L10n.text("Components are paused in this Area."))
+                Button(L10n.text("Area Settings")) { show(.areaSettings) }
+            } else if client.installations.isEmpty {
                 Text(L10n.text("Install components to add widgets."))
                 Button(L10n.text("Browse components"), action: openSettings)
+            } else if !client.installations.contains(where: { client.isMember($0) }) {
+                Text(L10n.text("Add a component in Area Settings → Manage components."))
+                Button(L10n.text("Area Settings")) { show(.areaSettings) }
             } else if hiddenWidgets {
                 Text(L10n.text("All widgets are hidden."))
                 Button(L10n.text("Add widgets")) { editor = WidgetLayoutDraft(client) }

@@ -42,15 +42,6 @@ struct OfficialInstallRequest: Identifiable, Equatable {
         return Self(id: id)
     }
 
-    static func repository(_ name: String, version: String) -> Self? {
-        let prefix = "aides-project/comp-"
-        let lower = name.lowercased()
-        guard lower.hasPrefix(prefix) else { return nil }
-        let id = String(lower.dropFirst(prefix.count))
-        guard validID(id) else { return nil }
-        return Self(id: id, version: version)
-    }
-
     static func installed(_ item: ComponentJSON) -> Self? {
         guard item.isOfficial, let id = item["manifest"]?["id"]?.stringValue, validID(id),
               item["ownerID"]?.intValue == 368857922, let repositoryID = item["repositoryID"]?.intValue,

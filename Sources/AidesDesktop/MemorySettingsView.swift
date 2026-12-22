@@ -24,7 +24,7 @@ struct MemorySettingsView: View {
                     }.disabled(draft != nil && message == nil).desktopSelectionControl()
                     if message == nil {
                         Toggle(L10n.text("Automatic chat memory"), isOn: Binding(get: { !settings.disabled.contains(scope) },
-                            set: { edit(.automatic(scope, $0)) }))
+                            set: { edit(.automatic(scope, $0)) })).toggleStyle(.switch)
                         if scope == .global {
                             Picker(L10n.text("Local refinement"), selection: Binding(get: { settings.refinementModelID },
                                 set: { edit(.refinement($0)) })) {
@@ -97,7 +97,7 @@ struct MemorySettingsView: View {
             TextField("", text: Binding(get: { draft?.value ?? "" }, set: { draft?.value = $0 }), axis: .vertical)
                 .lineLimit(3...10).desktopInput(.multiline, label: L10n.text("Content"))
             if note.source == nil {
-                Toggle(L10n.text("Eligible for cloud approval"), isOn: Binding(get: { draft?.eligible == true }, set: { draft?.eligible = $0 }))
+                Toggle(L10n.text("Eligible for cloud approval"), isOn: Binding(get: { draft?.eligible == true }, set: { draft?.eligible = $0 })).toggleStyle(.switch)
             }
             HStack {
                 Button(L10n.text("Cancel")) { if message != nil { dismiss() } else { draft = nil } }

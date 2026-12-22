@@ -147,7 +147,7 @@ struct ComponentRenderer: View {
             return AnyView(TextField(title,text:value(key),axis:.vertical)
                 .lineLimit(2...8).desktopInput(.multiline).accessibilityLabel(title))
         case "toggle":
-            return AnyView(Toggle(title,isOn:Binding(get:{state.flag(key)},set:{state = state.updating(key,.bool($0))})))
+            return AnyView(Toggle(title,isOn:Binding(get:{state.flag(key)},set:{state = state.updating(key,.bool($0))})).toggleStyle(.switch))
         case "picker":
             return AnyView(Picker(title,selection:value(key)) {
                 Text(L10n.text("None")).tag("")

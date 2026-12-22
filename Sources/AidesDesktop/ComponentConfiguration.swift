@@ -61,7 +61,7 @@ struct ComponentConfiguration: View {
         } else {
             switch field.text("type") {
             case "boolean":
-                Toggle(title, isOn: Binding(get: { value.flag(key) }, set: { value = value.updating(key, .bool($0)) }))
+                Toggle(title, isOn: Binding(get: { value.flag(key) }, set: { value = value.updating(key, .bool($0)) })).toggleStyle(.switch)
             case "array":
                 let options = field["items"]?.items("enum") ?? []
                 if options.isEmpty {

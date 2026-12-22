@@ -55,7 +55,8 @@ struct TurnCatalog: Sendable {
         } : []
         let byBinding = Dictionary(grouping: documentsInScope, by: \.binding)
         let bindings = (includeSkills || includeDocuments || includeOperations ? state.bindings ?? [] : []).filter { binding in
-            guard binding.enabled, state.bindingInTime(binding.id), binding.area == scope.areaID,
+            guard binding.enabled, state.componentsAllowed(binding), state.bindingInTime(binding.id), binding.area == scope.areaID,
+                  basis == nil || basis?.componentEpoch == state.components.areaEpochs?[binding.area],
                   binding.projects.isEmpty || binding.projects.contains(where: { $0 == scope.projectID }) else { return false }
             switch binding.kind {
             case .skill: guard filter?.skills.contains(binding.id) != false else { return false }

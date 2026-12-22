@@ -46,6 +46,7 @@ struct TaskBasis: Codable, Sendable {
     // Absent on older runs. Never grant operations from current settings on resume.
     let operationGrants: [String: String]?
     var deviceDigest: String?
+    var componentEpoch: UUID?
 
     static func fingerprint(_ value: some Encodable) throws -> String {
         let encoder = AppJSON.encoder()
@@ -110,7 +111,7 @@ extension ContextRequest {
             (local || (note.eligible && approved.contains(note.id))) {
             notes[note.id.uuidString] = try TaskBasis.fingerprint(note)
         }
-        for binding in state.bindings ?? [] where binding.enabled && state.bindingInTime(binding.id) && binding.area == scope.areaID &&
+        for binding in state.bindings ?? [] where binding.enabled && state.componentsAllowed(binding) && state.bindingInTime(binding.id) && binding.area == scope.areaID &&
             (binding.projects.isEmpty || binding.projects.contains(where: { $0 == scope.projectID })) {
             guard let package = state.installed?[binding.component] else { continue }
             if packages[binding.component] == nil {
@@ -145,7 +146,8 @@ extension ContextRequest {
             selectionDigest: try TaskBasis.fingerprint(selection), originDigest: try TaskBasis.fingerprint(message),
             attachmentDigest: try state.pendingChatAttachments?[taskID].map { try TaskBasis.fingerprint($0) },
             reference: reference, notes: notes, bindings: bindings, packages: packages, documents: documents,
-            operationGrants: grants.isEmpty ? nil : grants, deviceDigest: try deviceTurn.map(TaskBasis.fingerprint))
+            operationGrants: grants.isEmpty ? nil : grants, deviceDigest: try deviceTurn.map(TaskBasis.fingerprint),
+            componentEpoch: scope.areaID.flatMap { state.components.areaEpochs?[$0] })
     }
 
     func validateFormat() throws {

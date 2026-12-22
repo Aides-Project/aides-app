@@ -24,7 +24,7 @@ struct DeviceControls: View {
     var body: some View {
         Toggle(L10n.text("Allow file actions on this Mac"),isOn:Binding(get:{ files.enabled },set:{ enabled in
             Task { await files.configure(alias:files.alias,enabled:enabled) }
-        }))
+        })).toggleStyle(.switch)
         if editing {
             TextField(L10n.text("Device alias"),text:$alias).desktopInput()
                 .preference(key:SettingsDraftKey.self,value:alias.trimmed != files.alias)

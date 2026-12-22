@@ -30,7 +30,7 @@ struct ComponentEntrySettings: View {
             HStack {
                 Text(L10n.lookup(kind == "view" ? "Page" : kind.capitalized) + " · " + item.displayName(kind,entry)).desktopUIFont(.headline)
                 Spacer()
-                if client.project == nil && (bound.isEmpty || kind != "skill") {
+                if client.areaEnabled && client.project == nil && (bound.isEmpty || kind != "skill") {
                     Button(L10n.text("Add…")) {
                         guard let area = client.area else { return }
                         edit = BindingDraft(area: area, installation: item.fieldID, kind: kind, entry: entry)
@@ -40,7 +40,7 @@ struct ComponentEntrySettings: View {
             if !entry.text("description").isEmpty {
                 Text(item.componentCopy.message(kind + "." + entry.fieldID + ".description") ?? entry.text("description")).desktopUIFont(.callout).foregroundStyle(.secondary)
             }
-            if client.project == nil {
+            if client.areaEnabled && client.project == nil {
                 if connector?.items("connections").isEmpty == false {
                     Button(L10n.text("Connect account…")) { creatingAccount = true }
                         .disabled(!workspace.isLocalMode)
@@ -68,7 +68,7 @@ struct ComponentEntrySettings: View {
                     }.help(binding.fieldID)
                     Spacer()
                     if client.project == nil {
-                        Button(L10n.text("Edit…")) { edit = BindingDraft(existing: binding) }
+                        Button(L10n.text("Edit…")) { edit = BindingDraft(existing: binding) }.disabled(!client.areaEnabled)
                         Button(L10n.text("Remove"), role: .destructive) {
                             confirmation = ComponentConfirmation(title: L10n.text("Remove binding?"),
                                 summary: [client.entryTitle(binding, localized: false), detail, binding.fieldID, L10n.text("Your data stays in the workspace.")].filter { !$0.isEmpty }.joined(separator: "\n"),
@@ -152,7 +152,11 @@ struct ComponentEntrySettings: View {
 struct BindingDraft: Identifiable {
     let id = UUID()
     var value: ComponentJSON
-    init(existing: ComponentJSON) { value = existing.updating("widgetLayout", nil).updating("presentationTitleZH", nil) }
+    init(existing: ComponentJSON) {
+        value = existing.updating("widgetLayout", nil).updating("presentationTitleZH", nil)
+            .updating("enabled", existing["configuredEnabled"] ?? existing["enabled"])
+            .updating("configuredEnabled", nil)
+    }
     init(area: UUID, installation: String, kind: String, entry: ComponentJSON) {
         value = .object(["area": .string(area.uuidString), "kind": .string(kind), "entry": .string(entry.fieldID),
             "installation": .string(installation), "enabled": .bool(true), "name": .string(entry.fieldName),
@@ -205,23 +209,23 @@ private struct ComponentBindingEditor: View {
     var body: some View {
         VStack(alignment: .leading) {
             Text(item.displayName(kind,entry)).desktopUIFont(.title2)
-            Text(item.packageLabel).desktopUIFont(.callout).foregroundStyle(.secondary)
+            Label(item.packageLabel, systemImage: item.componentSymbol).desktopUIFont(.callout).foregroundStyle(.secondary)
             if let error { Text(error).foregroundStyle(DesktopWarning()) }
             Form {
                 Section {
                     TextField("", text: string("name")).desktopInput(label: L10n.text("Name"))
-                    Toggle(L10n.text("Enabled"), isOn: flag("enabled"))
+                    Toggle(L10n.text("Enabled"), isOn: flag("enabled")).toggleStyle(.switch)
                     Toggle(L10n.text("Limit access time"), isOn: Binding(get: { draft.value["expires"] != nil }, set: {
                         put("expires", $0 ? .number(Date.now.addingTimeInterval(3600).timeIntervalSince1970.rounded()) : nil)
-                    }))
+                    })).toggleStyle(.switch)
                     if let timestamp = draft.value["expires"]?.intValue {
                         DatePicker(L10n.text("Expires"), selection: Binding(
                             get: { Date(timeIntervalSince1970: Double(timestamp)) },
                             set: { put("expires", .number($0.timeIntervalSince1970.rounded())) })).desktopSelectionControl()
                     }
-                    if kind == "skill" { Toggle(L10n.text("Manual only"), isOn: flag("manual")) }
+                    if kind == "skill" { Toggle(L10n.text("Manual only"), isOn: flag("manual")).toggleStyle(.switch) }
                     if kind == "skill" || kind == "connector" {
-                        Toggle(L10n.text("Eligible for cloud approval"), isOn: flag("eligible"))
+                        Toggle(L10n.text("Eligible for cloud approval"), isOn: flag("eligible")).toggleStyle(.switch)
                     }
                     if kind == "widget" && client.widgetRevision == nil {
                         Picker(L10n.text("Size"), selection: string("size", fallback: "medium")) {
@@ -301,7 +305,7 @@ private struct ComponentBindingEditor: View {
         }
         Section {
             ForEach(connector.items("operations"), id: \.fieldID) { operation in
-                Toggle(operation.permissionLabel, isOn: includes("operations", operation.fieldID))
+                Toggle(operation.permissionLabel, isOn: includes("operations", operation.fieldID)).toggleStyle(.switch)
             }
         } header: {
             DesktopSectionHeader(L10n.text("Allowed operations"))
@@ -390,7 +394,7 @@ private struct ComponentAccountEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(L10n.text("Connect account")).desktopUIFont(.title2)
-            Text(item.packageLabel).desktopUIFont(.caption).foregroundStyle(.secondary)
+            Label(item.packageLabel, systemImage: item.componentSymbol).desktopUIFont(.caption).foregroundStyle(.secondary)
             TextField(L10n.text("Account name"), text: $account).desktopInput()
             TextField(L10n.text("Service origin"), text: $origin, prompt: Text("https://api.example.com")).desktopInput()
             SecureField(L10n.text("Access token"), text: $secret).desktopInput()

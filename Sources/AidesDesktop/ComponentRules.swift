@@ -22,15 +22,18 @@ struct ComponentRules: View {
                     HStack {
                         Button(L10n.text("Run now")) { manage(rule, "runRule", L10n.text("Run now")) }
                             .disabled(!rule.flag("enabled") || (rule["spent"]?.intValue ?? 0) >= (rule["budget"]?.intValue ?? 0))
-                        Button(rule.flag("enabled") ? L10n.text("Pause") : L10n.text("Resume")) {
-                            manage(rule, "pauseRule", rule.flag("enabled") ? L10n.text("Pause") : L10n.text("Resume"))
-                        }
+                        Toggle(L10n.text("Enabled"), isOn: Binding(
+                            get: { rule["configuredEnabled"]?.boolValue ?? rule.flag("enabled") },
+                            set: { enabled in
+                                manage(rule, "pauseRule", enabled ? L10n.text("Resume") : L10n.text("Pause"))
+                            }
+                        )).toggleStyle(.switch).disabled(!client.areaEnabled)
                         Spacer()
                         Button(L10n.text("Remove"), role: .destructive) { manage(rule, "removeRule", L10n.text("Remove")) }
                     }
                 }
             }
-            Button(L10n.text("New automation…")) { adding = true }
+            Button(L10n.text("New automation…")) { adding = true }.disabled(!client.areaEnabled)
         } header: {
             DesktopSectionHeader(L10n.text("Automations"))
         }

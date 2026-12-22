@@ -83,14 +83,8 @@ extension OperationGateway {
             guard current.entries.contains(entry) else { throw OfficialCatalog.changed }
             return ComponentInstallSource(batch: package, origin: origin, catalog: current)
         }
-        if request["repository"] != nil {
-            try request.fields(common + " repository version expectedDigest", "github")
-            if let id = request["installation"]?.uuid {
-                guard state.installed?[id.uuidString]?.github?.official == false else { throw OfficialCatalog.changed }
-            }
-            let (package, origin) = try await distribution.communityRelease(request)
-            return ComponentInstallSource(batch: package, origin: origin, catalog: nil)
-        }
+        #if DEBUG
+        guard registry.testImports else { throw Abort(.forbidden) }
         let batch: LocalImport
         if let token = request["token"]?.uuid {
             try request.fields(common + " token", "stage")
@@ -100,5 +94,8 @@ extension OperationGateway {
             batch = try ComponentArchive.unpack(bytes)
         } else { throw Abort(.badRequest) }
         return ComponentInstallSource(batch: batch, origin: nil, catalog: nil)
+        #else
+        throw Abort(.forbidden)
+        #endif
     }
 }

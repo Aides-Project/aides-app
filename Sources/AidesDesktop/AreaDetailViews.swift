@@ -5,11 +5,13 @@ struct AreaSettingsView: View {
     let workspace: Workspace
     let area: Area
 
+    let browse: () -> Void
     @ViewState private var contextSheet = false
     @ViewState private var form: Fields
     @ViewState private var submitting = false
 
-    init(workspace: Workspace, area: Area) {
+    init(workspace: Workspace, area: Area, browse: @escaping () -> Void = {}) {
+        self.browse = browse
         self.workspace = workspace
         self.area = area
         _form = ViewState(initialValue: Fields(area))
@@ -49,11 +51,14 @@ struct AreaSettingsView: View {
                 DesktopSectionHeader(L10n.text("General"))
             }
 
+            AreaComponentsSection(workspace: workspace, area: area, browse: browse)
+                .id(area.id)
             Section {
-                Button(L10n.text("Add Components")) { contextSheet = true }
-                Text(L10n.text("Manage bindings, memory and standing instructions.")).foregroundStyle(.secondary)
+                Button(L10n.text("Configure components")) { contextSheet = true }
+                Text(L10n.text("Manage permissions, data, sharing, automations and memory."))
+                    .desktopUIFont(.callout).foregroundStyle(.secondary)
             } header: {
-                DesktopSectionHeader(L10n.text("Components"))
+                DesktopSectionHeader(L10n.text("Data & access"))
             }
         }
         .formStyle(.grouped)

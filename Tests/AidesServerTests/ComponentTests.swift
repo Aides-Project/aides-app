@@ -20,7 +20,9 @@ extension ComponentRegistry {
         }
         if state.workspaceID == nil { state.workspaceID = UUID() }
         state.contextRevision = prior ?? 0
-        _ = try OperationGateway(registry: self).apply(.init(prior ?? 0, .install(token)), device: device.id, state: &state)
+        var fixture = self
+        fixture.testImports = true
+        _ = try OperationGateway(registry: fixture).apply(.init(prior ?? 0, .install(token)), device: device.id, state: &state)
     }
 }
 

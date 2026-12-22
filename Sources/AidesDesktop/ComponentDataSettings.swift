@@ -23,7 +23,7 @@ struct ComponentDataSettings: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(dataset.fieldName + " · " + String(dataset.fieldID.prefix(8))).desktopUIFont(.headline)
                     if let manager = client.installations.first(where: { $0.fieldID == dataset.text("manager") }) {
-                        Text(manager.packageLabel).desktopUIFont(.caption).foregroundStyle(.secondary)
+                        Label(manager.packageLabel, systemImage: manager.componentSymbol).desktopUIFont(.caption).foregroundStyle(.secondary)
                     } else {
                         Text(L10n.text("No managing component")).desktopUIFont(.caption).foregroundStyle(.secondary)
                     }
@@ -35,7 +35,7 @@ struct ComponentDataSettings: View {
                         }.desktopSelectionControl()
                         Menu(L10n.text("Change manager")) {
                             ForEach(client.installations.filter { !$0.flag("invalid") }, id: \.fieldID) { item in
-                                Button(item.packageLabel) { reviewTransfer(dataset, to:item) }
+                                Button(item.packageLabel, systemImage: item.componentSymbol) { reviewTransfer(dataset, to:item) }
                             }
                         }.desktopSelectionControl()
                         Spacer()

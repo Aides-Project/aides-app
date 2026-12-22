@@ -3,11 +3,17 @@ import Foundation
 import Vapor
 
 extension ServerState {
-    func componentCatalog(_ query:CJ, invalid:Set<String> = []) throws -> CJ {
+    func componentCatalog(_ query:CJ, invalid:Set<String> = [], iconRegistry:ComponentRegistry? = nil) throws -> CJ {
         let area = query["area"]?.uuid, project = query["project"]?.uuid
         guard (query["area"] == nil || area != nil), (query["project"] == nil || (project != nil && area != nil))
         else { throw Abort(.badRequest) }
         if let area { _ = try chatArea(area, projectID:project) }
+        let members = componentMembership
+        var memberAreas = [String:[String]]()
+        for (id,keys) in members {
+            for key in keys { memberAreas[key,default:[]].append(id.uuidString) }
+        }
+        let counts = Dictionary(grouping: bindings ?? [], by: \.component).mapValues(\.count)
         var usage = [String:Set<UUID>]()
         if area == nil {
             for binding in bindings ?? [] { usage[binding.component,default:[]].insert(binding.area) }
@@ -18,7 +24,8 @@ extension ServerState {
         let visible = (bindings ?? []).filter {
             $0.area == area && (project == nil || $0.projects.isEmpty || $0.projects.contains(where:{ $0 == project }))
         }
-        let ids = Set(visible.filter { bindingInTime($0.id) }.map(\.id))
+        let configured = Set(visible.filter { bindingInTime($0.id) }.map(\.id))
+        let ids = Set(visible.filter { componentsAllowed($0) && configured.contains($0.id) }.map(\.id))
         let active = visible.filter { $0.enabled && ids.contains($0.id) }
         let localized = query["localeCapability"]?.intValue == NativePresentation.localizedVersion
         let packages = try (installed ?? [:]).values.sorted { $0.storageKey < $1.storageKey }.map { package -> CJ in
@@ -99,7 +106,19 @@ extension ServerState {
                     }
                 }
             }
-            let summary: [String:CJ] = ["id":.string(package.storageKey),"manifest":try .encoding(package.manifest),
+            extra["memberAreas"] = .array((memberAreas[package.storageKey] ?? []).sorted().map(CJ.string))
+            extra["bindingCount"] = .int(counts[package.storageKey] ?? 0)
+            let incompatible = package.manifest.minAidesVersion.map { (try? PackageContract.supports($0)) != true } ?? false
+            extra["incompatible"] = .bool(incompatible)
+            // Older stored manifests omitted icon. Recover just that field from the
+            // pinned file in management views, without rewriting the installed record.
+            var manifest = try CJ.encoding(package.manifest)
+            if package.manifest.icon == nil, let iconRegistry, !invalid.contains(package.storageKey),
+               let icon = package.verifiedLegacyIcon(in: iconRegistry), var fields = manifest.objectValue {
+                fields["icon"] = .string(icon)
+                manifest = .object(fields)
+            }
+            let summary: [String:CJ] = ["id":.string(package.storageKey),"manifest":manifest,
                             "source":.string(package.github == nil ? "local" : "github"),"official":.bool(package.github?.official == true),
                             "repository":.string(package.github?.repository ?? ""),"digest":.string(package.digest ?? ""),
                             "ownerID":package.github.map { .int($0.ownerID) } ?? .null,
@@ -124,7 +143,8 @@ extension ServerState {
             }
             if binding.kind == .widget { fields["widgetLayout"] = components.widgetLayout?[binding.id] }
             fields["installation"] = .string(binding.component)
-            if !bindingInTime(binding.id) { fields["enabled"] = .bool(false) }
+            fields["configuredEnabled"] = .bool(binding.enabled)
+            if !ids.contains(binding.id) { fields["enabled"] = .bool(false) }
             return .object(fields)
         }
         let sets = components.datasets.values.filter { $0.area == area && project == nil }.map { set in
@@ -134,10 +154,12 @@ extension ServerState {
         let connections = components.connections.compactMap { id,row in
             project == nil || scopedAccounts.contains(id) ? row : nil
         }
-        return .object(["revision":.int(contextRevision ?? 0),"installations":.array(packages),"bindings":.array(rows),
+        return .object(["workspaceID":workspaceID.map(CJ.id) ?? .null, "memberships":.bool(true),
+                        "areaEnabled":.bool(area.map(componentsEnabled) ?? true),
+                        "revision":.int(contextRevision ?? 0),"installations":.array(packages),"bindings":.array(rows),
                         "widgetRevision":.int(components.widgetRevision ?? 0),"activity":.bool(true),
                         "datasets":.array(sets),"connections":.array(connections),
-                        "rules":.array(components.rules.values.filter { $0["binding"]?.uuid.map(ids.contains) == true }.compactMap { automationProjection($0) }),
+                        "rules":.array(components.rules.values.filter { $0["binding"]?.uuid.map(configured.contains) == true }.compactMap { automationProjection($0) }),
                         "documents":try .encoding((documents ?? []).filter { ids.contains($0.binding) })])
     }
 
@@ -149,7 +171,7 @@ extension ServerState {
 
     func activeBinding(_ id:UUID) throws -> ComponentBinding {
         guard bindingInTime(id), let binding = bindings?.first(where:{ $0.id == id && $0.enabled }),
-              installed?[binding.component]?.definitions != nil else { throw Abort(.forbidden) }
+              componentsAllowed(binding), installed?[binding.component]?.definitions != nil else { throw Abort(.forbidden) }
         try requireArea(binding.area)
         return binding
     }

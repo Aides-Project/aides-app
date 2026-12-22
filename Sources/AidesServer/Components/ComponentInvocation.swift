@@ -23,13 +23,14 @@ private struct ComponentInvocation: Sendable {
     let store: StateStore<ServerState>
     let gateway: OperationGateway
     let host: Host?
+    let areaEpoch: UUID?
     var delivery = ComponentDelivery()
     var input: CJ { payload["input"] ?? .object([:]) }
 
     func resolve(_ state:ServerState, name:String, child:Bool = false) throws -> CJ {
         let invalid = ComponentAdapterError.denied
         let current = try state.activeBinding(binding.id)
-        guard current.generation == binding.generation, current.version == binding.version,
+        guard areaEpoch == state.components.areaEpochs?[binding.area], current.generation == binding.generation, current.version == binding.version,
               binding.kind == .connector, binding.area == payload["area"]?.uuid,
               let package = state.installed?[binding.component],
               state.components.settings[binding.id] == settings,
@@ -270,10 +271,13 @@ private struct ComponentInvocation: Sendable {
             let data = try await execute(name:name,args:input)
             if sensitive {
                 try await store.update { state in
-                    _ = try resolve(state,name:name)
-                    state.components.receipts[id] = try receipt("ok",result:data)
+                    // A completed effect is final even if authority changed during delivery.
+                    if state.components.receipts[id]?["status"] == .string("dispatching") {
+                        state.components.receipts[id] = try receipt("ok",result:data)
+                    }
                 }
             }
+            _ = try resolve(await store.snapshot(), name:name)
             return .object(["status":.string("ok"),"data":data])
         } catch {
             if sensitive {
@@ -297,7 +301,7 @@ extension OperationGateway {
         guard let settings = state.components.settings[binding.id] else { throw ComponentAdapterError.denied }
         let payload = CJ.object(["area":.id(binding.area),"operation":.string(operation),"input":input,"readOnly":.bool(true)])
         return try await ComponentInvocation(device:request.deviceID,source:.agent(request),binding:binding,payload:payload,
-            settings:settings,id:UUID(),store:store,gateway:self,host:nil).execute(name:operation,args:input)
+            settings:settings,id:UUID(),store:store,gateway:self,host:nil,areaEpoch:request.basis?.componentEpoch).execute(name:operation,args:input)
     }
 }
 
@@ -312,7 +316,7 @@ extension AidesService {
         guard let settings = state.components.settings[binding.id] else { throw ComponentAdapterError.denied }
         let gateway = OperationGateway(registry:ComponentRegistry(workspace:host.directory))
         let invocation = try ComponentInvocation(device:device,source:source,binding:binding,payload:payload,settings:settings,
-            id:payload.identifier("requestID"),store:store,gateway:gateway,host:host,delivery:delivery)
+            id:payload.identifier("requestID"),store:store,gateway:gateway,host:host,areaEpoch:state.components.areaEpochs?[binding.area],delivery:delivery)
         guard case .page(let page) = source, page.kind == .widget, payload["action"] == .string("invoke"),
               payload["readOnly"] == .bool(true), approval == nil else {
             return try await invocation.dispatch(approval:approval)

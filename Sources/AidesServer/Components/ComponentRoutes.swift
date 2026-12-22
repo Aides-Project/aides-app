@@ -29,6 +29,9 @@ extension OperationGateway {
 
     func bootstrap(_ store: StateStore<ServerState>) async throws {
         let current = await store.snapshot()
+        if current.components.areaMembers != nil || current.bindings?.isEmpty == false || current.components.pausedAreas != nil {
+            try await store.update { $0.migrateComponentMembership() }
+        }
         let live = Set((current.installed ?? [:]).values.map(\.directoryName))
         if let files = try? ChatAttachmentFiles.list(in:registry.root) {
             for name in files where name.hasSuffix("/") {
@@ -73,10 +76,15 @@ extension ComponentRegistry {
             state.bindings?.removeAll { bindings.contains($0.id) }
         }
         switch edit.change {
-        case .install(let id): try install(staged(id), state: &state, using: grant)
+        case .install(let id):
+            #if DEBUG
+            guard testImports else { throw Abort(.forbidden) }
+            try install(staged(id), state: &state, using: grant)
+            #else
+            throw Abort(.forbidden)
+            #endif
         case .uninstall(let id, let areas):
-            let bindings = (state.bindings ?? []).filter { $0.component == id }
-            guard UUID(uuidString:id) != nil, let installed = state.installed?[id], Set(areas) == Set(bindings.map(\.area)) else { throw Abort(.conflict) }
+            guard UUID(uuidString:id) != nil, let installed = state.installed?[id], Set(areas) == Set(state.componentMembership.compactMap { $0.value.contains(id) ? $0.key : nil }) else { throw Abort(.conflict) }
             state.uninstallComponent(id)
             deleted.append(root.appending(path: installed.directoryName))
         case .bind(var binding):
@@ -85,6 +93,7 @@ extension ComponentRegistry {
                 guard matches.count == 1, let match = matches.first else { throw Abort(.conflict) }
                 binding.component = match.storageKey
             }
+            try state.requireMember(binding.component, in: binding.area)
             guard binding.kind == .skill || binding.kind == .connector, state.components.settings[binding.id] == nil,
                   state.components.datasets[binding.id] == nil,
                   state.documents?.contains(where:{ $0.binding == binding.id }) != true || state.bindings?.contains(where:{$0.id == binding.id}) == true
@@ -129,7 +138,15 @@ extension ComponentRegistry {
 }
 
 func registerComponentRoutes(_ api: RoutesBuilder, service: AidesService) {
+    #if DEBUG
+    let testing = service.host.bind == "127.0.0.1" && ["AIDES_TEST_COMPONENT_ROOT", "AIDES_DATA_DIR"].allSatisfy {
+        guard let path = ProcessInfo.processInfo.environment[$0], path.hasPrefix("/") else { return false }
+        return URL(fileURLWithPath: path, isDirectory: true).resolvingSymlinksInPath().standardizedFileURL.path == service.host.directory.path
+    }
+    let gateway = OperationGateway(registry: ComponentRegistry(workspace: service.host.directory, testImports: testing))
+    #else
     let gateway = OperationGateway(registry: ComponentRegistry(workspace: service.host.directory))
+    #endif
     api.on(.POST,"components","manage",body:.collect(maxSize:"20mb")) { request in
         let device = try await service.authenticatedDevice(request)
         let input = try decode(CJ.self,request)
@@ -189,9 +206,9 @@ extension OperationGateway {
             // Area dashboards, chat preparation and startup stay on the lazy path.
             if p["area"] == nil, p["project"] == nil {
                 let invalid = try inventory(state,device:device).invalid
-                return try state.componentCatalog(p,invalid:Set(invalid))
+                return try state.componentCatalog(p,invalid:Set(invalid), iconRegistry: registry)
             }
-            return try state.componentCatalog(p)
+            return try state.componentCatalog(p, iconRegistry: p["includeIcons"] == .bool(true) ? registry : nil)
         case "share","unshare","shares": return try await manageShares(p,device:device,service:service)
         case "activity": return try state.projectedActivity(area:p.identifier("area"),device:device)
         case "receipts": return try state.projectedReceipts(area:p.identifier("area"),device:device)
@@ -257,10 +274,12 @@ extension OperationGateway {
                     throw Abort(.conflict)
                 }
                 return .object(["installation": .id(instance), "generation": .id(generation)])
+            case "join", "leave", "areaEnabled":
+                try current.editAreaComponents(p, registry: registry)
             case "policy":
                 let key = try p.identifier("installation").uuidString
                 let mode = try p.field("updatePolicy")
-                guard current.installed?[key]?.github != nil, ["auto","manual","notify"].contains(mode) else { throw Abort(.badRequest) }
+                guard current.installed?[key]?.github?.official == true, ["auto","manual","notify"].contains(mode) else { throw Abort(.badRequest) }
                 current.installed?[key]?.updatePolicy = mode
             case "uninstall":
                 let key = try p.identifier("installation").uuidString
@@ -268,6 +287,7 @@ extension OperationGateway {
                 current.uninstallComponent(key)
             case "bind":
                 guard let raw = p["binding"] else { throw Abort(.badRequest) }
+                try current.requireMember(raw.identifier("installation").uuidString, in: raw.identifier("area"))
                 if raw["enabled"]?.boolValue != false, let key = raw["installation"]?.uuid,
                    let package = current.installed?[key.uuidString] { try registry.verifyContents(package) }
                 try current.saveBinding(raw,registry:registry)

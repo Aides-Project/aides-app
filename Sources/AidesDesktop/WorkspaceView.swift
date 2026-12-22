@@ -22,6 +22,7 @@ struct WorkspaceView: View {
     @ViewState private var unsentChats: [DraftChatLocation: Chat] = [.home: DraftChatLocation.home.makeChat()]
     @ViewState private var createdChatIDs: [UUID: UUID] = [:]
     @ViewState private var creationSheet: CreationSheet?
+    @ViewState private var showsComponents = false
     @ViewState private var installs = OfficialInstallQueue()
     @ViewState private var showsChatSidebar = true
     @ViewState private var chatSidebarWidthScale: CGFloat = 1
@@ -33,7 +34,7 @@ struct WorkspaceView: View {
     private var showsModelDialog: Bool { cloudDialog != nil || showsLocalCatalog }
     private var canCreate: Bool { workspace.isConnected && !workspace.isConnectionBusy && !workspace.isWorking }
     private var allowsWorkspaceCommands: Bool {
-        canCreate && !showsSettings && !showsModelDialog && !showsChatSearch &&
+        canCreate && !showsComponents && !showsSettings && !showsModelDialog && !showsChatSearch &&
         creationSheet == nil && installs.review == nil
     }
 
@@ -60,7 +61,7 @@ struct WorkspaceView: View {
         self.updates = updates
         let startsInWorkspace = Bundle.main.object(forInfoDictionaryKey: "AidesPreviewStartsInWorkspace") as? Bool ?? false
         _showsSettings = ViewState(initialValue: workspace.isPreview && !startsInWorkspace)
-        if workspace.previewHost != nil { _settingsPane = ViewState(initialValue: .components) }
+        if workspace.previewHost != nil && !startsInWorkspace { _showsComponents = ViewState(initialValue: true) }
     }
 
     private var readyForInstall: Bool {
@@ -69,6 +70,7 @@ struct WorkspaceView: View {
     }
 
     private func requestSetupPage(_ area: UUID, _ page: WorkspacePage) {
+        showsComponents = false
         if showsSettings {
             // An installation sheet can open over a settings draft.
             setupDeparture = .openArea(area, page)
@@ -95,7 +97,14 @@ struct WorkspaceView: View {
 
     var body: some View {
         layeredWorkspace
-            .environment(\.reviewOfficialComponent, $installs.review)
+            .focusedSceneValue(\.manageComponents, WorkspaceChatCommand {
+                guard NSApp.keyWindow?.attachedSheet == nil, NSApp.keyWindow?.sheetParent == nil else { return }
+                showsComponents = true
+            })
+            .sheet(isPresented: $showsComponents) {
+                WorkspaceComponents(workspace: workspace, review: $installs.review)
+                    .id(workspace.workspaceResetRevision)
+            }
             .onOpenURL { url in
                 guard let target = OfficialInstallRequest.link(url) else { return }
                 NSApp.activate()
@@ -111,7 +120,7 @@ struct WorkspaceView: View {
             .onChange(of: workspace.deviceID) { old, new in
                 if old != nil && old != new { installs.invalidate() }
             }
-            .sheet(item: $installs.review) { target in
+            .sheet(item: Binding(get: { showsComponents ? nil : installs.review }, set: { installs.review = $0 })) { target in
                 OfficialInstallSheet(workspace: workspace, target: target) { area in
                     requestSetupPage(area, .dashboard)
                 }
@@ -562,6 +571,10 @@ struct WorkspaceView: View {
                 NavigationRailButton(L10n.text("Update available"), icon: "arrow.down.circle", highlighted: true, action: updates.openUpdate)
             }
 
+            NavigationRailButton(L10n.text("Components"), icon: "square.stack.3d.up", highlighted: showsComponents) {
+                showsComponents = true
+            }
+            .accessibilityIdentifier("workspace-components")
             NavigationRailButton(L10n.text("Settings"), icon: "gearshape", highlighted: showsSettings) {
                 if !workspace.isConnected || workspace.connectionError != nil { settingsPane = .server }
                 showsSettings = true
@@ -611,12 +624,12 @@ struct WorkspaceView: View {
             chatView(draft, destination: destination)
         } else if let area = currentArea {
             if navigation.page == .areaSettings {
-                AreaSettingsView(workspace: workspace, area: area)
+                AreaSettingsView(workspace: workspace, area: area, browse: { showsComponents = true })
                     .id(area.id)
             } else if let active {
                 AreaDashboard(workspace: workspace, area: area, session: active,
                     selection: navigation.page, show: { navigation.show($0) }, openChat: selectChat,
-                    openSettings: { settingsPane = .components; showsSettings = true })
+                    openSettings: { showsComponents = true })
                     .id(active.scope.id)
                     .environment(\.componentReference, { id, version in
                         guard self.active === active, navigation.location.areaID == area.id else { return }

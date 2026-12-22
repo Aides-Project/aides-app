@@ -54,6 +54,7 @@ def upgraded(package):
 
 
 def exercise(server, root, package):
+    server.environment["AIDES_TEST_COMPONENT_ROOT"] = str(server.data.resolve())
     folder = root / "selected"
     folder.mkdir()
     for filename in ("A.txt", "Notes.md", ".hidden"):
@@ -77,6 +78,8 @@ def exercise(server, root, package):
     installation = change("install", zip=archive)["installations"][0]
     require(installation["manifest"]["id"] == "terminal", "Expected the terminal component ZIP")
     identity = installation["id"]
+    change("join", workspaceID=owner.request("GET", "/sync/bootstrap")["cursor"]["workspaceID"],
+           area=area, installation=identity, generation=installation["generation"])
     ticket = uid()
     handoff = server.data / "Context"
     handoff.mkdir(exist_ok=True)

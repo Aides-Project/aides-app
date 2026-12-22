@@ -39,7 +39,7 @@ extension OperationGateway {
         var official: Result<OfficialCatalog, any Error>?
         for item in (state.installed ?? [:]).values.sorted(by: { $0.storageKey < $1.storageKey }) {
             try Task.checkCancellation()
-            guard let origin = item.github, let generation = item.generation,
+            guard item.github?.official == true, let generation = item.generation,
                   let id = item.installation, item.updatePolicy != "manual" else { continue }
             let mode = item.updatePolicy ?? "notify"
             let key = ComponentUpdateCache.Key(workspace: scope.workspace, installation: id, generation: generation, mode: mode)
@@ -53,19 +53,13 @@ extension OperationGateway {
                 guard let same = current.installed?[item.storageKey], same.generation == generation,
                       same.updatePolicy == item.updatePolicy else { continue }
                 let notice: CJ
-                if origin.official {
-                    if official == nil {
-                        do { official = .success(try await currentCatalog(service, scope: scope, distribution: distribution)) }
-                        catch { official = .failure(error) }
-                    }
-                    guard let catalog = try official?.get() else { throw OfficialCatalog.invalid }
-                    notice = try await officialNotice(item, catalog: catalog, state: current, service: service,
-                                                      scope: scope, device: device, distribution: distribution)
-                } else {
-                    let (batch, release) = try await distribution.communityRelease(.object(["repository": .string(origin.repository)]))
-                    notice = try await updateNotice(item, previous: origin, release: release, batch: batch,
-                                                    service: service, device: device, distribution: distribution)
+                if official == nil {
+                    do { official = .success(try await currentCatalog(service, scope: scope, distribution: distribution)) }
+                    catch { official = .failure(error) }
                 }
+                guard let catalog = try official?.get() else { throw OfficialCatalog.invalid }
+                notice = try await officialNotice(item, catalog: catalog, state: current, service: service,
+                                                  scope: scope, device: device, distribution: distribution)
                 await ComponentUpdateCache.shared.save(notice, key: key)
                 if notice != .null { notices.append(notice) }
             } catch {
@@ -111,35 +105,6 @@ extension OperationGateway {
         }
         return .object(["installation": installation, "status": .string(status),
                         "version": .string(try entry.field("version")), "digest": .string(try entry.field("digest"))])
-    }
-
-    private func updateNotice(_ item: InstalledComponent, previous: ComponentOrigin, release: ComponentOrigin,
-                              batch: LocalImport, service: AidesService, device: UUID,
-                              distribution: ComponentDistribution) async throws -> CJ {
-        let blocked: CJ = .object(["installation": .string(item.storageKey), "status": .string("blocked")])
-        guard release.repositoryID == previous.repositoryID, release.ownerID == previous.ownerID,
-              let manifest = batch.files["component.json"], let decoded = try? JSONDecoder().decode(ComponentManifest.self, from: manifest),
-              decoded.id == item.manifest.id else { return blocked }
-        if release.version == previous.version { return release.digest == previous.digest ? .null : blocked }
-        guard try PackageContract.precedes(previous.version, release.version)
-        else { return blocked }
-        let current = await service.store.snapshot()
-        _ = try policy.page(device, in: current)
-        guard let existing = current.installed?[item.storageKey], existing.generation == item.generation,
-              existing.updatePolicy == item.updatePolicy else { return .null }
-        var status = "available"
-        if item.updatePolicy == "auto", let revision = current.contextRevision,
-           automaticReplacementAllowed(item, batch: batch, in: current) {
-            // Use the regular installer, with the exact version, digest and edit
-            // revision. Revalidate the source and bytes before committing anything.
-            _ = try await manage(.object(["action": .string("install"), "revision": .int(revision),
-                "installation": .string(item.storageKey), "repository": .string(previous.repository),
-                "version": .string(release.version), "expectedDigest": .string(release.digest)]),
-                device: device, service: service, distribution: distribution, automatic: true)
-            status = "installed"
-        }
-        return .object(["installation": .string(item.storageKey), "status": .string(status),
-                        "version": .string(release.version), "digest": .string(release.digest)])
     }
 
     /// Version-only releases may advance unattended. All changes to scripts,

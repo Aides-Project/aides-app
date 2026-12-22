@@ -19,11 +19,11 @@ struct OfficialInstallSheet: View {
     @Environment(\.componentSetupNavigation) private var setupNavigation
     @ViewState private var finished = false
 
-    init(workspace: Workspace, target: OfficialInstallRequest, openArea: @escaping (UUID) -> Void) {
+    init(workspace: Workspace, target: OfficialInstallRequest, client: ComponentClient? = nil, openArea: @escaping (UUID) -> Void) {
         self.workspace = workspace
         self.target = target
         self.openArea = openArea
-        _client = ViewState(initialValue: ComponentClient(workspace: workspace, area: nil))
+        _client = ViewState(initialValue: client ?? ComponentClient(workspace: workspace, area: nil))
     }
 
     var body: some View {
@@ -48,6 +48,7 @@ struct OfficialInstallSheet: View {
     private var summary: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
+                ComponentSymbol(review?.entry?.componentSymbol ?? ComponentSymbol.fallback, size: 24)
                 PageHeading(review?.entry?.fieldName ?? target.id, description: L10n.text("Official catalog"))
                 if let item = review?.entry {
                     Text(verbatim: item.text("version")).monospacedDigit()
@@ -60,7 +61,7 @@ struct OfficialInstallSheet: View {
                     if let error { Text(error).foregroundStyle(DesktopWarning()) }
                     if let review {
                         Label(finished ? L10n.text("Installed") : review.statusLabel,
-                              systemImage: installed != nil ? "checkmark.circle" : "shippingbox")
+                              systemImage: installed != nil ? "checkmark.circle" : "info.circle")
                             .desktopUIFont(.title3, weight: .semibold)
                         if review.index.flag("cached") {
                             Text(L10n.error(review.index.text("reason"))).foregroundStyle(DesktopWarning())
@@ -75,7 +76,7 @@ struct OfficialInstallSheet: View {
             }
             Divider()
             VStack(alignment: .leading, spacing: 12) {
-                Label(L10n.text("Installation grants no access. Choose resources and permissions in Area Settings."),
+                Label(L10n.text("Installation grants no access. Add a component to an Area before configuring it."),
                       systemImage: "lock")
                     .desktopUIFont(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -176,11 +177,15 @@ struct OfficialInstallSheet: View {
         finished = false
         review = nil
         await client.refresh(force: true)
-        guard let revision = client.revision else { error = client.message; return }
+        guard client.supportsMembership, let revision = client.revision else {
+            error = client.message ?? L10n.text("Update the App Server to manage Area components.")
+            return
+        }
         do {
             let index = try await client.request("index")
             let validated = try OfficialReview(index: index, target: target, device: device, installations: client.installations, revision: revision)
             guard workspace.deviceID == device else { throw CancellationError() }
+            guard index["workspaceID"] == client.catalog?["workspaceID"] else { throw ServerError.invalidResponse }
             review = validated
             if validated.status == "installed", let receipt = index["selections"]?[target.id] {
                 installed = ComponentSetupTarget.resolve(receipt, in: client.installations,
