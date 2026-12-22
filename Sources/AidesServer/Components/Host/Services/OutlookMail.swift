@@ -206,8 +206,11 @@ struct OutlookMail: Sendable {
         let kind = "page-" + (try TaskBasis.fingerprint(initial.absoluteString))
         var pages = ServicePagination(initial:initial)
         let response: ServiceResponse
+        var responseCursor: String?
         if let cursor = input["cursor"]?.stringValue, !cursor.isEmpty {
             let next: String = try resolve(kind,cursor)
+            responseCursor = next
+            if let box { pages = try ServicePagination(initial:pageRoot(next,folder:box,delta:false)) }
             response = try await session.next(next,pages:&pages,headers:Self.prefer) { Self.validPage($0,query) }
         } else {
             response = try await session.send(.get,path:path,query:query,headers:Self.prefer)
@@ -233,6 +236,11 @@ struct OutlookMail: Sendable {
         var result: [String:CJ] = ["status":.string(items.isEmpty ? "empty" : "ok"),"items":.array(items)]
         if page["@odata.nextLink"] != nil {
             let next = try page.field("@odata.nextLink")
+            if let box {
+                let root = try pageRoot(next,folder:box,delta:false)
+                guard next != responseCursor else { throw ComponentAdapterError.conflict }
+                pages = ServicePagination(initial:root)
+            }
             let url = try pages.next(next,on:session.endpoint())
             guard let parts = URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems,
                   Self.validPage(parts,query) else { throw ComponentAdapterError.denied }

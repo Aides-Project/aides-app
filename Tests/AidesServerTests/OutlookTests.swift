@@ -94,11 +94,54 @@ struct OutlookTests {
         }
     }
 
-    private func exercise(_ peer: Peer, compose: Bool = false) async throws {
+    // Test only. The shared incoming attachment surface owns these routes.
+    private enum Incoming: ServiceAdapter {
+        static let routes = [
+            OutlookService.route("attachments",["mail.attachment"],["id","version"]),
+            OutlookService.route("attachmentpreview",["mail.attachment"],["id","version","attachment"])
+        ]
+        static func execute(_ session: ServiceSession) async throws -> CJ {
+            if session.route.operation == "attachments" {
+                let mail = try OutlookMail(session)
+                let account = try session.principal()
+                var fields = try #require(CJ.encoding(account).objectValue)
+                fields["generation"] = .id(UUID())
+                let alternate = try ServiceSession(session.request,route:session.route,transport:session.transport,
+                    account:HostAccount.decode(.object(fields)),endpoint:session.endpoint())
+                let token = try mail.input.field("id")
+                #expect(throws:ComponentAdapterError.denied) {
+                    try OutlookMail(alternate).resolve("message",token) as String
+                }
+                fields["generation"] = .id(account.generation)
+                fields["subject"] = .string("22222222-2222-4222-8222-222222222222:B")
+                let other = try ServiceSession(session.request,route:session.route,transport:session.transport,
+                    account:HostAccount.decode(.object(fields)),endpoint:session.endpoint())
+                #expect(throws:ComponentAdapterError.denied) {
+                    try OutlookMail(other).resolve("message",token) as String
+                }
+                return try await OutlookService.attachmentRows(session)
+            }
+            let file = try await OutlookService.attachmentBytes(session)
+            #expect(file.name == "sample.txt" && file.data == Data("attachment".utf8))
+            return .object(["status":.string("ok")])
+        }
+    }
+
+    @Test func incoming() async throws {
+        try await loopback { peer in
+            try peer.scenario("workspace")
+            let provider = try OutlookOAuth.profile(Self.client)
+            try await OAuthCoordinator.$current.withValue(OAuthCoordinator(providers:[provider],transport:peer.transport)) {
+                try await exercise(peer,incoming:true)
+            }
+        }
+    }
+
+    private func exercise(_ peer: Peer, compose: Bool = false, incoming: Bool = false) async throws {
         let delivery = ComponentDelivery(testHostHandler: {
             if $0.capability == "file" { return try await FileHost.execute($0) }
             if $0.capability == "sync" { return try await SyncHost.execute($0, transport:peer.transport) }
-            return try await ServiceHost.execute($0, transport:peer.transport)
+            return try await ServiceHost.execute($0,adapters:ServiceHost.adapters + [Incoming.self],transport:peer.transport)
         })
         let host = try Host(environment:["AIDES_DATA_DIR":peer.root.appending(path:"workspace").path])
         let service = try await AidesService(host:host)
@@ -106,9 +149,9 @@ struct OutlookTests {
         let area = Area(name:"Mail",icon:.book,sortOrder:0)
         let routes = OutlookService.routes.filter { item in
             compose || !OutlookService.composeRoutes.contains(where:{ $0.operation == item.operation })
-        }
+        } + (incoming ? Incoming.routes : [])
         let archive: LocalImport
-        if let path = ProcessInfo.processInfo.environment[compose ? "AIDES_TEST_OUTLOOK_COMPOSE_ARCHIVE" : "AIDES_TEST_OUTLOOK_ARCHIVE"] {
+        if !incoming, let path = ProcessInfo.processInfo.environment[compose ? "AIDES_TEST_OUTLOOK_COMPOSE_ARCHIVE" : "AIDES_TEST_OUTLOOK_ARCHIVE"] {
             archive = try ComponentArchive.unpack(Data(contentsOf:URL(filePath:path)))
         } else {
             archive = try fixture(routes, compose:compose)
@@ -177,7 +220,7 @@ struct OutlookTests {
                 "area":.id(area.id),"operation":.string(op),"approval":.id(key),"allow":.bool(allow),
                 "requestID":.id(key),"presentationVersion":.int(4),"readOnly":.bool(["folders","inbox"].contains(op)),
                 "input":.object(input)]),device:remote.id,delivery:delivery)
-            if reply["status"] == .string("waiting"), ["open","thread"].contains(op) {
+            if reply["status"] == .string("waiting"), ["open","thread","attachments","attachmentpreview"].contains(op) {
                 return try await call("approve",key:key)
             }
             return reply
@@ -204,6 +247,19 @@ struct OutlookTests {
         await #expect(throws: ComponentAdapterError.denied) { try await call("inbox",next) }
         try peer.scenario("normal")
         let target = ["id":try #require(row["id"]), "version":try #require(row["version"])]
+        if incoming {
+            let rows = try await call("attachments",target)
+            let pin = try #require(rows["data"]?["items"]?.list.first)
+            #expect(pin["name"] == .string("sample.txt") && pin["size"] == .int(10))
+            var args = target
+            args["attachment"] = pin["attachment"]
+            #expect(try await call("attachmentpreview",args)["data"]?["status"] == .string("ok"))
+            try peer.scenario("swapped")
+            await #expect(throws:ComponentAdapterError.conflict) { try await call("attachmentpreview",args) }
+            try peer.scenario("unsafe")
+            await #expect(throws:(any Error).self) { try await call("attachments",target) }
+            return
+        }
         #expect(try await call("thread",target)["data"]?["items"]?.list.count == 1)
         let preview = try #require(try await call("open",target)["data"]?["contentPreview"])
         let data = String(decoding: try JSONEncoder().encode(preview), as:UTF8.self)
@@ -278,6 +334,10 @@ struct OutlookTests {
         let complete = try await service.store.snapshot().components.checkpoint(rule)?.committed
         #expect(complete?.rows.count == 7)
         #expect(complete?.rows.values.allSatisfy { !$0.text.contains("://") } == true)
+        try peer.scenario("swapped")
+        let swapped = try await refresh()
+        #expect(swapped.syncIssue != nil)
+        #expect(try await service.store.snapshot().components.checkpoint(rule)?.committed?.rows == complete?.rows)
         try peer.scenario("broken")
         let failed = try await refresh()
         #expect(failed.syncIssue != nil)

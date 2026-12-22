@@ -113,6 +113,9 @@ class Peer(http.server.BaseHTTPRequestHandler):
 
     def graph(self, url, raw, scenario):
         path = urllib.parse.unquote(url.path).split("/")[3:]
+        legacy = path[0].startswith("mailfolders('")
+        if legacy:
+            path = ["mailFolders", path[0].split("'")[1]] + path[1:]
         query = urllib.parse.parse_qs(url.query)
 
         def box(name):
@@ -133,6 +136,12 @@ class Peer(http.server.BaseHTTPRequestHandler):
         if path[-1] == "delta":
             folder = path[1]
             root = "https://graph.microsoft.com" + url.path
+            if folder == "Archive":
+                root = "https://graph.microsoft.com/v1.0/me/mailfolders('Archive')/messages/delta"
+                if "$skiptoken" in query or "$deltatoken" in query:
+                    assert legacy
+            if scenario == "swapped" and folder == "Work":
+                return self.reply({"value":[],"@odata.deltaLink":root.replace("/Work/","/Inbox/") + "?$deltatoken=other"})
             row = dict(id="unique",parentFolderId=folder,isRead=False)
             if "$deltatoken" in query:
                 assert url.query == "$deltatoken=" + folder + "%2Bt"
@@ -147,6 +156,11 @@ class Peer(http.server.BaseHTTPRequestHandler):
                 return self.reply({"value":[row],"@odata.deltaLink":root + "?$deltatoken=" + folder + "%2Bt"})
             return self.reply({"value":[],"@odata.nextLink":root + "?$skiptoken=" + folder + "%2Bz%3D"})
 
+        if path == ["messages","unique","attachments"]:
+            data = base64.b64encode(b"replaced" if scenario == "swapped" else b"attachment").decode()
+            name = "../evil" if scenario == "unsafe" else "sample.txt"
+            return self.reply(dict(value=[{"@odata.type":"#microsoft.graph.fileAttachment","id":"attachment1",
+                                           "name":name,"contentBytes":data,"isInline":False}]))
         if path == ["messages"] and self.command == "POST":
             item = json.loads(raw)
             item.update(id="draft" + str(len(self.drafts)), isDraft=True, changeKey="draft",
