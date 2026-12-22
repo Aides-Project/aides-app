@@ -158,7 +158,9 @@ struct AreaDashboard: View {
             show(.component(id))
             return true
         }
-        .id(client.epoch.uuidString + item.fieldID)
+        // InboxGroup already remounts the collection on a new lease.
+        // Changing both identities can launch a second read on revocation.
+        .id(inbox == nil ? client.epoch.uuidString + item.fieldID : item.fieldID)
     }
 }
 
@@ -343,7 +345,7 @@ struct ComponentPanel: View {
                     pending:busy || waiting != nil,submit:submitReviewed,close:closeReview)
                     .disabled(busy || waiting != nil)
             } else if let page, !isMetric || canRead {
-                if !page.sources.isEmpty && !busy && message == nil &&
+                if inbox == nil && !page.sources.isEmpty && !busy && message == nil &&
                     data.values.allSatisfy({ ComponentPage.rows($0).isEmpty }) {
                     Text(page.emptyMessage ?? L10n.text("No results")).foregroundStyle(.secondary)
                 }
@@ -353,7 +355,7 @@ struct ComponentPanel: View {
                                   connector: client.bindings.first { $0.fieldID == binding.text("connector") },
                                   documents: client.documents,offers:offers,
                                   refresh: { launch { form.result = nil; await refresh() } },
-                                  inboxMode:inbox != nil, selectMessages:selectMessages, highlightedRecord:highlight)
+                                  inbox:inbox, selectMessages:selectMessages, highlightedRecord:highlight)
                     .disabled(busy || waiting != nil || uncertain)
                 if let output = form.result, !page.rendersResult {
                     ComponentResult(output: output)
@@ -577,7 +579,7 @@ struct ComponentPanel: View {
                 loaded.sources.first { $0.text("operation") == selection.operation }?.fieldID
             }
             let batch = try await PageReadBatch.load(loaded, fields: form.fields, files:files,
-                only:inbox?.operations, invoke: { source in
+                only:inbox?.allowedSources(loaded), invoke: { source in
                 let first = try await invoke(source,row:.null,readOnly:true)
                 guard let notice, source.fieldID == target, first.text("status") == "ok",
                       let result = first["data"], let pinned = try notice.lookup(source, fields:form.fields, result:result)
@@ -675,7 +677,8 @@ struct ComponentPanel: View {
     }
 
     private func perform(_ id: String, row: ComponentJSON) {
-        guard !uncertain, !busy, waiting == nil, let action = page?.action(id) else { return }
+        guard !uncertain, !busy, waiting == nil, let action = page?.action(id),
+              inbox?.operations.contains(action.text("operation")) != false else { return }
         launch {
             fileReceipt = nil
             await apply { try await invoke(action, row: row, readOnly: false) }

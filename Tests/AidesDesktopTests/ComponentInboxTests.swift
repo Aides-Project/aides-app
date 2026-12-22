@@ -26,7 +26,7 @@ struct ComponentInboxTests {
         """#).updating("area",.string(area.uuidString))
         let connector = try json(#"""
         {"id":"first","kind":"connector","entry":"reader","installation":"installed","enabled":true,
-         "version":2,"connection":"a","operations":["inbox","folders"]}
+         "version":2,"connection":"a","operations":["inbox","folders","open","folderrename","folderdelete","change","trash"]}
         """#).updating("area",.string(area.uuidString))
         let account = try json(#"""
         {"id":"a","installation":"installed","entry":"reader","declaration":"service1","name":"Studio","scopes":["mail.list"]}
@@ -64,6 +64,7 @@ struct ComponentInboxTests {
         #expect(await load(other,next,second,agent).isEmpty)
         let group = await load(other,next,second,package)
         #expect(group.map(\.id) == ["one","two"])
+        #expect(group.allSatisfy { $0.operations == ["inbox","folders"] })
         #expect(sent.isEmpty)
         var labels: [String] = []
         for item in group {
@@ -146,5 +147,21 @@ extension ComponentInboxTests {
         #expect(review.take(epoch:epoch,binding:binding) == rows.last)
         #expect(review.acknowledge(receipt) == true)
         #expect(review.take(epoch:epoch,binding:binding) == nil)
+    }
+}
+
+extension ComponentInboxTests {
+    @Test func nativeContinuationPreservesUnrelatedFieldsAndRetryDelay() throws {
+        let controls = try json(#"""
+        [{"id":"sender","type":"input"},{"type":"text"},{"type":"row","children":[{"type":"text","source":"inbox","fields":["next"]}]},
+         {"type":"search","id":"cursor"},{"type":"row","children":[{"type":"text","source":"inbox","fields":["retryAfter"]}]},
+         {"type":"toggle","id":"extra"}]
+        """#).arrayValue ?? []
+        let initial = InboxAccount.filterControls(controls,result:nil)
+        #expect(initial.map(\.fieldID) == ["sender","extra"])
+        let limited = InboxAccount.filterControls(controls,result:try json(#"{"status":"rateLimited","retryAfter":3}"#))
+        #expect(limited == [controls[0],controls[4],controls[5]])
+        let unrelated = Array(controls.dropFirst(2))
+        #expect(InboxAccount.filterControls(unrelated,result:nil) == unrelated)
     }
 }

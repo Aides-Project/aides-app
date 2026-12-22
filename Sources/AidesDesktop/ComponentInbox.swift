@@ -14,7 +14,9 @@ struct InboxAccount: Identifiable {
     static func accepts(_ page: ComponentPage) -> Bool {
         let query = Dictionary(uniqueKeysWithValues: (filters + ["cursor"]).map { ($0, ComponentJSON.string("$state." + $0)) })
         return page.content["presentationVersion"]?.intValue == 4 &&
-            page.sources.count == 2 && page.sources.allSatisfy {
+            page.sources.contains { $0.fieldID == "folders" } &&
+            page.sources.contains { $0.fieldID == "inbox" } &&
+            page.sources.filter { ["inbox","folders"].contains($0.fieldID) }.allSatisfy {
                 $0.fieldID == $0.text("operation") &&
                 (($0.fieldID == "folders" && $0["input"] == .object([:])) ||
                  ($0.fieldID == "inbox" && $0["input"] == .object(query)))
@@ -70,6 +72,9 @@ extension ComponentClient {
                       op["connection"] == inbox["connection"], op.strings("availability").contains("view")
                 else { allowed.remove(operation); continue }
             }
+            if !scopes.contains("mail.body") { allowed.remove("open") }
+            if !scopes.contains("mail.folderRename") { allowed.remove("folderrename") }
+            if !scopes.contains("mail.folderDelete") { allowed.remove("folderdelete") }
             let label = account.fieldName + " · " + String(connector.fieldID.prefix(8))
             return InboxAccount(binding:view, account:account.fieldID, label:label,
                                 operations:allowed)
@@ -136,13 +141,23 @@ extension InboxAccount {
         filters.contains { next[$0] != old[$0] } ? next.updating("cursor",.string("")) : next
     }
 
+    func allowedSources(_ page: ComponentPage) -> Set<String> {
+        Set(page.sources.filter { operations.contains($0.text("operation")) }.map(\.fieldID))
+    }
+
     /// These controls were written for older renderers that expose opaque
     /// continuation tokens. Replace only that exact fallback, not other hints.
-    static func filterControls(_ nodes:[ComponentJSON]) -> [ComponentJSON] {
+    static func filterControls(_ nodes:[ComponentJSON], result:ComponentJSON?) -> [ComponentJSON] {
         guard let cursor = nodes.firstIndex(where:{ $0.fieldID == "cursor" && $0.text("type") == "search" }),
               cursor >= 2, nodes[cursor - 2].text("type") == "text",
               nodes[cursor - 1].items("children").last?.strings("fields") == ["next"] else { return nodes }
-        return Array(nodes[..<(cursor-2)]) + Array(nodes.dropFirst(cursor+1))
+        let remaining = nodes.dropFirst(cursor+1).filter { node in
+            guard let value = node.items("children").last, value.text("source") == "inbox",
+                  let field = value.strings("fields").first, ["status","reason","retryAfter"].contains(field)
+            else { return true }
+            return field == "retryAfter" && result?[field] != nil
+        }
+        return Array(nodes[..<(cursor-2)]) + remaining
     }
 
     static func notice(for value:ComponentJSON?) -> String? {
