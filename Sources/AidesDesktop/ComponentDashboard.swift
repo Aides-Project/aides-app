@@ -241,6 +241,8 @@ struct PageReadBatch {
 struct ComponentPanel: View {
     let workspace: Workspace
     @ViewState private var review: InboxReview?
+    @ViewState private var received: InboxAttachments?
+    @ViewState private var saveReceipt: ComponentJSON?
     @ViewState private var filePreview: ComponentFilePreview?
     @ViewState private var contentPreview: ComponentContentPreview?
 
@@ -362,7 +364,8 @@ struct ComponentPanel: View {
                                   connector: client.bindings.first { $0.fieldID == binding.text("connector") },
                                   documents: client.documents,offers:offers,
                                   refresh: { launch { form.result = nil; await refresh() } },
-                                  inbox:inbox ?? standaloneWriter, selectMessages:selectMessages, highlightedRecord:highlight,
+                                  inbox:inbox ?? standaloneWriter, received:received, saveReceipt:saveReceipt,
+                                  resetReceived:{ clearReceived() }, selectMessages:selectMessages, highlightedRecord:highlight,
                                   clearReceipt:{ form.result = nil; fileReceipt = nil }, scroll:scroll)
                     .disabled(busy || waiting != nil || uncertain)
                 if let output = form.result, !page.rendersResult {
@@ -400,13 +403,22 @@ struct ComponentPanel: View {
         .onChange(of:uncertain) {
             if uncertain && page?.editor != nil { scroll?.scrollTo("component-status-" + binding.fieldID,anchor:.top) }
         }
-        .onChange(of:workspace.workspaceResetRevision) { filePreview = nil; contentPreview = nil }
+        .task(id:received?.expiry) {
+            guard let deadline = received?.expiry else { return }
+            do { try await Task.sleep(until:deadline,clock:.continuous) } catch { return }
+            if received?.expiry == deadline { clearReceived() }
+        }
+        .onChange(of:workspace.workspaceResetRevision) { clearReceived(revoke:true); filePreview = nil; contentPreview = nil }
+        .onChange(of:workspace.isConnected && workspace.connectionError == nil && !workspace.hasPendingTransition) {
+            clearReceived(revoke:true)
+        }
         .onChange(of:workspace.files.board.host) {
+            clearReceived(revoke:true)
             filePreview = nil
             contentPreview = nil
             if isMetric { clearMetric() }
         }
-        .onChange(of:client.epoch) { filePreview = nil; contentPreview = nil }
+        .onChange(of:client.epoch) { clearReceived(revoke:true); filePreview = nil; contentPreview = nil }
         .onScrollVisibilityChange(threshold: 0.01) { visible in
             if isWidget { inViewport = visible }
         }
@@ -443,6 +455,7 @@ struct ComponentPanel: View {
             }
         }
         .onDisappear {
+            clearReceived(revoke:true)
             filePreview = nil
             contentPreview = nil
             if isMetric { clearMetric() }
@@ -456,7 +469,7 @@ struct ComponentPanel: View {
         guard let inbox, let page,
               let draft = InboxReview(epoch:client.epoch,account:inbox,rows:data["inbox"]?.items("items") ?? [],
                                       actions:page.content.items("actions"),controls:page.controls) else { return nil }
-        return { form.result = nil; review = draft }
+        return { clearReceived(); form.result = nil; review = draft }
     }
 
     private func closeReview() {
@@ -505,12 +518,22 @@ struct ComponentPanel: View {
         pendingReads = []
     }
 
+    private func clearReceived(revoke:Bool = false) {
+        if revoke { saveReceipt = nil }
+        guard received != nil else { return }
+        received = nil
+        filePreview = nil
+        form.fields = form.fields.updating("incoming",.string(""))
+    }
+
     private func updateFields(_ proposed: ComponentJSON) {
         let previous = form.fields
-        let fields = inbox == nil ? proposed : InboxAccount.fields(proposed, after:previous)
+        var fields = inbox == nil ? proposed : InboxAccount.fields(proposed, after:previous)
         if inbox != nil && (InboxAccount.filters + ["cursor"]).contains(where:{ fields[$0] != previous[$0] }) {
             data["inbox"] = nil
             contentPreview = nil
+            clearReceived()
+            if fields["incoming"] != nil { fields = fields.updating("incoming",.string("")) }
         }
         form.fields = fields
         guard let page, let fileSources else { return }
@@ -556,6 +579,7 @@ struct ComponentPanel: View {
     private func refresh() async {
         guard !busy, !isMetric || canRead else { return }
         if isMetric { clearMetric() }
+        clearReceived()
         stopReading()
         busy = true
         let notice = pendingSelection
@@ -611,6 +635,7 @@ struct ComponentPanel: View {
                 data[id] = nil
                 offers[id] = nil
                 form.purge(id,on:loaded,inbox:account != nil)
+                if inbox != nil && ["inbox","filelist"].contains(id) { clearReceived(revoke:true) }
                 if inbox != nil && id == "inbox" { contentPreview = nil }
             })
             try Task.checkCancellation()
@@ -624,6 +649,7 @@ struct ComponentPanel: View {
                     if let value = data[id], !["ok","empty","partial"].contains(value.text("status")) {
                         data[id] = value.updating("items",.array([])).updating("next",nil)
                         if id == "inbox" {
+                            clearReceived(revoke:true)
                             form.result = nil
                             contentPreview = nil
                         }
@@ -662,6 +688,7 @@ struct ComponentPanel: View {
 
     private func revoke() async {
         review = nil
+        clearReceived(revoke:true)
         stopReading()
         fileReceipt = nil
         filePreview = nil
@@ -678,8 +705,18 @@ struct ComponentPanel: View {
 
     private func invoke(_ action: ComponentJSON, row: ComponentJSON, readOnly: Bool,
                         readInput: ComponentJSON? = nil) async throws -> ComponentJSON {
-        let input = try readOnly ? readInput ?? ComponentPage.parameters(action, state: form.fields, row: row)
+        var input = try readOnly ? readInput ?? ComponentPage.parameters(action, state: form.fields, row: row)
             : form.begin(action, row: row, data: data, page:page)
+        if let route = InboxAttachmentAction(rawValue:action.text("operation")),
+           inbox != nil || client.nativeHostOperation(action,page:binding)?["execution"]?["capability"] == .string("service") {
+            guard !readOnly, route.matches(action), let inbox, inbox.operations.contains(route.rawValue),
+                  let op = client.nativeHostOperation(action,page:binding), route.accepts(op,profile:binding.text("entry")),
+                  displayData["inbox"]?.items("items").contains(row) == true else { throw ComponentPage.Invalid.unsupported }
+            if route != .list {
+                guard let received else { throw ComponentPage.Invalid.missingValue }
+                input = try received.request(input,for:route,fields:form.fields,row:row,binding:binding,epoch:client.epoch)
+            }
+        }
         let fileAction = client.nativeFileAction(action,page:binding)
         let interactive = fileAction == "preview" || (fileAction == "read" && input.flag("transfer"))
         guard !readOnly || (!interactive && !client.nativeContentAction(action,page:binding))
@@ -707,6 +744,11 @@ struct ComponentPanel: View {
         let fields = form.fields, epoch = client.epoch
         launch {
             guard client.epoch == epoch, fields == form.fields else { return }
+            if inbox != nil {
+                let route = InboxAttachmentAction(rawValue:id)
+                if route != .preview && route != .save { clearReceived() }
+                if route == .save { saveReceipt = nil }
+            }
             fileReceipt = nil
             await apply { try await invoke(action, row: row, readOnly: false) }
         }
@@ -720,6 +762,33 @@ struct ComponentPanel: View {
         }
     }
 
+    /// Handle both direct and approved responses here, before any result is
+    /// exposed to the page. Reads keep the same row and directory handles.
+    private func acceptReceived(_ route:InboxAttachmentAction, output:ComponentJSON, epoch:UUID) async throws {
+        guard let row = form.submittedRow, let inbox, inbox.operations.contains(route.rawValue),
+              let action = page?.action(route.rawValue), route.matches(action),
+              let op = client.nativeHostOperation(action,page:binding), route.accepts(op,profile:binding.text("entry")),
+              displayData["inbox"]?.items("items").contains(row) == true else { throw ServerError.invalidResponse }
+        switch route {
+        case .list:
+            let listed = try InboxAttachments(output:output,row:row,binding:binding,epoch:epoch)
+            if listed.choices.isEmpty { form.result = .object(["items":.array([])]) }
+            else { received = listed }
+        case .preview, .save:
+            guard let received, received.epoch == epoch, received.binding == binding,
+                  let selected = received.selected(form.fields,row:row) else { throw ServerError.invalidResponse }
+            if route == .preview {
+                filePreview = try selected.preview(output,epoch:epoch)
+                form.result = .object(["name":.string(selected.name),"size":.number(Double(selected.size)),
+                                       "mediaType":.string(output.text("mediaType"))])
+            } else {
+                saveReceipt = try selected.receipt(output)
+                clearReceived()
+                await refresh()
+            }
+        }
+    }
+
     private func apply(approval: ComponentJSON? = nil, rejected: Bool = false, _ operation: () async throws -> ComponentJSON) async {
         busy = true
         let submitted = form.fields
@@ -730,6 +799,13 @@ struct ComponentPanel: View {
             try Task.checkCancellation()
             busy = false
             form.result = nil
+            let route = inbox == nil ? nil : form.actionID.flatMap(InboxAttachmentAction.init(rawValue:))
+            if route != nil {
+                guard submitted == form.fields, epoch == client.epoch, client.bindings.contains(binding),
+                      workspace.isConnected, workspace.connectionError == nil, !workspace.hasPendingTransition
+                else { clearReceived(revoke:true); return }
+                if !["waiting","ok","success","empty"].contains(response.text("status")) { clearReceived() }
+            }
             if response.text("status") == "denied" {
                 if rejected && (review != nil || page?.editor != nil) {
                     message = L10n.text("Permission denied.")
@@ -739,6 +815,10 @@ struct ComponentPanel: View {
                 return
             }
             if try process(response) {
+                if let route {
+                    try await acceptReceived(route,output:response["data"] ?? .null,epoch:epoch)
+                    return
+                }
                 if review != nil {
                     if review?.acknowledge(response["data"]) != true {
                         message = unconfirmedMessage
@@ -778,6 +858,7 @@ struct ComponentPanel: View {
             }
         } catch {
             defer { busy = false }
+            clearReceived()
             form.result = nil
             guard !Task.isCancelled else { return }
             if case let ServerError.response(status, _) = error, [401, 403, 404].contains(status) {
@@ -791,7 +872,7 @@ struct ComponentPanel: View {
             if let approval {
                 client.activityChanged()
                 let status = await client.confirmedStatus(of: approval, for: binding)
-                if status == "ok" {
+                if status == "ok", inbox == nil || form.actionID.flatMap(InboxAttachmentAction.init(rawValue:)) == nil {
                     message = L10n.text("Completed")
                     return
                 }
@@ -806,6 +887,9 @@ struct ComponentPanel: View {
     }
 
     private var unconfirmedMessage: String {
+        if inbox != nil, form.actionID == "attachmentsave" {
+            return L10n.text("Stopped. Check Activity before retrying.")
+        }
         if page?.editor != nil {
             return L10n.text("Delivery is unconfirmed. Reopen this page to check the result before retrying.")
         }
