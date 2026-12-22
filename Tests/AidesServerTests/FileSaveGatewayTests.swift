@@ -6,7 +6,7 @@ import Testing
 
 private final class FileSaveBundle {}
 
-private struct FileSaveFixture {
+struct FileSaveFixture {
     let service: AidesService
     let folder: URL
     let output: URL
@@ -14,7 +14,8 @@ private struct FileSaveFixture {
     let first: UUID
     let second: UUID
 
-    static func make(_ root: URL, sameFolder: Bool = false, grants: Set<String> = ["list","read","move","update","delete"]) async throws -> Self {
+    static func make(_ root: URL, sameFolder: Bool = false, widget: Bool = false,
+                     single: Bool = false, grants: Set<String> = ["list","read","move","update","delete"]) async throws -> Self {
         let host = try Host(environment:["AIDES_DATA_DIR":root.appending(path:"workspace").path])
         let service = try await AidesService(host:host)
         let registry = ComponentRegistry(workspace:host.directory)
@@ -28,16 +29,18 @@ private struct FileSaveFixture {
         let manifest = #"""
         {"id":"demo","name":"Demo","schemaVersion":1,"minAidesVersion":"0.8.0","version":"1.0.0",
         "connectors":[{"id":"source","name":"Source","entry":"connector/source.json"}],
+        "widgets":[{"id":"card","name":"Card","entry":"widgets/card.json","requires":["connector:source"]}],
         "views":[{"id":"panel","name":"Panel","entry":"views/panel.json","requires":["connector:source"]}]}
         """#
-        let reads = ["list","plan","receipt","compare","transform"], writes = ["create","move","update","delete"]
+        let reads = ["list","plan","receipt","compare","transform","scope","pinned"], writes = ["create","move","update","delete"]
         func descriptor(_ name: String) -> String {
-            let operation = ["plan","receipt","compare"].contains(name) ? "read" : name
+            let operation = ["plan","receipt","compare","scope"].contains(name) ? "read" : (name == "pinned" ? "list" : name)
+            let availability = name == "pinned" ? #""view","widget""# : #""view""#
             let capability = name == "transform" ? "format" : "file"
             let effect = reads.contains(name) ? "read" : (name == "move" ? "update" : name)
             let profile = name == "transform" ? "text" : name
             return #"""
-            {"id":"\#(name)","name":"Test","effects":["\#(effect)"],"availability":["view"],
+            {"id":"\#(name)","name":"Test","effects":["\#(effect)"],"availability":[\#(availability)],
              "resources":["file"],"input":{"type":"object","additionalProperties":true},
              "output":{"type":"object","additionalProperties":true},
              "execution":{"adapter":"host","capability":"\#(capability)","action":"\#(operation)","version":1,"profile":{"id":"\#(profile)"}}}
@@ -50,22 +53,26 @@ private struct FileSaveFixture {
         {"resources":[{"id":"file","type":"directory"}],"operations":[\#((reads + writes).map(descriptor).joined(separator: ","))]}
         """#
         let view = #"""
-        {"title":"Panel","dataSources":[\#(controls(reads))],"actions":[\#(controls(writes))],"layout":[{"type":"text","text":"Files"}]}
+        {"title":"Panel","dataSources":[\#(controls(reads))],"actions":[{"id":"explicit","operation":"scope"},\#(controls(writes))],"layout":[{"type":"text","text":"Files"}]}
+        """#
+        let card = #"""
+        {"title":"Card","dataSources":[{"id":"pin","operation":"pinned"}],"layout":[{"type":"list","source":"pin","fields":["name"]}]}
         """#
         let archive = LocalImport(source:"test",files:["component.json":Data(manifest.utf8),
-            "connector/source.json":Data(connector.utf8),"views/panel.json":Data(view.utf8)])
+            "connector/source.json":Data(connector.utf8),"views/panel.json":Data(view.utf8),"widgets/card.json":Data(card.utf8)])
         let area = Area(name:"Area",icon:.book,sortOrder:0)
         let first = PairedDevice(name:"One"), second = PairedDevice(name:"Two")
         let page = try await service.store.update { state in
             state.app.devices += [first,second]
             var devices = DeviceBoard()
             devices.host = first.id
+            devices.profiles = [DeviceProfile(first.id, alias: "Test Mac", enabled: true)]
             state.devices = devices
             state.app.areas.append(area)
             try registry.install(archive,state:&state)
             let id = try #require(state.installed?.keys.first)
-            func stage(_ root: URL, _ actions: Set<String>) throws -> CJ {
-                let grant = ComponentFileGrant(pin: try ComponentFilePin.choose(root, directory: true), actions: actions,
+            func stage(_ root: URL, _ actions: Set<String>, directory: Bool = true) throws -> CJ {
+                let grant = ComponentFileGrant(pin: try ComponentFilePin.choose(root, directory: directory), actions: actions,
                     resource: "file", installation: id, area: area.id, entry: "source", binding: nil)
                 let token = UUID()
                 try JSONEncoder().encode(grant).write(to: registry.data.appending(path: token.uuidString + ".file-grant"))
@@ -73,22 +80,23 @@ private struct FileSaveFixture {
             }
             try state.saveBinding(.object(["installation":.string(id),"area":.id(area.id),"kind":.string("connector"),
                 "entry":.string("source"),"resources":.array([.string("file")]),
-                "fileTokens":.object(["source":try stage(folder, grants), "output":try stage(output, ["create"])]),
+                "fileTokens":.object(["source":try stage(single ? folder.appending(path: "a.txt") : folder, grants, directory: !single),
+                                      "output":try stage(output, ["create"])]),
                 "operations":.array((reads + writes).map(CJ.string))]),registry:registry)
             let source = try #require(state.bindings?.last)
-            try state.saveBinding(.object(["installation":.string(id),"area":.id(area.id),"kind":.string("view"),
-                "entry":.string("panel"),"connector":.id(source.id)]),registry:registry)
+            try state.saveBinding(.object(["installation":.string(id),"area":.id(area.id),"kind":.string(widget ? "widget" : "view"),
+                "entry":.string(widget ? "card" : "panel"),"connector":.id(source.id)]),registry:registry)
             return try #require(state.bindings?.last)
         }
         return Self(service: service, folder: folder, output: output, page: page, first: first.id, second: second.id)
     }
 
     func call(_ name: String, _ input: CJ = .object([:]), id: UUID = UUID(), device: UUID? = nil,
-              delivery: ComponentDelivery = .init(), allow: Bool = true) async throws -> CJ {
+              delivery: ComponentDelivery = .init(), allow: Bool = true, automatic: Bool = false) async throws -> CJ {
         try await service.invokePage(.object(["action":.string(name == "approve" ? "approve" : "invoke"),
             "hostCapabilities":HostCapability.advertisement, "binding":.id(page.id),"version":.int(page.version),
             "area":.id(page.area),"operation":.string(name), "requestID":.id(id), "approval":.id(id),"allow":.bool(allow),
-            "readOnly":.bool(["list","plan","receipt","compare","transform"].contains(name)),"input":input]),
+            "readOnly":.bool(automatic || ["list","plan","receipt","compare","transform","pinned"].contains(name)),"input":input]),
             device:device ?? second, delivery:delivery)
     }
 

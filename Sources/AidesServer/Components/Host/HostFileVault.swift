@@ -41,11 +41,15 @@ struct HostFile: Sendable {
         }
     }
 
-    func metadata(_ handle: String, digest: String? = nil) -> CJ {
+    var mediaType: String {
         let ext = (name as NSString).pathExtension
         let mime = UTType(filenameExtension: ext)?.preferredMIMEType ?? "application/octet-stream"
+        return kind == "directory" ? "inode/directory" : mime
+    }
+
+    func metadata(_ handle: String, digest: String? = nil) -> CJ {
         var fields: [String:CJ] = ["handle":.string(handle), "name":.string(name), "size":.int(size),
-                                   "mediaType":.string(kind == "directory" ? "inode/directory" : mime), "kind":.string(kind)]
+                                   "mediaType":.string(mediaType), "kind":.string(kind)]
         fields["digest"] = digest.map(CJ.string)
         return .object(fields)
     }

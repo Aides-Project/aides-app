@@ -6,6 +6,8 @@ enum FileHost {
         let scope = try await HostFiles.scope(request)
         let result: CJ
         switch request.action {
+        case "list" where request.profile == "pinned": result = try FileMetadataHost.pinned(request, scope: scope)
+        case "read" where request.profile == "scope": result = try await FileMetadataHost.scope(request, scope: scope)
         case "list": result = try await list(request, scope: scope)
         case "read" where request.profile == "plan": result = try await FileSavePlan.make(request, preview: true).report
         case "read" where request.profile == "compare": result = try await FileSaveHost.compare(request, scope: scope)

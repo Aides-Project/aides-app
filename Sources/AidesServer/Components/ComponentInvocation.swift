@@ -67,6 +67,10 @@ struct ComponentInvocation: Sendable {
             // OCR is an explicit page action, never an automatic data source.
             if payload["readOnly"] == .bool(true), execution["adapter"] == .string("host"),
                execution["capability"] == .string("system"), execution["action"] == .string("ocr") { throw invalid }
+            // File scope reveals a host alias and skipped link names only on explicit request.
+            if payload["readOnly"] == .bool(true), execution["adapter"] == .string("host"),
+               execution["capability"] == .string("file"), execution["action"] == .string("read"),
+               execution["profile"]?["id"] == .string("scope") { throw invalid }
             let key = payload["readOnly"] == .bool(true) ? "dataSources" : "actions"
             if !child && definition[key]?.list.contains(where: { $0["operation"]?.text == name }) != true { throw invalid }
         case .agent(let request):
