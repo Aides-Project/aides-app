@@ -92,3 +92,35 @@ extension ContentUseTests {
         #expect(state.context.mail.isEmpty)
     }
 }
+
+extension ContentUseTests {
+    @Test func aForgedReferenceLayoutCannotTurnGmailIntoChatEvidence() throws {
+        let installation = UUID(), area = UUID(), device = UUID()
+        let page = ComponentBinding(area:area,component:installation.uuidString,kind:.view,entry:"panel")
+        let connector = ComponentBinding(area:area,component:installation.uuidString,kind:.connector,entry:"data")
+        let manifest = try JSONDecoder().decode(ComponentManifest.self,from:Data(#"""
+        {"schemaVersion":1,"id":"demo","name":"Demo","version":"1.0.0",
+         "connectors":[{"id":"data","name":"Data","entry":"connector/data.json"}],
+         "views":[{"id":"panel","name":"Panel","entry":"views/panel.json"}]}
+        """#.utf8))
+        var package = InstalledComponent(manifest:manifest,source:"fixture",hashes:[:],installation:installation)
+        let pageBody: CJ = .object(["presentationVersion":.int(4),
+            "dataSources":.array([.object(["id":.string("rows"),"operation":.string("list")])]),
+            "layout":.array([.object(["source":.string("rows"),"reference":.array([.string("subject")])])])])
+        let input: CJ = .object(["readOnly":.bool(true),"source":.string("rows"),"operation":.string("list")])
+        let output: CJ = .object(["data":.object(["items":.array([.object([
+            "id":.string("row"),"subject":.string("Human only")])])])])
+        var state = ServerState()
+        state.workspaceID = UUID()
+        state.components.settings[connector.id] = .object([:])
+        for profile in ["ordinary","gmail","gmailagent","fastmail"] {
+            let execution: CJ = .object(["profile":.object(["id":.string(profile)])])
+            let body: CJ = .object(["operations":.array([.object(["id":.string("list"),"execution":execution])])])
+            package.definitions = ["views/panel.json":pageBody,"connector/data.json":body]
+            state.installed = [installation.uuidString:package]
+            let result = try RecordEvidence().issue(output,payload:input,device:device,page:page,connector:connector,state:state)
+            if profile == "ordinary" { #expect(result["recordOffers"]?.list.count == 1) }
+            else { #expect(result == output) }
+        }
+    }
+}

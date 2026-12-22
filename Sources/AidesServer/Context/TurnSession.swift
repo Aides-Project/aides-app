@@ -179,6 +179,9 @@ struct TurnSession: Sendable {
     }
 
     var needsLookup: Bool {
+        if items.contains(where: { mailSources.contains($0.source.id) && !$0.source.position.hasPrefix("operation/find/") }) {
+            return false
+        }
         guard local || selection?.lookup == true, LookupLimits.permitsCall(after: calls + (request.lookupCount ?? 0)),
               LookupLimits.permitsRead(after: reads), now() < deadline else { return false }
         let available = componentStore != nil && !catalog.operations.isEmpty
@@ -732,6 +735,10 @@ struct TurnSession: Sendable {
         let access = try currentAccess(await latest())
         // No action may guess a handle created by an earlier action in this batch.
         let targets = try batch.map(resolve)
+        if !mailSources.isEmpty, !batch.isEmpty {
+            guard batch.count == 1, let first = batch.first, let target = targets[0], mailSources.contains(target.id),
+                  [.read_operation,.invoke_operation].contains(first.op) else { throw LookupFailure.invalidResponse }
+        }
         // Never lose other results by pausing halfway through a batch.
         if batch.count > 1 {
             for (op,target) in zip(batch,targets) where [.invoke_operation,.read_operation].contains(op.op) {
@@ -788,7 +795,7 @@ struct TurnSession: Sendable {
 
     mutating func fallback(latest: @Sendable () async -> ServerState) async throws {
         omissions.append("Lookup incomplete. Used available evidence.")
-        guard calls > 0, now() < deadline, LookupLimits.permitsRead(after: reads) else { return }
+        guard mailSources.isEmpty, calls > 0, now() < deadline, LookupLimits.permitsRead(after: reads) else { return }
         let current = try currentAccess(await latest(), verifyFiles: true).catalog
         if let method = current.skills.first(where: { !$0.binding.manual && !loaded.contains($0.binding.id) && rank($0.entry.searchable) > 0 }) {
             let target = SourceLocation(method.binding.id, version: method.binding.version)
@@ -1028,6 +1035,11 @@ extension TurnSession {
             checked.append(Read(operation: .invoke_operation, target: action.location, fingerprint: key, outcome: .hit,
                                 points: [Point(location, text)]))
             if local { results.append("Verified receipt " + String(id.uuidString.prefix(8)) + " " + action.title) }
+        }
+        // Search authorizes selection, not broader reuse. Once a message
+        // is selected, no other results or opaque handles reach the reply.
+        if items.contains(where: { mailSources.contains($0.source.id) && !$0.source.position.hasPrefix("operation/find/") }) {
+            items.removeAll { mailSources.contains($0.source.id) && $0.source.position.hasPrefix("operation/find/") }
         }
         try renewed.validate(consulted, verifyFiles: true)
     }
