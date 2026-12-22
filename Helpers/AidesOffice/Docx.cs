@@ -1,29 +1,179 @@
-using DocumentFormat.OpenXml;
-using DocumentFormat.OpenXml.Packaging;
-using DocumentFormat.OpenXml.Wordprocessing;
+using System.Security.Cryptography;
 using System.Text.Json;
+using System.Xml.Linq;
+using static DocxPackage;
 
-internal static class Docx
+internal static partial class Docx
 {
+    private static void Keys(JsonElement value, params string[] allowed)
+    {
+        var names = new HashSet<string>(allowed);
+        foreach (var item in value.EnumerateObject())
+            if (!names.Remove(item.Name)) throw new InvalidDataException();
+    }
+
+    private static string Line(JsonElement value)
+    {
+        var text = value.GetString() ?? throw new InvalidDataException();
+        if (text.Any(char.IsControl)) throw new InvalidDataException();
+        return text;
+    }
+
+    private static XElement Text(string text) =>
+        new(W + "t", new XAttribute(XNamespace.Xml + "space", "preserve"), text);
+
+    private static string Read(XElement parent) =>
+        string.Concat(parent.Descendants(W + "t").Select(t => t.Value));
+
     internal static OfficeResult Run(string action, JsonElement parameters, byte[][] files)
     {
-        if (action == "inspect" && OfficeJob.HasSource && files.Length == 1 && !parameters.EnumerateObject().Any())
+        byte[]? input = OfficeJob.HasSource ? files[0] : null;
+        using var doc = new DocxPackage(input);
+        if (action == "inspect" && input != null && files.Length == 1)
         {
-            using var streamCopy = new MemoryStream(files[0].Length + 65536);
-            streamCopy.Write(files[0]);
-            streamCopy.Position = 0;
-            using var source = WordprocessingDocument.Open(streamCopy, true, new OpenSettings { AutoSave = false });
-            string text = source.MainDocumentPart?.Document?.Body?.InnerText ?? throw new InvalidDataException();
-            return new OfficeResult(new { text });
+            if (!parameters.EnumerateObject().Any()) return new OfficeResult(new { text = Read(doc.Body) });
+            Keys(parameters, "structure");
+            if (!parameters.GetProperty("structure").GetBoolean()) throw new InvalidDataException();
+            return new OfficeResult(Snapshot(input, doc));
         }
-        if (action != "transform" || files.Length != 0 || parameters.EnumerateObject().Count() != 1 ||
-            parameters.GetProperty("text").GetString() is not string value) throw new InvalidDataException();
-        using var stream = new MemoryStream();
-        using (var document = WordprocessingDocument.Create(stream, WordprocessingDocumentType.Document))
+        if (action != "transform") throw new InvalidDataException();
+        if (input == null && files.Length == 0 && parameters.TryGetProperty("text", out var simple))
         {
-            document.AddMainDocumentPart().Document =
-                new Document(new Body(new Paragraph(new Run(new Text(value) { Space = SpaceProcessingModeValues.Preserve }))));
+            Keys(parameters, "text");
+            var text = simple.GetString() ?? throw new InvalidDataException();
+            doc.Body.AddFirst(new XElement(W + "p", new XElement(W + "r", Text(text))));
+            return new OfficeResult(new { text }, doc.Save());
         }
-        return new OfficeResult(new { text = value }, stream.ToArray());
+        throw new InvalidDataException();
+    }
+
+    private static string Version(byte[] data) => Convert.ToHexStringLower(SHA256.HashData(data));
+
+    private static bool UnsafeParagraph(XElement p) => p.Elements().Any(child =>
+        child.Name != W + "pPr" && (child.Name != W + "r" ||
+            child.Elements().Any(run => run.Name != W + "t" && run.Name != W + "rPr"))) ||
+        p.Descendants().Any(e => e.Name.LocalName is "pPrChange" or "rPrChange" or "del" or "ins" or "moveFrom" or "moveTo");
+
+    private sealed record Paragraph(string Anchor, XElement Element, int Section, bool Blocked);
+    private sealed record Section(string? Header, string? Footer);
+
+    private sealed class Outline
+    {
+        internal readonly List<Paragraph> Paragraphs = [];
+        internal readonly List<Section> Sections = [];
+
+        internal Outline(DocxPackage doc)
+        {
+            string? header = null, footer = null;
+            void AddSection(XElement? properties)
+            {
+                string? Resolve(string type, string? previous)
+                {
+                    var node = properties?.Elements(W + (type + "Reference")).SingleOrDefault(
+                        e => (string?)e.Attribute(W + "type") == "default");
+                    return node == null ? previous : doc.Reference(Required(node, R + "id"), type);
+                }
+                header = Resolve("header", header);
+                footer = Resolve("footer", footer);
+                Sections.Add(new(header, footer));
+                if (Sections.Count > 256) throw new FormatLimitException();
+            }
+
+            int fields = 0;
+            foreach (var child in doc.Body.Elements())
+            {
+                bool inside = fields != 0;
+                foreach (var field in child.Descendants(W + "fldChar"))
+                {
+                    switch (Required(field, W + "fldCharType"))
+                    {
+                        case "begin": fields++; break;
+                        case "end": if (--fields < 0) throw new InvalidDataException(); break;
+                    }
+                }
+                if (child.Name != W + "p") continue;
+                Paragraphs.Add(new("p" + Paragraphs.Count, child, Sections.Count, inside || UnsafeParagraph(child)));
+                if (Paragraphs.Count > 10000) throw new FormatLimitException();
+                if (child.Element(W + "pPr")?.Element(W + "sectPr") is XElement properties) AddSection(properties);
+            }
+            AddSection(doc.Body.Element(W + "sectPr"));
+        }
+
+        internal int[] Scope(int index, bool header)
+        {
+            string? Path(Section s) => header ? s.Header : s.Footer;
+            var path = Path(Sections[index]);
+            return path == null ? [] : Enumerable.Range(0, Sections.Count)
+                .Where(i => Path(Sections[i]) == path).ToArray();
+        }
+    }
+
+    private static int Heading(XElement paragraph, string style, Dictionary<string, int> headings)
+    {
+        if ((int?)paragraph.Element(W + "pPr")?.Element(W + "outlineLvl")?.Attribute(W + "val") is int level)
+            return level is >= 0 and < 9 ? level + 1 : 0;
+        if (headings.TryGetValue(style, out int found)) return found;
+        return style.Length == 8 && style.StartsWith("Heading", StringComparison.OrdinalIgnoreCase)
+            && style[7] is >= '1' and <= '9' ? style[7] - '0' : 0;
+    }
+
+    private static object Snapshot(byte[] input, DocxPackage doc)
+    {
+        var outline = new Outline(doc);
+        var headings = new Dictionary<string, int>();
+        var links = doc.Relations.Where(link => Required(link, "Type") == R.NamespaceName + "/styles");
+        if (links.SingleOrDefault() is XElement styles)
+        {
+            foreach (var style in doc.Part(doc.Target(styles)).Elements(W + "style"))
+                if ((int?)style.Element(W + "pPr")?.Element(W + "outlineLvl")?.Attribute(W + "val") is int level &&
+                    level is >= 0 and < 9) headings[Required(style, W + "styleId")] = level + 1;
+        }
+        var warnings = new HashSet<string>();
+        var seen = new Dictionary<int, string>();
+        int previous = 0;
+        var paragraphs = outline.Paragraphs.Select(item =>
+        {
+            var node = item.Element;
+            var style = (string?)node.Element(W + "pPr")?.Element(W + "pStyle")?.Attribute(W + "val") ?? "Normal";
+            var level = Heading(node, style, headings);
+            if (level > 0)
+            {
+                if (level > previous + 1) warnings.Add("headingGap");
+                previous = level;
+            }
+            if (!seen.TryAdd(level, style) && seen[level] != style) warnings.Add("mixedStyles");
+            if (item.Blocked) warnings.Add("readOnlyParagraphs");
+            return new { anchor = item.Anchor, text = Read(node), style, level, blocked = item.Blocked, section = item.Section };
+        }).ToArray();
+        var tables = doc.Body.Elements(W + "tbl").Select(table => new
+        {
+            rows = table.Elements(W + "tr").Select(row => row.Elements(W + "tc").Select(Read))
+        });
+        XNamespace a = "http://schemas.openxmlformats.org/drawingml/2006/main";
+        XNamespace wp = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
+        var images = doc.Body.Descendants(a + "blip").Select(image =>
+        {
+            var id = Required(image, R + "embed");
+            doc.Reference(id, "image");
+            var props = image.Ancestors(W + "drawing").FirstOrDefault()?.Descendants(wp + "docPr").FirstOrDefault();
+            return new { id, description = (string?)props?.Attribute("descr") ?? "" };
+        });
+        var stories = new Dictionary<string, string>();
+        int remaining = 960 << 10;
+        string Story(string? path)
+        {
+            if (path == null) return "";
+            if (!stories.TryGetValue(path, out string? story))
+                stories[path] = story = string.Join("\n", doc.Part(path).Elements(W + "p").Select(Read));
+            if ((remaining -= story.Length) < 0) throw new FormatLimitException();
+            return story;
+        }
+        var sections = outline.Sections.Select((part, section) => new
+        {
+            section, header = Story(part.Header), footer = Story(part.Footer),
+            headerScope = outline.Scope(section, true), footerScope = outline.Scope(section, false)
+        });
+        // Materialize before the source archive is disposed.
+        return new { version = Version(input), paragraphs, tables, images = images.ToArray(), sections = sections.ToArray(), warnings };
     }
 }
