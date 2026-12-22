@@ -206,9 +206,14 @@ struct FileSuiteIntegrationTests {
                 try Data("changed".utf8).write(to:access.folder.appending(path:"A.pdf"),options:.atomic)
             }
             let resumed = try #require(try await store.claimQueuedReply())
+            let hit = Mutex(false)
             let done = await FileSaveHost.$failure.withValue({ _, phase in
-                if fault == .full && phase == "write" { throw POSIXError(.ENOSPC) }
+                if fault == .full && phase == "write" {
+                    hit.withLock { $0 = true }
+                    throw POSIXError(.ENOSPC)
+                }
             }) { await run(resumed) }
+            #expect(hit.withLock { $0 } == (fault == .full))
             let items = receipt.withLock { $0 }
             if fault != .none {
                 #expect(done != .completed && items.isEmpty)
@@ -220,7 +225,9 @@ struct FileSuiteIntegrationTests {
             for item in items {
                 let file = access.folder.appending(path:try item.field("name"))
                 #expect(item["status"] == .string("ok"))
-                #expect(item["digest"] == .string(try LocalImport.digest(Data(contentsOf:file))))
+                if key != "files" {
+                    #expect(item["digest"] == .string(try LocalImport.digest(Data(contentsOf:file))))
+                }
             }
             print("I1",key,"approved and verified",outputs)
         }
@@ -231,6 +238,7 @@ struct FileSuiteIntegrationTests {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let w = try await Workspace.setup(f,root)
+        try await checkPDF(w,root)
         try await w.save("documents","Stage a styled DOCX","Report.docx","Draft a DOCX with title Alpha.",
             params:#"{"blocks":[{"type":"paragraph","style":"Title","text":"Alpha"}]}"#)
         let doc = try await w.inspect("documents","Read DOCX","Report.docx",#"{"structure":true}"#)
@@ -264,6 +272,77 @@ struct FileSuiteIntegrationTests {
             params:#"{"edits":[{"op":"text","slide":\#(slideID),"shape":\#(shapeID),"text":"Beta"}]}"#)
         let edited = try await w.inspect("presentations","Read PPTX","Edited.pptx","{}")
         #expect(edited["slides"]?.list.first?["title"] == .string("Beta"))
+    }
+
+    private func checkPDF(_ w: Workspace, _ root:URL) async throws {
+        // A and B were expressly selected for this job. Neither resulting
+        // documents nor staged handles are silently shared across bindings.
+        let pdf = try #require(w.bindings["pdf"]?.folder)
+        let inspect = "Read selected PDF pages"
+        let assemble = "Arrange, rotate"
+        let scan = try await w.inspect("pdf",inspect,"A.pdf",#"{"pages":[2]}"#)
+        #expect(scan["canCopy"] == .bool(true) && scan["canAssemble"] == .bool(true))
+        #expect(scan["pages"]?.list.first?["hasText"] == .bool(false))
+        let text = try await w.inspect("pdf",inspect,"B.pdf",#"{"pages":[1]}"#)
+        #expect(text["canAssemble"] == .bool(true))
+        #expect(text["pages"]?.list.first?["text"]?.text.contains("Review B") == true)
+        try await w.turn("pdf","Recognize scanned PDF page 2 of A.pdf locally and report OCR confidence.",outputs:[]) { c,n in
+            let operation = "Recognize one scanned"
+            if n == 2 { return [try c.invoke(operation,["handle":try c.source("A.pdf"),"page":.int(2)])] }
+            let result = try c.result(operation)
+            #expect(result["ocr"] == .bool(true) && result["page"] == .int(2))
+            #expect(result["text"]?.text.contains("MUSEUM") == true)
+            guard case .number(let confidence) = result["confidence"] else {
+                Issue.record("Missing OCR confidence")
+                return []
+            }
+            #expect(confidence > 0 && confidence <= 1)
+            return []
+        }
+        let merge = #"{"pages":[{"source":1,"page":2,"rotate":90},{"source":2,"page":1}]}"#
+        let request = "Merge A.pdf page 2 turned 90 degrees clockwise and B.pdf page 1 in this order."
+        try await w.save("pdf",assemble,"Full.pdf",request,source:"A.pdf",attachment:"B.pdf",fault:.full,params:merge)
+        try await w.save("pdf",assemble,"Merged.pdf",request,source:"A.pdf",attachment:"B.pdf",params:merge)
+        let combined = try await w.inspect("pdf",inspect,"Merged.pdf",#"{"pages":[1,2]}"#)
+        #expect(combined["pages"]?.list.map { $0["rotation"] } == [.int(90),.int(0)])
+        for i in [1,2] {
+            try await w.save("pdf",assemble,"Part\(i).pdf","Extract page \(i) of Merged.pdf.",source:"Merged.pdf",
+                params:#"{"pages":[{"source":1,"page":\#(i)}]}"#)
+        }
+        for file in ["A.pdf","B.pdf"] {
+            let original = try Data(contentsOf:root.appending(path:file))
+            #expect(try Data(contentsOf:pdf.appending(path:file)) == original)
+        }
+
+        // Simulate explicit user selection of two separately copied exports,
+        // preserving the original PDFs even when the rename succeeds.
+        let files = try #require(w.bindings["files"]?.folder)
+        for i in [1,2] {
+            let part = "Part\(i).pdf"
+            try FileManager.default.copyItem(at:pdf.appending(path:part),to:files.appending(path:part))
+        }
+        let names = ["Scan-001.pdf","Scan-002.pdf"]
+        try await w.turn("files","Preview and rename both PDFs in order to Scan-001.pdf and Scan-002.pdf.",outputs:names) { c,n in
+            let preview = "Preview a rename rule"
+            if n == 2 {
+                let list = try c.result("List selected files")
+                return [try c.invoke(preview,["handles":.array([try c.source("Part1.pdf"),try c.source("Part2.pdf")]),
+                    "directory":try #require(list["directory"]),"prefix":.string("Scan-"),"suffix":.string(""),"start":.int(1)])]
+            }
+            let ready = try c.result(preview)
+            #expect(ready["items"]?.list.map { $0["status"] } == [.string("ready"),.string("ready")])
+            #expect(ready["items"]?.list.compactMap { $0["name"]?.text } == names)
+            return [try c.invoke("Propose moves",["items":try #require(ready["proposals"])])]
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath:files.path).sorted() == names)
+        for (i, name) in names.enumerated() {
+            let original = try Data(contentsOf:pdf.appending(path:"Part\(i+1).pdf"))
+            #expect(try Data(contentsOf:files.appending(path:name)) == original)
+        }
+        try await w.save("pdf",assemble,"Race.pdf",request,source:"A.pdf",attachment:"B.pdf",fault:.replace,params:merge)
+        #expect(try Data(contentsOf:pdf.appending(path:"A.pdf")) == Data("changed".utf8))
+        try await w.save("pdf",assemble,"Revoked.pdf","Extract page 1 of Merged.pdf.",source:"Merged.pdf",
+            fault:.revoke,params:#"{"pages":[{"source":1,"page":1}]}"#)
     }
 }
 #endif
