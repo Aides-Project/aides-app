@@ -37,7 +37,7 @@ struct ComponentRenderer: View {
     var preview = false
     var offers: [String:[ComponentJSON]] = [:]
     var refresh: (() -> Void)?
-    var inboxMode = false
+    var inbox: InboxAccount?
     var selectMessages: (() -> Void)?
     var highlightedRecord: (source:String, record:String)?
     @Environment(\.recordOffer) private var offer
@@ -131,18 +131,24 @@ struct ComponentRenderer: View {
         let action = node.text("action")
         let children = node.items("children")
         let kind = node.text("type")
-        if inboxMode, kind == "toggle", key == "filters", let refresh {
+        if inbox != nil, kind == "toggle", key == "filters", let refresh {
             return AnyView(InboxTools(state:$state,response:data["inbox"],refresh:refresh,select:selectMessages))
         }
-        if inboxMode, kind == "group", node.text("visibleWhen") == "filters", let refresh {
+        if inbox != nil, kind == "group", node.text("visibleWhen") == "filters", let refresh {
             return AnyView(VStack(alignment:.leading,spacing:10) {
-                controls(InboxAccount.filterControls(children),row:row)
+                controls(InboxAccount.filterControls(children,result:data["inbox"]),row:row)
                 Button(L10n.text("Apply filters"),action:refresh).buttonStyle(.desktopFlat)
             }.frame(maxWidth:.infinity,alignment:.leading).padding(12)
             .background(.primary.opacity(0.035),in:RoundedRectangle(cornerRadius:10)))
         }
+        if inbox != nil && kind == "binding" && key.isEmpty {
+            // The account header already shows the host alias. The connector
+            // nickname may refer to the service instead of the account.
+            return AnyView(EmptyView())
+        }
         if kind == "search" && action.isEmpty, let refresh {
-            return AnyView(PageSearch(title:title,label:L10n.text("Search"),text:value(key),search:refresh))
+            return AnyView(PageSearch(title:title,label:L10n.text("Search"),text:value(key),search:refresh,
+                                      inbox:inbox != nil && key == "keyword"))
         }
         if page.content["presentationVersion"]?.intValue == 4 && NativePresentation.inputs.contains(kind) &&
             kind != "toggle" && !(["input","search"].contains(kind) && !action.isEmpty) {
@@ -216,6 +222,10 @@ struct ComponentRenderer: View {
                 }
             }.desktopSelectionControl().fixedSize())
         case "button":
+            if let inbox, let entry = page.action(action), !inbox.operations.contains(entry.text("operation")) {
+                return AnyView(Label(title,systemImage:"lock").foregroundStyle(.secondary)
+                    .accessibilityHint(L10n.text("Permission denied.")).help(L10n.text("Permission denied.")))
+            }
             let ready = page.action(action).map { ComponentActionForm.ready($0,result:result,data:data) } ?? false
             let review = page.action(action).map { !ComponentActionForm.ready($0,result:nil) } ?? false
             return AnyView(Button(title) { submittedRow = row; perform(action,row) }
@@ -344,11 +354,12 @@ private struct PageSearch: View {
     let label: String
     @Binding var text: String
     let search: () -> Void
+    var inbox = false
     @FocusState private var focused: Bool
     @Environment(\.isEnabled) private var enabled
     @ViewState private var initial = InitialPageFocus()
 
-    private var blank: Bool { text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty }
+    private var blank: Bool { !inbox && text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty }
     var body: some View {
         HStack {
             HStack(spacing: 6) {
@@ -361,7 +372,7 @@ private struct PageSearch: View {
             Button(label,action:search).buttonStyle(.desktopFlat).disabled(blank)
         }
         .task(id: enabled) {
-            guard enabled else { return }
+            guard enabled && !inbox else { return }
             await Task.yield()
             if initial.request(enabled:enabled,cancelled:Task.isCancelled) { focused = true }
         }
