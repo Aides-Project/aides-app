@@ -196,3 +196,49 @@ transform([dict(large, table=[["x"]] * 25)], error="limit")
 transform([dict(edits[2], chart=dict(title="bad", labels=["Jan"], values=[]))], error="invalid")
 transform([dict(edits[2], chart=dict(title="bad", labels=["Jan"], values=["=1"]))], error="invalid")
 print("Table, overflow, editable column chart, workbook values and five refusals passed")
+
+def replace_part(path, old, new):
+    def edit(name, data):
+        if name != path:
+            return data
+        assert old in data
+        return data.replace(old, new)
+    return patch(deck, edit)
+
+
+run(replace_part("ppt/slides/slide3.xml", b"ppaction://hlinksldjump", b"ppaction://program"), error="denied")
+run(replace_part("ppt/_rels/presentation.xml.rels", b"slides/slide1.xml", b"notesSlides/notesSlide1.xml"), error="invalid")
+run(replace_part("[Content_Types].xml", b"presentationml.presentation.main+xml",
+                 b"ms-powerpoint.presentation.macroEnabled.main+xml"), error="denied")
+run(replace_part("ppt/_rels/presentation.xml.rels", b'Target="slides/slide1.xml"',
+                 b'TargetMode="External" Target="https://example.invalid/slides/slide1.xml"'), error="denied")
+run(replace_part("ppt/notesSlides/_rels/notesSlide2.xml.rels", b"slide2.xml", b"slide1.xml"), error="invalid")
+run(b"\xd0\xcf\x11\xe0" + b"\0" * 16, error="invalid")
+transform([dict(text, text="a" * 32769)], error="limit")
+transform([text] * 129, error="limit")
+transform([dict(text, text="unsafe\x00")], error="invalid")
+transform([dict(op="add", title="", attachment=0)], source=None, images=[png("yellow"), red], error="invalid")
+print("Role isolation, action and package safety and limits passed, ten refusals")
+
+# Preserve namespace extensions outside the exact edited shape even in the same part.
+extended = replace_part("ppt/slides/slide2.xml", b"</p:sld>",
+                        b'<p:extLst><p:ext uri="urn:fixture"><x:keep xmlns:x="urn:demo">unchanged</x:keep>'
+                        b'</p:ext></p:extLst></p:sld>')
+_, retained = transform([text], extended)
+with zipfile.ZipFile(io.BytesIO(retained)) as z:
+    assert etree.fromstring(z.read("ppt/slides/slide2.xml")).find(".//{urn:demo}keep").text == "unchanged"
+shifted = replace_part("ppt/slides/slide2.xml", b'x="914400"', b'x="-914400"')
+assert "out-of-bounds:257:3" in run(shifted)[0]["warnings"]
+same = Presentation(io.BytesIO(deck))
+same.slides[1].shapes.add_picture(io.BytesIO(blue), Inches(3), Inches(2))
+same_file = io.BytesIO()
+same.save(same_file)
+_, revised = transform([image], same_file.getvalue(), images=[red])
+assert [shape.image.blob for shape in list(Presentation(io.BytesIO(revised)).slides[1].shapes)[1:]] == [red, blue]
+group = Presentation(io.BytesIO(deck))
+group.slides[1].shapes.add_group_shape([group.slides[1].shapes[1]])
+group_file = io.BytesIO()
+group.save(group_file)
+assert not run(group_file.getvalue())[0]["slides"][1]["shapes"][1]["editable"]
+transform([image], group_file.getvalue(), images=[red], error="invalid")
+print("Shared media on one slide, boundaries, non-target extensions and group refusal passed")
