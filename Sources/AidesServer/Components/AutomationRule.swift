@@ -83,9 +83,9 @@ struct AutomationRule: Codable, Sendable {
             next = try Self.nextTime(schedule, zone: timeZone, weekday: weekday, after: now)
         }
         if let descriptor = state.installed?[granted.component]?.definition(granted)?["operations"]?.list.first(where: {$0["id"] == payload["operation"]}),
-           descriptor["execution"]?["refresh"] == .bool(true) {
+           descriptor["execution"]?["refresh"] == .bool(true) || HostCapability.isSync(descriptor["execution"]) {
             guard payload["network"] == .bool(true), trigger == .schedule, model == nil,
-                  descriptor["execution"]?["method"]?.text == "GET" else { throw Abort(.forbidden) }
+                  descriptor["execution"]?["method"]?.text == "GET" || HostCapability.isSync(descriptor["execution"]) else { throw Abort(.forbidden) }
             network = true
         }
         if trigger == .record {
@@ -177,7 +177,7 @@ extension ServerState {
               let op = package.definition(binding)?["operations"]?.list.first(where: { $0["id"]?.text == operation }),
               op["availability"]?.strings.contains("automation") == true,
               OperationEligibility.permits(op,"automation"),
-              op["execution"]?["refresh"] != .bool(true) || model == nil, let schema = op["input"] else { throw Abort(.forbidden) }
+              (op["execution"]?["refresh"] != .bool(true) && !HostCapability.isSync(op["execution"])) || model == nil, let schema = op["input"] else { throw Abort(.forbidden) }
         try ComponentSchema.check(input, schema)
         var pins = [try TaskBasis.fingerprint(binding), try TaskBasis.fingerprint(settings), generation.uuidString,
                     try TaskBasis.fingerprint(op), try TaskBasis.fingerprint(input), device.uuidString]

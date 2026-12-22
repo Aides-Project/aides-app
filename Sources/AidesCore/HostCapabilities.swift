@@ -9,6 +9,11 @@ package enum HostCapability: String, CaseIterable, Sendable {
         Dictionary(uniqueKeysWithValues: allCases.map { ($0.rawValue, .number(Double(version))) })
     )
 
+    package static func isSync(_ execution: ComponentJSON?) -> Bool {
+        execution?["adapter"] == .string("host") && execution?["capability"] == .string("sync") &&
+            execution?["version"]?.intValue == version && execution?["action"] == .string("refresh")
+    }
+
     package static func accepts(_ requirements: ComponentJSON, advertised: ComponentJSON?) -> Bool {
         guard let fields = requirements.objectValue else { return false }
         return fields.allSatisfy { key, value in
