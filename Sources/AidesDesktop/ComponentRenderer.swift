@@ -38,6 +38,9 @@ struct ComponentRenderer: View {
     var offers: [String:[ComponentJSON]] = [:]
     var refresh: (() -> Void)?
     var inbox: InboxAccount?
+    var received: InboxAttachments?
+    var saveReceipt: ComponentJSON?
+    var resetReceived: (() -> Void)?
     var selectMessages: (() -> Void)?
     var highlightedRecord: (source:String, record:String)?
     var clearReceipt: (() -> Void)?
@@ -59,6 +62,11 @@ struct ComponentRenderer: View {
             // declared receipt once outside that editor after the re-read.
             if let fileReceipt, let resultAction, let node = page.resultNode(for:resultAction) {
                 PresentationResult(node:node,title:page.localize(node.text("title")),result:fileReceipt,
+                    columns:node.strings("fields").map { PageColumn($0,in:node,page:page) },
+                    query:"",reference:nil)
+            }
+            if let saveReceipt, let node = page.resultNode(for:"attachmentsave") {
+                PresentationResult(node:node,title:page.localize(node.text("title")),result:saveReceipt,
                     columns:node.strings("fields").map { PageColumn($0,in:node,page:page) },
                     query:"",reference:nil)
             }
@@ -167,6 +175,10 @@ struct ComponentRenderer: View {
         let action = node.text("action")
         let children = node.items("children")
         let kind = node.text("type")
+        if kind == "input", key == "incoming", inbox != nil || page.action("attachments")?.text("operation") == "attachments" {
+            guard let received, row == received.row, !received.choices.isEmpty else { return AnyView(EmptyView()) }
+            return AnyView(InboxAttachmentPicker(title:title,choices:received.choices,state:$state))
+        }
         if inbox != nil, kind == "toggle", key == "filters", let refresh {
             return AnyView(InboxTools(state:$state,response:data["inbox"],refresh:refresh,select:selectMessages))
         }
@@ -270,11 +282,20 @@ struct ComponentRenderer: View {
                 return AnyView(Label(title,systemImage:"lock").foregroundStyle(.secondary)
                     .accessibilityHint(L10n.text("Permission denied.")).help(L10n.text("Permission denied.")))
             }
-            let ready = page.action(action).map { ComponentActionForm.ready($0,result:result,data:data) } ?? false
+            let incoming = inbox != nil ? InboxAttachmentAction(rawValue:action) : nil
+            let ready = page.action(action).map { entry in
+                guard ComponentActionForm.ready(entry,result:result,data:data) else { return false }
+                guard let incoming else { return true }
+                guard incoming.matches(entry) else { return false }
+                if incoming == .list { return true }
+                guard received?.selected(state,row:row) != nil else { return false }
+                if incoming == .preview { return (state["attachmentPage"]?.intValue ?? 0) >= 1 }
+                return data["filelist"]?.text("directory").utf8.count == 64
+            } ?? false
             let review = page.action(action).map { !ComponentActionForm.ready($0,result:nil) } ?? false
             return AnyView(Button(title) { submit(action,row:row) }
                 .buttonStyle(.desktopFlat)
-                .disabled(!ready || !valid(action) || (review && submittedRow != row) || (row != .null && result != nil && resultAction == action && submittedRow == row))
+                .disabled(!ready || !valid(action) || (review && submittedRow != row) || (incoming == nil && row != .null && result != nil && resultAction == action && submittedRow == row))
                 .accessibilityIdentifier("component-action-"+action))
         case "navigation":
             return AnyView(Button { navigate(node.text("target")) } label: {
@@ -285,6 +306,7 @@ struct ComponentRenderer: View {
             return AnyView(PresentationRows(table:kind == "table",title:title,columns:columns,rows:rows,
                 action:entry.map { page.localize($0.fieldName) },perform:{submit(action,row:$0)},
                 reference:useReference(node), highlightedRecord:highlightedRecord?.source == node.text("source") ? highlightedRecord?.record : nil, reset:{ item in
+                    if node.text("source") == "inbox" { resetReceived?() }
                     if page.editor == nil || submittedRow != .null { submittedRow = nil }
                     state = ComponentPage.reset(children, in:state, defaults:page.content["state"],row:item)
                 }, editor:{ item in
@@ -366,6 +388,8 @@ struct ComponentRenderer: View {
     }
 
     private func useReference(_ node: ComponentJSON) -> ((ComponentJSON) -> (() -> Void)?)? {
+        // Human mail views never offer cached data or documents to Chat.
+        guard inbox == nil else { return nil }
         if let keys = node["reference"], let offer, let proposals = offers[node.text("source")] {
             let rows = ComponentPage.rows(data[node.text("source")])
             return { row in

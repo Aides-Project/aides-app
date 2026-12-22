@@ -85,6 +85,16 @@ extension ComponentClient {
                 else { allowed.remove(operation); continue }
             }
             allowed = InboxAccount.authorized(allowed, scopes:scopes)
+            for action in InboxAttachmentAction.allCases where allowed.contains(action.rawValue) {
+                let entry = ComponentJSON.object(["operation":.string(action.rawValue)])
+                guard let operation = nativeHostOperation(entry,page:view),
+                      action.accepts(operation,profile:account.text("declaration")),
+                      action != .save || (allowed.contains("filelist") && InboxAttachmentAction.hasOutput(connector) &&
+                        nativeFileAction(.object(["operation":.string("filelist")]),page:view) == "list") else {
+                    allowed.remove(action.rawValue)
+                    continue
+                }
+            }
             let label = account.fieldName + " · " + String(connector.fieldID.prefix(8))
             return InboxAccount(binding:view, account:account.fieldID, label:label,
                                 operations:allowed)
@@ -160,7 +170,7 @@ extension InboxAccount {
             ("mail.body", ["open","compose"]),
             ("mail.draft", ["localdrafts","localopen","localdraft","draft","reopen"]),
             ("mail.send", ["identities","send","reconcile"]),
-            ("mail.attachment", ["filelist","fileinspect","attach"]),
+            ("mail.attachment", ["filelist","fileinspect","attach"] + InboxAttachmentAction.allCases.map(\.rawValue)),
             ("mail.organize", ["change"]), ("mail.trash", ["trash"]),
             ("mail.folderRename", ["folderrename"]), ("mail.folderDelete", ["folderdelete"])
         ] where !scopes.contains(scope) { allowed.subtract(actions) }
