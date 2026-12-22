@@ -53,7 +53,8 @@ class Peer(http.server.BaseHTTPRequestHandler):
         assert self.headers["Host"] == "openidconnect.googleapis.com"
         assert self.headers["Authorization"] == "Bearer synthetic-mcp-access"
         assert self.path == "/v1/userinfo"
-        self.reply({"sub": "synthetic-user"})
+        foreign = pathlib.Path("scenario").read_text() == "foreign"
+        self.reply({"sub": "different-user" if foreign else "synthetic-user"})
 
     def do_POST(self):
         if self.headers["Host"] == "oauth2.googleapis.com":
@@ -66,6 +67,8 @@ class Peer(http.server.BaseHTTPRequestHandler):
             assert form["code"] == ["synthetic"] and form["code_verifier"]
             assert form["redirect_uri"][0].endswith("/oauth/gmailagent")
             scopes = ["https://www.googleapis.com/auth/gmail.messages." + s for s in ("readonly", "modify", "delete")]
+            if pathlib.Path("scenario").read_text() == "overgrant":
+                scopes.append("https://www.googleapis.com/auth/gmail.modify")
             return self.reply({"access_token": "synthetic-mcp-access", "refresh_token": "synthetic-refresh",
                                "scope": " ".join(["openid"] + scopes), "expires_in": 3600, "token_type": "Bearer"})
         mode = pathlib.Path("scenario").read_text()
@@ -181,8 +184,9 @@ class Peer(http.server.BaseHTTPRequestHandler):
                "date": "2026-12-20T11:00:00Z", "plaintextBody": "Example", "viewUrl": "https://example.invalid"}
         workspace = pathlib.Path("scenario").read_text() == "workspace"
         if workspace:
-            msg.update(subject="Agenda m0", plaintextBody="Safe message")
-            if pathlib.Path("archived").exists():
+            msg.update(subject="Agenda m0", plaintextBody="Safe message",
+                       historyId="2" if pathlib.Path("changed").exists() else "1")
+            if pathlib.Path("archived").exists() and not pathlib.Path("unconfirmed").exists():
                 msg.update(labelIds=["STARRED"])
             if pathlib.Path("trashed").exists():
                 msg.update(labelIds=["TRASH"])

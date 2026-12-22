@@ -98,6 +98,15 @@ private struct GmailAgentReader {
     // Gmail messages are immutable except for labels. Drafts are different
     // and never accepted. Bind the exact label set, including private labels,
     // without exposing any native identifier in the reference or version.
+    private struct Version: Codable {
+        let digest: String
+        let history: String?
+
+        func matches(_ row: CJ, digest: String) -> Bool {
+            self.digest == digest && (history == nil || history == row["historyId"]?.stringValue)
+        }
+    }
+
     func stamp(_ row: CJ) throws -> String {
         let fields = try [row.field("id"),row.field("threadId"),row.field("sender"),
                           row.field("date"),row["subject"]?.stringValue ?? ""]
@@ -120,7 +129,7 @@ private struct GmailAgentReader {
             let id = try item.field("id")
             guard seen.insert(id).inserted else { throw ComponentAdapterError.conflict }
             let labels = Set(item["labelIds"]?.strings ?? [])
-            let version = try refs.issue("gmail-version",stamp(item))
+            let version = try refs.encode("gmail-version",Version(digest:stamp(item),history:item["historyId"]?.stringValue))
             matches.append(.object([
                 "id":.string(try refs.issue("gmail-message",id)), "version":.string(version),
                 "sender":.string(try item.field("sender")),"date":.string(try item.field("date")),
@@ -137,12 +146,13 @@ private struct GmailAgentReader {
         let operation = session.route.operation
         if operation == "find" { return try await find() }
         let id = try refs.resolve("gmail-message",input.field("id"))
-        let version = try refs.resolve("gmail-version",input.field("version"))
+        let version: Version = try refs.decode("gmail-version",input.field("version"))
         let original = try await client.call(.message(id:id,body:false))
-        guard try stamp(original) == version else { throw ComponentAdapterError.conflict }
+        guard try version.matches(original,digest:stamp(original)) else { throw ComponentAdapterError.conflict }
         if operation == "extract" {
             let item = try await client.call(.message(id:id,body:true))
-            guard try stamp(item) == version else { throw ComponentAdapterError.conflict }
+            guard try version.matches(item,digest:stamp(item)),
+                  original["historyId"] == nil || item["historyId"] == original["historyId"] else { throw ComponentAdapterError.conflict }
             let body = try Data(item.field("plaintextBody").utf8)
             let plain = try ContentHost.plainText(body:body,mediaType:"text/plain")
             var bytes = plain.utf8.prefix(4096)
