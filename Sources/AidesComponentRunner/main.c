@@ -63,7 +63,7 @@ int main(void) {
     static const char setup[] =
         "'use strict'; const __sdk = ((broker,request) => {"
         " const read = (id,input={}) => broker({id,input});"
-        " return {config: request.config, resources: request.resources, context: {},"
+        " return {config: request.config, resources: request.resources, context: Object.freeze(request.context || {}),"
         " operations: {read}, storage: {query:read},"
         " proposals: {create:(collection,records,revision)=>({collection,records,revision})},"
         " runtime: {version:1}, log:()=>{}};"

@@ -1,0 +1,14 @@
+[
+  {"name":"valid read","ok":true},
+  {"name":"unknown operation","operation":"absent","ok":false},
+  {"name":"write as data source","operation":"save","ok":false},
+  {"name":"no view caller","operation":"internal","ok":false},
+  {"name":"missing binding","unbound":true,"ok":false},
+  {"name":"unknown mapping","input":{"value":"$state.unknown"},"ok":false},
+  {"name":"bad type","input":{"value":13},"ok":false},
+  {"name":"missing required value","input":{},"ok":false},
+  {"name":"unknown result field","field":"missing","ok":false},
+  {"name":"automatic row access","input":{"value":"$row.value"},"ok":false},
+  {"name":"automatic mutation ID","input":{"value":"$new.id"},"ok":false},
+  {"name":"automatic previous result","input":{"value":"$result.value"},"ok":false}
+]

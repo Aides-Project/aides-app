@@ -2,18 +2,21 @@ import AidesCore
 import Foundation
 
 extension ComponentAdapterHost {
-    func command(_ execution: ComponentJSON, actual: ComponentJSON) async throws -> ComponentJSON {
+    func command(_ execution: ComponentJSON, actual: ComponentJSON, timeout: Duration = .seconds(3)) async throws -> ComponentJSON {
+        try Task.checkCancellation()
+        let deadline = ContinuousClock.now + timeout
         guard let program = execution["program"]?.stringValue else { throw ComponentAdapterError.invalid }
         let arguments = try execution.adapterStrings("arguments")
         guard ComponentExecutionContract.allowsProgram(program, arguments:arguments) else {
             throw ComponentAdapterError.denied
         }
         let child = try withDirectory { fd in
-            try ComponentProcess(program: program, arguments: arguments, directory: fd, timeout: .seconds(3))
+            try ComponentProcess(program: program, arguments: arguments, directory: fd, timeout: timeout)
         }
         defer { child.finish() }
         let bytes = try await child.receive(line: false, limit: 64 << 10)
         let code = try await child.wait()
+        guard ContinuousClock.now < deadline else { throw ComponentAdapterError.limit }
         guard code == 0, let text = String(data: bytes, encoding: .utf8) else { throw ComponentAdapterError.failed }
         _ = try withDirectory { _ in () }
         try await recheck(actual)
@@ -36,7 +39,7 @@ extension ComponentAdapterHost {
         let allowed = try Set(execution.adapterStrings("reads"))
         let child = try ComponentProcess(program: runner())
         defer { child.finish() }
-        try await child.write(.object(["source":.string(source), "config": config, "resources": publicResources, "input":input]))
+        try await child.write(.object(["source":.string(source), "config": config, "context":context, "resources": publicResources, "input":input]))
         // A revoked binding or expired broker call must cancel the current
         // child even when it is computing without asking for another read.
         let until = ContinuousClock.now + .seconds(8)

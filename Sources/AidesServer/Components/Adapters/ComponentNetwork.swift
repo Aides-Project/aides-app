@@ -122,7 +122,7 @@ extension ComponentAdapterHost {
 
     /// Build final bytes first. Capturing the actual (non-secret) payload lets the
     /// gateway recheck the target, fields, account and claim after token refresh.
-    func deliver(_ request: URLRequest, write: Bool, notification: Bool = false) async throws -> (Data, HTTPURLResponse) {
+    func deliver(_ request: URLRequest, write: Bool, notification: Bool = false, errors: [String:CJ] = [:]) async throws -> (Data, HTTPURLResponse) {
         guard let url = request.url, let origin = resource["origin"]?.stringValue,
               url.absoluteString.hasPrefix(origin + "/") else { throw ComponentAdapterError.denied }
         var request = request
@@ -142,7 +142,28 @@ extension ComponentAdapterHost {
         do {
             let (data, response) = try await transport(request)
             try await recheck(actual)
-            guard response.url == request.url, data.count <= 1 << 20,
+            guard response.url == request.url, data.count <= 1 << 20 else { throw ComponentAdapterError.failed }
+            if !write && request.httpMethod == "GET" {
+                if response.statusCode == 304, let tag = conditional?.tag,
+                   request.value(forHTTPHeaderField:"If-None-Match") == tag, data.isEmpty {
+                    await conditional?.save(tag)
+                    return (data,response)
+                }
+                switch response.statusCode {
+                case 401,403: throw ComponentAdapterError.denied
+                case 429: throw ComponentAdapterError.limit
+                case 400...599:
+                    switch errors[String(response.statusCode)]?.text {
+                    case "denied": throw ComponentAdapterError.denied
+                    case "limit": throw ComponentAdapterError.limit
+                    case "conflict": throw ComponentAdapterError.conflict
+                    case "unavailable": throw ComponentAdapterError.unavailable
+                    default: throw ComponentAdapterError.failed
+                    }
+                default: break
+                }
+            }
+            guard
                   (200...299).contains(response.statusCode), (notification ? response.statusCode == 202 : response.statusCode != 202),
                   response.value(forHTTPHeaderField: "Content-Disposition") == nil else {
                 if response.statusCode == 409 || response.statusCode == 412 { throw ComponentAdapterError.conflict }
@@ -151,13 +172,14 @@ extension ComponentAdapterHost {
             // A service can reflect a header in JSON with escaped characters.
             // Check the decoded strings too, before offering any field to a caller.
             if let token {
-                if data.range(of:Data(token.utf8)) != nil { throw ComponentAdapterError.denied }
+                if data.range(of:Data(token.utf8)) != nil { throw ComponentAdapterError.failed }
                 if let decoded = try? JSONDecoder().decode(ComponentJSON.self, from:data),
-                   decoded.containsCredential(token) { throw ComponentAdapterError.denied }
+                   decoded.containsCredential(token) { throw ComponentAdapterError.failed }
             }
             return (data, response)
         } catch ComponentAdapterError.conflict { throw ComponentAdapterError.conflict }
         catch {
+            if !write, let failure = error as? ComponentAdapterError { throw failure }
             if write { throw ComponentAdapterError.unknown }
             if error is CancellationError { throw error }
             throw ComponentAdapterError.failed
@@ -210,11 +232,26 @@ extension ComponentAdapterHost {
         }
         let write = method != "GET"
         let data: Data, response: HTTPURLResponse
-        do { (data, response) = try await deliver(request, write: write) }
+        if !write, !browser, let tag = conditional?.tag { request.setValue(tag,forHTTPHeaderField:"If-None-Match") }
+        do {
+            let retries = write || browser ? 0 : min(2,max(0,execution["retries"]?.intValue ?? 0))
+            var attempt = 0
+            while true {
+                do {
+                    (data,response) = try await deliver(request,write:write,errors:execution["errors"]?.objectValue ?? [:])
+                    break
+                } catch ComponentAdapterError.unavailable where attempt < retries {
+                    attempt += 1
+                    try await Task.sleep(for:.milliseconds(200 * attempt))
+                }
+            }
+        }
         catch {
             if browser { await BrowserSessions.shared.clear(session) }
             throw error
         }
+        if response.statusCode == 304, let previous = conditional?.previous { return previous }
+        if !write && !browser { await conditional?.save(response.value(forHTTPHeaderField:"ETag")) }
         let status = ComponentJSON.number(Double(response.statusCode))
         let invalidResponse = write ? ComponentAdapterError.unknown : .failed
         if browser {
@@ -232,6 +269,18 @@ extension ComponentAdapterHost {
                 guard let next = result[String(key)] else { throw invalidResponse }
                 result = next
             }
+        }
+        if let map = execution["map"]?.objectValue {
+            do {
+                let response = try BoundService.project(result,map:map,status:status)
+                if execution["refresh"] == .bool(true), var fields = response.objectValue {
+                    fields["fetchedAt"] = .string(Date().ISO8601Format())
+                    fields["cacheState"] = .string("live")
+                    return .object(fields)
+                }
+                return response
+            }
+            catch { throw invalidResponse }
         }
         let key = execution["resultKey"]?.stringValue ?? "data"
         guard key != "status" else { throw invalidResponse }

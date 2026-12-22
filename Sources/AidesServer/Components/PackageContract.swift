@@ -66,7 +66,12 @@ struct PackageContract {
         return numbers
     }
 
-    static func supports(_ minimum: String, host: String = AidesVersion.current) throws -> Bool {
+    // The component ABI evolves independently from packaging and Sparkle.
+    static var componentHostVersion: String {
+        (try? precedes(AidesVersion.current, "0.8.0")) == true ? "0.8.0" : AidesVersion.current
+    }
+
+    static func supports(_ minimum: String, host: String = componentHostVersion) throws -> Bool {
         try !precedes(host, minimum)
     }
 
@@ -169,12 +174,14 @@ struct PackageContract {
                     let body = try PackageJSON.decode(data,path:path)
                     if let config = body["configuration"] { try PackageSchema.validate(config,path:path+"#/configuration") }
                     if group == "connectors" {
-                        try body.fields("configuration connections resources datasets operations events automations",path+"#")
+                        try body.fields("configuration connections resources datasets operations events automations notices",path+"#")
                         for name in ["connections","resources","events","automations"] { _ = try body.entries(name,path+"#") }
                         try PackageSchema.datasets(body,path:path+"#")
+                        let modern = try !Self.precedes(manifest.field("minAidesVersion"),"0.8.0")
+                        try OperationEligibility.notices(body, modern:modern, path:path+"#")
                         for (j,op) in try body.entries("operations",path+"#").enumerated() {
                             let loc = "\(path)#/operations/\(j)"
-                            try op.fields("id name description examples input output resources connection effects availability execution verification limits",loc)
+                            try op.fields("id name description aliases keywords examples input output resources connection effects availability execution verification limits",loc)
                             try op.packageString("name",loc)
                             for key in ["input","output","execution"] where op[key]?.objectValue == nil {
                                 throw StorageError("object: \(loc)/\(key)")
@@ -187,6 +194,7 @@ struct PackageContract {
                                   ["http","files","storage","javascript","cli","mcp","browser"].contains(adapter)
                             else { throw StorageError("adapter: \(loc)/execution/adapter") }
                             try ComponentExecutionContract.validate(op, in:body, path:loc)
+                            try OperationEligibility.validate(op,connector:body,modern:modern,path:loc)
                             if adapter == "javascript" {
                                 let script = try execution.field("script")
                                 guard script.hasPrefix("connector/scripts/"), script.hasSuffix(".js") else { throw StorageError("path: \(loc)/execution/script") }
@@ -197,13 +205,13 @@ struct PackageContract {
                             }
                         }
                     } else {
-                        let localized = body["presentationVersion"]?.intValue == NativePresentation.localizedVersion
+                        let localized = NativePresentation.localized(body)
                         if localized { localizedPages.append(body) }
                         if body["presentationVersion"] != nil,
-                           try Self.precedes(manifest.field("minAidesVersion"), localized ? ComponentMessages.minimumHost : NativePresentation.minimumHost) {
+                           try Self.precedes(manifest.field("minAidesVersion"), body["presentationVersion"]?.intValue == NativePresentation.interactiveVersion ? "0.8.0" : localized ? ComponentMessages.minimumHost : NativePresentation.minimumHost) {
                             throw StorageError("version: presentation requires a newer minimum host")
                         }
-                        try validatePage(body,path:path+"#")
+                        try validatePage(body,path:path+"#",entry:item,caller:String(group.dropLast()),definitions:definitions,manifest:manifest)
                     }
                     definitions[path] = body
                 }

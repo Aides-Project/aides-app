@@ -72,7 +72,7 @@ package struct ComponentMessages: Sendable {
         for item in (manifest["views"]?.arrayValue ?? []) + (manifest["widgets"]?.arrayValue ?? []) {
             guard let path = item["entry"]?.stringValue, let bytes = files[path] else { throw invalid("entry") }
             let page = try ComponentJSONDocument.decode(bytes,path:path)
-            if page["presentationVersion"]?.intValue == NativePresentation.localizedVersion {
+            if NativePresentation.localized(page) {
                 guard page["defaultLocale"] == nil else { throw invalid(path) }
                 try NativePresentation.validate(page)
                 pages.append(page)
@@ -80,16 +80,17 @@ package struct ComponentMessages: Sendable {
         }
         if !pages.isEmpty {
             let version = manifest["minAidesVersion"]?.stringValue ?? ""
+            let interactive = pages.contains { $0["presentationVersion"]?.intValue == NativePresentation.interactiveVersion }
             let parts = version.split(separator:".")
             guard parts.count >= 3, let major = Int(parts[0]), let minor = Int(parts[1]),
-                  major > 0 || (minor >= 7 && !version.hasPrefix("0.7.0-")) else { throw invalid("minAidesVersion") }
+                  major > 0 || (interactive ? (minor >= 8 && !version.hasPrefix("0.8.0-")) : (minor >= 7 && !version.hasPrefix("0.7.0-"))) else { throw invalid("minAidesVersion") }
         }
         try result.validate(pages:pages, manifest:manifest)
         return result
     }
 
     package func validate(pages: [ComponentJSON], manifest: ComponentJSON? = nil) throws {
-        let modern = pages.filter { $0["presentationVersion"]?.intValue == 3 }
+        let modern = pages.filter { NativePresentation.localized($0) }
         if modern.isEmpty && tables.isEmpty { return }
         guard !modern.isEmpty, let english = tables["en"]?.objectValue else { throw Self.invalid("en.json") }
         var signatures = [String:Set<String>]()
@@ -142,7 +143,7 @@ package struct ComponentMessages: Sendable {
                 names = Set(map.keys)
             }
             if let labels = fields["optionLabels"] {
-                guard type == "picker", let list = labels.arrayValue, list.count == fields["options"]?.arrayValue?.count
+                guard ["picker","multiselect","segmented"].contains(type), let list = labels.arrayValue, list.count == fields["options"]?.arrayValue?.count
                 else { throw invalid("optionLabels") }
                 for label in list { try walk(label, .message, signatures) }
             }

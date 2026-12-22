@@ -4,10 +4,10 @@ import Foundation
 /// Static compatibility checks only. A well-formed descriptor is not a grant.
 enum ComponentExecutionContract {
     private static let fields = [
-        "http":"method url query body select resultKey ifMatch",
-        "javascript":"script reads", "cli":"program arguments",
+        "http":"method url query body select resultKey ifMatch resourceFields pagination bind fixed map errors refresh retries",
+        "javascript":"script reads proposes", "cli":"program arguments",
         "mcp":"program url tool schemaDigest arguments",
-        "browser":"url action body", "files":"action name", "storage":"action collection field"
+        "browser":"url action body", "files":"action name", "storage":"action collection field slot"
     ]
 
     static func allowsProgram(_ program: String, arguments: [String]) -> Bool {
@@ -39,6 +39,10 @@ enum ComponentExecutionContract {
         let effects = try Set(names(operation["effects"],path + "/effects"))
         let origins = try names(operation["availability"],path + "/availability")
         try require(operation["input"]?["type"] == .string("object") && !effects.isEmpty && !origins.isEmpty, path)
+        for key in ["aliases", "keywords", "examples"] where operation[key] != nil {
+            let values = try names(operation[key], path + "/" + key)
+            try require(values.count <= 32 && values.allSatisfy { $0.utf8.count <= 512 }, path + "/" + key)
+        }
         if let connection = operation["connection"] {
             try require(connector["connections"]?.list.contains(where:{ $0["id"] == connection }) == true, path + "/connection")
         }
@@ -65,6 +69,17 @@ enum ComponentExecutionContract {
             default: try require(!effects.isDisjoint(with:["create","update"]),path + "/effects")
             }
         case "javascript":
+            if let target = e["proposes"] {
+                guard operation["effects"]?.strings == ["read"], origins.contains("agent"),
+                      let operation = connector["operations"]?.list.first(where: { $0["id"] == target }),
+                      operation["availability"]?.strings.contains("agent") == true,
+                      let action = operation["execution"], let effects = operation["effects"]?.strings,
+                      !Set(effects).isDisjoint(with: ["create", "update", "delete"]),
+                      (action["adapter"] == .string("storage") && ["commit","delete"].contains(action["action"]?.text)) ||
+                      (action["adapter"] == .string("http") && action["method"] != .string("GET") &&
+                       (operation["verification"]?["id"] != nil || operation["verification"]?["equals"] != nil))
+                else { throw StorageError("operation: " + at + "/proposes") }
+            }
             for name in e["reads"]?.strings ?? [] {
                 guard let child = connector["operations"]?.list.first(where:{ $0["id"] == .string(name) }),
                       child["execution"]?["adapter"] != .string("javascript"),
@@ -80,6 +95,15 @@ enum ComponentExecutionContract {
             let action = e["action"]?.text ?? ""
             try require(["documents","list","summary","get","commit","delete"].contains(action), at + "/action")
             if action != "documents" { _ = try string("collection") }
+            let slots = action == "documents"
+                ? connector["resources"]?.list.filter { $0["type"] == .string("documents") } ?? []
+                : connector["datasets"]?.list ?? []
+            if e["slot"] != nil {
+                let slot = try string("slot")
+                guard let target = slots.first(where: { $0["id"] == .string(slot) }),
+                      action == "documents" || target["collections"]?.list.contains(where:{ $0["id"] == e["collection"] }) == true
+                else { throw StorageError("operation: " + at + "/slot") }
+            } else if slots.count > 1 { throw StorageError("operation: " + at + "/slot") }
             if action == "summary" { _ = try string("field") }
             switch action {
             case "commit": try require(!effects.isDisjoint(with:["create","update"]), path + "/effects")

@@ -20,11 +20,13 @@ struct ComponentAdapterHost: Sendable {
     var directory: URL?
     var resource: ComponentJSON = .object([:])
     var publicResources: ComponentJSON = .object([:])
+    var context: ComponentJSON = .object([:])
     var config: ComponentJSON = .object([:])
     var script: String?
     #if DEBUG
     var testRunnerURL: URL?
     #endif
+    var conditional: ConditionalRead?
     var transport: @Sendable (URLRequest) async throws -> (Data, HTTPURLResponse) = ComponentNetwork.deliver
 
     static func digest(_ data: Data) -> String {

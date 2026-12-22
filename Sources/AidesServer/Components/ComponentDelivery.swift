@@ -4,6 +4,7 @@ import Foundation
 /// Inject at the host boundary only. Neither the manifest nor a paired request
 /// deserializes this type. The production transport never follows a redirect.
 struct ComponentDelivery: Sendable {
+    var conditional: ConditionalRead?
     var transport: @Sendable (URLRequest) async throws -> (Data, HTTPURLResponse) = ComponentNetwork.deliver
     #if DEBUG
     var testRunnerURL: URL?

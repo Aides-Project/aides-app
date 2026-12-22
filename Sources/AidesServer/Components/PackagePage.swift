@@ -2,7 +2,7 @@ import Foundation
 import AidesCore
 
 extension PackageContract {
-    func validatePage(_ body: CJ, path:String) throws {
+    func validatePage(_ body: CJ, path:String, entry:CJ, caller:String, definitions:[String:CJ], manifest:CJ) throws {
         try body.fields(NativePresentation.pageFields,path)
         try NativePresentation.validate(body)
         try body.packageString("title",path)
@@ -34,5 +34,134 @@ extension PackageContract {
             }
         }
         try visit(layout,depth:0)
+        try PageContract(page:body, path:path).validate(entry, caller:caller, definitions:definitions, manifest:manifest)
+    }
+}
+
+/// Mirrors cli/lib/page-contract.mts. Open output schemas are checked on
+/// delivery. An explicit shape allows errors to be caught before install.
+private struct PageContract {
+    let page: CJ
+    let path: String
+    let any = CJ.object([:])
+
+    func property(_ shape:CJ, _ field:String) -> CJ? {
+        if shape["type"] == nil || (shape["type"]?.text == "object" &&
+            shape["properties"] == nil && shape["additionalProperties"]?.boolValue != false) { return any }
+        return shape["properties"]?[field]
+    }
+
+    func validate(_ entry:CJ, caller:String, definitions:[String:CJ], manifest:CJ) throws {
+        func error(_ field:String) -> StorageError { StorageError("dependency: \(path)/\(field)") }
+        let sources = page["dataSources"]?.list ?? []
+        let actions = page["actions"]?.list ?? []
+        let required = entry["requires"]?.strings.filter { $0.hasPrefix("connector:") } ?? []
+        let dependencies = required.isEmpty ? entry["optionalRequires"]?.strings ?? [] : required
+        let selected = (manifest["connectors"]?.list ?? []).filter { dependencies.contains("connector:" + ($0["id"]?.text ?? "")) }
+        let targets = Set((manifest["views"]?.list ?? []).compactMap { $0["id"]?.stringValue })
+        if let target = page["target"], !targets.contains(target.text) { throw error("target") }
+        guard sources.isEmpty && actions.isEmpty || selected.count == 1 else { throw error("dataSources") }
+        let operations = definitions[selected.first?["entry"]?.text ?? ""]?["operations"]?.list ?? []
+        var sourceShapes = [String:CJ](), actionShapes = [String:CJ]()
+        var inputs = [(String,CJ,CJ,Bool)]()
+        for (group,refs) in [("dataSources",sources),("actions",actions)] {
+            let read = group == "dataSources"
+            for (i,ref) in refs.enumerated() {
+                guard let op = operations.first(where: { $0["id"] == ref["operation"] }),
+                      let effects = op["effects"]?.strings, op["availability"]?.strings.contains(caller) == true,
+                      let input = op["input"], let output = op["output"],
+                      !read || (effects.contains("read") && Set(effects).isSubset(of:["read","outbound"]) &&
+                                op["execution"]?["adapter"]?.text != "mcp") else { throw error("\(group)/\(i)/operation") }
+                let id = try ref.field("id")
+                if read { sourceShapes[id] = output } else { actionShapes[id] = output }
+                inputs.append((group+"/"+id+"/input",ref["input"] ?? any,input,read))
+            }
+        }
+        var state = (page["state"]?.objectValue ?? [:]).mapValues { _ in "" }
+        for (name, spec) in page["configuration"]?["properties"]?.objectValue ?? [:] {
+            state[name] = spec["type"]?.text
+        }
+        var origins = [String:[CJ]]()
+        func visit(_ node:CJ, parent:CJ? = nil) throws {
+            let type = try node.field("type")
+            if NativePresentation.inputs.contains(type), let id = node["id"]?.text {
+                switch type {
+                case "number": state[id] = node["integer"]?.boolValue == true ? "integer" : "number"
+                case "dateRange","file": state[id] = "object"
+                case "toggle": state[id] = "boolean"
+                case "multiselect": state[id] = "array"
+                default: state[id] = "string"
+                }
+            }
+            if type == "navigation", !targets.contains(node["target"]?.text ?? "") { throw error("layout/target") }
+            var scope = parent
+            if let field = node["initialField"]?.stringValue, parent.flatMap({ property($0,field) }) == nil {
+                throw error("layout/initialField")
+            }
+            if let output = type == "result" ? actionShapes[node["action"]?.text ?? ""] : sourceShapes[node["source"]?.text ?? ""] {
+                let rows:CJ
+                if let key = node["itemsKey"]?.text {
+                    guard let value = property(output,key), value["type"] == nil || value["type"]?.text == "array" else {
+                        throw error("layout/itemsKey")
+                    }
+                    rows = value
+                } else { rows = output["properties"]?["items"] ?? output }
+                let row = rows["type"]?.text == "array" ? rows["items"] ?? any : rows
+                if ["list","table","calendar"].contains(type) { scope = row }
+                for key in node["fields"]?.strings ?? [] where property(row,key) == nil { throw error("layout/fields/"+key) }
+            }
+            if type != "result", let id = node["action"]?.stringValue { origins[id,default:[]].append(scope ?? .null) }
+            if let id = node["createAction"]?.stringValue {
+                let keys = ["id","date","title"].map { ($0,CJ.object(["type":.string("string")])) }
+                origins[id,default:[]].append(.object(["type":.string("object"),"properties":.object(Dictionary(uniqueKeysWithValues:keys))]))
+            }
+            for child in node["children"]?.list ?? [] { try visit(child,parent:scope) }
+        }
+        for node in page["layout"]?.list ?? [] { try visit(node) }
+
+        var action = ""
+        func check(_ value:CJ, _ spec:CJ, _ field:String, _ read:Bool) throws {
+            let invalid = error(field)
+            let expected = spec["type"]?.text
+            if let token = value.stringValue, token.hasPrefix("$") {
+                let parts = token.components(separatedBy:".")
+                guard parts.count == (parts.first == "$data" ? 3 : 2), !parts.contains("") else { throw invalid }
+                let name = parts[1]
+                let actual:String?
+                switch parts.first {
+                case "$state" where state[name] != nil: actual = state[name]
+                case "$new" where !read && name == "id" && page["presentationVersion"]?.intValue == 4: actual = "string"
+                case "$row" where !read:
+                    let rows = origins[action] ?? []
+                    guard !rows.isEmpty, rows.allSatisfy({ $0 != .null && property($0,name) != nil }) else { throw invalid }
+                    actual = rows.first.flatMap { property($0,name)?["type"]?.text }
+                case "$data" where !read:
+                    guard let source = sourceShapes[name], let shape = property(source,parts[2]) else { throw invalid }
+                    actual = shape["type"]?.text
+                case "$result" where !read:
+                    guard let shape = actions.filter({ $0["id"]?.text != action }).compactMap({ actionShapes[$0["id"]?.text ?? ""] }).compactMap({ property($0,name) }).first else { throw invalid }
+                    actual = shape["type"]?.text
+                default: throw invalid
+                }
+                if let actual, !actual.isEmpty, let expected,
+                   actual != expected && !(actual == "integer" && expected == "number") { throw invalid }
+            } else if let dict = value.objectValue {
+                guard expected == nil || expected == "object", Set(spec["required"]?.strings ?? []).isSubset(of:dict.keys) else { throw invalid }
+                for (key,item) in dict {
+                    guard let child = property(spec,key) else { throw error(field+"/"+key) }
+                    try check(item,child,field+"/"+key,read)
+                }
+            } else if let items = value.arrayValue {
+                guard expected == nil || expected == "array", items.count >= (spec["minItems"]?.intValue ?? 0),
+                      items.count <= (spec["maxItems"]?.intValue ?? 10000) else { throw invalid }
+                for (index,item) in items.enumerated() { try check(item,spec["items"] ?? any,field+"/\(index)",read) }
+            } else if expected != nil {
+                do { try ComponentSchema.check(value,spec) } catch { throw invalid }
+            }
+        }
+        for (field,value,spec,read) in inputs {
+            action = field.components(separatedBy:"/")[1]
+            try check(value,spec,field,read)
+        }
     }
 }

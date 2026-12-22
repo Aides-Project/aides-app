@@ -43,3 +43,28 @@ struct ComponentExecutionContractTests {
         }
     }
 }
+
+extension ComponentExecutionContractTests {
+    @Test
+    func sdkAndHostCallerMatrix() throws {
+        let path = URL(fileURLWithPath:#filePath).deletingLastPathComponent().deletingLastPathComponent().appending(path:"Fixtures/ComponentContract/eligibility.json").path
+        let vectors = try JSONDecoder().decode([CJ].self,from:Data(contentsOf:URL(fileURLWithPath:path)))
+        let base = try JSONDecoder().decode(CJ.self,from:Data(#"{"connections":[{"id":"account","origin":"https://example.org"}],"resources":[{"id":"station"}],"datasets":[{"id":"items","version":1,"collections":[{"id":"items","schema":{"type":"object"}}]}]}"#.utf8))
+        for sample in vectors {
+            let original = try #require(sample["operation"])
+            for caller in try original.packageArray("availability","") {
+                let expected = sample["allowed"]?.strings.contains(caller) == true
+                var fields = try #require(original.objectValue)
+                let refresh = original["execution"]?["refresh"] == .bool(true)
+                fields["availability"] = .array((refresh && caller != "automation" ? [caller,"automation"] : [caller]).map(CJ.string))
+                let operation = CJ.object(fields)
+                #expect(OperationEligibility.permits(operation,caller) == expected)
+                do {
+                    try ComponentExecutionContract.validate(operation,in:base,path:"test")
+                    try OperationEligibility.validate(operation,connector:base,modern:true,path:"test")
+                    #expect(expected)
+                } catch { #expect(!expected) }
+            }
+        }
+    }
+}
