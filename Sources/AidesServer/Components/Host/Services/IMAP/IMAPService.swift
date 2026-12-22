@@ -10,7 +10,8 @@ struct MailPins: Sendable {
 
     init(_ session:ServiceSession) throws {
         let purpose = session.request.caller == "agent" ? try TaskBasis.fingerprint(session.request.mailBasis) : "view"
-        let context = try JSONEncoder().encode(["imap-smtp-v1",MailStorage.scope(session),purpose])
+        let context = try JSONEncoder().encode(["imap-smtp-v1",MailStorage.scope(session),purpose,
+            session.request.device.uuidString,session.request.caller])
         key = HKDF<SHA256>.deriveKey(inputKeyMaterial:Self.master,info:context,outputByteCount:32)
     }
 
@@ -24,7 +25,7 @@ struct MailPins: Sendable {
     }
 
     func read<T:Decodable>(_ kind:String, _ token:String) throws -> T {
-        guard token.utf8.count <= 4096, let data = Data(base64Encoded:token),
+        guard token.utf8.count <= 4096, let data = Data(base64Encoded:token), data.base64EncodedString() == token,
               let box = try? AES.GCM.SealedBox(combined:data),
               let bytes = try? AES.GCM.open(box,using:key,authenticating:Data(kind.utf8)),
               let value = try? JSONDecoder().decode(T.self,from:bytes) else { throw ComponentAdapterError.denied }
@@ -92,6 +93,10 @@ struct IMAPReader: Sendable {
         refs = try MailPins(session)
     }
 
+    private func displayFolder(_ name:String) -> String {
+        FastmailReader.display((try? IMAPFolder.decode(name)) ?? name,limit:1024)
+    }
+
     func folders() async throws -> CJ {
         let boxes = try await client.folders()
         guard boxes.count <= 500 else { throw ComponentAdapterError.limit }
@@ -121,7 +126,7 @@ struct IMAPReader: Sendable {
             row["date"] = .string(ISO8601DateFormatter().string(from:message.date))
             row["sender"] = .string(FastmailReader.display(MailHeaders.decoded(head["from"]),limit:agent ? 128:512))
             row["subject"] = .string(FastmailReader.display(MailHeaders.decoded(head["subject"]),limit:agent ? 256:1024))
-            row["folder"] = .string(try refs.seal("folder",message.ref.folder))
+            row["folder"] = .string(displayFolder(message.ref.folder))
             row["unread"] = .bool(!message.seen)
             row["starred"] = .bool(message.starred)
             return .object(row)
@@ -189,6 +194,7 @@ struct IMAPReader: Sendable {
             item = try await client.setFlag(ref,version:version,flag:["star","unstar"].contains(change) ? .starred:.seen,
                                             enabled:["star","read"].contains(change))
         case "archive","restore","move","trash":
+            if change == "restore", ref.folder != (try await role("trash")) { throw ComponentAdapterError.denied }
             let destination:String
             if change == "move" { destination = try refs.read("folder",input.field("destination")) }
             else { destination = try await role(change == "restore" ? "inbox":change) }
@@ -197,7 +203,7 @@ struct IMAPReader: Sendable {
         }
         var result = try pin(item)
         result["status"] = .string("verified")
-        result["folder"] = .string(try refs.seal("folder",item.ref.folder))
+        result["folder"] = .string(displayFolder(item.ref.folder))
         result["starred"] = .bool(item.starred)
         result["unread"] = .bool(!item.seen)
         return .object(result)
