@@ -108,10 +108,13 @@ def serve(conn, scenario):
         assert message["Subject"] == "邮件✉️" * 31
         assert message["Reply-To"] == "reply@example.test"
         assert message.get_body().get_content() == "Hello\r\n.\r\nQUIT\r\n正文"
-        part, = message.iter_attachments()
-        assert part.get_filename() == "好.txt" and part.get_payload(decode=True) == bytes(range(120))
+        if scenario.endswith("-service"):
+            assert not list(message.iter_attachments())
+        else:
+            part, = message.iter_attachments()
+            assert part.get_filename() == "好.txt" and part.get_payload(decode=True) == bytes(range(120))
         record("data")
-        if scenario == "drop":
+        if scenario in ("drop", "drop-service"):
             return
         peer.sendall({"negative": b"554 refused\r\n", "wrong": b"251 other\r\n",
                       "malformed": b"250-one\r\n451 two\r\n"}.get(scenario, b"250 accepted\r\n"))

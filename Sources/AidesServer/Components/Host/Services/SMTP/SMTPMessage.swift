@@ -17,23 +17,35 @@ struct SMTPMessage: Sendable {
     let data: Data
 
     init(mail: MailCompose, sender: String, files: [SMTPAttachment]) throws {
+        try self.init(mail:mail,sender:sender,files:files,draft:nil)
+    }
+
+    // Separate constructor returns bytes only, never a submittable message.
+    static func draft(_ mail:MailCompose, files:[SMTPAttachment], id:UUID) throws -> Data {
+        try Self(mail:mail,sender:mail.fields["from"] ?? "",files:files,draft:id).data
+    }
+
+    private init(mail: MailCompose, sender: String, files: [SMTPAttachment], draft:UUID?) throws {
         guard mail.fields["from"] == sender, files.map(\.token) == mail.attachments else {
             throw ComponentAdapterError.conflict
         }
         self.sender = try MailCompose.address(sender)
         envelope = ["to", "cc", "bcc"].flatMap { mail.recipients[$0] ?? [] }
-        guard !envelope.isEmpty, let subject = mail.fields["subject"], let body = mail.fields["body"],
+        guard draft != nil || !envelope.isEmpty, let subject = mail.fields["subject"], let body = mail.fields["body"],
               !subject.contains(where: \.isNewline) else { throw ComponentAdapterError.invalid }
         let stamp = DateFormatter()
         stamp.locale = Locale(identifier: "en_US_POSIX")
         stamp.timeZone = TimeZone(secondsFromGMT: 0)
         stamp.dateFormat = "EEE, dd MMM yyyy HH:mm:ss Z"
-        messageID = UUID().uuidString.lowercased() + "@aides.invalid"
+        messageID = (draft ?? UUID()).uuidString.lowercased() + "@aides.invalid"
         var headers = ["Date: " + stamp.string(from: Date()), "Message-ID: <\(messageID)>", "From: " + sender]
         for (key, name) in [("replyTo", "Reply-To"), ("to", "To"), ("cc", "Cc")] {
             if let list = mail.recipients[key], !list.isEmpty {
                 headers.append(name + ": " + list.joined(separator: ",\r\n "))
             }
+        }
+        if draft != nil, let bcc = mail.recipients["bcc"], !bcc.isEmpty {
+            headers.append("Bcc: " + bcc.joined(separator:",\r\n "))
         }
         headers += ["Subject: " + Self.encodedWords(subject), "MIME-Version: 1.0"]
         let boundary = "=_aides_" + UUID().uuidString
