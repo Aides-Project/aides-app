@@ -8,7 +8,7 @@ import Testing
 /// Optional integration with the separately versioned Email archive. Only
 /// replace the network transport with the test CA and TLS loopback peer.
 struct IMAPArchiveTests {
-    static let path = ProcessInfo.processInfo.environment["AIDES_TEST_IMAP_ARCHIVE"]
+    static let path = ProcessInfo.processInfo.environment["AIDES_TEST_IMAP_ARCHIVE"] ?? MailAttachmentTests.path
 
     @Test(.enabled(if:Self.path != nil),arguments:["imap","icloud","agent","revoke"])
     func isolatedArchive(_ mode:String) async throws {
@@ -16,6 +16,7 @@ struct IMAPArchiveTests {
         let archive = try ComponentArchive.unpack(Data(contentsOf:URL(filePath:path)))
         try await IMAPTests().loopback { peer in
             let delivery = ComponentDelivery(testHostHandler:{
+                if $0.capability == "file" { return try await FileHost.execute($0) }
                 if $0.capability == "sync" { return try await SyncHost.execute($0,transport:peer.transport) }
                 return try await ServiceHost.execute($0,transport:peer.transport)
             })
@@ -39,7 +40,8 @@ struct IMAPArchiveTests {
                 state.components.areaMembers = [area.id:[id.uuidString]]
                 return id
             }
-            let routes = IMAPService.routes.filter { $0.profile == accountType }
+            let incoming = !agent && MailAttachmentTests.path != nil
+            let routes = (IMAPService.routes + (incoming ? MailAttachmentService.routes : [])).filter { $0.profile == accountType }
             let gateway = OperationGateway(registry:registry)
             let permissions = Set(routes.flatMap(\.scopes)).union(agent ? ["mail.cloud"]:[])
             let initial = await service.store.snapshot()
@@ -59,9 +61,11 @@ struct IMAPArchiveTests {
             let linked = try await gateway.manage(.object(registration),device:owner.id,service:service)
             let id = try linked.identifier("connection")
             let (source,page) = try await service.store.update { state in
-                try state.saveBinding(.object(["installation":.id(installation),"area":.id(area.id),
+                var options:[String:CJ] = ["installation":.id(installation),"area":.id(area.id),
                     "kind":.string("connector"),"entry":.string(accountType),"eligible":.bool(agent),
-                    "connection":.id(id),"operations":.array(routes.map { .string($0.operation) })]),registry:registry)
+                    "connection":.id(id),"operations":.array(routes.map { .string($0.operation) })]
+                if incoming { try MailAttachmentTests.output(&options,registry:registry,root:peer.root) }
+                try state.saveBinding(.object(options),registry:registry)
                 let source = try #require(state.bindings?.last)
                 try state.saveBinding(.object(["installation":.id(installation),"area":.id(area.id),
                     "kind":.string("view"),"entry":.string(accountType),"connector":.id(source.id)]),registry:registry)
@@ -119,6 +123,13 @@ struct IMAPArchiveTests {
                 "input":.object([:])]),device:remote.id,delivery:delivery)
             #expect(snapshot["data"]?["unread"] == .int(2))
             #expect(before == peer.calls.count)
+            if incoming {
+                try peer.mode("attachment")
+                let selected = try #require(try await call("inbox")["data"]?["items"]?.list.first)
+                try await MailAttachmentTests.exercise(service,page:page,device:remote.id,delivery:delivery,
+                    root:peer.root,row:selected,name:"agenda.txt",value:"SECRET",
+                    swap:{ try peer.mode("changed") },restore:{ try peer.mode("attachment") })
+            }
             _ = try await gateway.manage(.object(["action":.string("disconnect"),"connection":.id(id),
                 "revision":.int(await service.store.snapshot().contextRevision ?? 0)]),device:owner.id,service:service)
             #expect(await service.store.snapshot().components.sync?[rule] == nil)

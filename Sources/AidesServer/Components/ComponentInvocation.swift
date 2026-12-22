@@ -39,6 +39,10 @@ struct ComponentInvocation: Sendable {
               let op = package.definition(binding)?["operations"]?.list.first(where: { $0["id"]?.text == name }),
               OperationEligibility.permits(op,child ? "script" : source.name),
               let execution = op["execution"], let effects = op["effects"]?.strings, !effects.isEmpty else { throw invalid }
+        if execution["adapter"] == .string("host"), execution["capability"] == .string("service"),
+           MailAttachmentService.operations.contains(name), ContentUse.mail(execution) {
+            guard !child, source.name == "view", payload["readOnly"] != .bool(true) else { throw invalid }
+        }
         _ = try gateway.policy.page(device,in:state)
         if let connection = settings["connection"]?.uuid {
             guard let account = state.components.connections[connection],
