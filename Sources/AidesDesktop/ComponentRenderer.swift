@@ -28,6 +28,7 @@ struct ComponentRenderer: View {
     @Binding var state: ComponentJSON
     var result: ComponentJSON?
     var resultAction: String? = nil
+    var fileReceipt: ComponentJSON? = nil
     let perform: (String, ComponentJSON) -> Void
     let navigate: (String) -> Void
     var binding: ComponentJSON? = nil
@@ -45,6 +46,13 @@ struct ComponentRenderer: View {
 
     var body: some View {
         VStack(alignment:.leading, spacing:16) {
+            // A committed file change can remove the selected row. Render the
+            // declared receipt once outside that editor after the re-read.
+            if let fileReceipt, let resultAction, let node = page.resultNode(for:resultAction) {
+                PresentationResult(node:node,title:page.localize(node.text("title")),result:fileReceipt,
+                    columns:node.strings("fields").map { PageColumn($0,in:node,page:page) },
+                    query:"",reference:nil)
+            }
             if let editing {
                 HStack {
                     Button { self.editing = nil } label: {
@@ -57,8 +65,8 @@ struct ComponentRenderer: View {
             } else {
                 controls(page.controls,row:.null)
             }
-            if page.rendersResult, result != nil, let resultAction,
-               !page.hasResult(for:resultAction) {
+            if page.rendersResult, result != nil || fileReceipt != nil, let resultAction,
+               page.resultNode(for:resultAction) == nil {
                 Label(L10n.text("Completed"),systemImage:"checkmark.circle")
                     .foregroundStyle(.secondary)
             }
@@ -196,7 +204,7 @@ struct ComponentRenderer: View {
                 }
             }.desktopSelectionControl().fixedSize())
         case "button":
-            let ready = page.action(action).map { ComponentActionForm.ready($0,result:result) } ?? false
+            let ready = page.action(action).map { ComponentActionForm.ready($0,result:result,data:data) } ?? false
             let review = page.action(action).map { !ComponentActionForm.ready($0,result:nil) } ?? false
             return AnyView(Button(title) { submittedRow = row; perform(action,row) }
                 .buttonStyle(.desktopFlat)

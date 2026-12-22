@@ -6,6 +6,12 @@ extension ComponentClient {
     /// A result shape is never authority to start a file transfer. Check the
     /// actual operation of this page's enabled connector in the live catalog.
     func nativeFileAction(_ action:ComponentJSON, page:ComponentJSON) -> String? {
+        guard let execution = nativeDocumentExecution(action, page:page),
+              execution.text("capability") == "file" else { return nil }
+        return execution.text("action")
+    }
+
+    func nativeDocumentExecution(_ action:ComponentJSON, page:ComponentJSON) -> ComponentJSON? {
         guard page.text("kind") == "view", page.flag("enabled"), bindings.contains(page),
               !pagePresentation(page).needsReview,
               let connector = bindings.first(where:{ $0["id"] == page["connector"] }),
@@ -14,8 +20,9 @@ extension ComponentClient {
               let op = package["connectors"]?[connector.text("entry")]?.items("operations")
                 .first(where:{ $0.fieldID == action.text("operation") }),
               let execution = op["execution"], execution.text("adapter") == "host",
-              execution.text("capability") == "file", execution["version"]?.intValue == 1 else { return nil }
-        return execution.text("action")
+              ["file","format"].contains(execution.text("capability")),
+              execution["version"]?.intValue == 1 else { return nil }
+        return execution
     }
 }
 

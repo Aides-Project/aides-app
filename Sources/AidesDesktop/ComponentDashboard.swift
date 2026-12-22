@@ -182,6 +182,7 @@ struct PageReadBatch {
 
     @MainActor
     static func load(_ page: ComponentPage, fields: ComponentJSON,
+                     files: PageFileSources? = nil, only: Set<String>? = nil,
                      invoke: (ComponentJSON) async throws -> ComponentJSON,
                      accept: (ComponentJSON) throws -> Bool,
                      purge: (String) -> Void) async throws -> Self {
@@ -189,6 +190,7 @@ struct PageReadBatch {
         for source in page.sources {
             try Task.checkCancellation()
             let id = source.fieldID
+            guard only?.contains(id) != false, files?.shouldRead(id,fields:fields) != false else { continue }
             if let path = source["input"]?["query"]?.stringValue, path.hasPrefix("$state."),
                fields.text(String(path.dropFirst(7))).trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
                 batch.data[id] = .object(["items":.array([])])
@@ -242,6 +244,10 @@ private struct ComponentPanel: View {
     @ViewState private var uncertain = false
     @ViewState private var showingSource = false
     @ViewState private var work: Task<Void, Never>?
+    @ViewState private var fileSources: PageFileSources?
+    @ViewState private var pendingReads = Set<String>()
+    @ViewState private var selectionRead: Task<Void, Never>?
+    @ViewState private var fileReceipt: ComponentJSON?
     @Environment(\.scenePhase) private var phase
 
     @ViewState private var highlight: (source:String, record:String)?
@@ -279,7 +285,7 @@ private struct ComponentPanel: View {
                     Button { open(destination) } label: { heading }.buttonStyle(.plain)
                         .help(L10n.text("Open view"))
                 } else { heading }
-                ProgressView().controlSize(.small).opacity(busy ? 1 : 0).accessibilityHidden(!busy)
+                ProgressView().controlSize(.small).opacity(busy || selectionRead != nil ? 1 : 0).accessibilityHidden(!busy && selectionRead == nil)
                 Button { showingSource.toggle() } label: {
                     Label(L10n.text("Source details"), systemImage: "info.circle")
                 }.labelStyle(.iconOnly).help(L10n.text("Source details"))
@@ -300,8 +306,8 @@ private struct ComponentPanel: View {
                     data.values.allSatisfy({ ComponentPage.rows($0).isEmpty }) {
                     Text(page.emptyMessage ?? L10n.text("No results")).foregroundStyle(.secondary)
                 }
-                ComponentRenderer(page: page, data: data, state: $form.fields, result: form.result,
-                                  resultAction: form.actionID, perform: perform, navigate: open, binding: binding,
+                ComponentRenderer(page: page, data: data, state: Binding(get:{form.fields},set:updateFields), result: form.result,
+                                  resultAction: form.actionID, fileReceipt:fileReceipt, perform: perform, navigate: open, binding: binding,
                                   connector: client.bindings.first { $0.fieldID == binding.text("connector") },
                                   documents: client.documents,offers:offers,
                                   refresh: { launch { form.result = nil; await refresh() } },
@@ -353,7 +359,7 @@ private struct ComponentPanel: View {
                 launch { await refresh() }
             }
         }
-        .onDisappear { filePreview = nil; work?.cancel(); work = nil }
+        .onDisappear { filePreview = nil; stopReading(); work?.cancel(); work = nil }
     }
 
     private func launch(_ operation: @escaping @MainActor () async -> Void) {
@@ -370,8 +376,57 @@ private struct ComponentPanel: View {
         if !navigate(target) { message = L10n.text("Choose a compatible view in Area Settings.") }
     }
 
+    private func stopReading() {
+        selectionRead?.cancel()
+        selectionRead = nil
+        pendingReads = []
+    }
+
+    private func updateFields(_ fields: ComponentJSON) {
+        let previous = form.fields
+        form.fields = fields
+        guard let page, let fileSources else { return }
+        let changed = fileSources.changed(from:previous,to:fields)
+        guard !changed.isEmpty else { return }
+        // Remove the old rows synchronously, including record references.
+        // Cancellation is checked after each await, even for A → B → A.
+        selectionRead?.cancel()
+        fileReceipt = nil
+        filePreview = nil
+        message = nil
+        highlight = nil
+        for id in changed { data[id] = nil; offers[id] = nil }
+        pendingReads.formUnion(changed)
+        let ids = pendingReads
+        selectionRead = Task {
+            defer {
+                if !Task.isCancelled { selectionRead = nil; pendingReads = [] }
+            }
+            do {
+                let batch = try await PageReadBatch.load(page,fields:fields,files:fileSources,only:ids,
+                    invoke:{ source in
+                        let input = try ComponentPage.parameters(source,state:fields,row:.null)
+                        return try await invoke(source,row:.null,readOnly:true,readInput:input)
+                    }, accept:process, purge:{ _ in form.result = nil })
+                try Task.checkCancellation()
+                data.merge(batch.data) { _,new in new }
+                offers.merge(batch.offers) { _,new in new }
+                if !batch.failures.isEmpty && !uncertain { message = batch.failures.joined(separator:"\n") }
+            } catch {
+                guard !Task.isCancelled, !(error is CancellationError) else { return }
+                if case let ServerError.response(status,_) = error, [401,403,404].contains(status) {
+                    selectionRead = nil
+                    await revoke()
+                    return
+                }
+                message = L10n.error(error.localizedDescription)
+            }
+        }
+    }
+
     private func refresh() async {
         guard !busy else { return }
+        stopReading()
         busy = true
         let notice = pendingSelection
         defer {
@@ -383,18 +438,24 @@ private struct ComponentPanel: View {
             let item = client.installations.first { $0.fieldID == binding.text("installation") }
             let loaded = try ComponentPage(result["page"] ?? .null, assets: result["assets"]?.objectValue ?? [:],
                                            tables: item?["locales"]?.objectValue ?? [:], preferences: client.componentPreferences)
+            let files = PageFileSources(loaded) { client.nativeDocumentExecution($0,page:binding) }
+            fileSources = files
             if page == nil {
                 form.fields = loaded.content["state"] ?? .object([:])
                 for (key, value) in binding["configuration"]?.objectValue ?? [:] {
                     form.fields = form.fields.updating(key, value)
                 }
+            } else {
+                let cleared = files.clearingPickers(loaded.controls,fields:form.fields)
+                for id in files.changed(from:form.fields,to:cleared) { data[id] = nil; offers[id] = nil }
+                form.fields = cleared
             }
             page = loaded
             if !uncertain { message = nil }
             let target = notice.flatMap { selection in
                 loaded.sources.first { $0.text("operation") == selection.operation }?.fieldID
             }
-            let batch = try await PageReadBatch.load(loaded, fields: form.fields, invoke: { source in
+            let batch = try await PageReadBatch.load(loaded, fields: form.fields, files:files, invoke: { source in
                 let first = try await invoke(source,row:.null,readOnly:true)
                 guard let notice, source.fieldID == target, first.text("status") == "ok",
                       let result = first["data"], let pinned = try notice.lookup(source, fields:form.fields, result:result)
@@ -432,6 +493,8 @@ private struct ComponentPanel: View {
     }
 
     private func revoke() async {
+        stopReading()
+        fileReceipt = nil
         filePreview = nil
         data = [:]
         offers = [:]
@@ -468,7 +531,10 @@ private struct ComponentPanel: View {
 
     private func perform(_ id: String, row: ComponentJSON) {
         guard !uncertain, !busy, waiting == nil, let action = page?.action(id) else { return }
-        launch { await apply { try await invoke(action, row: row, readOnly: false) } }
+        launch {
+            fileReceipt = nil
+            await apply { try await invoke(action, row: row, readOnly: false) }
+        }
     }
 
     private func resolve(_ approval: ComponentJSON, allow: Bool) {
@@ -485,14 +551,24 @@ private struct ComponentPanel: View {
         message = nil
         do {
             let response = try await operation()
+            try Task.checkCancellation()
             busy = false
             form.result = nil
             if response.text("status") == "denied" { await revoke(); return }
             if try process(response) {
                 if submitted == form.fields { form.result = response["data"] }
-                // A preview cannot change data. Re-listing would invalidate the
-                // user's selected handles, including the next PDF page control.
-                if filePreview == nil { await refresh() }
+                let action = form.actionID.flatMap { page?.action($0) }
+                let execution = action.flatMap { client.nativeDocumentExecution($0,page:binding) }
+                // A read/stage never changes the original. A committed write
+                // must refresh; its receipt outlives the invalidated row.
+                if !PageFileSources.preservesSelection(execution) {
+                    if page?.rendersResult == true, execution?.text("capability") == "file", let receipt = form.result,
+                       receipt["receipt"] != nil {
+                        fileReceipt = receipt
+                        form.result = nil
+                    }
+                    await refresh()
+                }
             }
         } catch {
             defer { busy = false }

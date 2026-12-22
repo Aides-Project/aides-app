@@ -42,17 +42,23 @@ struct ComponentActionForm {
         actionID = action.fieldID
         let previous = result
         result = nil
-        guard Self.ready(action, result: previous) else { throw ComponentPage.Invalid.missingValue }
+        guard Self.ready(action, result: previous, data:data) else { throw ComponentPage.Invalid.missingValue }
         return try ComponentPage.parameters(action, state: fields, row: row, data: data, result: previous)
     }
 
-    static func ready(_ action: ComponentJSON, result: ComponentJSON?) -> Bool {
+    static func ready(_ action: ComponentJSON, result: ComponentJSON?, data: [String:ComponentJSON]? = nil) -> Bool {
         func resolved(_ value: ComponentJSON) -> Bool {
             if let fields = value.objectValue { return fields.values.allSatisfy(resolved) }
             if let array = value.arrayValue { return array.allSatisfy(resolved) }
-            guard let key = value.stringValue, key.hasPrefix("$result.") else { return true }
+            guard let key = value.stringValue else { return true }
+            if let data, key.hasPrefix("$data.") {
+                let path = key.components(separatedBy:".")
+                guard path.count == 3, let field = data[path[1]]?[path[2]] else { return false }
+                return field != .null
+            }
+            guard key.hasPrefix("$result.") else { return true }
             let field = String(key.dropFirst("$result.".count))
-            guard let resolved = result?[field] else { return false }
+            guard let resolved = result?[field], resolved != .null else { return false }
             return resolved.arrayValue?.isEmpty != true
         }
         return resolved(action["input"] ?? .object([:]))
@@ -127,12 +133,15 @@ struct ComponentPage {
         self.assets = assets
     }
 
-    func hasResult(for id: String) -> Bool {
-        func matches(_ node: ComponentJSON) -> Bool {
-            (node.text("type") == "result" && node.text("action") == id) ||
-                node.items("children").contains(where:matches)
+    func resultNode(for id: String) -> ComponentJSON? {
+        func match(_ nodes: [ComponentJSON]) -> ComponentJSON? {
+            for node in nodes {
+                if node.text("type") == "result", node.text("action") == id { return node }
+                if let nested = match(node.items("children")) { return nested }
+            }
+            return nil
         }
-        return controls.contains(where:matches)
+        return match(controls)
     }
 
     func action(_ id: String) -> ComponentJSON? {
