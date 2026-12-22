@@ -14,8 +14,10 @@ enum FastmailService: ServiceAdapter {
         route("inbox", ["mail.list"], ["folder","keyword","sender","after","before","unread","cursor"]),
         route("thread", ["mail.list"], ["id","version"]),
         route("open", ["mail.body"], ["id","version"]),
-        route("change", ["mail.organize"], ["id","version","change","destination"], action: "update"),
-        route("trash", ["mail.trash"], ["id","version"], action: "update"),
+        route("find", ["mail.list","mail.agent"], ["folder","keyword","sender","after","before","unread","cursor"], callers:["agent"]),
+        route("extract", ["mail.body","mail.agent"], ["id","version"], callers:["agent"]),
+        route("change", ["mail.organize"], ["id","version","change","destination"], action: "update", callers:["view","agent"]),
+        route("trash", ["mail.trash"], ["id","version"], action: "update", callers:["view","agent"]),
         route("folderrename", ["mail.folderRename"], ["id","version","name"], action: "update"),
         route("folderdelete", ["mail.folderDelete"], ["id","version"], action: "delete"),
         route("refresh", ["mail.sync","mail.list"], [], action: "refresh", callers: ["automation"]),
@@ -23,9 +25,7 @@ enum FastmailService: ServiceAdapter {
     ]
 
     static func execute(_ session: ServiceSession) async throws -> CJ {
-        // No model access through human-facing routes. Agent routes require
-        // independent authorization of the destination and returned fields.
-        guard session.request.caller != "agent", session.request.selector == nil,
+        guard session.request.selector == nil,
               try session.principal().declaration == "fastmail" else { throw ComponentAdapterError.denied }
         do {
             if session.route.operation == "snapshot" { return try await FastmailReader.snapshot(session) }
@@ -34,7 +34,8 @@ enum FastmailService: ServiceAdapter {
             switch session.route.operation {
             case "refresh": return try await reader.refresh()
             case "folders": return try await reader.folders()
-            case "inbox": return try await reader.inbox()
+            case "inbox", "find": return try await reader.inbox()
+            case "extract": return try await reader.extract()
             case "thread": return try await reader.thread()
             case "open": return try await reader.open()
             case "change", "trash": return try await reader.organize()
@@ -45,7 +46,7 @@ enum FastmailService: ServiceAdapter {
             if session.possibleMutation { throw ComponentAdapterError.unknown }
             if session.route.action == "refresh" { throw SyncFailure.rateLimited(seconds: retry ?? 60) }
             var output: [String:CJ] = ["status":.string("rateLimited")]
-            if ["inbox","folders","thread"].contains(session.route.operation) { output["items"] = .array([]) }
+            if ["inbox","folders","thread","find"].contains(session.route.operation) { output["items"] = .array([]) }
             if let retry { output["retryAfter"] = .int(retry) }
             return .object(output)
         }
@@ -148,7 +149,7 @@ struct FastmailReader: Sendable {
             position = number
             previous = String(parts[1])
         }
-        let limit = min(client.service.limits["maxObjectsInGet"]?.intValue ?? 50, 50)
+        let limit = min(client.service.limits["maxObjectsInGet"]?.intValue ?? 50, session.request.caller == "agent" ? 5 : 50)
         guard limit > 0 else { throw ComponentAdapterError.limit }
         let result = try await client.query(filter: filter, position: position, limit: limit + 1)
         let state = try TaskBasis.fingerprint(result.field("queryState"))
@@ -224,7 +225,10 @@ struct FastmailReader: Sendable {
         }
         var result: [String:CJ] = ["status":.string(partial || items.count != ids.count ? "partial" : "ok"),
                                   "items":.array(items)]
-        if let next { result["next"] = .string(next) }
+        if let next {
+            if session.request.caller == "agent" { result["status"] = .string("partial") }
+            else { result["next"] = .string(next) }
+        }
         return .object(result)
     }
 }
