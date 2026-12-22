@@ -90,7 +90,7 @@ class Peer(http.server.BaseHTTPRequestHandler):
             if scenario == "extra":
                 scopes += " Mail.Send"
             if scenario == "workspace":
-                scopes = "openid User.Read Mail.ReadWrite Mail.Send"
+                scopes = "openid User.Read Mail.ReadWrite Mail.Send" if params.get("code") == ["compose"] else "openid User.Read Mail.ReadWrite"
             return self.reply(dict(token_type="Bearer", expires_in=3600, access_token="fixture",
                                    id_token=jwt + ("AA" if scenario == "bad" else ""),
                                    scope=scopes, refresh_token="updated" if "refresh_token" in params else "initial"))
@@ -101,6 +101,73 @@ class Peer(http.server.BaseHTTPRequestHandler):
         if url.path == "/v1.0/me":
             return self.reply(dict(id="Other" if scenario == "account" else "A", mail="me@example.net"))
         return self.graph(url, raw, scenario)
+
+    boxes = ["Inbox", "Archive", "Trash", "Work", "Drafts", "Sent"]
+    item = dict(id="unique", changeKey="0", parentFolderId="Inbox", isDraft=False,
+                subject="Agenda", conversationId="thread", receivedDateTime="2026-01-01T12:00:00Z",
+                isRead=False, flag=dict(flagStatus="notFlagged"),
+                body=dict(contentType="html", content='<script>bad()</script><p>Safe message</p><img src="https://tracker.example/p">'),
+                replyTo=[dict(emailAddress=dict(address="reply@example.net"))], toRecipients=[], ccRecipients=[],
+                **{"from": dict(emailAddress=dict(address="alice@example.net"))})
+
+    def graph(self, url, raw, scenario):
+        path = urllib.parse.unquote(url.path).split("/")[3:]
+        query = urllib.parse.parse_qs(url.query)
+
+        def box(name):
+            return dict(id=name,displayName=name,childFolderCount=0,isHidden=False,
+                        unreadItemCount=7 if scenario == "expired" else 3)
+
+        def selected(row):
+            return {k: row[k] for k in query["$select"][0].split(",") if k in row}
+
+        with open("calls", "a") as log:
+            log.write(self.command + " " + "/".join(path) + "\n")
+
+        if path == ["mailFolders"]:
+            return self.reply(dict(value=[box(name) for name in self.boxes]))
+        if len(path) == 2 and path[0] == "mailFolders":
+            name = dict(inbox="Inbox",archive="Archive",deleteditems="Trash",drafts="Drafts",sentitems="Sent")[path[1]]
+            return self.reply(selected(box(name)))
+        if path[-1] == "delta":
+            folder = path[1]
+            root = "https://graph.microsoft.com" + url.path
+            row = dict(id="unique",parentFolderId=folder,isRead=False)
+            if "$deltatoken" in query:
+                assert url.query == "$deltatoken=" + folder + "%2Bt"
+                if scenario == "expired" and folder == "Work":
+                    return self.reply({}, 410)
+                if scenario == "broken" and folder == "Work":
+                    return self.reply({"value":[],"@odata.nextLink":"https://bad.example/?$skiptoken=bad"})
+                return self.reply({"value":[{"id":"unique","@removed":{"reason":"deleted"}},row,row],
+                                   "@odata.deltaLink":root + "?$deltatoken=" + folder + "%2Bt"})
+            if "$skiptoken" in query:
+                assert url.query == "$skiptoken=" + folder + "%2Bz%3D"
+                return self.reply({"value":[row],"@odata.deltaLink":root + "?$deltatoken=" + folder + "%2Bt"})
+            return self.reply({"value":[],"@odata.nextLink":root + "?$skiptoken=" + folder + "%2Bz%3D"})
+
+        if path[-1] == "messages" and self.command == "GET":
+            assert "body" not in query["$select"][0]
+            result = dict(value=[selected(self.item)])
+            if scenario == "filtered" and "$skip" not in query:
+                assert "contains(subject,'Agenda')" in query["$filter"][0]
+                result["@odata.nextLink"] = "https://graph.microsoft.com" + self.path + "&$skip=50"
+            if scenario == "badnext":
+                result["@odata.nextLink"] = "https://graph.microsoft.com" + url.path + "?$select=body&$skip=50"
+            return self.reply(result)
+        if path[:2] == ["messages","unique"] and len(path) <= 3 and path[-1] in ["unique","move"]:
+            if self.command == "GET":
+                return self.reply(selected(self.item))
+            args = json.loads(raw)
+            if self.command == "PATCH":
+                assert set(args) == {"flag"} or set(args) == {"isRead"}
+                self.item.update(args)
+            else:
+                assert path[-1] == "move" and set(args) == {"destinationId"}
+                self.item["parentFolderId"] = args["destinationId"]
+            self.item["changeKey"] = str(int(self.item["changeKey"])+1)
+            return self.reply(self.item,201 if self.command == "POST" else 200)
+        return self.reply({},404)
 
     do_POST = do_GET = do_PATCH = handle_call
 

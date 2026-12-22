@@ -44,6 +44,16 @@ extension ServiceSession {
     func sync(queryVersion: String, mode: SyncMode = .snapshot,
               fetch: @Sendable (ServiceSyncCursor) async throws -> ServiceSyncPage,
               project: @Sendable ([String:CJ]) throws -> CJ) async throws -> CJ {
+        try await syncWithRows(queryVersion:queryVersion,mode:mode,fetch:{ cursor, _ in
+            try await fetch(cursor)
+        },project:project)
+    }
+
+    /// Some services have one watermark per folder. Only the trusted adapter
+    /// receives its previously committed, lock- and query-matched rows.
+    func syncWithRows(queryVersion: String, mode: SyncMode,
+                      fetch: @Sendable (ServiceSyncCursor, [String:CJ]) async throws -> ServiceSyncPage,
+                      project: @Sendable ([String:CJ]) throws -> CJ) async throws -> CJ {
         try await check()
         guard let budget = SyncBudget.current, route.action == "refresh",
               queryVersion.wholeMatch(of: /[a-zA-Z0-9._-]{1,64}/) != nil else { throw ComponentAdapterError.denied }
@@ -60,7 +70,7 @@ extension ServiceSession {
                                                 mode: mode, selector: request.selector)
         while work.draft?.complete != true {
             try await budget.check()
-            let page = try await fetch(work.cursor)
+            let page = try await fetch(work.cursor, work.cursor.baseline == nil ? [:] : work.committed?.rows ?? [:])
             try await budget.check()
             try work.accept(page)
             try await request.store.update { [work] current in
