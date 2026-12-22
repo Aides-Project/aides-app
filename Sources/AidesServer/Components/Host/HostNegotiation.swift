@@ -4,6 +4,10 @@ extension InstalledComponent {
     /// This advertises wire compatibility, not permission or runtime availability.
     /// A compatible client still needs a live grant for each operation.
     var hostRequirements: CJ {
+        Self.hostRequirements(manifest, definitions: definitions)
+    }
+
+    static func hostRequirements(_ manifest: ComponentManifest, definitions: [String:CJ]?) -> CJ {
         var required = [String:CJ]()
         for entry in manifest.connectors ?? [] {
             for op in definitions?[entry.entry]?["operations"]?.list ?? [] {

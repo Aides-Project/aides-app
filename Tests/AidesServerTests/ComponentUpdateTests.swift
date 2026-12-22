@@ -402,19 +402,19 @@ struct ComponentUpdateTests {
                 return try Data(contentsOf: folder.appending(path: String(path.dropFirst(root.count))))
             }
         }
-        let initial = try await f.gateway.manage(.object(["action":.string("index")]), device: f.device.id,
-            service: f.service, distribution: source)
+        let query = CJ.object(["action":.string("index"), "hostCapabilities":HostCapability.advertisement])
+        let initial = try await f.gateway.manage(query, device: f.device.id, service: f.service, distribution: source)
         let entries = try #require(initial["entries"]?.list)
         try #require(!entries.isEmpty)
         for item in entries {
             let id = try #require(item["id"]?.text)
-            let index = try await f.gateway.manage(.object(["action":.string("index")]), device: f.device.id,
-                service: f.service, distribution: source)
+            let index = try await f.gateway.manage(query, device: f.device.id, service: f.service, distribution: source)
             #expect(index["cached"] == .bool(false))
             let entry = try #require(index["entries"]?.list.first { $0["id"] == .string(id) })
             #expect(index["selections"]?[id]?["status"] == .string("installable"))
-            var request: [String:CJ] = ["action":.string("install"), "delivery":.string("registry"), "catalogEntry":entry]
-            for field in ["workspaceID","deviceID","revision","catalogRevision"] { request[field] = index[field] }
+            var request: [String:CJ] = ["action":.string("install"), "delivery":.string("registry"), "catalogEntry":entry,
+                                        "hostCapabilities":HostCapability.advertisement]
+            for field in ["workspaceID","deviceID","revision","catalogRevision","registryVersion"] { request[field] = index[field] }
             _ = try await f.gateway.manage(.object(request), device: f.device.id, service: f.service, distribution: source)
             let state = await f.service.store.snapshot()
             let record = try #require(state.installed?.values.first { $0.manifest.id == id })
@@ -447,7 +447,7 @@ extension ComponentUpdateTests {
             func manage(_ payload:[String:CJ]) async throws -> CJ {
                 try await f.gateway.manage(.object(payload),device:f.device.id,service:f.service,distribution:distribution)
             }
-            func index() async throws -> CJ { try await manage(["action":.string("index")]) }
+            func index() async throws -> CJ { try await manage(["action":.string("index"),"hostCapabilities":HostCapability.advertisement]) }
             let entries = try #require(try await index()["entries"]?.list)
             try #require(!entries.isEmpty)
             for entry in entries {
@@ -456,8 +456,9 @@ extension ComponentUpdateTests {
                     let catalog = try await index()
                     let target = try #require(catalog["selections"]?[id])
                     try #require(target["status"]?.text == expected)
-                    var payload:[String:CJ] = ["action":.string("install"),"delivery":.string("registry"),"catalogEntry":entry]
-                    for key in ["catalogRevision","deviceID","workspaceID","revision"] { payload[key] = catalog[key] }
+                    var payload:[String:CJ] = ["action":.string("install"),"delivery":.string("registry"),"catalogEntry":entry,
+                                                "hostCapabilities":HostCapability.advertisement]
+                    for key in ["catalogRevision","deviceID","workspaceID","revision","registryVersion"] { payload[key] = catalog[key] }
                     for key in ["installation","generation"] { payload[key] = target[key] }
                     let result = try await manage(payload)
                     let key = try result.field("installation")
@@ -538,5 +539,59 @@ extension ComponentUpdateTests {
         #expect(result["updates"]?.list.first?["status"] == .string("unavailable"))
         #expect(await f.service.store.snapshot().installed?[item.storageKey]?.generation == item.generation)
         try f.gateway.registry.verifyContents(item)
+    }
+}
+
+private extension MockReleaseSource {
+    // Use the exact ZIP represented by the shared v2 vector, re-signed by
+    // this disposable test server at the current time for the live gateway.
+    func publishHostUpgrade() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().appending(path: "Fixtures/Registry")
+        let vectors = try JSONDecoder().decode(CJ.self, from: Data(contentsOf: root.appending(path: "channels.json")))
+        let keys = try #require(vectors["keys"]?.objectValue).compactMapValues(\.stringValue)
+        let entries = try vectors["cases"]?.list.compactMap { example -> CJ? in
+            guard example["valid"] == .bool(true), example["schemaVersion"] == .int(2) else { return nil }
+            let catalog = try OfficialCatalog(Data(example.field("document").utf8), keys: keys)
+            return catalog.entries.first { $0["capabilities"]?.list.first?["adapter"] == .string("host") }
+        }
+        let row = try #require(entries?.first)
+        let bytes = try Data(contentsOf: root.appending(path: row.field("filename")))
+        #expect(row["digest"] == .string(LocalImport.digest(bytes)))
+        let version = try row.field("version")
+        overrides[version] = bytes
+        try publish(version, changes: try #require(row.objectValue))
+    }
+}
+
+extension ComponentUpdateTests {
+    @Test func oldClientsCanInstallLegacyEntriesButCannotConfirmHostUpgrades() async throws {
+        let f = try await Fixture()
+        defer { f.dispose() }
+        let initial = try await f.install("Aides-Project/comp-writing")
+        try await f.remote.publishHostUpgrade()
+        let legacy = try await f.perform("index")
+        #expect(legacy["schemaVersion"] == .int(1) && legacy["registryVersion"] == .int(2))
+        #expect(legacy["selections"]?["writing"]?["status"] == .string("incompatible"))
+        let index = try await f.perform("index", ["hostCapabilities": HostCapability.advertisement])
+        #expect(index["selections"]?["writing"]?["status"] == .string("available"))
+        let selection = try await f.selection()
+        let count = await f.remote.requests.count
+        await #expect(throws: (any Error).self) { try await f.perform("install", selection) }
+        #expect(await f.remote.requests.count == count + 1) // signed index only
+        var choice = selection
+        choice["registryVersion"] = .int(2)
+        choice["hostCapabilities"] = .object(["file": .int(2), "format": .int(1)])
+        await #expect(throws: (any Error).self) { try await f.perform("install", choice) }
+        #expect(await f.remote.requests.last?.hasSuffix(".zip") == true)
+        choice["hostCapabilities"] = .object(["file": .int(1)])
+        choice["registryVersion"] = .int(1)
+        await #expect(throws: (any Error).self) { try await f.perform("install", choice) }
+        #expect(await f.service.store.snapshot().installed?[initial.storageKey]?.generation == initial.generation)
+        choice["registryVersion"] = .int(2)
+        try await f.perform("install", choice)
+        let updated = try #require(await f.service.store.snapshot().installed?[initial.storageKey])
+        #expect(updated.manifest.version == "1.0.1" && updated.hostRequirements == .object(["file": .int(1)]))
+        #expect(await f.service.store.snapshot().bindings?.isEmpty != false)
     }
 }

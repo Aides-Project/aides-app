@@ -59,6 +59,7 @@ import Testing
             if action == "index" {
                 result["deviceID"] = .string(device.uuidString)
                 result["schemaVersion"] = .number(1)
+                result["registryVersion"] = .number(2)
                 result["catalogRevision"] = .number(3)
                 result["cached"] = .bool(cached)
                 result["issuedAt"] = .string("2026-12-22")

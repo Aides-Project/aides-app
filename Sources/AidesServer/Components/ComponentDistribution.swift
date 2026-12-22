@@ -43,7 +43,7 @@ struct ComponentDistribution: Sendable {
     }
 
     /// All path components derive from the verified catalog. No caller-supplied URL.
-    func download(_ item: CJ) async throws -> (LocalImport, ComponentOrigin) {
+    func download(_ item: CJ, advertised: CJ?) async throws -> (LocalImport, ComponentOrigin) {
         let id = try item.field("id")
         let version = try item.field("version")
         let filename = try item.field("filename")
@@ -54,7 +54,7 @@ struct ComponentDistribution: Sendable {
         let digest = try item.field("digest")
         guard bytes.count == size, LocalImport.digest(bytes) == digest else { throw OfficialCatalog.invalid }
         let package = try ComponentArchive.unpack(bytes)
-        try CatalogDeclarations.verify(item, package: package)
+        try CatalogDeclarations.verify(item, package: package, advertised: advertised)
         return (package, ComponentOrigin(repository: try item.field("repository"), ownerID: OfficialCatalog.ownerID,
                                          repositoryID: repositoryID, version: version, digest: digest))
     }

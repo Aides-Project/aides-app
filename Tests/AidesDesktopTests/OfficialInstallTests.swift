@@ -69,7 +69,7 @@ struct OfficialInstallTests {
             selection["generation"] = item["generation"]
         }
         return .object(["entries": .array([entry]), "catalogRevision": .number(2), "revision": .number(9),
-                        "schemaVersion":.number(1),"deviceID":.string(device.uuidString),"workspaceID":.string(workspace.uuidString),
+                        "schemaVersion":.number(1),"registryVersion":.number(2),"deviceID":.string(device.uuidString),"workspaceID":.string(workspace.uuidString),
                         "cached":.bool(cached), "selections":.object(["library":.object(selection)])])
     }
 
@@ -84,6 +84,12 @@ struct OfficialInstallTests {
         #expect(install.request?["workspaceID"] == .string(workspace.uuidString))
         #expect(install.request?["deviceID"] == .string(device.uuidString))
         #expect(install.request?["catalogRevision"] == .number(2))
+        #expect(install.request?["registryVersion"] == .number(2))
+        for channel: JSON? in [nil, .number(1), .number(3)] {
+            let old = try OfficialReview(index:index("installable").updating("registryVersion", channel),
+                                         target:target,device:device,installations:[],revision:9)
+            #expect(old.status == "incompatible" && old.request == nil)
+        }
         for status in ["available","repair"] {
             let choice = try #require(OfficialInstallRequest.installed(item))
             let update = try OfficialReview(index:index(status), target:choice,device:device,installations:[fork,item],revision:9)

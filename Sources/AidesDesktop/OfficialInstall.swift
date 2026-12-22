@@ -111,6 +111,10 @@ struct OfficialReview {
         let state = selection.text("status")
         if index.flag("cached") {
             status = "offline"
+        } else if index["registryVersion"]?.intValue != 2 {
+            // The manage API is still v1. A server without signed v2 can be
+            // browsed by a paired device, but must not handle a new confirmation.
+            status = "incompatible"
         } else if (!target.version.isEmpty && target.version != item.text("version")) ||
                     (target.installation != nil && (target.installation != selection["installation"]?.stringValue ||
                         target.generation != selection["generation"]?.stringValue || target.repositoryID != repositoryID)) {
@@ -127,7 +131,7 @@ struct OfficialReview {
         } else { status = state == "incompatible" ? state : "blocked" }
         guard ["installable","available","repair"].contains(status) else { request = nil; return }
         var fields: [String:ComponentJSON] = ["delivery": .string("registry"), "catalogEntry": item]
-        for key in ["catalogRevision","workspaceID","deviceID"] { fields[key] = index[key] }
+        for key in ["catalogRevision","registryVersion","workspaceID","deviceID"] { fields[key] = index[key] }
         fields["installation"] = selection["installation"]
         fields["generation"] = selection["generation"]
         request = fields

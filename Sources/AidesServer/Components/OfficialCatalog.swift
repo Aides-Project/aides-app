@@ -171,7 +171,7 @@ struct OfficialCatalog: Sendable {
 
 /// Reconstruct the review from the validated ZIP, including internal calls made by scripts.
 enum CatalogDeclarations {
-    static func verify(_ item: CJ, package: LocalImport) throws {
+    static func verify(_ item: CJ, package: LocalImport, advertised: CJ?) throws {
         let (manifest, definitions) = try PackageContract(files: package.files).validate()
         guard let bytes = package.files["component.json"] else { throw OfficialCatalog.invalid }
         let fields = try PackageJSON.decode(bytes, path: "component.json")
@@ -206,5 +206,12 @@ enum CatalogDeclarations {
         guard item["description"] == (fields["description"] ?? .string("")),
               item["entries"] == .array(entries), item["capabilities"] == .array(capabilities)
         else { throw OfficialCatalog.changed }
+        // The index projects adapters, not individual host operations. Only
+        // the verified archive can supply the exact required wire versions.
+        let requirements = InstalledComponent.hostRequirements(manifest, definitions: definitions)
+        guard HostCapability.accepts(requirements, advertised: HostCapability.advertisement),
+              HostCapability.accepts(requirements, advertised: advertised) else {
+            throw StorageError("This page requires a newer Aides client.")
+        }
     }
 }

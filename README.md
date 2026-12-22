@@ -32,7 +32,9 @@ The following steps describe this source revision. In version 0.7.3, the officia
 3. Open the Area dashboard to view widgets and switch pages. Choose a manual Skill under **Skills and references** in chat. After a connector changes, review the dependent page binding before using it again.
 4. Review pending and uncertain actions in **Operation receipts**. Check the destination independently before taking further action on an uncertain delivery. Uninstalling leaves workspace data available for export or explicit reassociation.
 
-The App Server verifies the Ed25519 signature, lifetime and revision of `https://registry.aides.dev/v1/index.json`. It checks the exact ZIP size, SHA-256, manifest and declared capabilities, then rechecks the current signed entry before installing, updating or repairing. A cached catalog is read-only. Withdrawn entries and changed repository identities stop distribution while preserving local data. A matching installed version and digest keep their original installation ID, data and grants.
+Publish and verify the signed v2 catalog before rolling out this revision. This App Server uses only `https://registry.aides.dev/v2/index.json`. Earlier servers still need the separately signed v1 catalog. Each channel has its own revision history and cache. A v2 outage never switches this server to v1.
+
+The App Server verifies the Ed25519 signature, lifetime and revision of the v2 catalog. It checks the exact ZIP size, SHA-256, manifest and declared capabilities, then rechecks the current signed entry before installing, updating or repairing. A cached catalog is read-only. Withdrawn entries and changed repository identities stop distribution while preserving local data. A matching installed version and digest keep their original installation ID, data and grants.
 
 Under **Components → Installed**, select **Automatic**, **Notify** or **Manual** for each official installation. The workspace server checks on startup, when connectivity returns and periodically while running, even when the desktop is closed. Automatic is the default for an installation without a saved preference. It can apply verified version and translation changes while retaining the original grants. Changes to permissions, operations, destinations, schemas or UI definitions require review.
 
@@ -58,7 +60,16 @@ swift test
 
 Set `AIDES_TERMINAL_ZIP` and `AIDES_GITHUB_ZIP` to absolute paths to include the two archive-specific tests. They use temporary folders and simulated service responses. For a paired context preview, run `scripts/test-context.py` with the signed debug server and `--preview`. Set `AIDES_PREVIEW_DIR` to the printed folder, then run `AIDES_CONTEXT_PREVIEW=1 AIDES_PREVIEW_WORKSPACE=1 scripts/macos/preview.sh`. Keep that folder private.
 
-The regular suite includes shared [registry test vectors](Tests/Fixtures/Registry/vectors.json) from the MIT-licensed [component project](https://github.com/Aides-Project/components/tree/main/conformance/registry). It uses synthetic signatures and temporary databases. For a separate five-package installation test, set `AIDES_VERIFY_REGISTRY` to a local signed mirror containing `test-keyring.json`, `v1/index.json` and `packages/`. Set it to `production` to check the published catalog and five packages over HTTPS after they are listed. Run `swift test --filter verifyFiveOfficialPackages`. The test only installs into a disposable workspace and enables no entries.
+The regular suite uses temporary databases and shared [legacy](Tests/Fixtures/Registry/vectors.json) and [channel](Tests/Fixtures/Registry/channels.json) signature vectors from the MIT-licensed [component project](https://github.com/Aides-Project/components/tree/main/conformance/registry). The v2 catalog can include existing packages. Packages using the host adapter require at least Aides 0.8.0 and matching host capabilities on the client and server.
+
+To test a local signed mirror, use a directory containing `test-keyring.json`, `v2/index.json` and `packages/`. The installation test checks every listed package in a disposable workspace, verifies the installed files and enables no entries. The optional lifecycle test also needs `v2/published.json`, `v2/prior.json` and `v2/patch.json` signed with the same test key. Each stage must retain and upgrade earlier entries, with increasing revisions in published, prior, index and patch order.
+
+```sh
+AIDES_VERIFY_REGISTRY=/path/to/mirror swift test --filter verifyRegisteredOfficialPackages
+AIDES_STAGED_CATALOGS=/path/to/mirror swift test --filter stagedOfficialLifecycle
+```
+
+After v2 is live, set `AIDES_VERIFY_REGISTRY=production` for an HTTPS readback of the public catalog and all listed archives with the built-in trust root. The verification test requires a nonempty catalog.
 
 Before upgrading, back up the entire stopped workspace, including the database and its files. Test rollback on a separate copy. The new storage format quarantines prototype components. Reconnect retained documents explicitly with a compatible package.
 

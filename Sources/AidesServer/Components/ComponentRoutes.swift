@@ -313,7 +313,7 @@ extension OperationGateway {
             }
         case "runRule","event": return try await service.triggerAutomation(p,device:device)
         case "index":
-            return try await officialIndex(service, scope: principal, distribution: distribution)
+            return try await officialIndex(service, scope: principal, distribution: distribution, client: p)
         case "export","migrationPreview","copyDetail":
             var copy = state
             return try copy.editDataset(p,in:registry)
@@ -435,7 +435,7 @@ extension OperationGateway {
               live.github?.official == true, live.effectiveUpdatePolicy == "auto",
               CatalogSelection(entry: entry, in: before).status == "available"
         else { throw OfficialCatalog.changed }
-        let (package, origin) = try await distribution.download(entry)
+        let (package, origin) = try await distribution.download(entry, advertised: HostCapability.advertisement)
         let catalog = try await currentCatalog(service, scope: scope, distribution: distribution)
         guard catalog.entries.contains(entry) else { throw OfficialCatalog.changed }
         let source = ComponentInstallSource(batch: package, origin: origin, catalog: catalog)
