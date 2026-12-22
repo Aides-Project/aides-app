@@ -69,6 +69,13 @@ struct ComponentInvocation: Sendable {
             // OCR is an explicit page action, never an automatic data source.
             if payload["readOnly"] == .bool(true), execution["adapter"] == .string("host"),
                execution["capability"] == .string("system"), execution["action"] == .string("ocr") { throw invalid }
+            // Body previews are explicit View actions, including those made
+            // by trusted service adapters. Never resolve them on page load.
+            if payload["readOnly"] == .bool(true), execution["adapter"] == .string("host"),
+               execution["capability"] == .string("content") ||
+                 (execution["capability"] == .string("service") && op["output"]?["properties"]?["contentPreview"] != nil) {
+                throw invalid
+            }
             // File scope reveals a host alias and skipped link names only on explicit request.
             if payload["readOnly"] == .bool(true), execution["adapter"] == .string("host"),
                execution["capability"] == .string("file"), execution["action"] == .string("read"),
