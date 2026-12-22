@@ -195,5 +195,88 @@ struct FileSaveGatewayTests {
         await #expect(throws:ComponentAdapterError.conflict) { try await f.call("approve",id:stale) }
         #expect(!FileManager.default.fileExists(atPath:f.output.appending(path:"stale.txt").path))
     }
+
+    @Test func partialBatchAndReopenAfterInterruptedReceipt() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let f = try await FileSaveFixture.make(root)
+        let (a,b,c,dir) = try await f.listing()
+        let items = [a,b,c].enumerated().map { index, handle in
+            CJ.object(["handle":handle,"directory":dir,"name":.string("\(index).txt")])
+        }
+        let id = UUID(), batch = CJ.object(["items":.array(items)])
+        _ = try await f.call("create",batch,id:id)
+        await FileSaveHost.$failure.withValue({ index, phase in
+            if phase == "installed" && index == 1 { throw ComponentAdapterError.unknown }
+        }) {
+            await #expect(throws:ComponentAdapterError.unknown) { try await f.call("approve",id:id) }
+        }
+        let reopened = try await AidesService(host: f.service.host)
+        let next = FileSaveFixture(service: reopened, folder: f.folder, output: f.output, page: f.page, first: f.first, second: f.second)
+        #expect(try await next.call("create",batch,id:id)["status"] == .string("unknown"))
+        let query = CJ.object(["receipt":.id(id)])
+        let receipt = try await next.call("receipt",query)
+        #expect(receipt["data"]?["items"]?.list.map { $0["status"]?.text } == ["ok","ok","pending"])
+        #expect(try FileManager.default.contentsOfDirectory(atPath:f.output.path).sorted() == ["0.txt","1.txt"])
+        try Data("replacement".utf8).write(to:f.output.appending(path:"1.txt"),options:.atomic)
+        let changed = try await next.call("receipt",query)
+        #expect(changed["data"]?["items"]?.list.map { $0["status"]?.text } == ["ok","unknown","pending"])
+    }
+
+    @Test func diskFullDuringWriteAndWithdrawnAccess() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let f = try await FileSaveFixture.make(root)
+        let (a,_,_,dir) = try await f.listing()
+        let id = UUID(), stale = UUID(), deny = UUID()
+        let copy = CJ.object(["handle":a,"directory":dir,"name":.string("copy.txt")])
+        _ = try await f.call("create",copy,id:deny)
+        #expect(try await f.call("approve",id:deny,allow:false)["status"] == .string("denied"))
+        _ = try await f.call("create",copy,id:id)
+        await FileSaveHost.$failure.withValue({ _, phase in
+            if phase == "write" { throw POSIXError(.ENOSPC) }
+        }) {
+            await #expect(throws:ComponentAdapterError.failed) { try await f.call("approve",id:id) }
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath:f.output.path).isEmpty)
+        _ = try await f.call("create",copy,id:stale)
+        try await f.service.store.update { state in
+            let binding = try state.pageConnector(f.page)
+            state.components.settings[binding.id] = nil
+        }
+        await #expect(throws:(any Error).self) { try await f.call("approve",id:stale) }
+        #expect(try FileManager.default.contentsOfDirectory(atPath:f.output.path).isEmpty)
+        #expect(try Data(contentsOf:f.folder.appending(path:"a.txt")) == Data("abd".utf8))
+    }
+
+    @Test func simultaneousSavesPublishExactlyOneFile() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let f = try await FileSaveFixture.make(root)
+        let (a,_,c,dir) = try await f.listing()
+        let one = UUID(), two = UUID()
+        for (id, token) in [(one,a),(two,c)] {
+            _ = try await f.call("create",.object(["handle":token,"directory":dir,"name":.string("one.txt")]),id:id)
+        }
+        async let first = try? f.call("approve",id:one)
+        async let second = try? f.call("approve",id:two)
+        let results = await [first,second]
+        #expect(results.filter { $0?["status"] == .string("ok") }.count == 1)
+        #expect(try FileManager.default.contentsOfDirectory(atPath:f.output.path) == ["one.txt"])
+        let bytes = try Data(contentsOf:f.output.appending(path:"one.txt"))
+        #expect([Data("abc".utf8),Data("abd".utf8)].contains(bytes))
+    }
+
+    @Test func listOnlyCannotCopyCompareMoveOrRemove() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let f = try await FileSaveFixture.make(root,grants:["list"])
+        let (a,b,_,dir) = try await f.listing()
+        let copy = CJ.object(["handle":a,"directory":dir,"name":.string("copy.txt")])
+        await #expect(throws:ComponentAdapterError.denied) { try await f.call("compare",.object(["handle":a,"other":b])) }
+        await #expect(throws:ComponentAdapterError.denied) { try await f.call("create",copy) }
+        await #expect(throws:ComponentAdapterError.denied) { try await f.call("move",copy) }
+        await #expect(throws:ComponentAdapterError.denied) { try await f.call("delete",.object(["handle":a])) }
+    }
 }
 #endif

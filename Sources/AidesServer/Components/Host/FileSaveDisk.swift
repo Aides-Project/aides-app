@@ -53,6 +53,15 @@ enum FileSaveDisk {
         "\(s.st_dev):\(s.st_ino):\(s.st_gen):\(s.st_size):\(s.st_mtimespec.tv_sec):\(s.st_mtimespec.tv_nsec)"
     }
 
+    private static func pinnedInfo(_ parent: Int32, _ pin: ComponentFilePin) throws -> stat {
+        guard let name = pin.name else { throw ComponentAdapterError.denied }
+        let entry = try info(parent, name)
+        guard pin.version == stamp(entry) + ":\(entry.st_ctimespec.tv_sec):\(entry.st_ctimespec.tv_nsec)" else {
+            throw ComponentAdapterError.conflict
+        }
+        return entry
+    }
+
     static func mkdir(_ parent: Int32, name: String) throws {
         try commitLock.withLock {
             try vacant(name, in: parent)
@@ -73,7 +82,7 @@ enum FileSaveDisk {
             } else { try vacant(name, in: parent) }
             try checked {
                 try source.withParent { from in
-                    let original = try info(from, old)
+                    let original = try pinnedInfo(from, source)
                     try Task.checkCancellation()
                     guard renameatx_np(from, old, parent, name, UInt32(RENAME_EXCL)) == 0 else {
                         throw ComponentAdapterError.conflict
@@ -149,7 +158,7 @@ enum FileSaveDisk {
                 }
                 let original: stat?
                 if let pin {
-                    original = try checked { try pin.withParent { try info($0, name) } }
+                    original = try checked { try pin.withParent { try pinnedInfo($0, pin) } }
                 } else { original = nil }
                 try Task.checkCancellation()
                 let flags = UInt32(original == nil ? RENAME_EXCL : RENAME_SWAP)
