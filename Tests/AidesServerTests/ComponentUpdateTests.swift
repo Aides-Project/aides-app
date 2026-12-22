@@ -13,7 +13,7 @@ actor MockReleaseSource {
     private var truncate = false
 
     func publish(_ version: String = "1.0.0", changes: [String:CJ] = [:], revision: Int? = nil,
-                 withdrawn: Bool = false, duplicate: Bool = false, additional: [CJ] = []) throws {
+                 withdrawn: Bool = false, duplicate: Bool = false, additional: [CJ] = [], schemaVersion: Int = 2) throws {
         let data = try archive(version)
         let fields: [String:CJ] = [
             "id": .string("writing"), "name": .string("Writing"), "version": .string(version),
@@ -27,7 +27,7 @@ actor MockReleaseSource {
         let row = CJ.object(fields.merging(changes) { _,new in new })
         let formatter = ISO8601DateFormatter()
         let payload = CJ.object([
-            "schemaVersion":.int(1), "revision": .int(revision ?? nextRevision),
+            "schemaVersion":.int(schemaVersion), "revision": .int(revision ?? nextRevision),
             "issuedAt":.string(formatter.string(from:.now)),
             "expiresAt":.string(formatter.string(from:Date.now.addingTimeInterval(86400))),
             "entries":.array(withdrawn ? [] : duplicate ? [row,row] : additional + [row])
@@ -384,7 +384,7 @@ struct ComponentUpdateTests {
     }
 
     /// Set AIDES_VERIFY_REGISTRY to "production" for a public readback or to
-    /// an isolated published mirror (test-keyring.json, v1/index.json, packages/).
+    /// an isolated published mirror (test-keyring.json, v2/index.json, packages/).
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_VERIFY_REGISTRY"] != nil))
     func verifyRegisteredOfficialPackages() async throws {
         let location = try #require(ProcessInfo.processInfo.environment["AIDES_VERIFY_REGISTRY"])
@@ -442,7 +442,7 @@ extension ComponentUpdateTests {
                 let prefix = "https://registry.aides.dev/"
                 guard url.hasPrefix(prefix), !url.contains("..") else { throw URLError(.badURL) }
                 let relative = String(url.dropFirst(prefix.count))
-                return try Data(contentsOf:folder.appending(path:relative == "v1/index.json" ? "v1/"+stage+".json" : relative))
+                return try Data(contentsOf:folder.appending(path:relative == "v2/index.json" ? "v2/"+stage+".json" : relative))
             }
             func manage(_ payload:[String:CJ]) async throws -> CJ {
                 try await f.gateway.manage(.object(payload),device:f.device.id,service:f.service,distribution:distribution)
@@ -485,5 +485,58 @@ extension ComponentUpdateTests {
         }
         for key in prior.values { try await f.perform("uninstall",["installation":.string(key)]) }
         #expect(await f.service.store.snapshot().installed?.isEmpty != false)
+    }
+}
+
+extension ComponentUpdateTests {
+    @Test func v1CacheAndWatermarkAreNeitherReadNorOverwritten() async throws {
+        let f = try await Fixture()
+        defer { f.dispose() }
+        try await f.remote.publish(revision: 999, schemaVersion: 1)
+        let bytes = try await f.remote.fetch(OfficialCatalog.url)
+        let legacy = try OfficialCatalog(bytes, keys: f.distribution.keys, expected: .v1)
+        let stamp = Data(#"{"revision":999,"digest":"\#(legacy.stamp.digest)"}"#.utf8)
+        #expect(try JSONDecoder().decode(OfficialCatalog.Stamp.self, from: stamp) == legacy.stamp)
+        try await f.service.store.auxiliary { _, tx in
+            try tx.write("CREATE TABLE signed_catalog_v1 (id INTEGER PRIMARY KEY, stamp BLOB, envelope BLOB)")
+            try tx.write("INSERT INTO signed_catalog_v1 VALUES(1, ?, ?)", [.blob(stamp), .blob(bytes)])
+            #expect(throws: (any Error).self) { try legacy.accept(bytes, in: tx) }
+        }
+        await #expect(throws: (any Error).self) { try await f.perform("index") }
+        await f.remote.disconnect()
+        await #expect(throws: (any Error).self) { try await f.perform("index") }
+        try await f.remote.publish(revision: 1)
+        let current = try await f.perform("index")
+        #expect(current["cached"] == .bool(false) && current["catalogRevision"] == .int(1))
+        try await f.remote.publish(revision: 1000, schemaVersion: 1)
+        let cached = try await f.perform("index")
+        #expect(cached["cached"] == .bool(true) && cached["catalogRevision"] == .int(1))
+        #expect(await f.remote.requests.allSatisfy { $0 == "https://registry.aides.dev/v2/index.json" })
+        try await f.service.store.auxiliary { _, tx in
+            #expect(try tx.rows("SELECT stamp FROM signed_catalog_v1") == [stamp])
+            #expect(try tx.rows("SELECT envelope FROM signed_catalog_v1") == [bytes])
+            #expect(try OfficialCatalog.accepted(tx)?.schemaVersion == .v2)
+            // Even a misplaced legacy stamp with a smaller revision must fail closed.
+            try tx.write("UPDATE signed_catalog_v2 SET stamp = ?", [.blob(stamp)])
+        }
+        try await f.remote.publish(revision: 1001)
+        await #expect(throws: (any Error).self) { try await f.perform("index") }
+    }
+
+    @Test func crossChannelResponseAfterDownloadNeverCommits() async throws {
+        let f = try await Fixture()
+        defer { f.dispose() }
+        try await f.remote.publish()
+        let choice = try await f.selection()
+        await f.remote.interrupt { try await f.remote.publish(schemaVersion: 1) }
+        await #expect(throws: (any Error).self) { try await f.perform("install", choice) }
+        #expect(await f.service.store.snapshot().installed?.isEmpty != false)
+        let item = try await f.install("Aides-Project/comp-writing")
+        try await f.remote.publish("1.0.1")
+        await f.remote.interrupt { try await f.remote.publish("1.0.1", schemaVersion: 1) }
+        let result = try await f.perform("updates", ["fresh": .bool(true)])
+        #expect(result["updates"]?.list.first?["status"] == .string("unavailable"))
+        #expect(await f.service.store.snapshot().installed?[item.storageKey]?.generation == item.generation)
+        try f.gateway.registry.verifyContents(item)
     }
 }
