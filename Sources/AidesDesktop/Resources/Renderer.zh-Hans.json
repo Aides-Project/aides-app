@@ -1,4 +1,12 @@
 {
+  "External content": "外部内容",
+  "Some content was blocked for your privacy.": "为保护隐私，已屏蔽部分内容。",
+  "No readable content.": "没有可显示的内容。",
+  "Inline image": "行内图片",
+  "Open this link in your browser?": "在浏览器中打开此链接？",
+  "The site may track your visit.": "此网站可能会跟踪你的访问。",
+  "Open in Browser": "在浏览器中打开",
+  "Could not open the link.": "无法打开此链接。",
   "Original file": "原件",
   "Managed copy": "受管副本",
   "Temporary copy": "暂存副本",

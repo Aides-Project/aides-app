@@ -227,6 +227,7 @@ struct PageReadBatch {
 private struct ComponentPanel: View {
     let workspace: Workspace
     @ViewState private var filePreview: ComponentFilePreview?
+    @ViewState private var contentPreview: ComponentContentPreview?
 
     @ViewState private var inViewport = false
     let client: ComponentClient
@@ -359,12 +360,19 @@ private struct ComponentPanel: View {
                     workspace.isConnected && workspace.connectionError == nil && !workspace.hasPendingTransition,
                 server:try? workspace.authenticated())
         }
-        .onChange(of:workspace.workspaceResetRevision) { filePreview = nil }
+        .sheet(item:$contentPreview) { item in
+            ComponentContentSheet(item:item,label:label) {
+                item.epoch == client.epoch && contentPreview?.id == item.id && client.bindings.contains(binding) &&
+                    workspace.isConnected && workspace.connectionError == nil && !workspace.hasPendingTransition
+            }
+        }
+        .onChange(of:workspace.workspaceResetRevision) { filePreview = nil; contentPreview = nil }
         .onChange(of:workspace.files.board.host) {
             filePreview = nil
+            contentPreview = nil
             if isMetric { clearMetric() }
         }
-        .onChange(of:client.epoch) { filePreview = nil }
+        .onChange(of:client.epoch) { filePreview = nil; contentPreview = nil }
         .onScrollVisibilityChange(threshold: 0.01) { visible in
             if isWidget { inViewport = visible }
         }
@@ -402,6 +410,7 @@ private struct ComponentPanel: View {
         }
         .onDisappear {
             filePreview = nil
+            contentPreview = nil
             if isMetric { clearMetric() }
             stopReading()
             work?.cancel()
@@ -440,6 +449,7 @@ private struct ComponentPanel: View {
         selectionRead?.cancel()
         fileReceipt = nil
         filePreview = nil
+        contentPreview = nil
         message = nil
         highlight = nil
         for id in changed { data[id] = nil; offers[id] = nil }
@@ -548,6 +558,7 @@ private struct ComponentPanel: View {
         stopReading()
         fileReceipt = nil
         filePreview = nil
+        contentPreview = nil
         data = [:]
         offers = [:]
         form = ComponentActionForm()
@@ -563,7 +574,8 @@ private struct ComponentPanel: View {
             : form.begin(action, row: row, data: data)
         let fileAction = client.nativeFileAction(action,page:binding)
         let interactive = fileAction == "preview" || (fileAction == "read" && input.flag("transfer"))
-        guard !interactive || !readOnly else { throw ComponentPage.Invalid.unsupported }
+        guard !readOnly || (!interactive && !client.nativeContentAction(action,page:binding))
+        else { throw ComponentPage.Invalid.unsupported }
         let response = try await client.pageRequest("invoke", binding: binding, fields: [
             "operation": .string(action.text("operation")),
             "input": input, "source": .string(action.fieldID),
@@ -600,6 +612,7 @@ private struct ComponentPanel: View {
     private func apply(approval: ComponentJSON? = nil, _ operation: () async throws -> ComponentJSON) async {
         busy = true
         let submitted = form.fields
+        let epoch = client.epoch
         message = nil
         do {
             let response = try await operation()
@@ -608,8 +621,15 @@ private struct ComponentPanel: View {
             form.result = nil
             if response.text("status") == "denied" { await revoke(); return }
             if try process(response) {
-                if submitted == form.fields { form.result = response["data"] }
                 let action = form.actionID.flatMap { page?.action($0) }
+                if var output = response["data"], output["contentPreview"] != nil {
+                    guard submitted == form.fields, epoch == client.epoch,
+                          let action, client.nativeContentAction(action,page:binding) else { throw CancellationError() }
+                    contentPreview = try ComponentContentPreview(output:&output,epoch:epoch)
+                    form.result = output
+                    return
+                }
+                if submitted == form.fields { form.result = response["data"] }
                 let execution = action.flatMap { client.nativeDocumentExecution($0,page:binding) }
                 // A read/stage never changes the original. A committed write
                 // must refresh; its receipt outlives the invalidated row.
