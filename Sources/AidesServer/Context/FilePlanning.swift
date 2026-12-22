@@ -30,11 +30,10 @@ struct FilePlanning: Sendable {
         let value: CJ
     }
 
-    private let nonce = String(UUID().uuidString.prefix(8))
     private var references = [String:Reference]()
 
     private mutating func issue(_ value: CJ, _ role: Role, _ scope: Scope) -> CJ {
-        let alias = "f" + String(references.count + 1) + "-" + nonce
+        let alias = "f" + String(references.count + 1) + "-" + String(UUID().uuidString.prefix(8))
         references[alias] = Reference(scope: scope, role: role, value: value)
         return .string(alias)
     }
@@ -123,10 +122,10 @@ struct FilePlanning: Sendable {
             }
             let more = rows.count < items.count || fields["more"] == .bool(true)
             let offset = (input["offset"]?.intValue ?? 0) + rows.count
-            for key in ["more", "offset"] {
-                fields[key] = key == "more" ? .bool(more) : .int(offset)
-                plan[key] = fields[key]
-            }
+            fields["more"] = .bool(more)
+            fields["offset"] = .int(offset)
+            plan["more"] = fields["more"]
+            plan["offset"] = fields["offset"]
             fields["items"] = .array(rows)
             plan["items"] = .array(visible)
             if (1...32).contains(tokens.count) {
@@ -136,8 +135,13 @@ struct FilePlanning: Sendable {
             let action = profile == "rename" ? "move" : input["action"]?.stringValue
             let moves = profile == "rename" ? proposals : input["items"]
             if let action, let moves, let items = fields["items"]?.arrayValue, !items.isEmpty,
-               items.count == moves.arrayValue?.count, items.allSatisfy({ $0["status"] == .string("ready") }),
-               try JSONEncoder.sortedComponent(moves).count <= 7500 {
+               items.count == moves.arrayValue?.count, items.allSatisfy({ $0["status"] == .string("ready") }) {
+                var review: [String:CJ] = ["items":moves]
+                review["resource"] = input["resource"]
+                guard try JSONEncoder.sortedComponent(.object(review)).count <= 8192 else {
+                    let partial = CJ.object(["partial":.bool(true), "reason":.string("Approval input too large. Choose fewer files.")])
+                    return Result(planning: partial, evidence: partial, partial: true)
+                }
                 plan["proposals"] = issue(moves, .proposals(action), scope)
             }
         }
