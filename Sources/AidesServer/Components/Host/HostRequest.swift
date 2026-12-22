@@ -130,6 +130,10 @@ extension ComponentInvocation {
            op["execution"]?["profile"]?["id"] == .string("outlook") {
             return try await OutlookService.review(hostRequest(op,state:state,grant:grant,reviewing:true))
         }
+        if op["execution"]?["capability"] == .string("service"),
+           let profile = op["execution"]?["profile"]?["id"]?.stringValue, MailComposeService.providers[profile] != nil {
+            return try await MailComposeService.review(hostRequest(op,state:state,grant:grant,reviewing:true))
+        }
         guard op["execution"]?["capability"] == .string("file") else { return nil }
         #if DEBUG
         if delivery.testHostHandler != nil { return nil }

@@ -7,7 +7,7 @@ private actor HostFileBuffer {
 }
 
 enum HostFiles {
-    private static let attachmentProviders: Set<String> = ["fastmail","outlook"]
+    private static let attachmentProviders: Set<String> = ["fastmail","outlook","imap","icloud","smtp","icloudsmtp"]
 
     static func scope(_ request: HostRequest) async throws -> HostFileScope {
         try await request.check()

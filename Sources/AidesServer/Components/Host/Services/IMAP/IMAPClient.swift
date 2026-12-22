@@ -14,8 +14,6 @@ struct IMAPClient: Sendable {
         let account = try session.principal()
         let route = session.route
         let request = session.request
-        let domain = account.subject.split(separator: "@").last.map { String($0).lowercased() } ?? ""
-        let apple = ["icloud.com","me.com","mac.com"]
         guard case .specialized = route.endpoint, account.method == "appPassword",
               route.action == request.action, request.operation["id"] == .string(route.operation),
               route.callers.contains(request.caller), request.selector == nil ||
@@ -26,28 +24,39 @@ struct IMAPClient: Sendable {
               session.request.target == account.owner, !account.expired,
               route.scopes.isSubset(of: account.scopes), !route.scopes.isEmpty
         else { throw ComponentAdapterError.denied }
-        switch route.profile {
+        endpoint = try Self.endpoint(account)
+        self.session = session
+        let binding = session.request.binding
+        namespace = try TaskBasis.fingerprint([account.workspace, account.installation, account.id, account.generation,
+                                               account.owner, binding.area, binding.id, binding.generation])
+    }
+
+    static func endpoint(_ account:HostAccount) throws -> ServiceEndpoint {
+        guard account.method == "appPassword", account.entry == account.declaration else {
+            throw ComponentAdapterError.denied
+        }
+        if account.subject.contains("@") { _ = try MailCompose.address(account.subject) }
+        let domain = account.subject.split(separator: "@").last.map { String($0).lowercased() } ?? ""
+        let apple = ["icloud.com","me.com","mac.com"]
+        switch account.declaration {
         case "icloud":
             let preset = "imaps://imap.mail.me.com:993"
-            guard route.origin == "https://imap.mail.me.com", !account.privateNetwork,
+            guard account.origin == "https://imap.mail.me.com", !account.privateNetwork,
                   !account.subject.contains("@") || apple.contains(domain),
                   account.endpoint == nil || account.endpoint == preset else { throw ComponentAdapterError.denied }
-            endpoint = try ServiceEndpoint(official: preset)
+            return try ServiceEndpoint(official: preset)
         case "imap":
-            guard route.origin == "https://imap.invalid", let address = account.endpoint
+            guard account.origin == "https://imap.invalid", let address = account.endpoint
             else { throw ComponentAdapterError.denied }
-            endpoint = try ServiceEndpoint(bound: address, privateNetwork: account.privateNetwork)
+            let endpoint = try ServiceEndpoint(bound: address, privateNetwork: account.privateNetwork)
             let host = endpoint.host
             let blocked = apple + ["gmail.com","googlemail.com","google.com","googleapis.com","googleusercontent.com"]
             guard endpoint.scheme == "imaps", !blocked.contains(where: {
                 host == $0 || host.hasSuffix("." + $0) || domain == $0 || domain.hasSuffix("." + $0)
             }) else { throw ComponentAdapterError.denied }
+            return endpoint
         default: throw ComponentAdapterError.denied
         }
-        self.session = session
-        let binding = session.request.binding
-        namespace = try TaskBasis.fingerprint([account.workspace, account.installation, account.id, account.generation,
-                                               account.owner, binding.area, binding.id, binding.generation])
     }
 
     func require(_ scopes: String...) throws {

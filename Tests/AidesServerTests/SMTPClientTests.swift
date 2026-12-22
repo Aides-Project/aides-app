@@ -106,7 +106,7 @@ struct SMTPClientTests {
 
     // Use real installation, account vault, binding and persisted workspace.
     // Simulate only the M7 draft and the gateway's already-approved dispatch.
-    private func setup(_ service:AidesService, host:AidesServer.Host, cloud:Bool, mismatch:Bool) async throws -> ComponentBinding {
+    func setup(_ service:AidesService, host:AidesServer.Host, cloud:Bool, mismatch:Bool) async throws -> ComponentBinding {
         let owner = PairedDevice(name:"Host"), area = Area(name:"Area",icon:.book,sortOrder:0)
         let profile = cloud ? "icloudsmtp" : "smtp"
         let origin = cloud ? "https://smtp.mail.me.com" : "https://smtp.invalid"
@@ -140,7 +140,7 @@ struct SMTPClientTests {
         var fields: [String:CJ] = ["action":.string("connect"),"installation":.id(installation),
             "entry":.string(profile),"origin":.string(origin),"declaration":.string(profile),"name":.string("Test"),
             "method":.string("appPassword"),"subject":.string(cloud ? "sender@icloud.com" : "me@example.test"),
-            "scopes":.array([.string("mail.send"),.string("mail.attachment")]),"secret":.string("smtp-only"),
+            "scopes":.array([.string("mail.send"),.string("mail.attachment"),.string("mail.draft")]),"secret":.string("smtp-only"),
             "hostCapabilities":HostCapability.advertisement,"revision":.int(await service.store.snapshot().contextRevision ?? 0)]
         if !cloud { fields["endpoint"] = .string(mismatch ? "smtps://other.test:465" : "smtps://origin.test:465") }
         let result = try await OperationGateway(registry:registry).manage(.object(fields),device:owner.id,service:service)
@@ -152,7 +152,7 @@ struct SMTPClientTests {
         }
     }
 
-    private func prepare(_ service:AidesService, host:AidesServer.Host, binding:ComponentBinding, transport:ServiceTransport,
+    func prepare(_ service:AidesService, host:AidesServer.Host, binding:ComponentBinding, transport:ServiceTransport,
                          id:UUID, input:CJ, gate:URL? = nil) async throws -> ServiceSession {
         let state = await service.store.snapshot()
         let owner = try #require(state.devices?.host)
