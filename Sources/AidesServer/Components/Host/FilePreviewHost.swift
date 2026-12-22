@@ -7,12 +7,15 @@ enum FilePreviewHost {
         guard request.caller == "view", request.action == "preview", request.capability == "file"
         else { throw ComponentAdapterError.denied }
         guard let input = request.input.objectValue, Set(input.keys).isSubset(of:["handle","resource","compare","page"]),
-              let token = input["handle"]?.stringValue,
+              let selection = input["handle"], let token = selection.stringValue ?? selection["handle"]?.stringValue,
               input["compare"] == nil || input["compare"]?.stringValue != nil,
               let page = (input["page"] ?? .int(1)).intValue, page > 0
         else { throw ComponentAdapterError.invalid }
         let scope = try await HostFiles.scope(request)
         let file = try await HostFileVault.shared.resolve(token,scope:scope,action:"read")
+        // A v4 action can pass the entire $result.file from a format
+        // operation. A caller-supplied name, digest or type has no authority.
+        let descriptor = try stagedDescriptor(selection,token:token,file:file)
         let ext = (file.name as NSString).pathExtension.lowercased()
         let old = input["compare"]?.stringValue
         let projection: CJ
@@ -45,8 +48,17 @@ enum FilePreviewHost {
         var fields = file.metadata(token).objectValue ?? [:]
         fields.removeValue(forKey:"handle")
         fields["preview"] = projection
+        fields["file"] = descriptor
         try await request.check()
         return .object(fields)
+    }
+
+    static func stagedDescriptor(_ selection:CJ, token:String, file:HostFile) throws -> CJ? {
+        guard selection.objectValue != nil else { return nil }
+        guard case .staged(_,let digest) = file.source else { throw ComponentAdapterError.denied }
+        let expected = file.metadata(token,digest:digest)
+        guard expected == selection else { throw ComponentAdapterError.denied }
+        return expected
     }
 
     private static func readText(_ request: HostRequest, token:String, name:String) async throws -> String {
