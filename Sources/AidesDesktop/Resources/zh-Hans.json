@@ -1,6 +1,13 @@
 {
   "Copy verification failed. Access is paused until the collection can be verified on restart.": "资料副本校验失败，已暂停访问。重启时将再次校验。",
   "This local time is missing or ambiguous. Choose another time.": "此当地时间不存在或有歧义。请选择其他时间。",
+  "Files on the workspace host": "工作区主机上的文件",
+  "Read file contents": "读取文件内容",
+  "Edit original files": "编辑原件",
+  "Move original files": "移动原件",
+  "Remove original files": "移除原件",
+  "Create new files": "创建新文件",
+  "Choose output folder for new files…": "选取新文件的输出文件夹…",
   "Revoke folder access": "撤销文件夹访问权限",
   "Allow managed writes": "允许管理组件写入",
   "Read-only fields": "只读字段",

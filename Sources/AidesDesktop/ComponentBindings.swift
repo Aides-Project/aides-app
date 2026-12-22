@@ -196,9 +196,16 @@ private struct ComponentBindingEditor: View {
     @ViewState private var confirmDiscard = false
 
     private var hasEdits: Bool {
-        directory != nil || (original != nil && original != draft.value)
+        fileChoices.changed || directory != nil || (original != nil && original != draft.value)
     }
     @ViewState private var directory: URL?
+    @ViewState private var fileChoices = ComponentFileChoices()
+    private var offersFilePicker: Bool {
+        connector?.items("operations").contains { op in
+            op["execution"]?.text("adapter") == "host" &&
+                ["file", "format"].contains(op["execution"]?.text("capability") ?? "")
+        } == true
+    }
     @ViewState private var error: String?
     @Environment(\.dismiss) private var dismiss
 
@@ -308,7 +315,11 @@ private struct ComponentBindingEditor: View {
                     ForEach(TimeZone.knownTimeZoneIdentifiers,id:\.self) { Text(verbatim:$0).tag($0) }
                 }.desktopSelectionControl()
             }
-            if connector.items("resources").contains(where: { $0.text("type") != "documents" }) {
+            if offersFilePicker {
+                ComponentFilePicker(local: workspace.isLocalMode, current: draft.value["fileSelections"] ?? .object([:]),
+                                    choices: $fileChoices, error: $error)
+            }
+            if !offersFilePicker && connector.items("resources").contains(where: { $0.text("type") != "documents" }) {
                 TextField("", text: Binding(
                     get: { draft.value.strings("resources").joined(separator: "\n") },
                     set: { put("resources", .array($0.components(separatedBy: "\n").map(ComponentJSON.string))) }
@@ -390,8 +401,20 @@ private struct ComponentBindingEditor: View {
         Task {
             do {
                 var binding = draft.value
-                let resources = binding.strings("resources").map(\.trimmed).filter { !$0.isEmpty }
+                var resources = binding.strings("resources").map(\.trimmed).filter { !$0.isEmpty }
+                if offersFilePicker && resources.isEmpty {
+                    resources = [connector?.items("resources").first?.fieldID ?? "files"]
+                }
                 binding = binding.updating("resources", .array(resources.map(ComponentJSON.string)))
+                var staged = [URL]()
+                defer { for file in staged { try? FileManager.default.removeItem(at: file) } }
+                if fileChoices.changed {
+                    binding = binding.updating("revokeFiles", .array(fileChoices.removed.sorted().map(ComponentJSON.string)))
+                    if !fileChoices.pins.isEmpty {
+                        let root = try await workspace.componentHandoff().appending(path: "Context")
+                        (binding, staged) = try fileChoices.stage(binding, in: root)
+                    }
+                }
                 if let directory {
                     let token = UUID()
                     let root = try await workspace.componentHandoff().appending(path: "Context")
