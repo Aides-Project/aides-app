@@ -22,7 +22,7 @@ enum CloudflareService: ServiceAdapter {
     static let routes: [ServiceRoute] = [
         route("zones", ["zone.read"], inputs: ["cursor"]),
         route("zone", ["zone.read"], widget: true),
-    ] + CloudflareAPI.inventoryRoutes + CloudflareAPI.analyticsRoutes
+    ] + CloudflareAPI.inventoryRoutes + CloudflareAPI.analyticsRoutes + CloudflareAPI.dnsRoutes
 
     static func execute(_ session: ServiceSession) async throws -> CJ {
         let api = try CloudflareAPI(session)
@@ -161,6 +161,8 @@ struct CloudflareAPI {
         let current = try zone(response["result"] ?? .null, expected: zoneID)
         let name = try current.field("name")
         switch operation {
+        case "dns","dnscreate","dnsupdate","dnsdelete": return try await dns(name)
+        case "purge": return try await purge(name)
         case "traffic","security","refresh": return try await analytics()
         case "settings": return try await settings()
         case "certificates": return try await certificates()
