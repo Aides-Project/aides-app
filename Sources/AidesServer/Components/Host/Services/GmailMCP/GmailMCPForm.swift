@@ -55,6 +55,7 @@ struct GmailMCPForm: Sendable {
                   names.insert(label).inserted else { throw ComponentAdapterError.unavailable }
             return .init(id:value,label:try GmailMCPScreen.text(label,limit:512))
         }
+        if tool == "trash_message", choices.count != 2 { throw ComponentAdapterError.unavailable }
         self.tool = tool
         self.operationID = operationID
         self.expiresAt = now.addingTimeInterval(300)

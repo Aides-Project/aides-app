@@ -79,6 +79,9 @@ class Peer(http.server.BaseHTTPRequestHandler):
             prompt = {"type": "string", "title": "Allow this action?",
                       "enum": ["DENY_ONCE", "ALLOW_ONCE", "ALLOW_TOOL_ALWAYS"],
                       "enumNames": ["拒绝", "仅本次允许", "始终允许此工具"]}
+            if name == "trash_message" and mode != "persistentTrash":
+                prompt["enum"].pop()
+                prompt["enumNames"].pop()
             schema = {"type": "object", "required": ["approval_choice"], "properties": {"approval_choice": prompt}}
             form = {"method": "elicitation/create",
                     "params": {"message": "**Preview**\nOriginal", "mode": "form", "requestedSchema": schema}}
