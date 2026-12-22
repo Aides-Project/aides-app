@@ -1,5 +1,6 @@
 import AidesCore
 import SwiftUI
+import AppKit
 
 extension ComponentJSON {
     var accountDetail: String {
@@ -48,7 +49,8 @@ struct ComponentAccountDraft {
         return connector?.items("connections").filter { ids.contains($0.fieldID) } ?? []
     }
 
-    func fields(installation:String,entry:String,choices:[ComponentJSON],replacing:ComponentJSON?) -> [String:ComponentJSON]? {
+    func fields(installation:String,entry:String,choices:[ComponentJSON],replacing:ComponentJSON?,
+                allowedOAuthScopes: [String] = []) -> [String:ComponentJSON]? {
         var payload = [String:ComponentJSON]()
         if let replacing {
             guard replacing.text("installation") == installation, replacing.text("entry") == entry,
@@ -64,7 +66,10 @@ struct ComponentAccountDraft {
                 return payload
             }
             guard let choice = choices.first(where:{ $0.fieldID == declaration }), !subject.trimmed.isEmpty,
-                  ["appPassword","token"].contains(method), choice.text("origin").hasPrefix("https://") else { return nil }
+                  ["appPassword","token","oauth"].contains(method), choice.text("origin").hasPrefix("https://") else { return nil }
+            if method == "oauth" {
+                guard endpoint.isEmpty, !privateNetwork, !limited, Set(scopes).isSubset(of:allowedOAuthScopes) else { return nil }
+            }
             payload["subject"] = .string(subject.trimmed)
             payload["method"] = .string(method)
             payload["origin"] = choice["origin"]
@@ -90,6 +95,8 @@ struct ComponentAccountEditor: View {
     var replacing: ComponentJSON?
     @ViewState private var draft = ComponentAccountDraft()
     @ViewState private var secret = ""
+    @ViewState private var profiles: [ComponentJSON] = []
+    @ViewState private var signIn: Task<Void,Never>?
     @ViewState private var confirmDiscard = false
     @ViewState private var error: String?
     @Environment(\.dismiss) private var dismiss
@@ -101,8 +108,12 @@ struct ComponentAccountEditor: View {
         !secret.isEmpty || !draft.name.isEmpty || !draft.origin.isEmpty || !draft.subject.isEmpty ||
             !draft.endpoint.isEmpty || draft.limited || draft.scopeText != (replacing?.strings("scopes").joined(separator:", ") ?? "")
     }
+    private var oauthScopes: [String] {
+        guard let choice = choices.first(where:{ $0.fieldID == draft.declaration }) else { return [] }
+        return profiles.first { $0["origin"] == choice["origin"] && $0["declaration"] == choice["id"] }?.strings("scopes") ?? []
+    }
     private var fields: [String:ComponentJSON]? {
-        draft.fields(installation:item.fieldID,entry:entry.fieldID,choices:choices,replacing:replacing)
+        draft.fields(installation:item.fieldID,entry:entry.fieldID,choices:choices,replacing:replacing,allowedOAuthScopes:oauthScopes)
     }
 
     var body: some View {
@@ -127,22 +138,46 @@ struct ComponentAccountEditor: View {
                             .desktopInput(label:L10n.text("Service origin"))
                     } else { service }
                 }
-                if !choices.isEmpty || replacing != nil {
+                if draft.method == "oauth" {
+                    Text(L10n.text("Choose permissions for this account. Sign in on the host Mac using your browser."))
+                        .desktopUIFont(.callout)
+                    ForEach(oauthScopes,id:\.self) { scope in
+                        Toggle(isOn:Binding(get:{ draft.scopes.contains(scope) },set:{ enabled in
+                            var selected = Set(draft.scopes)
+                            if enabled { selected.insert(scope) } else { selected.remove(scope) }
+                            draft.scopeText = selected.sorted().joined(separator:", ")
+                        })) { Text(verbatim:scope) }.toggleStyle(.switch)
+                    }
+                } else if !choices.isEmpty || replacing != nil {
                     TextField("",text:$draft.scopeText).desktopInput(label:L10n.text("Scopes, separated by commas"))
                     Toggle(L10n.text("Limit access time"),isOn:$draft.limited).toggleStyle(.switch)
                     if draft.limited { DatePicker(L10n.text("Expires"),selection:$draft.expiry).desktopSelectionControl() }
                 }
-                SecureField("",text:$secret).desktopInput(label:draft.method == "token" ?
-                    L10n.text("Access token") : L10n.text("App-specific password"))
+                if draft.method != "oauth" {
+                    SecureField("",text:$secret).desktopInput(label:draft.method == "token" ?
+                        L10n.text("Access token") : L10n.text("App-specific password"))
+                }
             }.formStyle(.grouped).disabled(client.busy)
+            if signIn != nil {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text(L10n.text("Waiting for browser sign-in…")).desktopUIFont(.callout)
+                }
+            }
             if let error { Text(error).foregroundStyle(DesktopWarning()) }
             HStack {
                 Button(L10n.text("Cancel")) {
+                    if let signIn { signIn.cancel(); return }
                     if dirty { confirmDiscard = true } else { dismiss() }
-                }.keyboardShortcut(.cancelAction).disabled(client.busy)
+                }.keyboardShortcut(.cancelAction).disabled(client.busy && signIn == nil)
                 Spacer()
-                Button(replacing == nil ? L10n.text("Connect") : L10n.text("Replace credential")) { connect() }
-                    .disabled(client.busy || !workspace.isLocalMode || secret.isEmpty || fields == nil)
+                if draft.method == "oauth" {
+                    Button(L10n.text("Sign in with browser")) { startSignIn() }
+                        .disabled(client.busy || signIn != nil || !workspace.isLocalMode || fields == nil)
+                } else {
+                    Button(replacing == nil ? L10n.text("Connect") : L10n.text("Replace credential")) { connect() }
+                        .disabled(client.busy || !workspace.isLocalMode || secret.isEmpty || fields == nil)
+                }
             }
         }.padding(20).frame(width:540,height:choices.isEmpty && replacing == nil ? 395 : (replacing == nil ? 605 : 555))
         .interactiveDismissDisabled(client.busy || dirty)
@@ -156,7 +191,13 @@ struct ComponentAccountEditor: View {
                 draft.method = replacing.text("method")
             } else if choices.count == 1 { draft.declaration = choices[0].fieldID }
         }
-        .onDisappear { secret = "" }
+        .task {
+            guard replacing == nil, !choices.isEmpty, workspace.isLocalMode,
+                  (try? workspace.authenticated().endpoint.isLoopback) == true, let id = client.catalog?["workspaceID"]
+            else { return }
+            profiles = (try? await client.request("oauthProfiles",["workspaceID":id]).items("profiles")) ?? []
+        }
+        .onDisappear { signIn?.cancel(); secret = "" }
     }
 
     @ViewBuilder private var service: some View {
@@ -167,6 +208,7 @@ struct ComponentAccountEditor: View {
             }
         }.desktopSelectionControl().onChange(of:draft.declaration) { _,_ in
             secret = ""
+            if draft.method == "oauth" { draft.method = "token" }
             draft.scopeText = ""
             draft.endpoint = ""
             draft.privateNetwork = false
@@ -174,7 +216,20 @@ struct ComponentAccountEditor: View {
         Picker(L10n.text("Connection method"),selection:$draft.method) {
             Text(L10n.text("Access token")).tag("token")
             Text(L10n.text("App-specific password")).tag("appPassword")
-        }.desktopSelectionControl().onChange(of:draft.method) { _,_ in secret = "" }
+            if !oauthScopes.isEmpty { Text(verbatim:"OAuth").tag("oauth") }
+        }.desktopSelectionControl().onChange(of:draft.method) { old,new in
+            secret = ""
+            if old == "oauth" || new == "oauth" {
+                draft.endpoint = ""
+                draft.privateNetwork = false
+                draft.scopeText = ""
+                draft.limited = false
+            }
+        }
+        if draft.method != "oauth" { customEndpoint }
+    }
+
+    @ViewBuilder private var customEndpoint: some View {
         DisclosureGroup(L10n.text("Custom endpoint (optional)")) {
             TextField("",text:$draft.endpoint).desktopInput(label:L10n.text("Service origin"))
                 .onChange(of:draft.endpoint) { _,_ in draft.privateNetwork = false; secret = "" }
@@ -184,6 +239,25 @@ struct ComponentAccountEditor: View {
         }
         if !draft.endpoint.trimmed.isEmpty {
             Text(verbatim:draft.endpoint.trimmed).desktopUIFont(.callout).textSelection(.enabled)
+        }
+    }
+
+    private func startSignIn() {
+        error = nil
+        signIn = Task {
+            defer { signIn = nil }
+            do {
+                guard workspace.isLocalMode, try workspace.authenticated().endpoint.isLoopback,
+                      var payload = fields, client.installations.contains(item) else { throw ServerError.invalidResponse }
+                payload["workspaceID"] = client.catalog?["workspaceID"]
+                let authorized = try await client.signIn(payload,at:revision) { NSWorkspace.shared.open($0) }
+                if authorized { dismiss() }
+                else { error = L10n.text("Authorization denied.") }
+            } catch {
+                if !Task.isCancelled {
+                    self.error = L10n.text("Sign-in failed or expired. Check the account and permissions, then try again.")
+                }
+            }
         }
     }
 
@@ -202,3 +276,14 @@ struct ComponentAccountEditor: View {
         }
     }
 }
+
+#if DEBUG
+extension ComponentAccountEditor {
+    init(preview workspace: Workspace, client: ComponentClient, item: ComponentJSON, entry: ComponentJSON,
+         draft: ComponentAccountDraft, profiles: [ComponentJSON]) {
+        self.init(workspace:workspace,client:client,revision:1,item:item,entry:entry)
+        _draft = ViewState(initialValue:draft)
+        _profiles = ViewState(initialValue:profiles)
+    }
+}
+#endif

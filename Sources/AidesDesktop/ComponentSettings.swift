@@ -302,9 +302,14 @@ struct ComponentSources: View {
                         Button(L10n.text("Disconnect"), role: .destructive) {
                             confirmation = ComponentConfirmation(title: L10n.text("Disconnect account?"),
                                 summary: [connection.fieldName,connection.accountDetail,connection.fieldID,
-                                    L10n.text("This disconnects all Areas. Revoke the credential separately with the provider.")].joined(separator:"\n"),
+                                    connection.text("method") == "oauth" ?
+                                        L10n.text("This disconnects all Areas. Aides will also request revocation if the provider supports it.") :
+                                        L10n.text("This disconnects all Areas. Revoke the credential separately with the provider.")].joined(separator:"\n"),
                                 button: L10n.text("Disconnect"), destructive: true) {
-                                try await client.change("disconnect", ["connection": .string(connection.fieldID)], at: revision)
+                                let result = try await client.change("disconnect", ["connection": .string(connection.fieldID)], at: revision)
+                                if connection.text("method") == "oauth", result.text("provider") != "accepted" {
+                                    error = L10n.text("Disconnected locally. Revocation was not confirmed. Revoke access with the provider.")
+                                }
                             }
                         }
                     }

@@ -54,6 +54,57 @@ struct ComponentAccountDraftTests {
         #expect(fields(row) == nil)
     }
 
+    @Test func oauthRequiresAHostProfileAndNoManualCredential() throws {
+        let service = ComponentJSON.object(["id":.string("main"),"origin":.string("https://example.org")])
+        var draft = ComponentAccountDraft(name:"Work",declaration:"main",method:"oauth",subject:"tenant-one",scopeText:"list")
+        func make(_ scopes: [String]) -> [String:ComponentJSON]? {
+            draft.fields(installation:"install",entry:"source",choices:[service],replacing:nil,allowedOAuthScopes:scopes)
+        }
+        #expect(make([]) == nil)
+        #expect(make(["other"]) == nil)
+        let fields = try #require(make(["list","details"]))
+        #expect(fields["secret"] == nil && fields["endpoint"] == nil && fields["method"] == .string("oauth"))
+        draft.endpoint = "https://other.example"
+        #expect(make(["list"]) == nil)
+        #expect(L10n.lookup("Sign in with browser",language:.simplifiedChinese) == "在浏览器中登录")
+    }
+
+    @Test func browserAndCancel() async throws {
+        let workspace = ComponentJSON.string(UUID().uuidString)
+        let flow = ComponentJSON.string(UUID().uuidString)
+        let payload = ["method":ComponentJSON.string("oauth"),"workspaceID":workspace]
+        for mode in ["success","denied","insecure","unavailable"] {
+            var actions = [String]()
+            let client = ComponentClient(area:nil) { p in
+                let action = p["action"]?.stringValue ?? ""
+                #expect(p["secret"] == nil)
+                if action == "catalog" { return .object(["workspaceID":workspace,"revision":.number(1),"installations":.array([])]) }
+                actions.append(action)
+                if action == "oauthBegin" {
+                    #expect(p["hostCapabilities"] == HostCapability.advertisement)
+                    return .object(["flow":flow,"authorization":.string(mode == "insecure" ? "file:///tmp" : "https://origin.test/start")])
+                }
+                #expect(p == ["action":.string(action),"workspaceID":workspace,"flow":flow])
+                return mode == "denied" ? .object(["denied":.bool(true)]) : .object(["connection":.string(UUID().uuidString)])
+            }
+            await client.refresh(force:true)
+            if mode == "insecure" || mode == "unavailable" {
+                await #expect(throws:(any Error).self) {
+                    try await client.signIn(payload,at:1) { _ in
+                        #expect(mode == "unavailable")
+                        return false
+                    }
+                }
+                #expect(actions == ["oauthBegin","oauthCancel"])
+            } else {
+                let result = try await client.signIn(payload,at:1) { $0.absoluteString == "https://origin.test/start" }
+                #expect(result == (mode == "success"))
+                #expect(actions == ["oauthBegin","oauthPoll"])
+            }
+            #expect(!client.busy && client.catalog?["authorization"] == nil)
+        }
+    }
+
     @Test func accountRequestsNegotiateCapabilitiesAndDoNotCacheSecrets() async throws {
         var actions = [String]()
         let client = ComponentClient(area:nil) { payload in
@@ -103,10 +154,18 @@ extension ComponentAccountDraftTests {
             for dark in [false,true] {
                 local.language = dark ? .simplifiedChinese : .english
                 let type = DesktopTypography(ui:dark ? 18 : 14)
-                for replacing in [false,true] {
-                    let body = ComponentAccountEditor(workspace:workspace,client:client,revision:1,item:item,
-                        entry:entry,replacing:replacing ? account : nil)
-                        .background(Color(nsColor:.windowBackgroundColor))
+                for mode in ["connect","replace","oauth"] {
+                    let replacing = mode == "replace"
+                    let editor: ComponentAccountEditor
+                    if mode == "oauth" {
+                        let profile = ComponentJSON.object(["origin":row["origin"]!,"declaration":.string("work"),"scopes":account["scopes"]!])
+                        let draft = ComponentAccountDraft(name:"Demo",declaration:"work",method:"oauth",subject:"demo-user",scopeText:"files.read")
+                        editor = ComponentAccountEditor(preview:workspace,client:client,item:item,entry:entry,draft:draft,profiles:[profile])
+                    } else {
+                        editor = ComponentAccountEditor(workspace:workspace,client:client,revision:1,item:item,
+                            entry:entry,replacing:replacing ? account : nil)
+                    }
+                    let body = editor.background(Color(nsColor:.windowBackgroundColor))
                         .environment(\.desktopTypography,type).environment(\.colorScheme,dark ? .dark : .light)
                         .font(type.uiFont(.body))
                     let rect = NSRect(x:0,y:0,width:540,height:replacing ? 555 : 605)
@@ -121,7 +180,7 @@ extension ComponentAccountDraftTests {
                     view.layoutSubtreeIfNeeded()
                     let image = try #require(view.bitmapImageRepForCachingDisplay(in:view.bounds))
                     view.cacheDisplay(in:view.bounds,to:image)
-                    let name = (replacing ? "replace" : "connect") + (dark ? "-zh-dark" : "-en-light") + ".png"
+                    let name = mode + (dark ? "-zh-dark" : "-en-light") + ".png"
                     let bytes = try #require(image.representation(using:.png,properties:[:]))
                     try bytes.write(to:folder.appending(path:name))
                 }

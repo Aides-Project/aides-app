@@ -10,7 +10,7 @@ enum AccountHost {
         try await request.check()
         // Local credential availability only. Never ping a provider from a
         // read-only status operation, or return names, endpoints or IDs.
-        let status = secret.map { $0.expired ? "expired" : "connected" } ?? "unavailable"
+        let status = secret.map { $0.refreshPending == true || ($0.expired && $0.refresh == nil) ? "expired" : "connected" } ?? "unavailable"
         return .object(["status":.string(status)])
     }
 }
@@ -39,7 +39,12 @@ extension HostRequest {
         guard ["service","sync"].contains(capability), let host, !scopes.isEmpty,
               scopes.isSubset(of:principal.scopes), try await account() == principal
         else { throw ComponentAdapterError.denied }
-        let secret = try HostAccountVault(host:host).read(principal)
+        let secret: HostAccountSecret
+        if principal.method == "oauth" {
+            secret = try await OAuthCoordinator.current.credential(principal,host:host,store:store,check:check)
+        } else {
+            secret = try HostAccountVault(host:host).read(principal)
+        }
         guard !secret.expired else { throw ComponentAdapterError.unavailable }
         try await check()
         return secret.access

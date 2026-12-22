@@ -124,7 +124,16 @@ struct HostAccountSecret: Codable, Sendable {
     let access: String
     let refresh: String?
     let expiresAt: Int?
-    let version: UUID
+    private(set) var version: UUID
+    private(set) var refreshPending: Bool?
+
+    func claimingRefresh() -> Self {
+        var copy = self
+        copy.version = UUID()
+        copy.refreshPending = true
+        return copy
+    }
+
     let oauth: OAuthRegistration?
 
     init(access: String, refresh: String? = nil, expiresAt: Int? = nil, oauth: OAuthRegistration? = nil) throws {

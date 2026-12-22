@@ -153,7 +153,7 @@ final class ComponentClient {
         try Task.checkCancellation()
         var payload = fields
         payload["action"] = .string(action)
-        if ["catalog","bind","page","invoke","approve","automate","connect","rotateAccount"].contains(action) {
+        if ["catalog","bind","page","invoke","approve","automate","connect","rotateAccount","oauthBegin"].contains(action) {
             payload["hostCapabilities"] = HostCapability.advertisement
         }
         let value = try await transport(payload)
@@ -172,6 +172,45 @@ final class ComponentClient {
         let result = try await request(action, payload)
         await refresh(force: true)
         return result
+    }
+
+    /// Browser authorization stays with the verified workspace host. Only
+    /// opaque flow IDs travel on the return path, never a code or a token.
+    func signIn(_ fields: Payload, at expected: Int, open: (URL) -> Bool) async throws -> Bool {
+        guard !busy, revision == expected, let workspace = catalog?["workspaceID"],
+              fields["workspaceID"] == workspace, fields["method"] == .string("oauth"),
+              fields["secret"] == nil else { throw ServerError.invalidResponse }
+        busy = true
+        defer { busy = false }
+        var input = fields
+        input["revision"] = .number(Double(expected))
+        let response = try await request("oauthBegin",input)
+        guard let flow = response["flow"], UUID(uuidString:flow.stringValue ?? "") != nil else {
+            throw ServerError.invalidResponse
+        }
+        let lookup: Payload = ["workspaceID":workspace,"flow":flow]
+        do {
+            guard let url = URL(string:response.text("authorization"),encodingInvalidCharacters:false),
+                  url.scheme == "https", url.host != nil, url.user == nil, url.password == nil,
+                  url.fragment == nil, open(url) else { throw ServerError.invalidResponse }
+            let start = epoch
+            let deadline = ContinuousClock.now + .seconds(300)
+            while ContinuousClock.now < deadline && epoch == start {
+                let result = try await request("oauthPoll",lookup)
+                if result.flag("denied") { return false }
+                if result["connection"] != nil {
+                    await refresh(force:true)
+                    return true
+                }
+                guard result.flag("pending") else { throw ServerError.invalidResponse }
+                try await Task.sleep(for:.seconds(1))
+            }
+            throw ServerError.invalidResponse
+        } catch {
+            // Cleanup must also run if the parent sheet task was cancelled.
+            await Task { _ = try? await request("oauthCancel",lookup) }.value
+            throw error
+        }
     }
 
     /// A failed HTTP response after a write says nothing about delivery.
