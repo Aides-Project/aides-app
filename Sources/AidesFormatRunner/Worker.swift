@@ -50,6 +50,7 @@ struct FormatJob {
         let job = Self(action: action, params: params, files: files, hasSource: source,
                        extensionName: request["extensionName"]?.stringValue)
         switch profile {
+        case "preview": return try PreviewFormat.run(job)
         case "text": return try TextFormat.run(job)
         case "pdf": return try PDFFormat.run(job)
         case "data": return try DataFormat.run(job)

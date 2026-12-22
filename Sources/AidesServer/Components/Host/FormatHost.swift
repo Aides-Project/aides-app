@@ -43,6 +43,18 @@ struct FormatInvocation: Sendable {
     let extensionName: String?
     let discovery: Bool
 
+    // Internal rasterizer only. Deliberately absent from connector profiles.
+    init(previewHandle: String, type: String, page: Int) {
+        registration = .init(id:"preview", engine:.native, extensions:[], actions:["inspect"], enabled:true)
+        action = "inspect"
+        handles = [previewHandle]
+        hasSource = true
+        params = .object(["type":.string(type), "page":.int(page)])
+        name = nil
+        extensionName = nil
+        discovery = false
+    }
+
     init(profile: String?, action: String, input: CJ) throws {
         guard let registration = FormatRegistration.all.first(where: { $0.id == profile }) else {
             throw ComponentAdapterError.unavailable
@@ -151,7 +163,7 @@ struct FormatInvocation: Sendable {
     }
 }
 
-private actor FormatCapacity {
+actor FormatCapacity {
     static let shared = FormatCapacity()
     private var count = 0
     func withSlot(_ body: @Sendable () async throws -> CJ) async throws -> CJ {
