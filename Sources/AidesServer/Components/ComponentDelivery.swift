@@ -8,6 +8,7 @@ struct ComponentDelivery: Sendable {
     var transport: @Sendable (URLRequest) async throws -> (Data, HTTPURLResponse) = ComponentNetwork.deliver
     #if DEBUG
     var testRunnerURL: URL?
+    var testHostHandler: (@Sendable (HostRequest) async throws -> CJ)?
     #endif
 
     static func checkDescriptor(_ verification: CJ) throws {

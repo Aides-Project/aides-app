@@ -256,6 +256,7 @@ extension ServerState {
                 let local = definition?["operations"]?.list.filter { op in
                     guard let execution = op["execution"] else { return false }
                     return ["files","cli"].contains(execution["adapter"]?.text ?? "") ||
+                        (execution["adapter"] == .string("host") && execution["capability"] == .string("command")) ||
                         (execution["adapter"]?.text == "mcp" && execution["program"] != nil)
                 }.compactMap { $0["id"]?.text } ?? []
                 fields["operations"] = .array((raw["operations"]?.strings ?? []).filter { !local.contains($0) }.map(CJ.string))
