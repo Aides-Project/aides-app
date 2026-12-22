@@ -31,6 +31,17 @@ final class ComponentProcess: Sendable {
                (sysctl-name "hw.ncpu" "hw.memsize" "hw.logicalcpu" "hw.physicalcpu" "hw.activecpu" "kern.osrelease"))
         """
 
+    // CoreText otherwise silently loses the text layer of PDFs with standard
+    // unembedded fonts. Only the immutable system font registry and font files,
+    // never user fonts, font services or an executable mapping.
+    private static let nativeFonts = """
+        (allow file-read-metadata (subpath "/System/Library/Frameworks/ApplicationServices.framework"))
+        (allow file-read*
+            (literal "/System/Library/Frameworks/ApplicationServices.framework/Versions/A/Frameworks/ATS.framework/Versions/A/Resources")
+            (literal "/System/Library/Frameworks/ApplicationServices.framework/Versions/A/Frameworks/ATS.framework/Versions/A/Resources/ReadOnlyDB/fontregistry.readonly")
+            (regex #"^/System/Library/Fonts/.+[.](ttf|ttc|otf)$"))
+        """
+
     private let byteLimit: Int
     private let pid: pid_t
     private let input: FileHandle
@@ -60,7 +71,10 @@ final class ComponentProcess: Sendable {
         let program = String(cString:canonical)
         var command = ["/usr/bin/sandbox-exec", "-D", "PROGRAM=" + program]
         var profile = Self.policy
-        if formatWorker { profile += "\n" + Self.formatRuntime }
+        if formatWorker {
+            profile += "\n" + Self.formatRuntime
+            if program.hasSuffix("/AidesFormatRunner") { profile += "\n" + Self.nativeFonts }
+        }
         if let directory {
             var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
             guard fcntl(directory, F_GETPATH, &path) == 0 else { throw ComponentAdapterError.conflict }
