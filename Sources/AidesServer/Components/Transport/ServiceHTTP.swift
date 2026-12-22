@@ -77,22 +77,35 @@ extension ServiceTransport {
                 try pipeline.addHTTPClientHandlers(decoderLimitConfiguration: limits)
             }) { (input: NIOAsyncChannelInboundStream<HTTPClientResponsePart>,
                   output: NIOAsyncChannelOutboundWriter<HTTPClientRequestPart>) in
-                try await output.write(.head(head))
-                if let body {
-                    var position = body.startIndex
-                    while position < body.endIndex {
-                        try Task.checkCancellation()
-                        let end = min(position + 65_536, body.endIndex)
-                        try await output.write(.body(.byteBuffer(ByteBuffer(bytes: body[position..<end]))))
-                        position = end
-                    }
-                }
-                try await output.write(.end(nil))
+                try await Self.writeRequest(head, body: body) { try await output.write(contentsOf: $0) }
                 return try await Self.receive(input, limit: limit)
             }
         } catch let error as ServiceTransportError { throw error }
         catch is CancellationError { throw CancellationError() }
         catch { throw ServiceTransportError.connection }
+    }
+
+    /// Flush the logical end in the same batch as the last bytes on the wire.
+    /// Otherwise a fast response and FIN can close the writer before a separate
+    /// .end, losing an already buffered response. Never retry a failed write.
+    static func writeRequest(_ head: HTTPRequestHead, body: Data?,
+                             flush: ([HTTPClientRequestPart]) async throws -> Void) async throws {
+        var parts: [HTTPClientRequestPart] = [.head(head)]
+        if let body {
+            var position = body.startIndex
+            while position < body.endIndex {
+                try Task.checkCancellation()
+                let end = min(position + 65_536, body.endIndex)
+                parts.append(.body(.byteBuffer(ByteBuffer(bytes: body[position..<end]))))
+                position = end
+                if position < body.endIndex {
+                    try await flush(parts)
+                    parts.removeAll(keepingCapacity: true)
+                }
+            }
+        }
+        parts.append(.end(nil))
+        try await flush(parts)
     }
 
     private static func fields(_ endpoint: ServiceEndpoint, method: String, headers: [String: String],

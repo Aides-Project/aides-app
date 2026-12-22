@@ -1,5 +1,6 @@
 #if DEBUG
 import Foundation
+import NIOHTTP1
 import Testing
 @testable import AidesServer
 
@@ -79,6 +80,25 @@ struct ServiceTransportTests {
             let bytes = Data(repeating: 42, count: 130_000)
             let echo = try await transport.send(api, url: api.url(segments: ["binary"]), method: "PUT", body: bytes)
             #expect(echo.status == 200 && echo.body == bytes)
+        }
+    }
+
+    @Test func finalRequestBytesAndEndShareOneFlush() async throws {
+        // A peer can reply and close immediately after the advertised bytes.
+        // At that point even a zero-byte write would hit a closed NIO sink.
+        for body in [nil, Data(), Data(count: 1), Data(count: 65_536), Data(count: 65_537)] {
+            let head = HTTPRequestHead(version: .http1_1, method: body == nil ? .GET : .PUT, uri: "/")
+            var remaining = body?.count ?? 0
+            var closed = false
+            try await ServiceTransport.writeRequest(head, body: body) { parts in
+                #expect(!closed)
+                for part in parts {
+                    if case .body(.byteBuffer(let bytes)) = part { remaining -= bytes.readableBytes }
+                }
+                closed = remaining == 0
+                if case .end = parts.last { #expect(closed) } else { #expect(!closed) }
+            }
+            #expect(closed)
         }
     }
 
