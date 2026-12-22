@@ -36,7 +36,7 @@ struct ComponentRenderer: View {
     var preview = false
     var offers: [String:[ComponentJSON]] = [:]
     var refresh: (() -> Void)?
-    var highlightedRecord: String?
+    var highlightedRecord: (source:String, record:String)?
     @Environment(\.recordOffer) private var offer
 
     @ViewState private var editing: ComponentJSON?
@@ -210,7 +210,7 @@ struct ComponentRenderer: View {
             let entry = page.action(action)
             return AnyView(PresentationRows(table:kind == "table",title:title,columns:columns,rows:rows,
                 action:entry.map { page.localize($0.fieldName) },perform:{perform(action,$0)},
-                reference:useReference(node), highlightedRecord:highlightedRecord, reset:{ item in
+                reference:useReference(node), highlightedRecord:highlightedRecord?.source == node.text("source") ? highlightedRecord?.record : nil, reset:{ item in
                     submittedRow = nil
                     state = ComponentPage.reset(children, in:state, defaults:page.content["state"],row:item)
                 }, editor:{ item in

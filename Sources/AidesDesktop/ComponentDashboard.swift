@@ -241,6 +241,12 @@ private struct ComponentPanel: View {
     @ViewState private var work: Task<Void, Never>?
     @Environment(\.scenePhase) private var phase
 
+    @ViewState private var highlight: (source:String, record:String)?
+    private var pendingSelection: NoticeSelection? {
+        guard !isWidget, client.noticeSelection?.view == binding.fieldID else { return nil }
+        return client.noticeSelection
+    }
+
     private var isWidget: Bool { binding.text("kind") == "widget" }
     private var destination: String? {
         guard isWidget, let target = page?.content["target"]?.stringValue,
@@ -296,7 +302,7 @@ private struct ComponentPanel: View {
                                   connector: client.bindings.first { $0.fieldID == binding.text("connector") },
                                   documents: client.documents,offers:offers,
                                   refresh: { launch { form.result = nil; await refresh() } },
-                                  highlightedRecord:client.highlightedRecord)
+                                  highlightedRecord:highlight)
                     .disabled(busy || waiting != nil || uncertain)
                 if let output = form.result, !page.rendersResult {
                     ComponentResult(output: output)
@@ -330,6 +336,11 @@ private struct ComponentPanel: View {
                 if inViewport, phase == .active, !busy, waiting == nil { await refresh() }
             }
         }
+        .onChange(of: pendingSelection != nil && !busy && waiting == nil && !uncertain) {
+            if pendingSelection != nil && !busy && waiting == nil && !uncertain {
+                launch { await refresh() }
+            }
+        }
         .onDisappear { work?.cancel(); work = nil }
     }
 
@@ -350,7 +361,11 @@ private struct ComponentPanel: View {
     private func refresh() async {
         guard !busy else { return }
         busy = true
-        defer { busy = false }
+        let notice = pendingSelection
+        defer {
+            if let notice, pendingSelection == notice { client.noticeSelection = nil }
+            busy = false
+        }
         do {
             let result = try await client.pageRequest("page", binding: binding)
             let item = client.installations.first { $0.fieldID == binding.text("installation") }
@@ -364,8 +379,17 @@ private struct ComponentPanel: View {
             }
             page = loaded
             if !uncertain { message = nil }
+            let target = notice.flatMap { selection in
+                loaded.sources.first { $0.text("operation") == selection.operation }?.fieldID
+            }
             let batch = try await PageReadBatch.load(loaded, fields: form.fields, invoke: { source in
-                try await invoke(source,row:.null,readOnly:true)
+                let first = try await invoke(source,row:.null,readOnly:true)
+                guard let notice, source.fieldID == target, first.text("status") == "ok",
+                      let result = first["data"], let pinned = try notice.lookup(source, fields:form.fields, result:result)
+                else { return first }
+                try Task.checkCancellation()
+                // Keep the focused response and its own reference indices together.
+                return try await invoke(source,row:.null,readOnly:true,readInput:pinned)
             }, accept: process, purge: { id in
                 data[id] = nil
                 offers[id] = nil
@@ -374,6 +398,14 @@ private struct ComponentPanel: View {
             try Task.checkCancellation()
             data = batch.data
             offers = batch.offers
+            highlight = nil
+            if let notice, pendingSelection == notice {
+                if let target, let result = data[target], notice.matches(result) {
+                    highlight = (target,notice.record)
+                } else if !uncertain {
+                    message = L10n.text("This reminder is no longer available.")
+                }
+            }
             if !uncertain && (!batch.failures.isEmpty || data.values.contains(where: { $0.flag("partial") })) {
                 let summary = data.isEmpty ? (page?.errorMessage ?? L10n.text("Could not load data.")) : L10n.text("Some results are incomplete.")
                 message = ([summary]+batch.failures).joined(separator:"\n")
@@ -397,8 +429,9 @@ private struct ComponentPanel: View {
         await client.refresh(force:true)
     }
 
-    private func invoke(_ action: ComponentJSON, row: ComponentJSON, readOnly: Bool) async throws -> ComponentJSON {
-        let input = try readOnly ? ComponentPage.parameters(action, state: form.fields, row: row)
+    private func invoke(_ action: ComponentJSON, row: ComponentJSON, readOnly: Bool,
+                        readInput: ComponentJSON? = nil) async throws -> ComponentJSON {
+        let input = try readOnly ? readInput ?? ComponentPage.parameters(action, state: form.fields, row: row)
             : form.begin(action, row: row, data: data)
         return try await client.pageRequest("invoke", binding: binding, fields: [
             "operation": .string(action.text("operation")),

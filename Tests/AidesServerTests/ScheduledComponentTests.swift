@@ -136,7 +136,9 @@ struct ScheduledComponentTests {
         try state.recoverAutomations()
         #expect(try state.notices(poll,device:f.device.id,now:time)["items"]?.list.count == 0)
         var click:[String:CJ] = ["action":.string("openNotice"),"event":try #require(items[0]["event"]),"workspace":.id(workspace)]
-        #expect(try state.notices(.object(click),device:f.device.id,now:time)["view"] == .id(f.page.id))
+        let selection = try state.notices(.object(click),device:f.device.id,now:time)
+        #expect(selection["view"] == .id(f.page.id))
+        #expect(selection["operation"] == .string("list") && selection["recordVersion"] == .int(1))
         #expect(throws:(any Error).self) { try state.notices(.object(click),device:f.peer.id,now:time) }
         _ = try state.notices(.object(["action":.string("noticeReceipt"),"workspace":.id(workspace),"event":try #require(items[1]["event"]),
             "status":.string("denied")]),device:f.device.id,now:time)

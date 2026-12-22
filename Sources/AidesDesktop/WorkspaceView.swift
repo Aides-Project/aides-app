@@ -11,7 +11,7 @@ struct WorkspaceView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @ViewState private var noticeSession = UUID()
-    @ViewState private var pendingNotice: (UUID,UUID,String,String)?
+    @ViewState private var pendingNotice: (UUID,UUID,NoticeSelection)?
     @ViewState private var showsSettings: Bool
     @ViewState private var settingsPane = SettingsPane.models
     @ViewState private var setupDeparture: SettingsHistory.Departure?
@@ -95,17 +95,18 @@ struct WorkspaceView: View {
             let client = ComponentClient(workspace:workspace,area:nil)
             let value = try await client.request("openNotice",["workspace":.string(id.uuidString),"event":.string(String(event))])
             guard let area = UUID(uuidString:value.text("area")), id == workspace.currentWorkspaceID else { return }
-            pendingNotice = (id,area,value.text("view"),value.text("record"))
+            guard let notice = NoticeSelection(value) else { throw ComponentPage.Invalid.upgrade }
+            pendingNotice = (id,area,notice)
             requestSetupPage(area,.component(value.text("view")))
             highlightNotice()
         } catch { workspace.error = L10n.text("This reminder is no longer available.") }
     }
 
     private func highlightNotice() {
-        guard let (id,area,view,record) = pendingNotice, workspace.currentWorkspaceID == id,
-              currentArea?.id == area, navigation.page == .component(view), let active,
-              active.client.pages("view").contains(where: { $0.fieldID == view }) else { return }
-        active.client.highlightedRecord = record
+        guard let (id,area,notice) = pendingNotice, workspace.currentWorkspaceID == id,
+              currentArea?.id == area, navigation.page == .component(notice.view), let active,
+              active.client.pages("view").contains(where: { $0.fieldID == notice.view }) else { return }
+        active.client.noticeSelection = notice
         pendingNotice = nil
     }
 

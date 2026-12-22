@@ -14,7 +14,7 @@ final class ComponentClient {
     // Live clients read the local observable setting when rendering.
     var componentPreferences: [String]?
     var includeLegacyIcons = false
-    var highlightedRecord: String?
+    var noticeSelection: NoticeSelection?
     private(set) var catalog: ComponentJSON?
     private(set) var message: String?
     private(set) var busy = false
@@ -93,6 +93,7 @@ final class ComponentClient {
     }
 
     func invalidate() {
+        noticeSelection = nil
         expiryTask?.cancel()
         expiryTask = nil
         epoch = UUID()
