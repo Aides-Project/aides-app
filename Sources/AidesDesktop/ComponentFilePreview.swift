@@ -12,6 +12,12 @@ extension ComponentClient {
     }
 
     func nativeDocumentExecution(_ action:ComponentJSON, page:ComponentJSON) -> ComponentJSON? {
+        guard let execution = nativeHostOperation(action,page:page)?["execution"],
+              ["file","format"].contains(execution.text("capability")) else { return nil }
+        return execution
+    }
+
+    func nativeHostOperation(_ action:ComponentJSON, page:ComponentJSON) -> ComponentJSON? {
         guard page.text("kind") == "view", page.flag("enabled"), bindings.contains(page),
               !pagePresentation(page).needsReview,
               let connector = bindings.first(where:{ $0["id"] == page["connector"] }),
@@ -20,9 +26,8 @@ extension ComponentClient {
               let op = package["connectors"]?[connector.text("entry")]?.items("operations")
                 .first(where:{ $0.fieldID == action.text("operation") }),
               let execution = op["execution"], execution.text("adapter") == "host",
-              ["file","format"].contains(execution.text("capability")),
               execution["version"]?.intValue == 1 else { return nil }
-        return execution
+        return op
     }
 }
 
@@ -92,19 +97,24 @@ struct ComponentFilePreview: Identifiable {
                   }) else { throw invalid }
             content = .changes(original,changes)
         case "bitmap":
-            guard let width = preview["width"]?.intValue, (1...288).contains(width),
-                  let height = preview["height"]?.intValue, (1...288).contains(height),
-                  let pages = preview["pages"]?.intValue, (1...500).contains(pages),
-                  let page = preview["page"]?.intValue, (1...pages).contains(page),
-                  let data = Data(base64Encoded:preview.text("rgbx")), data.count == width*height*4,
-                  let provider = CGDataProvider(data:data as CFData),
-                  let image = CGImage(width:width,height:height,bitsPerComponent:8,bitsPerPixel:32,
-                    bytesPerRow:width*4,space:CGColorSpaceCreateDeviceRGB(),
-                    bitmapInfo:CGBitmapInfo(rawValue:CGImageAlphaInfo.noneSkipLast.rawValue),provider:provider,
-                    decode:nil,shouldInterpolate:true,intent:.defaultIntent) else { throw invalid }
+            guard let pages = preview["pages"]?.intValue, (1...500).contains(pages),
+                  let page = preview["page"]?.intValue, (1...pages).contains(page) else { throw invalid }
+            let image = try Self.bitmap(preview)
             content = .thumbnail(image,page,pages)
         default: throw invalid
         }
+    }
+
+    static func bitmap(_ preview:ComponentJSON) throws -> CGImage {
+        guard let width = preview["width"]?.intValue, (1...288).contains(width),
+              let height = preview["height"]?.intValue, (1...288).contains(height),
+              let data = Data(base64Encoded:preview.text("rgbx")), data.count == width*height*4,
+              let provider = CGDataProvider(data:data as CFData),
+              let image = CGImage(width:width,height:height,bitsPerComponent:8,bitsPerPixel:32,
+                bytesPerRow:width*4,space:CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo:CGBitmapInfo(rawValue:CGImageAlphaInfo.noneSkipLast.rawValue),provider:provider,
+                decode:nil,shouldInterpolate:true,intent:.defaultIntent) else { throw ServerError.invalidResponse }
+        return image
     }
 
     static func safe(_ text:String) -> Bool {
