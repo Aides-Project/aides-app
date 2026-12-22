@@ -129,3 +129,26 @@ extension ServiceResponse {
         return body
     }
 }
+
+extension ServiceSession {
+    /// Stream one pin-checked representation into a disposable sink. Publish
+    /// the staged result only after every chunk (and the final lease) passes.
+    func stream(path: [String], query: [URLQueryItem] = [], etag: String, total: Int, limit: Int,
+                consume: @Sendable (Data) async throws -> Void) async throws {
+        guard total > 0, total <= limit, total <= ServiceTransport.maximum else {
+            throw ComponentAdapterError.limit
+        }
+        for offset in stride(from: 0, to: total, by: 1 << 20) {
+            let range = offset..<min(offset + (1 << 20), total)
+            let response = try await send(.get, path: path, query: query, headers: [
+                "Range": "bytes=\(offset)-\(range.upperBound - 1)", "If-Match": etag
+            ], limit: range.count)
+            try response.requireSuccess()
+            guard response.headers["etag"] == etag else { throw ComponentAdapterError.conflict }
+            let data = try response.chunk(range: range, total: total)
+            try await check()
+            try await consume(data)
+        }
+        try await check()
+    }
+}

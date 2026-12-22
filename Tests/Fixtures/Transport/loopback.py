@@ -80,6 +80,42 @@ class Handler(http.server.BaseHTTPRequestHandler):
     do_PUT = do_GET
 
 
+class ServiceHandler(Handler):
+    """Only the synthetic account and one selected resource may reach us."""
+    def do_GET(self):
+        with open("calls", "a") as calls:
+            calls.write(self.command + "\n")
+        if (self.headers.get("Authorization") != "Bearer fixture"
+                or self.path not in ("/v1/a", "/v1/a?page=2")):
+            return self.send_error(403)
+        if self.headers.get("Range"):
+            ranges = {"bytes=0-1048575": b"A" * 1048576, "bytes=1048576-1048577": b"BC"}
+            span = self.headers["Range"]
+            if span not in ranges or self.headers.get("If-Match") not in ('"before"', '"changed"'):
+                return self.send_error(412)
+            data = ranges[span]
+            self.send_response(206)
+            self.send_header("ETag", '"before"')
+            self.send_header("Content-Range", "bytes " + span[6:] + "/1048578")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            return self.wfile.write(data)
+        if self.command == "PUT":
+            data = self.rfile.read(int(self.headers["Content-Length"]))
+            if self.headers.get("If-Match") != '"before"':
+                return self.send_error(412)
+            pathlib.Path("stored").write_bytes(data)
+            if data == b"lost":  # Committed but no receipt sent.
+                return
+        data = b"two" if self.path.endswith("?page=2") else b"one"
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    do_PUT = do_GET
+
+
 class Server(socketserver.ThreadingTCPServer):
     daemon_threads = True
 
@@ -105,6 +141,8 @@ class Server(socketserver.ThreadingTCPServer):
         with tls.wrap_socket(sock, server_side=True) as secured:
             if mode in ("http", "untrusted"):
                 Handler(secured, address, self)
+            elif mode == "service":
+                ServiceHandler(secured, address, self)
             elif mode == "imaps":
                 secured.sendall(b"* OK ready\r\n")
                 assert secured.recv(256) == b"A1 NOOP\r\n"
