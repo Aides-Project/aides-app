@@ -1,0 +1,88 @@
+"""Synthetic Fastmail protocol peer. No real addresses, credentials or external traffic."""
+import http.server
+import json
+import pathlib
+import ssl
+import subprocess
+
+core = "urn:ietf:params:jmap:core"
+mail = "urn:ietf:params:jmap:mail"
+submission = "urn:ietf:params:jmap:submission"
+api = "https://api.fastmail.com/jmap/"
+pathlib.Path("config").write_text("""
+[req]
+distinguished_name = dn
+[dn]
+[root]
+basicConstraints = critical, CA:TRUE
+keyUsage = critical, keyCertSign, cRLSign
+[server]
+basicConstraints = critical, CA:FALSE
+keyUsage = critical, digitalSignature, keyEncipherment
+extendedKeyUsage = serverAuth
+subjectAltName = DNS:api.fastmail.com,DNS:www.fastmailusercontent.com
+""")
+
+
+def openssl(*args):
+    subprocess.run(['/usr/bin/openssl', *args], check=True, stderr=subprocess.PIPE)
+
+
+openssl("req", "-new", "-newkey", "rsa:2048", "-nodes", "-x509", "-days", "2",
+        "-config", "config", "-extensions", "root", "-subj", "/CN=Fixture CA",
+        "-keyout", "ca.key", "-out", "ca.pem")
+openssl("x509", "-in", "ca.pem", "-outform", "DER", "-out", "ca.der")
+openssl("req", "-new", "-newkey", "rsa:2048", "-nodes", "-config", "config",
+        "-subj", "/CN=api.fastmail.com", "-keyout", "server.key", "-out", "server.csr")
+openssl("x509", "-req", "-in", "server.csr", "-CA", "ca.pem", "-CAkey", "ca.key",
+        "-CAcreateserial", "-days", "2", "-extfile", "config", "-extensions", "server", "-out", "server.pem")
+tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+tls.load_cert_chain("server.pem", "server.key")
+
+
+class Peer(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def reply(self, obj, status=200):
+        data = json.dumps(obj).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def mode(self):
+        assert self.headers["Authorization"] == "Bearer fixture"
+        with open("hits", "a") as log:
+            log.write(self.command + " " + self.path + "\n")
+        return pathlib.Path("scenario").read_text()
+
+    def do_GET(self):
+        mode = self.mode()
+        assert self.path == "/jmap/session"
+        doc = dict(capabilities={core: {}, mail: {}, submission: {}},
+                   primaryAccounts={mail: "A", submission: "A"},
+                   accounts={"A": dict(isPersonal=True, isReadOnly=mode == "readonly",
+                                       accountCapabilities={mail: {}, submission: {}})},
+                   apiUrl=api+"api/", uploadUrl=api+"upload/{accountId}/",
+                   downloadUrl=api+"download/{accountId}/{blobId}/{name}?type={type}")
+        if mode == "endpoint":
+            doc["apiUrl"] = api+"session"
+        if mode == "upload":
+            doc["uploadUrl"] = "https://api.fastmail.com.other.test/jmap/upload/{accountId}/"
+        if mode == "download":
+            doc["downloadUrl"] += "&hidden={accountId}"
+        if mode == "shared":
+            doc["accounts"]["A"]["isPersonal"] = False
+        if mode == "scope":
+            del doc["accounts"]["A"]["accountCapabilities"][mail]
+        if mode == "submission":
+            doc["primaryAccounts"][submission] = "B"
+        self.reply(doc)
+
+
+with http.server.HTTPServer(("127.0.0.1", 0), Peer) as server:
+    server.socket = tls.wrap_socket(server.socket, server_side=True)
+    print(server.server_port, flush=True)
+    server.serve_forever()
