@@ -49,12 +49,12 @@ class Peer(socketserver.StreamRequestHandler):
             if not raw:
                 return
             tag, command = raw.decode().rstrip("\r\n").split(" ", 1)
-            verb = command.split(" ")[0]
+            verb = command.split(" ")[1 if command.startswith("UID ") else 0]
             with open("calls", "a") as log:
                 log.write(verb + "\n")
             if command == "CAPABILITY":
                 auth = "LOGINDISABLED" if mode == "disabled" else "AUTH=PLAIN"
-                self.reply("* CAPABILITY IMAP4rev1 " + auth + " MOVE UIDPLUS")
+                self.reply("* CAPABILITY IMAP4rev1 " + auth + (" UIDPLUS" if mode == "nomove" else " MOVE UIDPLUS"))
             elif command == "AUTHENTICATE PLAIN":
                 self.reply("+ ")
                 authorized = base64.b64decode(self.rfile.readline()) == b"\x00user\x00fixture"
@@ -99,13 +99,31 @@ class Peer(socketserver.StreamRequestHandler):
                     self.reply("* SEARCH 40 42")
                 else:
                     self.reply("* SEARCH 40 42 44")
+            elif command.startswith("UID STORE "):
+                assert command in [f"UID STORE 42 {op}FLAGS.SILENT ({flag})"
+                                   for op in "+-" for flag in ("\\Seen", "\\Flagged")]
+                if mode == "reject":
+                    self.reply(tag + " NO rejected")
+                    continue
+                if mode == "lost":
+                    return
+                pathlib.Path("flag").write_text(command.split("(")[1][:-1] if "+" in command else "")
+                if mode == "drop":
+                    return
+            elif command.startswith("UID MOVE "):
+                assert command in ('UID MOVE 42 "Archive"', 'UID MOVE 42 "Trash"')
+                pathlib.Path("moved").touch()
+                self.reply("* OK [COPYUID 21 %s 99] moved" % ("10" if mode == "wrongmap" else "42"))
+                self.reply("* 1 EXPUNGE")
             elif command.startswith("UID FETCH "):
                 assert "BODY.PEEK[" in command
                 section = command.split("BODY.PEEK")[1][:-1]
                 for uid in command.split()[2].split(","):
-                    if mode == "vanished":
+                    if mode == "vanished" or (folder == "INBOX" and pathlib.Path("moved").exists()):
                         continue
                     flags = "\\Seen" if uid == "44" else ""
+                    if pathlib.Path("flag").exists():
+                        flags = pathlib.Path("flag").read_text()
                     if mode == "deleted":
                         flags = "\\Deleted"
                     if mode == "wrong":
