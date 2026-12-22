@@ -62,7 +62,12 @@ enum GmailMCPCommand: Sendable {
             allowed = ["draft", "send"].contains(operation) && scopes.contains("mail.draft")
         case .save(let id, _):
             allowed = operation == "draft" && action == (id == nil ? "create" : "update") && scopes.contains("mail.draft")
-        case .send, .reply, .forward:
+        case .forward:
+            // Gmail forward requires gmail.modify, not gmail.send. No current
+            // Agent OAuth profile grants forward or implicit attachments.
+            allowed = operation == "send" && action == "send"
+                && scopes.isSuperset(of:["mail.send","mail.forward","mail.body","mail.attachment"])
+        case .send, .reply:
             allowed = operation == "send" && action == "send" && scopes.contains("mail.send")
         }
         guard allowed && scopes.contains("mail.agent") else { throw ComponentAdapterError.denied }

@@ -186,8 +186,10 @@ struct GmailMCPClient: Sendable {
         headers["Mcp-Name"] = fields["name"]?.stringValue
         try await check()
         if let expiresAt, Date.now >= expiresAt { throw ComponentAdapterError.denied }
+        try await configuration.quota?.reserve()
         let response = try await session.transport.send(endpoint,url:endpoint.url(),method:"POST",
             headers:headers,body:body,limit:2 << 20,timeout:30)
+        if response.status == 429 { await configuration.quota?.throttle(response.retryAfter) }
         try await check()
         return try GmailMCPResponse.result(response,id:id,access:access,state:fields["requestState"]?.stringValue)
     }
