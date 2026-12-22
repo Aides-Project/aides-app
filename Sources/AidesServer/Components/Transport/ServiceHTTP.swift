@@ -69,8 +69,11 @@ extension ServiceTransport {
         let uri = (path.isEmpty ? "/" : path) + (checked.query(percentEncoded: true).map { "?" + $0 } ?? "")
         let fields = try Self.fields(endpoint, method: method, headers: headers, size: body?.count)
         let head = HTTPRequestHead(version: .http1_1, method: HTTPMethod(rawValue: method), uri: uri, headers: fields)
+        let budget = SyncBudget.current
+        let grant = try await budget?.reserve(sending: body?.count ?? 0, timeout: timeout)
+        let response: ServiceResponse
         do {
-            return try await connect(endpoint, timeout: timeout, configure: { pipeline in
+            response = try await connect(endpoint, timeout: grant?.seconds ?? timeout, configure: { pipeline in
                 var limits = NIOHTTPDecoderLimitConfiguration()
                 limits.maxHeaderFieldCount = 128
                 limits.maxHeaderListSize = 65_536
@@ -78,11 +81,14 @@ extension ServiceTransport {
             }) { (input: NIOAsyncChannelInboundStream<HTTPClientResponsePart>,
                   output: NIOAsyncChannelOutboundWriter<HTTPClientRequestPart>) in
                 try await Self.writeRequest(head, body: body) { try await output.write(contentsOf: $0) }
-                return try await Self.receive(input, limit: limit)
+                return try await Self.receive(input, limit: min(limit, grant?.bytes ?? limit))
             }
         } catch let error as ServiceTransportError { throw error }
         catch is CancellationError { throw CancellationError() }
         catch { throw ServiceTransportError.connection }
+        try await budget?.account(response.body.count)
+        try await budget?.release(response)
+        return response
     }
 
     /// Flush the logical end in the same batch as the last bytes on the wire.

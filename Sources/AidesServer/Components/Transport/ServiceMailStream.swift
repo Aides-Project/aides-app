@@ -5,9 +5,14 @@ extension ServiceTransport {
     func mail<T: Sendable>(_ endpoint: ServiceEndpoint, timeout: Int = 30,
                            _ body: @escaping @Sendable (ServiceMailStream) async throws -> T) async throws -> T {
         guard ["imaps", "smtps", "smtp+starttls"].contains(endpoint.scheme) else { throw ServiceTransportError.endpoint }
-        return try await connect(endpoint, timeout: timeout, configure: { _ in }) { input, output in
+        let budget = SyncBudget.current
+        guard budget == nil || endpoint.scheme == "imaps" else { throw ComponentAdapterError.denied }
+        let grant = try await budget?.reserve(sending: 0, timeout: timeout)
+        let result = try await connect(endpoint, timeout: grant?.seconds ?? timeout, configure: { _ in }) { input, output in
             try await body(ServiceMailStream(input: input, output: output))
         }
+        try await budget?.release()
+        return result
     }
 }
 
@@ -26,6 +31,8 @@ final class ServiceMailStream {
     func write(_ data: Data) async throws {
         try Task.checkCancellation()
         guard data.count <= remaining else { throw ServiceTransportError.limit }
+        try await SyncBudget.current?.check()
+        try await SyncBudget.current?.account(data.count)
         remaining -= data.count
         do { try await output.write(ByteBuffer(bytes: data)) }
         catch { throw ServiceTransportError.connection }
@@ -39,6 +46,7 @@ final class ServiceMailStream {
             buffer = next
         } catch { throw ServiceTransportError.connection }
         guard buffer.readableBytes <= remaining else { throw ServiceTransportError.limit }
+        try await SyncBudget.current?.account(buffer.readableBytes)
         remaining -= buffer.readableBytes
         pending.append(contentsOf: buffer.readableBytesView)
     }

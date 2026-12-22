@@ -3,7 +3,7 @@ import Foundation
 import Vapor
 
 extension ServerState {
-    func componentCatalog(_ query:CJ, invalid:Set<String> = [], iconRegistry:ComponentRegistry? = nil) throws -> CJ {
+    func componentCatalog(_ query:CJ, invalid:Set<String> = [], iconRegistry:ComponentRegistry? = nil, device:UUID? = nil) throws -> CJ {
         let area = query["area"]?.uuid, project = query["project"]?.uuid
         guard (query["area"] == nil || area != nil), (query["project"] == nil || (project != nil && area != nil))
         else { throw Abort(.badRequest) }
@@ -187,7 +187,7 @@ extension ServerState {
                         "revision":.int(contextRevision ?? 0),"installations":.array(packages),"bindings":.array(rows),
                         "widgetRevision":.int(components.widgetRevision ?? 0),"activity":.bool(true),
                         "datasets":.array(sets),"connections":.array(connections),
-                        "rules":.array(components.rules.values.filter { $0["binding"]?.uuid.map(configured.contains) == true }.compactMap { automationProjection($0) }),
+                        "rules":.array(components.rules.values.filter { $0["binding"]?.uuid.map(configured.contains) == true }.compactMap { automationProjection($0,device:device) }),
                         "copies":.array(copies),"documents":.array(projected)])
     }
 
@@ -472,6 +472,7 @@ extension ServerState {
                         if fields["dataset"]?.uuid == id { fields["dataset"] = nil }
                         components.settings[b.id] = .object(fields)
                         cancelComponentReviews([b.id])
+                        retireSyncs(binding: b.id)
                         bindings?[i].enabled = false
                         bindings?[i].eligible = false
                         bindings?[i].version += 1

@@ -35,6 +35,8 @@ struct AutomationRule: Codable, Sendable {
     var lastRefresh: Int?
     var retryAfter: Int?
     var failures: Int?
+    var syncIssue: SyncIssue?
+    var resumes: Int?
     var notification: NoticePlan?
     var dataRevision: Int?
     var next: Int?
@@ -146,6 +148,10 @@ struct AutomationRule: Codable, Sendable {
         let now = Int(date.timeIntervalSince1970)
         guard due(in: state, now: now) else { return nil }
         try validate(state)
+        if !pending.isEmpty, let next, next <= now, let schedule, isSync(in: state) {
+            // One already queued read covers a coincident retry or calendar slot.
+            self.next = try Self.nextTime(schedule, zone: timeZone, weekday: weekday, after: date)
+        }
         if pending.isEmpty, let next, next <= now, let schedule {
             self.next = try Self.nextTime(schedule, zone: timeZone, weekday: weekday, after: date)
             // Past read-only slots collapse to one refresh. Never catch up a model invocation.
@@ -164,6 +170,7 @@ struct AutomationRule: Codable, Sendable {
         current = event.id
         call = nil
         if network != true { result = nil }
+        syncIssue = nil
         return event.id
     }
 }
@@ -200,7 +207,7 @@ extension ServerState {
         try JSONDecoder().decode(AutomationRule.self, from: JSONEncoder().encode(raw))
     }
 
-    func automationProjection(_ raw: CJ) -> CJ? {
+    func automationProjection(_ raw: CJ, device: UUID? = nil) -> CJ? {
         guard let rule = try? automation(raw) else { return nil }
         var result = (raw.objectValue ?? [:]).filter { key, _ in
             ["id","name","binding","trigger","schedule","weekday","timeZone","operation","status","enabled",
@@ -214,6 +221,15 @@ extension ServerState {
             do {
                 try rule.validate(self)
                 result["result"] = rule.result
+                if rule.isSync(in: self) {
+                    if device != rule.device { result["result"] = nil }
+                    result["stale"] = .bool(rule.syncStale)
+                    result["issue"] = rule.syncIssue.map { .string($0.label) }
+                    if let draft = try? components.checkpoint(rule.id)?.draft {
+                        result["pages"] = .int(draft.pages)
+                        result["rebuilding"] = .bool(draft.rebuilding)
+                    }
+                }
                 if let plan = rule.notification {
                     result["delivery"] = .string(plan.summary)
                     result["target"] = .id(rule.device)
@@ -237,6 +253,7 @@ extension ServerState {
         guard let raw = components.rules[id] else { throw Abort(.notFound) }
         var rule = try automation(raw)
         if payload["action"]?.text == "removeRule" {
+            components.sync?[id] = nil
             components.rules[id] = nil
             return
         }
@@ -256,8 +273,8 @@ extension ServerState {
         rule.enabled = enabled
         rule.pending.removeAll()
         rule.current = nil
-        rule.result = nil
-        rule.etag = nil
+        components.sync?[id] = nil
+        rule.clearSync()
         rule.notification?.reset(at:.now)
         rule.status = enabled ? .ready : .paused
         components.rules[id] = try .encoding(rule)

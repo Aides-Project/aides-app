@@ -2,7 +2,104 @@ import AidesCore
 import Foundation
 
 enum SyncHost {
-    static func execute(_ request: HostRequest) async throws -> CJ {
-        throw ComponentAdapterError.unavailable
+    static func execute(_ request: HostRequest, adapters: [any ServiceAdapter.Type] = ServiceHost.adapters,
+                        transport: ServiceTransport = .init()) async throws -> CJ {
+        try await request.check()
+        let state = await request.store.snapshot()
+        guard request.caller == "automation", request.action == "refresh", request.capability == "sync",
+              let key = state.components.rules.first(where: { $0.value["current"]?.uuid == request.id })?.key,
+              let rule = try? state.ownedRule(key, event: request.id), rule.isSync(in: state),
+              rule.binding == request.binding.id, rule.input == request.input,
+              rule.device == request.device, request.operation["id"] == .string(rule.operation)
+        else { throw ComponentAdapterError.denied }
+
+        let budget = SyncBudget(request: request, rule: key)
+        do {
+            let result = try await SyncBudget.$current.withValue(budget) {
+                try await ServiceHost.execute(request, adapters: adapters, transport: transport)
+            }
+            try await budget.finish(result)
+            return result
+        } catch {
+            try Task.checkCancellation()
+            let issue = SyncIssue(error)
+            try await request.store.update { current in
+                var active = try current.ownedRule(key, event: request.id)
+                active.syncIssue = issue
+                // A conflicted page may reflect a changed ordering or an invalid
+                // provider response. Do not resume the same broken draft forever.
+                if issue == .conflict || issue == .limit || issue == .invalid {
+                    var checkpoint = try current.components.checkpoint(key)
+                    checkpoint?.draft = nil
+                    if let checkpoint { try current.components.saveCheckpoint(checkpoint, for: key) }
+                }
+                current.components.rules[key] = try .encoding(active)
+            }
+            throw error
+        }
+    }
+}
+
+extension ServiceSession {
+    func sync(queryVersion: String, mode: SyncMode = .snapshot,
+              fetch: @Sendable (ServiceSyncCursor) async throws -> ServiceSyncPage,
+              project: @Sendable ([String:CJ]) throws -> CJ) async throws -> CJ {
+        try await check()
+        guard let budget = SyncBudget.current, route.action == "refresh",
+              queryVersion.wholeMatch(of: /[a-zA-Z0-9._-]{1,64}/) != nil else { throw ComponentAdapterError.denied }
+        try await budget.begin(request.id)
+        let key = budget.rule
+        let state = await request.store.snapshot()
+        let rule = try state.ownedRule(key, event: request.id)
+        var checkpoint = try? state.components.checkpoint(key)
+        if checkpoint?.lock != rule.lock || checkpoint?.queryVersion != queryVersion ||
+            checkpoint?.mode != mode || checkpoint?.selector != request.selector {
+            checkpoint = nil
+        }
+        var work = checkpoint ?? SyncCheckpoint(lock: rule.lock, queryVersion: queryVersion,
+                                                mode: mode, selector: request.selector)
+        while work.draft?.complete != true {
+            try await budget.check()
+            let page = try await fetch(work.cursor)
+            try await budget.check()
+            try work.accept(page)
+            try await request.store.update { [work] current in
+                try Task.checkCancellation()
+                let active = try current.ownedRule(key, event: request.id)
+                guard active.lock == work.lock else { throw ComponentAdapterError.denied }
+                try current.components.saveCheckpoint(work, for: key)
+            }
+        }
+        guard let rows = work.draft?.data.rows, let schema = request.operation["output"] else {
+            throw ComponentAdapterError.invalid
+        }
+        let result = try project(rows)
+        guard try JSONEncoder().encode(result).count <= 32_768 else { throw ComponentAdapterError.limit }
+        do { try ComponentSchema.check(result, schema) }
+        catch { throw ComponentAdapterError.invalid }
+        try await budget.projected(result)
+        return result
+    }
+
+    /// Exposes the projection only to an independently authorized read on the
+    /// original device, binding, account and resource. Never to a model.
+    func cachedSync(operation: String, input: CJ, queryVersion: String) async throws -> SyncSnapshot? {
+        try await check()
+        guard route.action == "read", ["view", "widget"].contains(request.caller) else {
+            throw ComponentAdapterError.denied
+        }
+        let state = await request.store.snapshot()
+        var newest: SyncSnapshot?
+        for (id, raw) in state.components.rules where raw["binding"]?.uuid == request.binding.id {
+            guard let rule = try? state.automation(raw), rule.device == request.device,
+                  rule.input == input, rule.operation == operation, rule.isSync(in: state),
+                  (try? rule.validate(state)) != nil, let result = rule.result, let time = rule.lastRefresh,
+                  let saved = try? state.components.checkpoint(id), saved.lock == rule.lock,
+                  saved.queryVersion == queryVersion, saved.committed != nil, saved.selector == request.selector,
+                  time > (newest?.lastRefresh ?? 0) else { continue }
+            newest = SyncSnapshot(result: result, lastRefresh: time, stale: rule.syncStale)
+        }
+        try await check()
+        return newest
     }
 }

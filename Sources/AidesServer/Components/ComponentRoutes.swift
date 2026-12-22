@@ -52,6 +52,7 @@ extension OperationGateway {
                           state.installed?[binding.component]?.definitions != nil,
                           state.installed?[binding.component]?.generation == current.installed?[binding.component]?.generation
                     else { continue }
+                    state.retireSyncs(binding: binding.id)
                     state.bindings?[i].enabled = false
                     state.bindings?[i].version += 1
                     state.contextRevision = (state.contextRevision ?? 0) + 1
@@ -261,9 +262,9 @@ extension OperationGateway {
             // Area dashboards, chat preparation and startup stay on the lazy path.
             if p["area"] == nil, p["project"] == nil {
                 let invalid = try inventory(state,device:device).invalid
-                return try state.componentCatalog(p,invalid:Set(invalid), iconRegistry: registry)
+                return try state.componentCatalog(p,invalid:Set(invalid), iconRegistry: registry, device:device)
             }
-            return try state.componentCatalog(p, iconRegistry: p["includeIcons"] == .bool(true) ? registry : nil)
+            return try state.componentCatalog(p, iconRegistry: p["includeIcons"] == .bool(true) ? registry : nil, device:device)
         case "share","unshare","shares": return try await manageShares(p,device:device,service:service)
         case "activity": return try state.projectedActivity(area:p.identifier("area"),device:device)
         case "receipts": return try state.projectedReceipts(area:p.identifier("area"),device:device)
