@@ -3,11 +3,30 @@
 package enum HostCapability: String, CaseIterable, Sendable {
     case file, format, account, content, sync, service, system, command, model
 
-    package static let minimum = "0.9.0"
+    private static let floor = [0, 8, 0]
+    package static let minimum = floor.map(String.init).joined(separator: ".")
     package static let version = 1
-    package static let advertisement = ComponentJSON.object(
-        Dictionary(uniqueKeysWithValues: allCases.map { ($0.rawValue, .number(Double(version))) })
-    )
+    // A debug checkout can exercise the next ABI before packaging catches up.
+    // A shipped client and its server must both use the actual product release.
+    package static let componentVersion: String = {
+        #if DEBUG
+        if !supportsHost(AidesVersion.current) { return minimum }
+        #endif
+        return AidesVersion.current
+    }()
+
+    private static func supportsHost(_ release: String) -> Bool {
+        let parts = release.split(separator: ".").compactMap { Int($0) }
+        return parts.count == 3 && parts.allSatisfy { $0 >= 0 } &&
+            parts.map(String.init).joined(separator: ".") == release && !parts.lexicographicallyPrecedes(floor)
+    }
+
+    package static let advertisement = capabilities(for: componentVersion)
+
+    package static func capabilities(for release: String) -> ComponentJSON {
+        guard supportsHost(release) else { return .object([:]) }
+        return .object(Dictionary(uniqueKeysWithValues: allCases.map { ($0.rawValue, .number(Double(version))) }))
+    }
 
     package static func isSync(_ execution: ComponentJSON?) -> Bool {
         execution?["adapter"] == .string("host") && execution?["capability"] == .string("sync") &&
