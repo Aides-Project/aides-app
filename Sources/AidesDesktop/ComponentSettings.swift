@@ -290,11 +290,19 @@ struct ComponentSources: View {
             Section {
                 ForEach(client.connections, id: \.fieldID) { connection in
                     HStack {
-                        Text(connection.fieldName + " · " + connection.text("origin"))
+                        VStack(alignment:.leading) {
+                            Text(verbatim: connection.fieldName + " · " + String(connection.fieldID.prefix(8)))
+                            Text(verbatim: connection.accountDetail).desktopUIFont(.caption).foregroundStyle(.secondary)
+                        }
                         Spacer()
+                        if workspace.isLocalMode, ["token","appPassword"].contains(connection.text("method")),
+                           let item = client.installations.first(where: { $0["id"] == connection["installation"] }) {
+                            ReplaceComponentAccount(workspace:workspace,client:client,revision:revision,item:item,account:connection)
+                        }
                         Button(L10n.text("Disconnect"), role: .destructive) {
                             confirmation = ComponentConfirmation(title: L10n.text("Disconnect account?"),
-                                summary: connection.fieldName + " · " + connection.text("origin"),
+                                summary: [connection.fieldName,connection.accountDetail,connection.fieldID,
+                                    L10n.text("This disconnects all Areas. Revoke the credential separately with the provider.")].joined(separator:"\n"),
                                 button: L10n.text("Disconnect"), destructive: true) {
                                 try await client.change("disconnect", ["connection": .string(connection.fieldID)], at: revision)
                             }

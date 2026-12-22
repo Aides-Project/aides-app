@@ -376,7 +376,8 @@ private struct ComponentBindingEditor: View {
             }
             ForEach(choices, id: \.fieldID) { item in
                 let name = key == "connector" ? client.entryTitle(item) : item.fieldName
-                let source = key == "connector" ? client.bindingSource(item) : ""
+                let source = key == "connector" ? client.bindingSource(item) :
+                    (key == "connection" ? item.accountDetail : "")
                 Text(verbatim: [name, source, String(item.fieldID.prefix(8))].filter { !$0.isEmpty }.joined(separator: " · ")).tag(item.fieldID)
             }
         }.desktopSelectionControl()
@@ -429,58 +430,6 @@ private struct ComponentBindingEditor: View {
                     binding = binding.updating("directoryToken", .string(token.uuidString))
                 }
                 try await client.change("bind", ["binding": binding], at: revision)
-                dismiss()
-            } catch { self.error = L10n.error(error.localizedDescription) }
-        }
-    }
-}
-
-private struct ComponentAccountEditor: View {
-    let workspace: Workspace
-    let client: ComponentClient
-    let revision: Int
-    let item: ComponentJSON
-    let entry: ComponentJSON
-    @ViewState private var account = ""
-    @ViewState private var origin = ""
-    @ViewState private var secret = ""
-    @ViewState private var confirmDiscard = false
-    private var dirty: Bool { !secret.isEmpty || !account.isEmpty || !origin.isEmpty }
-    @ViewState private var error: String?
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text(L10n.text("Connect account")).desktopUIFont(.title2)
-            Label(item.packageLabel, systemImage: item.componentSymbol).desktopUIFont(.caption).foregroundStyle(.secondary)
-            TextField(L10n.text("Account name"), text: $account).desktopInput()
-            TextField(L10n.text("Service origin"), text: $origin, prompt: Text("https://api.example.com")).desktopInput()
-            SecureField(L10n.text("Access token"), text: $secret).desktopInput()
-            if let error { Text(error).foregroundStyle(DesktopWarning()) }
-            HStack {
-                Button(L10n.text("Cancel")) {
-                    if dirty { confirmDiscard = true } else { dismiss() }
-                }.keyboardShortcut(.cancelAction).disabled(client.busy)
-                Spacer()
-                Button(L10n.text("Connect")) { connect() }
-                    .disabled(client.busy || !workspace.isLocalMode || secret.isEmpty || account.trimmed.isEmpty || !origin.hasPrefix("https://"))
-            }
-        }.padding(24).frame(width: 440)
-        .interactiveDismissDisabled(client.busy || dirty)
-        .alert(L10n.text("Discard unsaved changes?"), isPresented: $confirmDiscard) {
-            Button(L10n.text("Keep editing"), role: .cancel) {}
-            Button(L10n.text("Discard changes"), role: .destructive) { dismiss() }
-        }
-        .onDisappear { secret = "" }
-    }
-
-    private func connect() {
-        Task {
-            defer { secret = "" }
-            do {
-                guard workspace.isLocalMode, try workspace.authenticated().endpoint.isLoopback else { throw ServerError.insecureAddress }
-                try await client.change("connect", ["installation": .string(item.fieldID), "entry": .string(entry.fieldID),
-                    "origin": .string(origin.trimmed), "name": .string(account.trimmed), "secret": .string(secret)], at: revision)
                 dismiss()
             } catch { self.error = L10n.error(error.localizedDescription) }
         }
