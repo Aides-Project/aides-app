@@ -53,6 +53,13 @@ enum HostFiles {
         return await buffer.data
     }
 
+    static func readRange(_ request: HostRequest, handle: String, range: Range<Int>) async throws -> Data {
+        let buffer = HostFileBuffer()
+        _ = try await stream(request, handle: handle, limit: 256 << 10, range: range) { await buffer.add($0) }
+        try await request.check()
+        return await buffer.data
+    }
+
     static func stage(_ request: HostRequest, name: String, bytes: Data) async throws -> CJ {
         guard request.capability == "format", ["render","transform"].contains(request.action) else {
             throw ComponentAdapterError.denied

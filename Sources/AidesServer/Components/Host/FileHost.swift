@@ -11,7 +11,12 @@ enum FileHost {
             guard let token = request.input["handle"]?.stringValue else { throw ComponentAdapterError.invalid }
             let file = try await HostFileVault.shared.resolve(token, scope: scope, action: "read")
             let digest = try await HostFiles.stream(request, handle: token, limit: 1 << 30) { _ in }
-            result = file.metadata(token, digest: digest)
+            var fields = file.metadata(token, digest: digest).objectValue ?? [:]
+            if request.input["transfer"] == .bool(true) {
+                let transfer = try await HostFileTransfer.shared.begin(request, scope: scope, handle: token)
+                fields["transfer"] = .string(transfer)
+            }
+            result = .object(fields)
         case "preview": result = try await FilePreviewHost.execute(request)
         case "create", "update", "move", "delete": result = try await FileSaveHost.execute(request)
         default: throw ComponentAdapterError.denied

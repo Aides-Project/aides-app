@@ -35,12 +35,13 @@ enum HostFileSelection {
             let selected = pin.name.map { pin.root.appending(path: $0) } ?? pin.root
             let workspace = registry.workspace.resolvingSymlinksInPath().standardizedFileURL.path.lowercased() + "/"
             let path = selected.resolvingSymlinksInPath().standardizedFileURL.path.lowercased() + "/"
-            let actions: Set<String> = role == "output" ? ["create"] : ["list","read","move","update","delete"]
+            let actions: Set<String> = role == "output" ? ["create"] : ["list","read","move","update","delete","transfer"]
             guard !path.hasPrefix(workspace), !workspace.hasPrefix(path), pin.root.path != "/",
                   grant.installation == binding.component, grant.area == binding.area, grant.entry == binding.entry,
                   grant.binding == raw["id"]?.uuid, (0..<120).contains(-grant.issued.timeIntervalSinceNow),
                   !grant.actions.isEmpty, grant.actions.isSubset(of: actions),
                   role != "output" || pin.name == nil,
+                  !grant.actions.contains("transfer") || grant.actions.contains("read"),
                   !grant.resource.isEmpty, fields["resources"]?.strings.contains(grant.resource) == true,
                   try ComponentFilePin.choose(selected, directory: pin.name == nil) == pin
             else { throw ComponentAdapterError.denied }
