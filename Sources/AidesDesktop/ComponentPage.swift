@@ -80,6 +80,7 @@ struct ComponentPage {
     }
 
     let content: ComponentJSON
+    let editor: PresentationEditor?
     let assets: [String: ComponentJSON]
     var sources: [ComponentJSON] { content.items("dataSources") }
     var controls: [ComponentJSON] { content.items("layout") }
@@ -130,6 +131,7 @@ struct ComponentPage {
             copy = legacy
         }
         self.content = content
+        self.editor = try PresentationEditor(content)
         self.assets = assets
     }
 
