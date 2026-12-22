@@ -79,7 +79,8 @@ extension PresentationEditor {
     /// inspection, a template, or a reopened revision is not such a receipt.
     func saved(_ action: ComponentJSON?, result: ComponentJSON?) -> Bool {
         guard let action, result?.text("status") == "verified", !fill.contains(action.fieldID),
-              action.fieldID != version?.action, action.fieldID != append?.action else { return false }
+              action.fieldID != version?.action, action.fieldID != append?.action,
+              action["input"]?.objectValue?.count == fields.count else { return false }
         return fields.allSatisfy { action["input"]?[$0] == .string("$state." + $0) }
     }
 
@@ -98,7 +99,8 @@ extension ComponentActionForm {
         // grant owns the editor, including text that originated in a message.
         if inbox && source == "inbox", let editor = page.editor {
             fields = editor.newEntry(fields).updating(editor.show,.bool(false))
-        } else if inbox, let editor = page.editor, editor.saved(actionID.flatMap(page.action),result:result) {
+        } else if inbox, let editor = page.editor, let actionID, result?.text("status") == "verified",
+                  submittedRow == .null, actionID == editor.version?.action || editor.saved(page.action(actionID),result:result) {
             return
         }
         result = nil

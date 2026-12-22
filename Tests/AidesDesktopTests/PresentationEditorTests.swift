@@ -157,6 +157,11 @@ extension PresentationEditorTests {
         form.fields = form.fields.updating("body",.string("changed"))
         #expect(throws: ComponentPage.Invalid.self) { try form.begin(send,row:.null,data:[:],page:page) }
 
+        _ = try form.begin(page.action("store")!,row:.null,data:[:],page:page)
+        form.result = receipt
+        form.purge("files",on:page,inbox:true)
+        #expect(form.result == receipt)
+        #expect(throws: ComponentPage.Invalid.self) { try form.begin(send,row:.null,data:[:],page:page) }
         let inspect = try json(#"{"id":"inspect","operation":"inspect","input":{"key":"$row.key"}}"#)
         let attach = try json(#"{"id":"append","operation":"append","input":{"key":"$result.key"}}"#)
         let withFiles = try ComponentPage(raw.updating("actions",.array(raw.items("actions")+[inspect])),tables:["en":.object([:])])

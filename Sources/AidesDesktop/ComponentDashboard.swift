@@ -343,7 +343,10 @@ struct ComponentPanel: View {
                 Label(inbox.label,systemImage:"person.crop.circle").desktopUIFont(.headline)
                     .textSelection(.enabled)
             }
-            if let message { Text(message).foregroundStyle(DesktopWarning()).textSelection(.enabled) }
+            if let message {
+                Text(message).foregroundStyle(DesktopWarning()).textSelection(.enabled)
+                    .id("component-status-" + binding.fieldID)
+            }
             if let page, let batch = Binding($review) {
                 InboxReviewView(review:batch,page:page,folders:data["folders"]?.items("items") ?? [],
                     pending:busy || waiting != nil,submit:submitReviewed,close:closeReview)
@@ -393,6 +396,9 @@ struct ComponentPanel: View {
                 item.epoch == client.epoch && contentPreview?.id == item.id && client.bindings.contains(binding) &&
                     workspace.isConnected && workspace.connectionError == nil && !workspace.hasPendingTransition
             }
+        }
+        .onChange(of:uncertain) {
+            if uncertain && page?.editor != nil { scroll?.scrollTo("component-status-" + binding.fieldID,anchor:.top) }
         }
         .onChange(of:workspace.workspaceResetRevision) { filePreview = nil; contentPreview = nil }
         .onChange(of:workspace.files.board.host) {
@@ -592,6 +598,11 @@ struct ComponentPanel: View {
             let batch = try await PageReadBatch.load(loaded, fields: form.fields, files:files,
                 only:account?.allowedSources(loaded), invoke: { source in
                 let first = try await invoke(source,row:.null,readOnly:true)
+                if account != nil, source.fieldID == "inbox", first["data"]?.text("status") == "restricted" {
+                    form.purge(source.fieldID,on:loaded,inbox:true)
+                    contentPreview = nil
+                    data[source.fieldID] = nil
+                }
                 guard let notice, source.fieldID == target, first.text("status") == "ok",
                       let result = first["data"], let pinned = try notice.lookup(source, fields:form.fields, result:result)
                 else { return first }
@@ -615,7 +626,6 @@ struct ComponentPanel: View {
                     if let value = data[id], !["ok","empty","partial"].contains(value.text("status")) {
                         data[id] = value.updating("items",.array([])).updating("next",nil)
                         if id == "inbox" {
-                            if value.text("status") == "restricted" { form.purge(id,on:loaded,inbox:true) }
                             form.result = nil
                             contentPreview = nil
                         }
@@ -696,7 +706,9 @@ struct ComponentPanel: View {
     private func perform(_ id: String, row: ComponentJSON) {
         guard !uncertain, !busy, waiting == nil, let action = page?.action(id),
               (inbox ?? standaloneWriter)?.operations.contains(action.text("operation")) != false else { return }
+        let fields = form.fields, epoch = client.epoch
         launch {
+            guard client.epoch == epoch, fields == form.fields else { return }
             fileReceipt = nil
             await apply { try await invoke(action, row: row, readOnly: false) }
         }
