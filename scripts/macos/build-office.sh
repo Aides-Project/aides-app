@@ -8,9 +8,11 @@ output="$(cd "$output" && pwd -P)"
 cd "$repo/Helpers/AidesOffice"
 [[ "$(uname -m)" == arm64 ]]
 export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
+export DOTNET_GENERATE_ASPNET_CERTIFICATE=false DOTNET_ADD_GLOBAL_TOOLS_TO_PATH=false
 sdk=10.0.405
 runtime=10.0.16
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/aides-office.XXXXXXXX")"
+export DOTNET_CLI_HOME="$scratch/home"
 trap 'rm -rf "$scratch"' EXIT
 if [[ "$(dotnet --version 2>/dev/null || true)" != "$sdk" ]]; then
     export DOTNET_ROOT="$scratch/sdk"
