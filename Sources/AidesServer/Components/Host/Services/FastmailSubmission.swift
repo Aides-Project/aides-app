@@ -24,9 +24,15 @@ extension FastmailReader {
         guard try TaskBasis.fingerprint(approved.fields) == TaskBasis.fingerprint(mail.fields) else {
             throw ComponentAdapterError.conflict
         }
-        var receipt = try MailSubmission(operation:request.id,scope:scope,key:key,created:Date(),email:id,
+        // Attachment and origin verification may have taken several requests.
+        // Refresh the mutable flags and filing immediately before reservation.
+        let latest = try await client.get(.email, ids:[id], properties:Self.revision)
+        guard let current = latest["list"]?.list.first, try .string(refs.version(current)) == input["version"] else {
+            throw ComponentAdapterError.conflict
+        }
+        var receipt = try MailSubmission(operation:request.id,scope:scope,key:key,email:id,
             identity:pin.id,baseline:baseline,blob:draft.field("blobId"),sent:sent,drafts:drafts)
-        try await receipt.reserve(request)
+        receipt = try await receipt.reserve(request)
         do {
             let accepted = try await client.submit(emailID:id,identityID:pin.id,state:baseline,
                                                    draftMailbox:drafts,sentMailbox:sent)
@@ -59,14 +65,14 @@ extension FastmailReader {
             guard let id = value.uuid, let item = records[id], item.scope == scope else { throw ComponentAdapterError.denied }
             record = item
         } else {
-            record = records.values.filter { $0.scope == scope }.max { $0.created < $1.created }
+            record = records.values.filter { $0.scope == scope }.max { $0.sequence < $1.sequence }
         }
         guard let record else { return .object(["status":.string("empty")]) }
         if ["verified","rejected"].contains(record.status) { return record.result }
         do { return try await verify(record) }
         catch {
             try await session.check()
-            return record.result
+            return await session.request.store.snapshot().components.mail?.submissions[record.operation]?.result ?? record.result
         }
     }
 
@@ -82,7 +88,7 @@ extension FastmailReader {
             ids = pages.flatMap { $0["created"]?.strings ?? [] }
         }
         guard !ids.isEmpty, ids.count <= 100 else { return receipt.result }
-        let page = try await client.get(.emailSubmission,ids:ids,properties:["id","emailId","identityId","undoStatus"])
+        let page = try await client.get(.emailSubmission,ids:ids,properties:["id","emailId","identityId","undoStatus","sendAt"])
         let matches = page["list"]?.list.filter {
             $0["identityId"] == .string(existing.identity) && $0["emailId"] == .string(existing.email)
         } ?? []
@@ -98,11 +104,17 @@ extension FastmailReader {
         _ = try await receipt.record(session.request)
         let item = try await client.get(.email,ids:[receipt.email],properties:["id","blobId","mailboxIds","keywords"])
         let sent = try await role("sent",in:mailboxes())
+        receipt.filed = false
         if sent == receipt.sent, let copy = item["list"]?.list.first, copy["blobId"] == .string(receipt.blob),
            copy["mailboxIds"]?[sent] == .bool(true), copy["mailboxIds"]?[receipt.drafts] == nil,
            let flags = copy["keywords"]?.objectValue, flags["$draft"] == nil {
             receipt.filed = true
-            if status == "final" { receipt.status = "verified" }
+            // A scheduled submission can be non-cancellable and already in
+            // Sent while its release is still in the future (RFC 8621 §7).
+            if status == "final", let raw = row["sendAt"]?.stringValue, raw.hasSuffix("Z"),
+               let date = ISO8601DateFormatter().date(from:raw), date <= Date.now {
+                receipt.status = "verified"
+            }
         }
         return try await receipt.record(session.request)
     }

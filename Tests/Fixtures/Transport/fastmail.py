@@ -63,6 +63,9 @@ class Peer(http.server.BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
+        if pathlib.Path("scenario").read_text().startswith("compose"):
+            with open("calls", "a") as log:
+                log.write("GET\n")
         if self.path.startswith("/jmap/download/"):
             return compose["download"](self)
         assert self.path == "/jmap/session"

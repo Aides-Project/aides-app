@@ -7,7 +7,7 @@ struct MailSubmission: Codable, Sendable {
     let operation: UUID
     let scope: String
     let key: String
-    let created: Date
+    var sequence: Int = 0
     let email: String
     let identity: String
     let baseline: String
@@ -22,17 +22,22 @@ struct MailSubmission: Codable, Sendable {
         .object(["status":.string(status), "operation":.id(operation), "filed":.bool(filed)])
     }
 
-    func reserve(_ request: HostRequest) async throws {
+    func reserve(_ request: HostRequest) async throws -> Self {
         try await request.check()
-        try await request.store.update { state in
+        return try await request.store.update { state in
             guard var storage = state.components.mail,
                   state.components.receipts[operation]?["status"] == .string("dispatching"),
                   storage.remote[key]?.scope == scope,
                   storage.submissions.count < 50000, storage.submissions[operation] == nil,
                   !storage.submissions.values.contains(where: { $0.key == key && $0.status != "rejected" })
             else { throw ComponentAdapterError.conflict }
-            storage.submissions[operation] = self
+            // Workspace date encoding may truncate to seconds. Preserve
+            // dispatch order across restarts and concurrent client calls.
+            var reserved = self
+            reserved.sequence = storage.submissions.count + 1
+            storage.submissions[operation] = reserved
             state.components.mail = storage
+            return reserved
         }
     }
 
