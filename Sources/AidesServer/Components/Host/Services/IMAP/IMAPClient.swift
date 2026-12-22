@@ -18,7 +18,8 @@ struct IMAPClient: Sendable {
         let apple = ["icloud.com","me.com","mac.com"]
         guard case .specialized = route.endpoint, account.method == "appPassword",
               route.action == request.action, request.operation["id"] == .string(route.operation),
-              route.callers.contains(request.caller), request.selector == nil,
+              route.callers.contains(request.caller), request.selector == nil ||
+                (route.operation == "attachmentsave" && route.requiresResource && request.caller == "view" && route.action == "create"),
               request.capability == (route.action == "refresh" ? "sync" : "service"),
               route.profile == account.declaration, account.entry == account.declaration,
               account.origin == route.origin, route.profile == session.request.profile,
