@@ -23,6 +23,9 @@ extension ServerState {
             key = "external-" + LocalImport.digest(Data(external.utf8))
         default: throw Abort(.badRequest)
         }
+        if rule.isSync(in: self), rule.current != nil || !rule.pending.isEmpty {
+            return .object(["status": .string("duplicate")])
+        }
         guard try rule.enqueue(key: key, now: Int(now.timeIntervalSince1970)) else {
             return .object(["status": .string("duplicate")])
         }
@@ -34,6 +37,12 @@ extension ServerState {
     mutating func recoverAutomations() throws {
         for (id, raw) in components.rules where raw["status"]?.text == "running" {
             var rule = try automation(raw)
+            if rule.recoverSync(in: self) {
+                components.rules[id] = try .encoding(rule)
+                automationChanged()
+                continue
+            }
+            components.sync?[id] = nil
             // A lost model or operation response must never consume a second slot.
             rule.enabled = false
             rule.status = .interrupted
@@ -66,7 +75,8 @@ extension ServerState {
         catch {
             rule.enabled = false
             rule.status = .revoked
-            rule.result = nil
+            components.sync?[id] = nil
+            rule.clearSync()
             rule.pending = []
         }
         components.rules[id] = try .encoding(rule)
@@ -84,13 +94,22 @@ extension ServerState {
             if rule.network == true {
                 guard !denied else { throw Abort(.forbidden) }
                 let seconds = Int(now.timeIntervalSince1970)
+                rule.resumes = nil
                 if let result {
+                    if rule.isSync(in: self) {
+                        guard var checkpoint = try components.checkpoint(id), checkpoint.lock == rule.lock else {
+                            throw ComponentAdapterError.denied
+                        }
+                        try checkpoint.publish()
+                        try components.saveCheckpoint(checkpoint, for: id)
+                        rule.syncIssue = nil
+                    }
                     // A fresh timestamp alone is not a change to the provider data.
                     var previous = rule.result?.objectValue
                     var incoming = result.objectValue
                     previous?["fetchedAt"] = nil
                     incoming?["fetchedAt"] = nil
-                    if incoming == nil || previous != incoming { rule.result = result }
+                    if rule.isSync(in: self) || incoming == nil || previous != incoming { rule.result = result }
                     rule.lastRefresh = seconds
                     rule.etag = etag
                     rule.failures = 0
@@ -98,13 +117,27 @@ extension ServerState {
                 } else {
                     let faults = min((rule.failures ?? 0)+1,7)
                     rule.failures = faults
-                    rule.retryAfter = seconds + (30 << faults)
-                    rule.next = min(rule.next ?? Int.max,rule.retryAfter ?? Int.max)
+                    var delay = 30 << faults
+                    if case .throttled(let requested) = rule.syncIssue {
+                        delay = max(delay, min(requested, 253_402_300_799 - seconds))
+                    }
+                    rule.retryAfter = seconds + delay
+                    if rule.syncIssue == .unknown {
+                        // Even a misbehaving adapter cannot turn uncertainty into replay.
+                        rule.enabled = false
+                        rule.pending = []
+                        rule.status = .interrupted
+                        components.sync?[id] = nil
+                        rule.result = nil
+                    } else if !rule.isSync(in: self) || faults <= 3 {
+                        rule.next = min(rule.next ?? Int.max,rule.retryAfter ?? Int.max)
+                    }
                 }
             } else { rule.result = result }
             if !rule.pending.isEmpty { rule.status = .queued }
         } catch {
-            rule.result = nil
+            components.sync?[id] = nil
+            rule.clearSync()
             rule.status = .revoked
             rule.enabled = false
             rule.pending = []
@@ -137,6 +170,7 @@ extension AidesService {
             .min { ($0.pending.first?.accepted ?? $0.next ?? seconds) < ($1.pending.first?.accepted ?? $1.next ?? seconds) }
         guard let due, let rule = try await store.update({ try $0.claimAutomation(due.id, now: now) }),
               let event = rule.current else { return }
+        let started = Date.now
         let conditional = rule.network == true ? ConditionalRead(rule.result,tag:rule.etag) : nil
         let value: CJ?
         var denied = false
@@ -145,7 +179,9 @@ extension AidesService {
             let payload = CJ.object(["binding": .id(rule.binding), "version": .int(rule.bindingVersion),
                 "area": .id(rule.area), "input": rule.input, "operation": .string(rule.operation),
                 "readOnly": .bool(true), "requestID": .id(event)])
-            let response = try await invokeAutomation(payload, device: rule.device, rule: rule.id, delivery:ComponentDelivery(conditional:conditional,transport:delivery.transport))
+            var configured = delivery
+            configured.conditional = conditional
+            let response = try await invokeAutomation(payload, device: rule.device, rule: rule.id, delivery: configured)
             guard response["status"]?.text == "ok", let data = response["data"],
                   try JSONEncoder().encode(data).count <= 32_768 else { throw Abort(.badRequest) }
             if rule.model != nil {
@@ -158,7 +194,8 @@ extension AidesService {
         }
         let tag = await conditional?.received
         let revoked = denied
-        try await store.update { try $0.finishAutomation(rule.id, event: event, result: value, etag:tag, now:now, denied:revoked) }
+        let finished = rule.isSync(in: state) ? now.addingTimeInterval(max(0, Date.now.timeIntervalSince(started))) : now
+        try await store.update { try $0.finishAutomation(rule.id, event: event, result: value, etag:tag, now:finished, denied:revoked) }
     }
 }
 

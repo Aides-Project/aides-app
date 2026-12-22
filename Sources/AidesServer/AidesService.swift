@@ -115,6 +115,7 @@ struct AidesService: Sendable {
             let accounts = state.components.connections.filter { $0.value["owner"]?.uuid == id }
             for key in accounts.keys { state.retireAccount(key) }
             if !accounts.isEmpty { state.contextRevision = (state.contextRevision ?? 0) + 1 }
+            state.retireSyncs(device: id)
             state.app.devices.removeAll { $0.id == id }
             state.devices?.revoke(id)
             state.tokenOwners = state.tokenOwners.filter { $0.value != id }

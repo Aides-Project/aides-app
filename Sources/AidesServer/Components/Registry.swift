@@ -120,6 +120,7 @@ struct ComponentRegistry: Sendable {
         state.installed?[id] = record
         if automatic { return record }
         for i in (state.bindings ?? []).indices where state.bindings?[i].component == id {
+            if let binding = state.bindings?[i] { state.retireSyncs(binding: binding.id) }
             state.bindings?[i].enabled = false
             state.bindings?[i].eligible = false
             state.bindings?[i].version += 1
@@ -145,6 +146,7 @@ extension ServerState {
             guard old.area == proposal.area, old.component == proposal.component, old.id == proposal.id,
                   old.kind == proposal.kind, old.entry == proposal.entry, old.version == proposal.version else { throw Abort(.conflict) }
         }
+        if existing != nil { retireSyncs(binding: proposal.id) }
         var binding = proposal
         binding.version = (existing?.version ?? 0) + 1
         binding.generation = UUID()

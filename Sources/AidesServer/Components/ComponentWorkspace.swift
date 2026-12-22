@@ -78,6 +78,9 @@ extension ServerState {
             components.widgetLayout?[binding.id] = nil
             components.settings.removeValue(forKey:binding.id)
             components.directories.removeValue(forKey:binding.id)
+            for (key, rule) in components.rules where rule["binding"]?.uuid == binding.id {
+                components.sync?[key] = nil
+            }
             components.rules = components.rules.filter { $0.value["binding"]?.uuid != binding.id }
         }
     }

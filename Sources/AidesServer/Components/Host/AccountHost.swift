@@ -93,14 +93,14 @@ extension ServerState {
             bindings?[i].generation = UUID()
         }
         for (key,row) in components.rules where row["binding"]?.uuid.map(affected.contains) == true {
+            components.sync?[key] = nil
             guard var rule = try? automation(row) else { components.rules[key] = nil; continue }
             rule.version += 1
             rule.enabled = false
             rule.current = nil
             rule.pending.removeAll()
             rule.status = .revoked
-            rule.result = nil
-            rule.etag = nil
+            rule.clearSync()
             rule.notification = nil
             components.rules[key] = try? .encoding(rule)
         }
