@@ -1,0 +1,106 @@
+import AidesCore
+import Foundation
+import os
+
+/// Per-invocation credentials and DNS pin. A single mutation is allowed after
+/// approval. Read-back may follow, but no automatic replay after uncertainty.
+struct ServiceSession: Sendable {
+    let request: HostRequest
+    let route: ServiceRoute
+    let transport: ServiceTransport
+    private let account: HostAccount?
+    private let target: ServiceEndpoint?
+    private enum Mutation { case none, dispatched, conflict, unknown }
+    private let mutation = OSAllocatedUnfairLock(initialState: Mutation.none)
+
+    init(_ request: HostRequest, route: ServiceRoute, transport: ServiceTransport,
+         account: HostAccount?, endpoint: ServiceEndpoint?) {
+        self.request = request
+        self.route = route
+        self.transport = transport
+        self.account = account
+        self.target = endpoint
+    }
+
+    func principal() throws -> HostAccount {
+        guard let account else { throw ComponentAdapterError.denied }
+        return account
+    }
+
+    func endpoint() throws -> ServiceEndpoint {
+        guard let target else { throw ComponentAdapterError.denied }
+        return target
+    }
+
+    var possibleMutation: Bool {
+        mutation.withLock { $0 == .dispatched || $0 == .unknown }
+    }
+
+    func check() async throws {
+        try await request.check()
+        if let account, try await request.account() != account { throw ComponentAdapterError.denied }
+        if mutation.withLock({ $0 == .unknown }) { throw ComponentAdapterError.unknown }
+    }
+
+    func send(_ command: ServiceCommand, path: [String], query: [URLQueryItem] = [],
+              headers: [String: String] = [:], limit: Int = 2_097_152) async throws -> ServiceResponse {
+        let endpoint = try endpoint()
+        let url = try endpoint.url(segments: path, query: query)
+        let plan = try command.prepare(on: endpoint, path: path, action: route.action, headers: headers)
+        return try await deliver(plan, url: url, limit: limit)
+    }
+
+    private func deliver(_ plan: ServicePlan, url: URL, limit: Int) async throws -> ServiceResponse {
+        guard (0...ServiceTransport.maximum).contains(limit),
+              (plan.body?.count ?? 0) <= ServiceTransport.maximum else { throw ComponentAdapterError.limit }
+        let endpoint = try endpoint()
+        let account = try principal()
+        var fields = plan.headers
+        let secret = try await request.accountSecret(account, requiring: route.scopes)
+        switch account.method {
+        case "appPassword":
+            guard !account.subject.contains(":") else { throw ComponentAdapterError.denied }
+            fields["Authorization"] = "Basic " + Data((account.subject + ":" + secret).utf8).base64EncodedString()
+        case "token", "oauth": fields["Authorization"] = "Bearer " + secret
+        default: throw ComponentAdapterError.denied
+        }
+        try await check()
+        if plan.mutating {
+            try mutation.withLock {
+                guard $0 == .none else { throw ComponentAdapterError.denied }
+                $0 = .dispatched
+            }
+        }
+        do {
+            let result = try await transport.send(endpoint, url: url, method: plan.method,
+                                                  headers: fields, body: plan.body, limit: limit)
+            if plan.mutating {
+                if [409, 412].contains(result.status) { mutation.withLock { $0 = .conflict } }
+                if result.status >= 500 || result.status == 408 { throw ComponentAdapterError.unknown }
+            }
+            try await check()
+            return result
+        } catch {
+            if plan.mutating {
+                mutation.withLock { $0 = .unknown }
+                throw ComponentAdapterError.unknown
+            }
+            throw error
+        }
+    }
+}
+
+extension ServiceResponse {
+    /// Multi-status and provider-level per-object errors require separate
+    /// verification. A 202 is only an acknowledgement, not delivery.
+    func requireSuccess() throws {
+        switch status {
+        case 207: throw ComponentAdapterError.invalid
+        case 200..<300: break
+        case 401, 403: throw ComponentAdapterError.denied
+        case 409, 412: throw ComponentAdapterError.conflict
+        case 429, 503: throw ComponentAdapterError.unavailable
+        default: throw ComponentAdapterError.failed
+        }
+    }
+}
