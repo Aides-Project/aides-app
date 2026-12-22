@@ -102,6 +102,53 @@ class Peer(http.server.BaseHTTPRequestHandler):
         self.api(json.loads(raw), scenario)
 
 
+    def api(self, doc, mode):
+        assert self.headers["Authorization"] == "Bearer fixture"
+        assert self.path == "/jmap/api/"
+        assert doc["using"] == [core, mail]
+        replies = []
+        for method, args, call in doc["methodCalls"]:
+            assert args["accountId"] == "A"
+            with open("calls", "a") as log:
+                log.write(method + "\n")
+            answer = dict(accountId="A")
+            boxes = [dict(id=name, role=role, name=name, unreadEmails=3,
+                          myRights=dict(mayAddItems=True, mayRemoveItems=True, maySetSeen=True, maySetKeywords=True))
+                     for name, role in [("Inbox", "inbox"), ("Archive", "archive"), ("Trash", "trash"), ("Work", None)]]
+            if method == "Mailbox/get":
+                answer.update(list=boxes, state="folders")
+            elif method == "Email/query":
+                filt = args["filter"]
+                assert filt["inMailbox"] in ("Inbox", "Archive", "Trash", "Work")
+                if mode == "filtered":
+                    assert filt == dict(inMailbox="Inbox", text="Agenda", after="2026-01-01T00:00:00Z",
+                                        before="2026-01-02T00:00:00Z", notKeyword="$seen", **{"from": "Alice"})
+                ids = ["m" + str(i) for i in range(51)]
+                p = args["position"]
+                answer.update(ids=ids[p:p + args["limit"]], queryState="q2" if mode == "conflict" else "q1", position=p)
+            elif method == "Thread/get":
+                answer.update(list=[dict(id=t, emailIds=["m0", "m1"]) for t in args["ids"]], state="threads")
+            elif method == "Email/get":
+                rows = []
+                for mid in reversed(args["ids"]):
+                    row = dict(id=mid, threadId="t", mailboxIds={"Inbox": True}, keywords={},
+                               subject="Agenda " + mid, receivedAt="2026-01-01T01:00:00Z",
+                               **{"from": [dict(email="a@example.org")]})
+                    if "bodyValues" in args["properties"]:
+                        assert args["fetchHTMLBodyValues"] and args["fetchTextBodyValues"]
+                        assert not args.get("fetchAllBodyValues")
+                        part = dict(type="text/html", partId="1")
+                        html = '<p>Safe message</p><script>bad()</script><img src="https://tracker.example/test">'
+                        row.update(bodyStructure=part, textBody=[], htmlBody=[part],
+                                   bodyValues={"1": dict(value=html, isTruncated=False, isEncodingProblem=False)})
+                    rows.append(row)
+                answer.update(list=rows, state="emails")
+            else:
+                raise AssertionError(method)
+            replies.append([method, answer, call])
+        self.reply(dict(methodResponses=replies, sessionState="s"))
+
+
 with http.server.HTTPServer(("127.0.0.1", 0), Peer) as server:
     server.socket = tls.wrap_socket(server.socket, server_side=True)
     print(server.server_port, flush=True)
