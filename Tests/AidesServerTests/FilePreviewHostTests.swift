@@ -34,3 +34,45 @@ struct FilePreviewHostTests {
         }
     }
 }
+
+extension FilePreviewHostTests {
+    @Test func acceptsOnlyTheTrustedStagedDescriptor() throws {
+        let bytes = Data("Preview".utf8), token = Host.token()
+        let file = try HostFile.stage(bytes,name:"Report.txt")
+        let descriptor = file.metadata(token,digest:ComponentAdapterHost.digest(bytes))
+        #expect(try FilePreviewHost.stagedDescriptor(descriptor,token:token,file:file) == descriptor)
+        for key in ["name","size","kind","handle","digest","mediaType"] {
+            var fields = descriptor.objectValue ?? [:]
+            fields[key] = .string("changed")
+            #expect(throws:ComponentAdapterError.denied) {
+                try FilePreviewHost.stagedDescriptor(.object(fields),token:token,file:file)
+            }
+        }
+    }
+
+    @Test func pageRequiresObjectTypedResultAndRejectsNestedToken() throws {
+        let contract = PackageContract(files:[:])
+        let entry = CJ.object(["requires":.array([.string("connector:source")])])
+        let manifest = CJ.object(["connectors":.array([.object(["id":.string("source"),"entry":.string("source.json")])])])
+        func validate(_ reference:String, type:String) throws {
+            let actions = CJ.array([
+                .object(["id":.string("build"),"operation":.string("build")]),
+                .object(["id":.string("show"),"operation":.string("show"),"input":.object(["handle":.string(reference)])])
+            ])
+            let page = CJ.object(["title":.string("Page"),"presentationVersion":.int(4),"actions":actions,
+                "layout":.array([.object(["type":.string("button"),"action":.string("show"),"title":.string("Show")])])])
+            let ops = ["build","show"].map { id -> CJ in
+                let input = CJ.object(["handle":.object(["type":.string(type)])])
+                let output = CJ.object(["file":.object(["type":.string("object")])])
+                return .object(["id":.string(id),"availability":.array([.string("view")]),"effects":.array([.string("read")]),
+                    "input":.object(["type":.string("object"),"properties":id == "show" ? input : .object([:])]),
+                    "output":.object(["type":.string("object"),"properties":output])])
+            }
+            try contract.validatePage(page,path:"panel",entry:entry,caller:"view",
+                definitions:["source.json":.object(["operations":.array(ops)])],manifest:manifest)
+        }
+        try validate("$result.file",type:"object")
+        #expect(throws:(any Error).self) { try validate("$result.file",type:"string") }
+        #expect(throws:(any Error).self) { try validate("$result.file.handle",type:"string") }
+    }
+}

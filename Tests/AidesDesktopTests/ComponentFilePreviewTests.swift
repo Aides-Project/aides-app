@@ -52,6 +52,19 @@ import Testing
         #expect(client.nativeFileAction(action,page:page) == nil)
     }
 
+    @Test func stagedResultIsOneObjectNotAStringOrNestedExpression() throws {
+        let staged = ComponentJSON.object(["handle":.string(String(repeating:"a",count:64)),
+                                           "kind":.string("staged"),"name":.string("Report.pdf")])
+        var form = ComponentActionForm()
+        let action = ComponentJSON.object(["id":.string("show"),"input":.object(["handle":.string("$result.file")])])
+        form.result = .object(["file":staged])
+        let nested = action.updating("input",.object(["handle":.string("$result.file.handle")]))
+        #expect(!ComponentActionForm.ready(nested,result:form.result))
+        #expect(try form.begin(action,row:.null,data:[:]) == .object(["handle":staged]))
+        #expect(form.result == nil)
+        #expect(throws:ComponentPage.Invalid.self) { try form.begin(action,row:.null,data:[:]) }
+    }
+
     @Test func rejectsUntrustedProjectionAndUnsafeTransfer() throws {
         let pixel = ComponentJSON.object(["type":.string("bitmap"),"rgbx":.string("/////w=="),
             "width":.number(1),"height":.number(1),"page":.number(1),"pages":.number(1)])
