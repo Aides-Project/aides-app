@@ -118,3 +118,65 @@ struct InboxGroup<Panel: View>: View {
         }
     }
 }
+
+extension InboxAccount {
+    /// A cursor belongs to the exact query and grant that issued it.
+    static func fields(_ next:ComponentJSON, after old:ComponentJSON) -> ComponentJSON {
+        filters.contains { next[$0] != old[$0] } ? next.updating("cursor",.string("")) : next
+    }
+
+    /// These controls were written for older renderers that expose opaque
+    /// continuation tokens. Replace only that exact fallback, not other hints.
+    static func filterControls(_ nodes:[ComponentJSON]) -> [ComponentJSON] {
+        guard let cursor = nodes.firstIndex(where:{ $0.fieldID == "cursor" && $0.text("type") == "search" }),
+              cursor >= 2, nodes[cursor - 2].text("type") == "text",
+              nodes[cursor - 1].items("children").last?.strings("fields") == ["next"] else { return nodes }
+        return Array(nodes[..<(cursor-2)]) + Array(nodes.dropFirst(cursor+1))
+    }
+
+    static func notice(for value:ComponentJSON?) -> String? {
+        guard let value else { return nil }
+        switch value.text("status") {
+        case "ok", "empty": return nil
+        case "partial": return L10n.text("Some results are incomplete.")
+        case "restricted": return L10n.text("Permission denied.")
+        case "rateLimited": return L10n.text("Rate limited")
+        default: return L10n.text("Operation unavailable.")
+        }
+    }
+}
+
+struct InboxTools: View {
+    @Binding var state: ComponentJSON
+    let response: ComponentJSON?
+    let refresh: () -> Void
+    let select: (() -> Void)?
+
+    var body: some View {
+        VStack(alignment:.leading, spacing:8) {
+            ViewThatFits(in:.horizontal) {
+                HStack { buttons }.fixedSize()
+                VStack(alignment:.leading) { buttons }
+            }.buttonStyle(.desktopFlat)
+            if let reason = InboxAccount.notice(for:response) {
+                Label(reason,systemImage:"exclamationmark.triangle").foregroundStyle(DesktopWarning())
+                if let text = response?["reason"]?.stringValue { Text(verbatim:text).textSelection(.enabled) }
+            } else if response != nil && ComponentPage.rows(response).isEmpty {
+                Text(L10n.text("No results")).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder private var buttons: some View {
+        Button { state = state.updating("filters",.bool(!state.flag("filters"))) } label: {
+            Label(L10n.text("Filter"),systemImage:state.flag("filters") ? "chevron.up" : "line.3.horizontal.decrease")
+        }
+        if let select { Button(L10n.text("Select messages"),action:select) }
+        if !state.text("cursor").isEmpty {
+            Button(L10n.text("First page")) { state = state.updating("cursor",.string("")); refresh() }
+        }
+        if let next = response?["next"]?.stringValue, !next.isEmpty {
+            Button(L10n.text("Next page")) { state = state.updating("cursor",.string(next)); refresh() }
+        }
+    }
+}

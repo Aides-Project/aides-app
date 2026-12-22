@@ -348,7 +348,7 @@ private struct ComponentPanel: View {
                                   connector: client.bindings.first { $0.fieldID == binding.text("connector") },
                                   documents: client.documents,offers:offers,
                                   refresh: { launch { form.result = nil; await refresh() } },
-                                  highlightedRecord:highlight)
+                                  inboxMode:inbox != nil, highlightedRecord:highlight)
                     .disabled(busy || waiting != nil || uncertain)
                 if let output = form.result, !page.rendersResult {
                     ComponentResult(output: output)
@@ -461,8 +461,13 @@ private struct ComponentPanel: View {
         pendingReads = []
     }
 
-    private func updateFields(_ fields: ComponentJSON) {
+    private func updateFields(_ proposed: ComponentJSON) {
         let previous = form.fields
+        let fields = inbox == nil ? proposed : InboxAccount.fields(proposed, after:previous)
+        if inbox != nil && (InboxAccount.filters + ["cursor"]).contains(where:{ fields[$0] != previous[$0] }) {
+            data["inbox"] = nil
+            contentPreview = nil
+        }
         form.fields = fields
         guard let page, let fileSources else { return }
         let changed = fileSources.changed(from:previous,to:fields)
@@ -538,7 +543,8 @@ private struct ComponentPanel: View {
             let target = notice.flatMap { selection in
                 loaded.sources.first { $0.text("operation") == selection.operation }?.fieldID
             }
-            let batch = try await PageReadBatch.load(loaded, fields: form.fields, files:files, invoke: { source in
+            let batch = try await PageReadBatch.load(loaded, fields: form.fields, files:files,
+                only:inbox?.operations, invoke: { source in
                 let first = try await invoke(source,row:.null,readOnly:true)
                 guard let notice, source.fieldID == target, first.text("status") == "ok",
                       let result = first["data"], let pinned = try notice.lookup(source, fields:form.fields, result:result)
@@ -557,6 +563,16 @@ private struct ComponentPanel: View {
                 if !batch.data.isEmpty { metricLease = UUID() }
             }
             data = batch.data
+            if inbox != nil {
+                for id in ["folders","inbox"] {
+                    if let value = data[id], !["ok","empty","partial"].contains(value.text("status")) {
+                        data[id] = value.updating("items",.array([])).updating("next",nil)
+                    }
+                }
+                if let notice = InboxAccount.notice(for:data["folders"]) {
+                    message = loaded.localize(loaded.sources.first { $0.fieldID == "folders" }?.fieldName ?? "") + " · " + notice
+                }
+            }
             offers = inbox == nil ? batch.offers : [:]
             highlight = nil
             if let notice, pendingSelection == notice {

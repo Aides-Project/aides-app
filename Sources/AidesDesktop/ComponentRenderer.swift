@@ -37,6 +37,8 @@ struct ComponentRenderer: View {
     var preview = false
     var offers: [String:[ComponentJSON]] = [:]
     var refresh: (() -> Void)?
+    var inboxMode = false
+    var selectMessages: (() -> Void)?
     var highlightedRecord: (source:String, record:String)?
     @Environment(\.recordOffer) private var offer
 
@@ -129,6 +131,16 @@ struct ComponentRenderer: View {
         let action = node.text("action")
         let children = node.items("children")
         let kind = node.text("type")
+        if inboxMode, kind == "toggle", key == "filters", let refresh {
+            return AnyView(InboxTools(state:$state,response:data["inbox"],refresh:refresh,select:selectMessages))
+        }
+        if inboxMode, kind == "group", node.text("visibleWhen") == "filters", let refresh {
+            return AnyView(VStack(alignment:.leading,spacing:10) {
+                controls(InboxAccount.filterControls(children),row:row)
+                Button(L10n.text("Apply filters"),action:refresh).buttonStyle(.desktopFlat)
+            }.frame(maxWidth:.infinity,alignment:.leading).padding(12)
+            .background(.primary.opacity(0.035),in:RoundedRectangle(cornerRadius:10)))
+        }
         if kind == "search" && action.isEmpty, let refresh {
             return AnyView(PageSearch(title:title,label:L10n.text("Search"),text:value(key),search:refresh))
         }
