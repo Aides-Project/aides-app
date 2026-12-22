@@ -200,6 +200,7 @@ private struct ComponentBindingEditor: View {
     }
     @ViewState private var directory: URL?
     @ViewState private var fileChoices = ComponentFileChoices()
+    private var metricOnly: Bool { ComponentCellMetric.resource(in: connector) != nil }
     private var offersFilePicker: Bool {
         connector?.items("operations").contains { op in
             op["execution"]?.text("adapter") == "host" &&
@@ -240,7 +241,7 @@ private struct ComponentBindingEditor: View {
                             set: { put("expires", .number($0.timeIntervalSince1970.rounded())) })).desktopSelectionControl()
                     }
                     if kind == "skill" { Toggle(L10n.text("Manual only"), isOn: flag("manual")).toggleStyle(.switch) }
-                    if kind == "skill" || kind == "connector" {
+                    if kind == "skill" || (kind == "connector" && !metricOnly) {
                         Toggle(L10n.text("Eligible for cloud approval"), isOn: flag("eligible")).toggleStyle(.switch)
                     }
                     if kind == "widget" && client.widgetRevision == nil {
@@ -262,7 +263,7 @@ private struct ComponentBindingEditor: View {
                     ComponentConfiguration(schema: schema, value: Binding(get: { draft.value["configuration"] ?? .object([:]) },
                         set: { put("configuration", $0) }), references: references, copy: item.componentCopy)
                 }
-                if kind == "connector" || kind == "skill" {
+                if (kind == "connector" && !metricOnly) || kind == "skill" {
                     Section {
                         Text(L10n.text("No selection allows the whole Area.")).desktopUIFont(.caption)
                         ForEach(workspace.state.projects.filter { $0.areaID == client.area }) { project in
@@ -279,7 +280,7 @@ private struct ComponentBindingEditor: View {
                 }.keyboardShortcut(.cancelAction).disabled(client.busy)
                 Spacer()
                 Button(L10n.text("Save")) { save() }.buttonStyle(.desktopFlatProminent)
-                    .disabled(client.busy || draft.value.text("name").trimmed.isEmpty || (missing && draft.value.flag("enabled")))
+                    .disabled(client.busy || draft.value.text("name").trimmed.isEmpty || fileChoices.metric?.isValid == false || (missing && draft.value.flag("enabled")))
             }
         }.padding(18).frame(width: 540, height: 500)
         .onAppear { if original == nil { original = draft.value } }
@@ -316,7 +317,8 @@ private struct ComponentBindingEditor: View {
                 }.desktopSelectionControl()
             }
             if offersFilePicker {
-                ComponentFilePicker(local: workspace.isLocalMode, current: draft.value["fileSelections"] ?? .object([:]),
+                ComponentFilePicker(local: workspace.isLocalMode, metricOnly: metricOnly,
+                                    current: draft.value["fileSelections"] ?? .object([:]),
                                     choices: $fileChoices, error: $error)
             }
             if !offersFilePicker && connector.items("resources").contains(where: { $0.text("type") != "documents" }) {

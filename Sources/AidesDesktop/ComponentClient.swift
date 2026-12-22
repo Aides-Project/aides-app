@@ -185,6 +185,21 @@ final class ComponentClient {
         }?.text("status")
     }
 
+    func usesCellMetric(_ page: ComponentJSON) -> Bool {
+        guard page.text("kind") == "widget",
+              let connector = bindings.first(where: { $0["id"] == page["connector"] }),
+              let package = installations.first(where: { $0["id"] == page["installation"] })
+        else { return false }
+        return ComponentCellMetric.resource(in: package["connectors"]?[connector.text("entry")]) != nil
+    }
+
+    /// Revalidate an already-visible projection without re-reading any workbook data.
+    func checkCellMetric(_ page: ComponentJSON) async throws {
+        guard usesCellMetric(page) else { throw ServerError.invalidResponse }
+        let response = try await pageRequest("page", binding: page, fields: ["checkMetric":.bool(true)])
+        guard response["current"] == .bool(true) else { throw ServerError.invalidResponse }
+    }
+
     /// The timer retains the original widget while layout edits keep the page alive.
     /// Only presentation may drift. Never follow a replacement grant or a hidden card.
     private func visibleWidget(matching original: ComponentJSON) throws -> ComponentJSON {
