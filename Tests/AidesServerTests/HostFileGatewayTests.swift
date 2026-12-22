@@ -34,11 +34,11 @@ struct HostFileGatewayTests {
             """#
         }
         let connector = #"""
-        {"resources":[{"id":"file","type":"directory"}],"operations":[\#(descriptor("list")),\#(descriptor("read"))]}
+        {"resources":[{"id":"file","type":"directory"}],"operations":[\#(descriptor("list")),\#(descriptor("read")),\#(descriptor("preview"))]}
         """#
         let view = #"""
         {"title":"Panel","dataSources":[{"id":"files","operation":"list"},{"id":"info","operation":"read"}],
-         "actions":[],"layout":[{"type":"text","text":"Files"}]}
+         "actions":[{"id":"open","operation":"preview"}],"layout":[{"type":"text","text":"Files"}]}
         """#
         let archive = LocalImport(source:"test",files:["component.json":Data(manifest.utf8),
             "connector/source.json":Data(connector.utf8),"views/panel.json":Data(view.utf8)])
@@ -65,7 +65,7 @@ struct HostFileGatewayTests {
             try state.saveBinding(.object(["installation":.string(id),"area":.id(area.id),"kind":.string("connector"),
                 "entry":.string("source"),"resources":.array([.string("file")]),
                 "fileTokens":.object(["source":try stage(folder, ["list","read","transfer"]), "output":try stage(output, ["create"])]),
-                "operations":.array([.string("read"),.string("list")])]),registry:registry)
+                "operations":.array([.string("read"),.string("list"),.string("preview")])]),registry:registry)
             let source = try #require(state.bindings?.last)
             try state.saveBinding(.object(["installation":.string(id),"area":.id(area.id),"kind":.string("view"),
                 "entry":.string("panel"),"connector":.id(source.id)]),registry:registry)
@@ -74,7 +74,7 @@ struct HostFileGatewayTests {
         func call(_ name: String, _ input: CJ = .object([:]), device: UUID? = nil) async throws -> CJ {
             try await service.invokePage(.object(["action":.string("invoke"),"hostCapabilities":HostCapability.advertisement,
                 "binding":.id(page.id),"version":.int(page.version),"area":.id(area.id),"operation":.string(name),
-                "requestID":.id(UUID()), "readOnly":.bool(true),"input":input]),device:device ?? second.id)
+                "requestID":.id(UUID()), "readOnly":.bool(name != "preview"),"input":input]),device:device ?? second.id)
         }
         let listing = try await call("list")
         let rows = try #require(listing["data"]?["items"]?.list)
@@ -87,6 +87,22 @@ struct HostFileGatewayTests {
         #expect(try JSONEncoder().encode(read).count < 4096)
         await #expect(throws: (any Error).self) { try await call("read", input, device: first.id) }
         await #expect(throws: (any Error).self) { try await call("read", .object(["handle":.string("a.bin")])) }
+        await #expect(throws:(any Error).self) { try await call("preview", input) }
+        let textURL = folder.appending(path:"data.csv")
+        let sample = Data("001,你好\n002,world".utf8)
+        try sample.write(to:textURL)
+        let files = try await call("list")
+        let selected = try #require(files["data"]?["items"]?.list.first { $0["name"] == .string("data.csv") }?["handle"])
+        let selection = CJ.object(["handle":selected])
+        let display = try await call("preview",selection)
+        #expect(display["data"]?["preview"]?["type"] == .string("table"))
+        #expect(display["data"]?["preview"]?["rows"]?.list.first == .array([.string("001"),.string("你好")]))
+        #expect(display["data"]?["handle"] == nil)
+        #expect(display["data"]?["transfer"] == nil)
+        await #expect(throws:(any Error).self) { try await call("preview",selection,device:first.id) }
+        await #expect(throws:(any Error).self) { try await call("preview",.object(["handle":selected,"transfer":.bool(true)])) }
+        try sample.write(to:textURL,options:.atomic)
+        await #expect(throws:(any Error).self) { try await call("preview",selection) }
         let transfer = try await call("read", .object(["handle":handle, "transfer":.bool(true)]))
         let token = try #require(transfer["data"]?["transfer"])
         let app = try await Application.make(.testing)
