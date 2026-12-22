@@ -122,6 +122,19 @@ extension FastmailTests {
             #expect(try submissions() == count)
         }
         #expect(try submissions() == 5)
+        let delayed = try sendInput(try await run("draft",fields))
+        try peer.scenario("compose-future")
+        let scheduled = try await run("send",delayed)
+        #expect(scheduled["filed"] == .bool(true))
+        #expect(scheduled["status"] == .string("accepted"))
+        current = try await AidesService(host:host)
+        #expect(try await run("reconcile")["status"] == .string("accepted"))
+        #expect(try submissions() == 6)
+        let privateRows = try JSONEncoder().encode(await current.store.snapshot().components.mail?.submissions)
+        let journal = String(decoding:privateRows,as:UTF8.self)
+        #expect(!journal.contains("@example.net") && !journal.contains("final body") && !journal.contains("Agenda.txt"))
+        let localAgain = try await run("localopen",["local":try #require(local["local"]),"revision":try #require(local["revision"])])
+        #expect(localAgain["bcc"] == fields["bcc"])
     }
 }
 #endif

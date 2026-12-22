@@ -95,7 +95,8 @@ def handle(peer, raw, mode, basic, submission):
             sid = "id" + str(len(submissions))
             if mode == "compose-unknown":
                 return
-            submissions[sid] = dict(id=sid, undoStatus="final", **pin)
+            send_at = "2200-01-01T00:00:00Z" if mode == "compose-future" else "2026-01-01T00:00:00Z"
+            submissions[sid] = dict(id=sid, undoStatus="final", sendAt=send_at, **pin)
             result.update(oldState=state, newState="s" + str(len(submissions)), created={"send":dict(id=sid)})
             if mode != "compose-unfiled":
                 messages[mid].update(mailboxIds={"Sent": True}, keywords={"$seen":True})
