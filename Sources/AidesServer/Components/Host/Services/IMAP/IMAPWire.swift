@@ -49,6 +49,7 @@ final class IMAPWire {
     private let session: ServiceSession
     private var sequence = 0
     private var capabilities = Set<String>()
+    private var selected: UInt32?
     private var rev2: Bool { capabilities.contains("IMAP4REV2") && !capabilities.contains("IMAP4REV1") }
 
     init(_ stream: ServiceMailStream, session: ServiceSession) {
@@ -71,34 +72,42 @@ final class IMAPWire {
         return value
     }
 
-    private func command(_ text: String, literalLimit: Int = 0, continuation: Data? = nil,
+    private func command(_ text: String, literalLimit: Int = 0, continuations: [Data] = [],
                          lineLimit: Int = 8192) async throws -> [IMAPFrame] {
         try await session.check()
+        guard try !session.principal().expired else { throw ComponentAdapterError.denied }
         sequence += 1
         guard sequence <= 64, text.utf8.count <= 8000, !text.contains(where: \.isNewline)
         else { throw ComponentAdapterError.limit }
         let tag = "A\(sequence)"
         try await stream.write(Data("\(tag) \(text)\r\n".utf8))
         var rows = [IMAPFrame]()
-        var pending = continuation
+        var pending = continuations[...]
         var bytes = 0
         while rows.count <= 1024 {
             let head = try await line(limit: lineLimit)
             bytes += head.utf8.count
             guard bytes <= 2 << 20 else { throw ComponentAdapterError.limit }
             if head == "+" || head.hasPrefix("+ ") {
-                guard let data = pending else { throw ComponentAdapterError.invalid }
-                pending = nil
+                guard let data = pending.popFirst() else { throw ComponentAdapterError.invalid }
                 try await session.check()
+                guard try !session.principal().expired else { throw ComponentAdapterError.denied }
                 try await stream.write(data + Data("\r\n".utf8))
                 continue
             }
             let words = head.split(separator: " ", maxSplits: 2)
             guard words.count >= 2 else { throw ComponentAdapterError.invalid }
+            if let selected, let code = IMAPFrame(line: head, literal: nil, tail: "").code("UIDVALIDITY"),
+               code != [String(selected)] { throw ComponentAdapterError.conflict }
             if words[0] == tag {
                 try await session.check()
-                if ["NO", "BAD"].contains(words[1].uppercased()) { throw IMAPError.rejected }
-                guard words[1].uppercased() == "OK", pending == nil else { throw ComponentAdapterError.invalid }
+                if ["NO", "BAD"].contains(words[1].uppercased()) {
+                    if rows.contains(where: { $0.code("COPYUID") != nil || $0.code("APPENDUID") != nil }) {
+                        throw ComponentAdapterError.unknown
+                    }
+                    throw IMAPError.rejected
+                }
+                guard words[1].uppercased() == "OK", pending.isEmpty else { throw ComponentAdapterError.invalid }
                 return rows + [IMAPFrame(line: head, literal: nil, tail: "")]
             }
             guard words[0] == "*" else { throw ComponentAdapterError.invalid }
@@ -123,6 +132,7 @@ final class IMAPWire {
         let data = rows.filter { $0.line.uppercased().hasPrefix("* CAPABILITY ") }
         guard data.count == 1 else { throw ComponentAdapterError.invalid }
         capabilities = Set(data[0].line.uppercased().split(separator: " ").dropFirst(2).map(String.init))
+        guard !capabilities.contains("X-GM-EXT-1") else { throw ComponentAdapterError.denied }
         guard rev2 || capabilities.contains("IMAP4REV1") else { throw ComponentAdapterError.unavailable }
     }
 
@@ -134,13 +144,12 @@ final class IMAPWire {
         try HostAccount.validate(password, limit: 1024)
         if capabilities.contains("AUTH=PLAIN") {
             let payload = Data(("\0" + user + "\0" + password).utf8).base64EncodedData()
-            _ = try await command("AUTHENTICATE PLAIN", continuation: payload)
+            _ = try await command("AUTHENTICATE PLAIN", continuations: [payload])
         } else {
             guard !capabilities.contains("LOGINDISABLED") else { throw ComponentAdapterError.unavailable }
             _ = try await command("LOGIN \(quote(user)) \(quote(password))")
         }
         try await discover()
-        guard !capabilities.contains("X-GM-EXT-1") else { throw ComponentAdapterError.denied }
     }
 
     func folders() async throws -> [IMAPFolder] {
@@ -182,6 +191,7 @@ final class IMAPWire {
 extension IMAPWire {
     @discardableResult
     func select(_ folder: String, validity: UInt32? = nil, writing: Bool = false) async throws -> UInt32 {
+        selected = nil
         let mode = writing ? "SELECT" : "EXAMINE"
         let rows = try await command("\(mode) \(quote(folder, utf8: rev2))")
         let values = rows.compactMap { $0.code("UIDVALIDITY") }
@@ -190,6 +200,7 @@ extension IMAPWire {
         else { throw ComponentAdapterError.unavailable }
         guard validity == nil || validity == current else { throw ComponentAdapterError.conflict }
         if writing, rows.last?.code("READ-WRITE") == nil { throw ComponentAdapterError.denied }
+        selected = current
         return current
     }
 
@@ -205,28 +216,26 @@ extension IMAPWire {
         if let end = query.before { terms.append("BEFORE " + format.string(from: end.addingTimeInterval(86400))) }
         // IMAP4rev1 needs a literal for non-ASCII strings. A synchronized
         // continuation may contain further quoted terms but never raw input.
-        var literal: Data?
-        var suffix = ""
+        var payloads = [Data]()
         for (key, value) in [("FROM", query.sender), ("SUBJECT", query.keyword)] {
             guard let value else { continue }
             let quoted = try quote(value, utf8: true)
-            if !rev2, !value.utf8.allSatisfy({ $0 < 128 }) {
-                guard literal == nil else { throw ComponentAdapterError.unavailable }
-                literal = Data(value.utf8)
-                terms.append("\(key) {\(value.utf8.count)}")
-            } else if literal == nil {
-                terms.append(key + " " + quoted)
-            } else {
-                suffix += " " + key + " " + quoted
-            }
+            let literal = !rev2 && !value.utf8.allSatisfy({ $0 < 128 })
+            let term = key + " " + (literal ? "{\(value.utf8.count)}" : quoted)
+            if payloads.isEmpty { terms.append(term) }
+            else { payloads[payloads.count - 1].append(contentsOf: (" " + term).utf8) }
+            if literal { payloads.append(Data(value.utf8)) }
         }
-        if literal != nil { terms.insert("CHARSET UTF-8", at: 0) }
-        return try await search(terms.joined(separator: " "), before: query.beforeUID,
-                                payload: literal.map { $0 + Data(suffix.utf8) })
+        if !payloads.isEmpty { terms.insert("CHARSET UTF-8", at: 0) }
+        return try await search(terms.joined(separator: " "), before: query.beforeUID, payloads: payloads)
     }
 
-    private func search(_ criteria: String, before: UInt32? = nil, payload: Data? = nil) async throws -> [UInt32] {
-        let rows = try await command("UID SEARCH " + criteria, continuation: payload, lineLimit: 1 << 20)
+    func absent(_ ref: IMAPReference) async throws -> Bool {
+        try await search("UID \(ref.uid)").isEmpty
+    }
+
+    private func search(_ criteria: String, before: UInt32? = nil, payloads: [Data] = []) async throws -> [UInt32] {
+        let rows = try await command("UID SEARCH " + criteria, continuations: payloads, lineLimit: 1 << 20)
         let found = rows.map { $0.line.uppercased() }.filter {
             $0 == "* SEARCH" || $0.hasPrefix("* SEARCH ") || $0.hasPrefix("* ESEARCH ")
         }
@@ -302,7 +311,7 @@ extension IMAPWire {
         guard SyncBudget.current == nil else { throw ComponentAdapterError.denied }
         try await session.beginSpecializedMutation()
         do {
-            return try await command(text, continuation: continuation)
+            return try await command(text, continuations: continuation.map { [$0] } ?? [])
         } catch IMAPError.rejected {
             session.rejectSpecializedMutation()
             throw IMAPError.rejected
