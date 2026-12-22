@@ -30,6 +30,10 @@ struct ComponentContextRead: Sendable {
     var location: SourceLocation { .init(binding.id, version: binding.version, position: id) }
     var dependency: SourceUse { .operation(location, revision) }
     var directory: SourceUse { .operation(location, nil) }
+    var fileExecution: CJ? {
+        guard let execution = descriptor["execution"], FilePlanning.supports(execution) else { return nil }
+        return execution
+    }
     var mutatingAction: Bool {
         !Set(descriptor["effects"]?.strings ?? []).isSubset(of: ["read","outbound"]) ||
             descriptor["execution"]?["proposes"] != nil
@@ -74,7 +78,7 @@ struct ComponentContextRead: Sendable {
                !url.hasPrefix(origin + "/") { return false }
             switch adapter {
             case "host":
-                guard current, !child, local || (explicit && binding.eligible),
+                guard current, !child, local || (explicit && binding.eligible && !FilePlanning.supports(exec)),
                       !effects.contains("outbound") || explicit, !effects.contains("delete") || explicit,
                       op["resources"]?.list.isEmpty != false || settings["resources"]?.strings.isEmpty == false else { return false }
                 return true

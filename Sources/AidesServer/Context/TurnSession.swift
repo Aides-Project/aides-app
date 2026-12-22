@@ -49,6 +49,8 @@ struct TurnSession: Sendable {
     private let suffix: String
     private let actionSuffix: String
     private var results = [String]()
+    private var filePlanning = FilePlanning()
+    private var fileResults = [(source: SourceLocation, text: String)]()
     private var directory = [String]()
     private var issued = Set<String>()
     private(set) var reads = 0
@@ -150,7 +152,15 @@ struct TurnSession: Sendable {
         }
         if needsLookup {
             if componentStore != nil {
-                for op in catalog.ranked(question, all: true).prefix(8) { expose(op) }
+                let ranked = catalog.ranked(question, all: true)
+                // Include the entry point for an explicitly selected local
+                // file binding even when unrelated operation names rank higher.
+                if local {
+                    for item in ranked.filter({ $0.explicit && $0.fileExecution?["action"] == .string("list") }).prefix(3) {
+                        expose(item)
+                    }
+                }
+                for op in ranked.prefix(8) { expose(op) }
             }
             let methods = catalog.skills.filter { !$0.binding.manual && !loaded.contains($0.binding.id) }
             for skill in methods.sorted(by: { rank($0.entry.searchable) > rank($1.entry.searchable) }).prefix(methods.count > 12 ? 6 : 12) {
@@ -245,7 +255,21 @@ struct TurnSession: Sendable {
             displayed.insert(.memoryAvailable)
         }
         var evidence = [String]()
-        for item in items.filter({ ($0.kind == .reference || $0.kind == .skill) && $0.source.id != selection?.reference }).prefix(6) {
+        if local, !fileResults.isEmpty {
+            ops.append(FilePlanning.instructions)
+            var remaining = 16 * 1024
+            for result in fileResults.reversed() {
+                guard result.text.utf8.count <= remaining else {
+                    evidence.append("Earlier file evidence omitted. Do not assume coverage.")
+                    break
+                }
+                evidence.append(result.text)
+                remaining -= result.text.utf8.count
+            }
+        }
+        let projected = Set(fileResults.map(\.source))
+        for item in items.filter({ ($0.kind == .reference || $0.kind == .skill) && $0.source.id != selection?.reference &&
+            !projected.contains($0.source) }).prefix(6) {
             displayed.insert(try dependency(of: item))
             evidence.append(item.label + " " + String(item.text.prefix(100)))
         }
@@ -591,7 +615,8 @@ struct TurnSession: Sendable {
     }
 
     private mutating func componentRead(_ target: SourceLocation, input: CJ, key: String, access: TurnAccess,
-                                        latest: @Sendable () async -> ServerState) async throws -> Read {
+                                        latest: @Sendable () async -> ServerState,
+                                        advertisedFiles: FilePlanning = .init()) async throws -> Read {
         guard let componentStore else { throw LookupFailure.invalidResponse }
         let operation = try access.catalog.operation(target)
         guard operation.dependency == (try catalog.operation(target)).dependency else {
@@ -602,10 +627,16 @@ struct TurnSession: Sendable {
             results.append("Ambiguous target. Ask the user to select one binding. Do not substitute another.")
             return Read(operation:.read_operation, target:target, fingerprint:key, outcome:.unavailable, points:[])
         }
+        let scope = FilePlanning.Scope(binding: target.id, version: target.version, resource: input["resource"]?.stringValue)
         let value: CJ
+        let resolved: CJ
         do {
+            if let execution = operation.fileExecution {
+                guard local else { throw ComponentAdapterError.denied }
+                resolved = try advertisedFiles.resolve(input, scope: scope, execution: execution)
+            } else { resolved = input }
             value = try await access.gateway.invokeAgent(store:componentStore, request:request,
-                binding:operation.binding, operation:operation.id, input:input,
+                binding:operation.binding, operation:operation.id, input:resolved,
                 host:componentHost, delivery:delivery, requestKey:key)
         } catch is CancellationError { throw CancellationError() }
         catch is ApprovalWait { throw ApprovalWait() }
@@ -620,11 +651,14 @@ struct TurnSession: Sendable {
         }
         consulted.insert(operation.dependency)
         _ = try currentAccess(await latest(), verifyFiles:true)
-        let result = try local ? value : AgentProjection.publicResult(value)
+        let projection = try operation.fileExecution.map {
+            try filePlanning.project(value, input: resolved, scope: scope, execution: $0)
+        }
+        let result = try local ? projection?.evidence ?? value : AgentProjection.publicResult(value)
         let bytes = try JSONEncoder.sortedComponent(result)
         // Save a bounded private projection only while this task is live. The
         // checkpoint still contains no query, parameters or response body.
-        if !operation.mutatingAction, input != .object([:]) || operation.effects.contains("outbound") {
+        if !operation.mutatingAction, projection != nil || input != .object([:]) || operation.effects.contains("outbound") {
             let pin = request
             let id = try OperationGateway.operationID(TaskBasis.fingerprint([pin.taskID.uuidString, key, "preview"]))
             let preview = String(decoding: bytes.prefix(8192),as:UTF8.self)
@@ -640,7 +674,17 @@ struct TurnSession: Sendable {
         let position = "operation/" + operation.id + "/" + String(operation.revision ?? -1) + "/" + digest
         let location = SourceLocation(target.id, version:target.version, position:position)
         let excerpt = String(decoding:bytes.prefix(8192),as:UTF8.self)
-        let partial = bytes.count > 8192
+        let partial = bytes.count > 8192 || projection?.partial == true
+        if let projection {
+            let json = String(decoding: try JSONEncoder.sortedComponent(projection.planning), as: UTF8.self)
+            fileResults.append((location, operation.handle + actionSuffix + " result " + json))
+            // A list → preview → approval chain must fit the existing three
+            // decisions. Reveal sibling tools only for the resolved binding.
+            if operation.fileExecution?["action"] == .string("list") {
+                let related = catalog.ranked(question, all: true, binding: target.id)
+                for item in related.filter({ $0.fileExecution != nil }).prefix(16) { expose(item) }
+            }
+        }
         let empty = value["items"]?.arrayValue?.isEmpty == true || value == .null || value == .array([])
         let text = partial ? excerpt + " [partial result]" : excerpt
         add(.reference, location, operation.title, text, use:operation.dependency, score:50)
@@ -708,7 +752,7 @@ struct TurnSession: Sendable {
             var candidate = updated
             let read: Read
             if [.read_operation, .invoke_operation].contains(op.op), let target, let input = op.input {
-                read = try await candidate.componentRead(target, input:input, key:key, access:current, latest:latest)
+                read = try await candidate.componentRead(target, input:input, key:key, access:current, latest:latest, advertisedFiles:filePlanning)
             } else {
                 read = try candidate.perform(op, target: target, key: key, access: current)
             }
