@@ -248,7 +248,7 @@ case "${1:-}" in
         printf '%s\n' "$address"
         ;;
     desktop-proof)
-        run_server desktop-proof
+        run_server desktop-proof "$2" "$3"
         ;;
     invite)
         run_server invite

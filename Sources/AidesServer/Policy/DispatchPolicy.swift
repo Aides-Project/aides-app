@@ -77,6 +77,13 @@ struct DispatchPolicy: Sendable {
                   pin == nil || (plan.dependencies.taskID == claim.run.id &&
                       plan.dependencies.attemptID == claim.owner.attemptID &&
                       plan.dependencies.local == model.kind.isLocal) else { throw invalid }
+            if let pin, let turn = pin.deviceTurn, pin.basis?.deviceDigest != nil {
+                let blocks = input.blocks.filter { $0.citation == DeviceTurn.citation }
+                let available = model.kind.isLocal && turn.hasFileAccess(in: state, scope: pin.scope)
+                guard blocks.count == 1, let text = blocks.first?.text,
+                      text == turn.modelFacts(available: false) || (available && text == turn.modelFacts(available: true))
+                else { throw invalid }
+            }
             if plan.purpose == .lookup {
                 guard let pin, model.kind.isLocal || pin.selection?.lookup == true else { throw invalid }
             }

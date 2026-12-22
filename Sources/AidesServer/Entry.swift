@@ -62,11 +62,10 @@ struct Entry {
         }
         let host = try Host()
         if command == "desktop-proof" {
-            let proof = Host.token()
-            let folder = host.directory.appending(path:"invites")
-            try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
-            try Data().write(to:folder.appending(path:"desktop-" + Host.digest(proof)),options:.withoutOverwriting)
-            print(proof)
+            guard CommandLine.arguments.count == 4,
+                  let workspace = UUID(uuidString: CommandLine.arguments[2]),
+                  let device = UUID(uuidString: CommandLine.arguments[3]) else { exit(EX_USAGE) }
+            print(try host.createDesktopProof(workspace: workspace, device: device))
             return
         }
         if command == "invite" {

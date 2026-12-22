@@ -31,7 +31,7 @@ struct Policy: Sendable {
               let pin = state.context.requests[run.id], let attempt = pin.attemptID,
               attempt == request.attemptID, pin.scope == request.scope, pin.deviceID == request.deviceID,
               pin.origin == request.origin, pin.modelID == request.modelID, pin.cutoff == request.cutoff,
-              pin.basisVersion == request.basisVersion, pin.needsNewApproval != true,
+              pin.deviceTurn == request.deviceTurn, pin.basisVersion == request.basisVersion, pin.needsNewApproval != true,
               try TaskBasis.fingerprint(pin.basis) == TaskBasis.fingerprint(request.basis),
               try TaskBasis.fingerprint(pin.selection) == TaskBasis.fingerprint(request.selection),
               let model = state.app.models.first(where: { $0.id == pin.modelID }),

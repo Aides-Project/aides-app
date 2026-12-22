@@ -74,6 +74,7 @@ struct TurnPreparation: Sendable {
                 continue
             case .lookup(let deadline): until = deadline
             }
+            turn.recheckTarget(in: await latestState())
             let plan = try turn.plan(.lookup, model: model)
             var policy = DispatchPolicy(claim: claim, model: model, plan: plan, registry: registry)
             policy.lookupDeadline = until
@@ -120,6 +121,7 @@ struct TurnPreparation: Sendable {
                 step += 1
             }
         }
+        turn.recheckTarget(in: await latestState())
         var final = try turn.plan(.reply, model: model, operationObservation: observation)
         final.trace.inputTokens = inputTokens
         final.trace.calls = lookups + 1

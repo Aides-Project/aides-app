@@ -54,13 +54,10 @@ struct TurnSession: Sendable {
     private var selection: TurnSelection? { request.selection }
     private var question: String { base.currentMessage.text }
 
-    var deviceContext: String? {
-        guard let turn = request.deviceTurn, turn.action != nil || turn.target != nil else { return nil }
-        let destination = turn.clarify ? "ask for clarification" : turn.target == turn.origin ? "initiator" :
-            turn.target == turn.host && turn.host != nil ? "workspace host" : "selected peer"
-        let route = turn.cloud ? "cloud" : "host"
-        let intent = turn.action?.rawValue ?? "unspecified"
-        return "Initiator D1. Inference: \(route). File intent: \(intent). Target: \(destination). File actions require the separate device preview. No file access or completion is established."
+    private(set) var targetAvailable = false
+
+    mutating func recheckTarget(in state: ServerState) {
+        targetAvailable = targetAvailable && request.deviceTurn?.hasFileAccess(in: state, scope: request.scope) == true
     }
 
     init(_ request: ContextRequest, latest: @Sendable () async -> ServerState, work: Run, model: ModelProfile,
@@ -76,6 +73,7 @@ struct TurnSession: Sendable {
         self.request = request
         self.base = base
         local = model.kind.isLocal
+        targetAvailable = local && request.deviceTurn?.hasFileAccess(in: state, scope: request.scope) == true
         let discover = recovering || ((local || request.selection?.lookup == true) &&
             LookupLimits.permitsCall(after: request.lookupCount ?? 0) && !Self.isGreeting(base.currentMessage.text))
         let access = try TurnAccess(request, state: state, registry: registry, local: local, discover: discover)

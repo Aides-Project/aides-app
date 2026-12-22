@@ -34,9 +34,10 @@ extension TurnSession {
                 }
             }
         }
-        if let deviceContext {
+        if let turn = request.deviceTurn {
+            dependencies.deviceOperation = turn.action != nil || turn.target != nil || turn.clarify
             candidates.append(.init(kind:.progress,source:.init(request.taskID,position:"device"),
-                                    scope:.chat(request.scope.chatID),label:"Device scope",text:deviceContext,
+                                    scope:.chat(request.scope.chatID),label:"Device scope",text:turn.modelFacts(available: targetAvailable),
                                     required:true,localOnly:false))
         }
         if let operationObservation {
@@ -73,8 +74,11 @@ extension TurnSession {
         }
         var blocks = [ContextBlock]()
         var optional = [(String, Int)]()
+        var references = 0
         for item in selected {
-            let key = "R\(blocks.count + 1)"
+            let isDevice = item.kind == .progress && item.source.id == request.taskID && item.source.position == "device"
+            if !isDevice { references += 1 }
+            let key = isDevice ? DeviceTurn.citation : "R\(references)"
             if item.kind == .progress && item.source.id == request.taskID {
                 // Both the planning catalog and a derived missing-evidence signal
                 // inherit the full transitive read set. Neither grants access.
@@ -89,7 +93,9 @@ extension TurnSession {
             }
             if !item.required { optional.append((key, item.score)) }
         }
-        let input = ModelContext(applicationInstructions: lookup ? Lookup.rules : base.applicationInstructions,
+        var instructions = lookup ? Lookup.rules : base.applicationInstructions
+        if request.deviceTurn != nil { instructions += "\n" + DeviceTurn.instructions }
+        let input = ModelContext(applicationInstructions: instructions,
             preference: lookup ? nil : base.preference, history: lookup ? [] : base.history,
             currentMessage: base.currentMessage, attachments: lookup ? [] : base.attachments)
         let fitted = try ContextBudget(model: model, purpose: purpose)

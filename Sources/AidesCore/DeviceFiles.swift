@@ -68,12 +68,16 @@ package struct DeviceProfile: Codable, Sendable, Identifiable {
     package var version: Int
     package var lastSeen: Date
     package var grant: FolderGrant?
+    package var description: DeviceDescription?
+    // Set by the server only, never trusted on input.
+    package var verifiedHost: Bool?
     package var available: Bool { enabled && version == 1 && abs(lastSeen.timeIntervalSinceNow) < 30 }
-    package init(_ id:UUID,alias:String,enabled:Bool,version:Int = 1,now:Date = .now,grant:FolderGrant? = nil) {
+    package init(_ id:UUID,alias:String,enabled:Bool,version:Int = 1,now:Date = .now,grant:FolderGrant? = nil,description:DeviceDescription? = nil) {
         self.id = id
         self.alias = alias
         self.enabled = enabled
         self.version = version
+        self.description = description
         self.lastSeen = now
         self.grant = grant
     }
@@ -88,6 +92,11 @@ package struct DeviceTurn: Codable, Sendable, Equatable, Identifiable {
     package let action: FileAction?
     package let clarify: Bool
     package let cloud: Bool
+    package var initiatorInfo: DeviceDescription?
+    package var hostInfo: DeviceDescription?
+    package var targetInfo: DeviceDescription?
+    package var fileSupported: Bool?
+    package var grantVersion: UUID?
     package init(id:UUID, chat:UUID, origin:UUID, host:UUID?, target:UUID?, action:FileAction?, clarify:Bool, cloud:Bool) {
         self.id = id
         self.chat = chat

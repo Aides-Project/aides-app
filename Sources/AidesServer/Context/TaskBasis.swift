@@ -45,6 +45,7 @@ struct TaskBasis: Codable, Sendable {
     let documents: [String: String]
     // Absent on older runs. Never grant operations from current settings on resume.
     let operationGrants: [String: String]?
+    var deviceDigest: String?
 
     static func fingerprint(_ value: some Encodable) throws -> String {
         let encoder = AppJSON.encoder()
@@ -144,10 +145,15 @@ extension ContextRequest {
             selectionDigest: try TaskBasis.fingerprint(selection), originDigest: try TaskBasis.fingerprint(message),
             attachmentDigest: try state.pendingChatAttachments?[taskID].map { try TaskBasis.fingerprint($0) },
             reference: reference, notes: notes, bindings: bindings, packages: packages, documents: documents,
-            operationGrants: grants.isEmpty ? nil : grants)
+            operationGrants: grants.isEmpty ? nil : grants, deviceDigest: try deviceTurn.map(TaskBasis.fingerprint))
     }
 
     func validateFormat() throws {
+        if let digest = basis?.deviceDigest {
+            guard let turn = deviceTurn, try TaskBasis.fingerprint(turn) == digest else {
+                throw StorageError("Invalid device scope.")
+            }
+        }
         if let turn = deviceTurn {
             guard turn.id == taskID, turn.origin == deviceID, turn.chat == scope.chatID,
                   turn.cloud == basis?.approvedCloud, !turn.clarify || turn.target == nil else {

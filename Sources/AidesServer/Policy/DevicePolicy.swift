@@ -4,7 +4,7 @@ import Vapor
 
 extension DeviceBoard {
     mutating func revoke(_ id: UUID) {
-        if host == id { host = nil }
+        if host == id { host = profiles.first { $0.id != id && $0.verifiedHost == true }?.id }
         profiles.removeAll { $0.id == id }
         invalidate(id)
     }
@@ -34,25 +34,46 @@ extension FileTicket {
 }
 
 extension Policy {
-    func resolveTurn(_ request:ContextRequest,text:String,selected:UUID?,cloud:Bool,in state:ServerState) throws -> DeviceTurn {
+    func resolveTurn(_ request:ContextRequest,text:String,selected:UUID?,cloud:Bool,
+                     sender:DeviceDescription? = nil, hostInfo:DeviceDescription = .current,
+                     in state:ServerState) throws -> DeviceTurn {
         let board = state.devices ?? DeviceBoard()
         let action = FileAction.intent(text)
         if let selected { try state.requirePairedDevice(selected) }
         var matches = Set<UUID>()
         if let selected { matches.insert(selected) }
-        let q = text.lowercased()
+        let initiator = board.profiles.first { $0.id == request.deviceID }
+        let local = board.host == request.deviceID || initiator?.verifiedHost == true
+        let hostID = local ? request.deviceID : board.host
+        // A mention of the host in ordinary conversation is not a file request.
+        let q = action != nil || selected != nil || request.projectWork != nil ? text.lowercased() : ""
         let here = ["这台电脑","我现在的电脑","本机","这台 mac","this mac","this computer","my current computer"].contains(where:q.contains)
-        let host = ["主机","workspace host","the host"].contains(where:q.contains) || request.projectWork != nil && action != .save
+        let bound = request.projectWork != nil && action != .save
+        let host = ["主机","workspace host","the host"].contains(where:q.contains) || bound
         if here { matches.insert(request.deviceID) }
-        if host, let id = board.host { matches.insert(id) }
+        if host, let hostID { matches.insert(hostID) }
         if action != nil {
             for profile in board.profiles where !profile.alias.isEmpty && q.contains(profile.alias.lowercased()) {
                 matches.insert(profile.id)
             }
         }
-        let clarify = matches.count > 1 || host && board.host == nil || action != nil && matches.isEmpty
-        return DeviceTurn(id:request.taskID,chat:request.scope.chatID,origin:request.deviceID,host:board.host,
-                          target:clarify ? nil : matches.first,action:action,clarify:clarify,cloud:cloud)
+        // A bound project can run on the server without a registered desktop.
+        let clarify = matches.count > 1 || (host && hostID == nil && (!bound || !matches.isEmpty)) ||
+            (action != nil && !bound && matches.isEmpty)
+        var turn = DeviceTurn(id:request.taskID,chat:request.scope.chatID,origin:request.deviceID,host:hostID,
+                              target:clarify ? nil : matches.first,action:action,clarify:clarify,cloud:cloud)
+        turn.initiatorInfo = local ? hostInfo : sender ?? initiator?.description
+        turn.hostInfo = hostInfo
+        if let profile = board.profiles.first(where: { $0.id == turn.target }) {
+            turn.targetInfo = profile.description
+            turn.fileSupported = profile.version == 1
+            if profile.available, let grant = profile.grant,
+               grant.workspace == request.scope.workspaceID, grant.device == profile.id,
+               grant.area == request.scope.areaID, grant.project == request.scope.projectID {
+                turn.grantVersion = grant.version
+            }
+        }
+        return turn
     }
 
     func validated(_ basis:FileBasis, in state:ServerState, board:DeviceBoard) throws -> FolderGrant {

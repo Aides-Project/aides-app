@@ -119,10 +119,21 @@ extension ContextScopeTests {
         state.context.requests[item.id] = ContextRequest(scope: try state.resolve(chat), deviceID: device.id, taskID: item.id,
             origin: message.id, modelID: model.id, connectionID: nil, credentialRevision: nil, preferenceRevision: 0, cutoff: 0)
         state.context.requests[item.id]?.attemptID = UUID()
+        let request = try #require(state.context.requests[item.id])
+        let turn = try Policy().resolveTurn(request, text: message.text, selected: nil, cloud: false,
+                                            sender: .init(family: .book), in: state)
+        state.context.requests[item.id]?.deviceTurn = turn
+        state.devices = DeviceBoard()
+        state.devices?.turns = [turn]
         state.indexCompletedTurn(item)
         #expect(LocalRefinement(item.id, state: state) == nil)
         state.refinementModelID = model.id
         let pass = try #require(LocalRefinement(item.id, state: state))
+        for input in [pass.input, ChatTitleGeneration.context(for: message)] {
+            #expect(input.blocks.isEmpty && input.currentMessage.text == message.text)
+            let text = try input.reviewableText()
+            #expect(!text.contains("Device scope") && !text.contains("MacBook") && !text.contains("Initiator D1"))
+        }
         pass.apply(#"{"decision":"Invented"}"#, to: &state)
         #expect(state.memorySettings.notes.isEmpty)
         pass.apply(#"{"decision":"Keep offline support."}"#, to: &state)

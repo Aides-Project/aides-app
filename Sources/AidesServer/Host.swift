@@ -8,6 +8,7 @@ struct Host: Sendable {
     let modelCacheDirectory: URL
     let bind: String
     let port: Int
+    let deviceDescription: DeviceDescription
 
     static func workspaceDirectory(environment: [String: String]) -> URL {
         let appSupport = FileManager.default.homeDirectoryForCurrentUser
@@ -15,7 +16,9 @@ struct Host: Sendable {
         return environment["AIDES_DATA_DIR"].map { URL(fileURLWithPath: $0, isDirectory: true) } ?? appSupport
     }
 
-    init(environment: [String: String] = ProcessInfo.processInfo.environment) throws {
+    init(environment: [String: String] = ProcessInfo.processInfo.environment,
+         deviceDescription: DeviceDescription = .current) throws {
+        self.deviceDescription = deviceDescription
         let configuredDirectory = Self.workspaceDirectory(environment: environment)
         try FileManager.default.createDirectory(
             at: configuredDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]
@@ -48,6 +51,28 @@ struct Host: Sendable {
             throw StorageError("Invalid server port")
         }
         self.port = port
+    }
+
+    private func desktopMarker(_ nonce: String, workspace: UUID, device: UUID) -> URL {
+        let binding = workspace.uuidString + "/" + device.uuidString + "/" + nonce
+        return directory.appending(path: "invites/desktop-" + Self.digest(binding))
+    }
+
+    func createDesktopProof(workspace: UUID, device: UUID) throws -> String {
+        let nonce = Self.token()
+        let marker = desktopMarker(nonce, workspace: workspace, device: device)
+        try FileManager.default.createDirectory(at: marker.deletingLastPathComponent(),
+            withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try Data().write(to: marker, options: .withoutOverwriting)
+        return nonce
+    }
+
+    func consumeDesktopProof(_ nonce: String, workspace: UUID, device: UUID, now: Date = .now) -> Bool {
+        guard nonce.utf8.count == 64 else { return false }
+        let marker = desktopMarker(nonce, workspace: workspace, device: device)
+        guard let created = try? marker.resourceValues(forKeys: [.creationDateKey]).creationDate,
+              unlink(marker.path) == 0 else { return false }
+        return (0..<60).contains(now.timeIntervalSince(created))
     }
 
     func createInvite() throws -> String {

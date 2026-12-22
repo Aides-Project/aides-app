@@ -28,6 +28,7 @@ struct NewMessage: Decodable {
     var selection: TurnSelection? = nil
     var operation: ProjectIntent? = nil
     var targetDevice: UUID? = nil
+    var senderDescription: DeviceDescription? = nil
     var expectedRoute: ChatModelRoute? = nil
 }
 struct ChatModelSelection: Decodable {

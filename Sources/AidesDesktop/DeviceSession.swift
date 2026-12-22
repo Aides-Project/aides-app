@@ -17,6 +17,7 @@ final class DeviceSession {
     private(set) var enabled = false
     private(set) var alias = ""
     private var epoch = UUID()
+    private var waitingForHostProof = false
     private var workspaceID = UUID()
     private var device = UUID()
     @ObservationIgnored private weak var workspace: Workspace?
@@ -38,6 +39,7 @@ final class DeviceSession {
         worker?.cancel()
         worker = nil
         epoch = UUID()
+        waitingForHostProof = false
         workspace = nil
         board = DeviceBoard()
         targets.removeAll()
@@ -54,11 +56,16 @@ final class DeviceSession {
         self.workspace = workspace
         self.workspaceID = id
         self.device = device
+        waitingForHostProof = workspace.isLocalMode
         let generation = epoch
         worker = Task { [weak self] in
             var first = true
             var last = Date.distantPast
-            while !Task.isCancelled, let self, generation == self.epoch {
+            while !Task.isCancelled, let self, let workspace = self.workspace, generation == self.epoch {
+                if workspace.isConnectionBusy {
+                    try? await Task.sleep(for:.milliseconds(80))
+                    continue
+                }
                 do {
                     _ = try await self.call(.init(.poll,workspace:id))
                     if first {
@@ -67,11 +74,23 @@ final class DeviceSession {
                             self.enabled = p.enabled
                             if let grant = p.grant { self.restore(grant) }
                         }
-                        try await self.register(prove:workspace.isLocalMode)
                         first = false
-                        last = .now
-                    } else if Date.now.timeIntervalSince(last) >= 15 {
-                        try await self.register()
+                    }
+                    if Date.now.timeIntervalSince(last) >= 15 {
+                        let needsProof = workspace.isLocalMode && self.board.host != device &&
+                            !self.board.profiles.contains { $0.id == device && $0.verifiedHost == true }
+                        if needsProof {
+                            // Missing local helper or stale proof must not disable the paired session.
+                            do { try await self.register(prove:true) }
+                            catch {
+                                guard generation == self.epoch, !Task.isCancelled else { return }
+                                try await self.register()
+                            }
+                        } else {
+                            try await self.register()
+                        }
+                        guard generation == self.epoch else { return }
+                        self.waitingForHostProof = false
                         last = .now
                     }
                     if self.enabled, self.folder != nil { try await self.executeNext() }
@@ -80,6 +99,17 @@ final class DeviceSession {
                 try? await Task.sleep(for:.seconds(4))
             }
         }
+    }
+
+    // Give a cold local registration a bounded head start. The message itself carries
+    // the sender description even when registration is delayed or unsupported.
+    func prepareMessage() async throws {
+        let generation = epoch
+        for _ in 0..<20 where waitingForHostProof && board.host != device {
+            try await Task.sleep(for:.milliseconds(40))
+            guard generation == epoch else { throw CancellationError() }
+        }
+        waitingForHostProof = false
     }
 
     private func restore(_ grant:FolderGrant) {
@@ -111,9 +141,9 @@ final class DeviceSession {
     private func register(prove:Bool = false) async throws {
         var request = DeviceCall(.register,workspace:workspaceID)
         let expected = epoch
-        if prove { request.localProof = try await LocalService.run("desktop-proof") }
+        if prove { request.localProof = try await LocalService.run("desktop-proof",arguments:[workspaceID.uuidString,device.uuidString]) }
         guard expected == epoch else { throw CancellationError() }
-        request.profile = DeviceProfile(device,alias:alias,enabled:enabled,grant:folder?.grant)
+        request.profile = DeviceProfile(device,alias:alias,enabled:enabled,grant:folder?.grant,description:.current)
         _ = try await call(request)
     }
 

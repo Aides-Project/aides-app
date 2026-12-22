@@ -953,6 +953,7 @@ final class Workspace {
                 sent = true
                 return
             }
+            try await files.prepareMessage()
             let operation = try await prepareOperation(chatID: chatID, draftID: source, modelID: modelID, approveCloud: approveCloud)
             guard route.available(in: state) else { throw ChatModelProblem.changed }
             try await update(
@@ -1110,6 +1111,7 @@ private struct MessageRequest: Encodable {
     let operation: ProjectIntent?
     let expectedRoute: ChatModelRoute
     let targetDevice: UUID?
+    let senderDescription = DeviceDescription.current
 }
 private struct ReplyPreferenceRequest: Encodable { let preference: String }
 

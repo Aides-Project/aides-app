@@ -50,9 +50,9 @@ extension AidesService {
         }) { return DeviceReply(current) }
         var onHost = false
         if call.action == .register, let proof = call.localProof {
-            let url = host.directory.appending(path:"invites/desktop-" + Host.digest(proof))
-            guard proof.utf8.count == 64, let time = try url.resourceValues(forKeys:[.creationDateKey]).creationDate,
-                  abs(time.timeIntervalSinceNow) < 60, unlink(url.path) == 0 else { throw Abort(.forbidden) }
+            guard call.profile?.id == device,
+                  host.consumeDesktopProof(proof, workspace: principal.workspace, device: device)
+            else { throw Abort(.forbidden) }
             onHost = true
         }
         var payload: Data?
@@ -100,6 +100,9 @@ extension OperationGateway {
                       state.app.chats.contains(where:{ grant.matches($0) && $0.archivedAt == nil })
                 else { throw Abort(.forbidden) }
             }
+            let previous = board.profiles.first { $0.id == device }
+            p.verifiedHost = local || previous?.verifiedHost == true || board.host == device
+            p.description = p.description ?? previous?.description
             if local { board.host = device }
             if let old = board.profiles.first(where:{ $0.id == device }), old.grant != p.grant {
                 guard p.grant == nil || old.grant?.version != p.grant?.version else { throw Abort(.conflict) }

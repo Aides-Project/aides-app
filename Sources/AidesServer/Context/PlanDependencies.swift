@@ -32,6 +32,7 @@ extension TurnCatalog.Resource {
 
 struct PlanDependencies: Sendable {
     var local = true
+    var deviceOperation = false
     var scopeRevision: Int?
     var taskID: UUID?
     var attemptID: UUID?
@@ -65,8 +66,10 @@ struct PlanDependencies: Sendable {
         history = history.filter { messages.contains($0.key) }
         let inheritedRestriction = !inherited.isDisjoint(with: messages)
         let oneTurn = explicitReference != nil || !lookup.isEmpty || !input.attachments.isEmpty
-        trace.restricted = oneTurn || !keys.isEmpty || inheritedRestriction
-        let onlyStanding = !keys.isEmpty && keys.isSubset(of: standing)
+        // Coarse role facts are reconstructed for each message, never replayed as a source.
+        let evidence = deviceOperation ? keys : keys.subtracting([DeviceTurn.citation])
+        trace.restricted = oneTurn || !evidence.isEmpty || inheritedRestriction
+        let onlyStanding = !evidence.isEmpty && evidence.isSubset(of: standing)
         trace.localReplayRevision = local && !oneTurn && onlyStanding ? scopeRevision : nil
         if trace.sources.contains(where: { !keys.contains($0.id) }) {
             trace.omissions.append("Optional context trimmed to fit.")

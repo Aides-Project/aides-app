@@ -12,6 +12,8 @@ import Synchronization
             let data = try #require(request.httpBody)
             let body = String(decoding: data, as: UTF8.self)
             bodies.append(body)
+            #expect(body.components(separatedBy:"Initiator D1 (MacBook, macOS)").count == 2)
+            #expect(body.contains("Inference: cloud"))
             #expect(!body.contains("LOCAL-ONLY"))
             #expect(!body.contains("fixture-key"))
             #expect(!body.contains("tools"))
@@ -93,7 +95,7 @@ import Synchronization
         consent.credentialRevision = enabled.cloudConnection(for: model)?.credentialRevision
         consent.lookup = mode != "noLookup"
         let input = NewMessage(text: "Review the fixture", modelID: model.id, approveCloud: true, cloudPreferenceRevision: nil,
-            computerObservation: nil, attachments: nil, toolkitResourceID: nil, toolkitMailAccountID: nil, selection: consent)
+            computerObservation: nil, attachments: nil, toolkitResourceID: nil, toolkitMailAccountID: nil, selection: consent, senderDescription:.init(family:.book))
         let queued = try await service.message(in: chat.id, input: input, deviceID: device)
         let work = try #require(queued.tasks.first)
         if mode == "unusedMissing" {
@@ -209,7 +211,13 @@ import Synchronization
             #expect(calls.filter { $0.purpose == .reply && $0.receivedAt == nil }.count == 1)
             let reopened = try await AidesService(host: host)
             #expect(try await reopened.store.claimQueuedReply() == nil)
-            _ = try await reopened.resumeTask(work.id, after: before.summary?.sequence, deviceID: device)
+            let peer = try await reopened.pair(code: host.createInvite(), name: "Other Mac").deviceID
+            let workspace = try #require(await reopened.store.snapshot().workspaceID)
+            var registration = DeviceCall(.register, workspace: workspace)
+            registration.profile = .init(peer, alias: "SECRET_ALIAS", enabled: false, description: .init(family: .mini))
+            registration.localProof = try host.createDesktopProof(workspace: workspace, device: peer)
+            _ = try await reopened.deviceCall(registration, device: peer)
+            _ = try await reopened.resumeTask(work.id, after: before.summary?.sequence, deviceID: peer)
             let claim = try #require(try await reopened.store.claimQueuedReply())
             let gateway = ModelGateway(host: host, store: reopened.store, chatGPT: reopened.chatGPT,
                                        localModels: reopened.localModels, client: client)
@@ -224,6 +232,9 @@ import Synchronization
             let sent = await recorder.bodies
             #expect(sent.count == 4 && sent.last?.contains("Offline evidence") == true)
             #expect(sent.last?.contains("search_resources") == false)
+            #expect(completed.context.requests[work.id]?.deviceTurn?.origin == device)
+            #expect(sent.last?.contains("Initiator D1 (MacBook, macOS)") == true)
+            #expect(sent.last?.contains("Workspace host D2") == false)
             let reopenedAgain = try await AidesService(host: host)
             #expect(try await reopenedAgain.store.claimQueuedReply() == nil)
             return
@@ -272,5 +283,97 @@ import Synchronization
             #expect(final.app.chats.first?.messages.count == 1)
             #expect(final.context.summaries[work.id] == nil)
         }
+    }
+}
+
+extension CloudContextTests {
+    @Test(.timeLimit(.minutes(1)))
+    func pairedDevicesAlternateInOneCloudChat() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let host = try Host(environment: ["AIDES_DATA_DIR": root.path], deviceDescription: .init(family: .studio))
+        let service = try await AidesService(host: host, cloudCatalog: { _, _ in [.init(id:"gpt-test", name:"Fixture")] })
+        let studio = try await service.pair(code:host.createInvite(), name:"SECRET_MacBook@private.example")
+        let book = try await service.pair(code:host.createInvite(), name:"SECRET_Studio 192.0.2.1")
+        let workspace = try #require(await service.store.snapshot().workspaceID)
+        let chat = Chat(title:"Test",role:.task)
+        let saved = try await service.saveCloudKey(.init(apiKey:"fixture-key",replace:false), method:.openAIKey,deviceID:studio.deviceID)
+        let id = try #require(saved.cloudConnections?.first?.id)
+        let enabled = try await service.enableCloudConnection(id,deviceID:studio.deviceID)
+        let model = try #require(enabled.chatModels.first)
+        try await service.store.update { $0.app.chats = [chat] }
+        let proof = try host.createDesktopProof(workspace:workspace,device:studio.deviceID)
+        for member in [studio,book] {
+            var call = DeviceCall(.register,workspace:workspace)
+            call.profile = .init(member.deviceID,alias:"SECRET_ALIAS",enabled:false,
+                                 description:.init(family:member.deviceID == studio.deviceID ? .studio : .book))
+            if member.deviceID == studio.deviceID { call.localProof = proof }
+            _ = try await service.deviceCall(call,device:member.deviceID)
+        }
+        let bodies = Mutex<[String]>([])
+        let client = ModelClient(exchange: { request in
+            let data = try #require(request.httpBody)
+            bodies.withLock { $0.append(String(decoding:data,as:UTF8.self)) }
+            return HTTPPayload(statusCode:200,body:Data(#"{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Fixture reply"}]}]}"#.utf8))
+        }, exchangeLines: { _,_ in throw ModelExecutionError.unavailable })
+        let gateway = ModelGateway(host:host,store:service.store,chatGPT:service.chatGPT,localModels:service.localModels,client:client)
+        let registry = ComponentRegistry(workspace:host.directory)
+        let question = "哈喽，我现在另外一台设备上和你聊天。你知道我现在是什么设备吗？"
+        let messages = ["What is an Agent Loop?",question,question,"Hello","Hello","Which device am I using?"]
+        let hidden = ["SECRET_", "private.example", "192.0.2.1", root.path, proof, studio.token, book.token,
+                      studio.deviceID.uuidString,book.deviceID.uuidString,workspace.uuidString,"fixture-key","Tailscale"]
+        for (i,text) in messages.enumerated() {
+            let local = i.isMultiple(of:2)
+            let sender = local ? studio.deviceID : book.deviceID
+            let message = NewMessage(text:text,modelID:model.id,approveCloud:true,cloudPreferenceRevision:nil,
+                                     computerObservation:nil,attachments:nil,toolkitResourceID:nil,toolkitMailAccountID:nil)
+            _ = try await service.message(in:chat.id,input:message,deviceID:sender)
+            let claim = try #require(try await service.store.claimQueuedReply())
+            if i == 1 {
+                let snapshot = await service.store.snapshot()
+                let pin = try #require(snapshot.context.requests[claim.run.id])
+                let base = try ChatContextPreparation.prepare(work:claim.run,model:model,snapshot:snapshot)
+                var session = try await TurnSession(pin,latest:fixedState(snapshot),work:claim.run,model:model,
+                                                    registry:registry,base:base)
+                let input = try session.plan(.reply,model:model).input
+                let streaming = ModelClient(exchange: { _ in throw ModelExecutionError.unavailable }, exchangeLines: { outbound,receive in
+                    let data = try #require(outbound.httpBody)
+                    let body = String(decoding:data,as:UTF8.self)
+                    #expect(body.contains("Initiator D1 (MacBook, macOS)") && body.contains("Workspace host D2"))
+                    #expect(!hidden.contains { body.contains($0) })
+                    try await receive(Data(#"data: {"type":"response.output_text.delta","delta":"Test"}"#.utf8))
+                    try await receive(Data(#"data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Test"}]}]}}"#.utf8))
+                    return data.count
+                })
+                let request = ModelRequest(provider:.chatGPT,endpoint:URL(string:"https://api.openai.com/v1")!,
+                                           model:"fixture",apiKey:"oauth-fixture",context:input)
+                let output = try await streaming.generateStreaming(request) { text in #expect(text == "Test") }
+                #expect(output.text == "Test")
+            }
+            let attempt = AgentRuntime(claim,gateway:gateway,notifications:ReplyNotifications(),registry:registry,useLoop:true)
+            try #require(await attempt.run() == .completed)
+            let state = await service.store.snapshot()
+            let pin = try #require(state.context.requests[claim.run.id])
+            #expect(pin.deviceID == sender && pin.deviceTurn?.origin == sender)
+            #expect(pin.deviceTurn?.target == nil && pin.deviceTurn?.action == nil && pin.deviceTurn?.clarify == false)
+            #expect(state.devices?.tickets.isEmpty == true)
+            let body = try #require(bodies.withLock { $0.last })
+            #expect(body.components(separatedBy:"Initiator D1 (").count == 2)
+            #expect(body.contains(local ? "Initiator D1 (Mac Studio, macOS)" : "Initiator D1 (MacBook, macOS)"))
+            #expect(body.contains(local ? "Workspace host D1" : "Workspace host D2 (Mac Studio, macOS)"))
+            #expect(body.contains("Inference: cloud") && !body.contains("Target:"))
+            #expect(!hidden.contains { body.contains($0) })
+            if i > 0 { #expect(body.contains("Fixture reply")) }
+            if i == 1 { #expect(body.contains(question)) }
+            if let trace = state.context.traces[claim.run.id] {
+                let serialized = String(decoding:try JSONEncoder().encode(trace),as:UTF8.self)
+                #expect(!hidden.contains { serialized.contains($0) })
+            }
+        }
+        #expect(bodies.withLock { $0.count } == messages.count)
+        let reopened = try await AidesService(host:host)
+        let state = await reopened.store.snapshot()
+        #expect(state.context.requests[state.runs[1].id]?.deviceTurn?.initiatorInfo?.family == .book)
+        #expect(state.context.requests[state.runs[2].id]?.deviceTurn?.origin == studio.deviceID)
     }
 }

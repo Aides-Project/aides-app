@@ -182,7 +182,7 @@ struct ServerDeviceSettingsView: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(verbatim:workspace.deviceLabel(device.id)).desktopUIFont(.body, weight: .medium)
                         if let profile = workspace.files.board.profiles.first(where:{ $0.id == device.id }) {
-                            Text(verbatim:"macOS · " + (profile.enabled ? L10n.text("Device files") : L10n.text("Off")) +
+                            Text(verbatim:(profile.description?.platform?.rawValue ?? L10n.text("Unknown")) + " · " + (profile.enabled ? L10n.text("Device files") : L10n.text("Off")) +
                                 " · " + (abs(profile.lastSeen.timeIntervalSinceNow) < 30 ? L10n.text("Online") : L10n.text("Offline")))
                                 .desktopUIFont(.caption).foregroundStyle(.secondary)
                             Text(verbatim:profile.lastSeen.formatted()).desktopUIFont(.caption).foregroundStyle(.secondary)
