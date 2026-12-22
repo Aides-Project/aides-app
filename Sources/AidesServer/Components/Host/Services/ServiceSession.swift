@@ -158,3 +158,28 @@ extension ServiceSession {
         try await check()
     }
 }
+
+extension ServiceSession {
+    /// A specialized protocol may need several frames for a single approved
+    /// change. Reserve once just before the first frame with possible effects.
+    /// Success stays dispatched so a failed read-back cannot look like refusal.
+    func beginSpecializedMutation() async throws {
+        guard case .specialized = route.endpoint,
+              ["create", "update", "send", "delete"].contains(route.action)
+        else { throw ComponentAdapterError.denied }
+        try await check()
+        try mutation.withLock {
+            guard $0 == .none else { throw ComponentAdapterError.denied }
+            $0 = .dispatched
+        }
+    }
+
+    /// Only for conclusive refusal of the entire change, never partial success.
+    func rejectSpecializedMutation() {
+        mutation.withLock { if $0 == .dispatched { $0 = .conflict } }
+    }
+
+    func uncertainSpecializedMutation() {
+        mutation.withLock { if $0 == .dispatched { $0 = .unknown } }
+    }
+}

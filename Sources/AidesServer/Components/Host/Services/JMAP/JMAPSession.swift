@@ -85,6 +85,7 @@ struct JMAPClient: Sendable {
     let transport: ServiceTransport
     let scopes: Set<String>
     let action: String
+    let session: ServiceSession?
     let check: @Sendable () async throws -> Void
     private let credential: @Sendable () async throws -> String
 
@@ -98,13 +99,13 @@ struct JMAPClient: Sendable {
               account.origin == JMAPSession.origin, account.method == "oauth", account.declaration == "fastmail",
               account.endpoint == nil, !account.privateNetwork else { throw ComponentAdapterError.denied }
         return try await Self(subject: account.subject, action: session.route.action, scopes: session.route.scopes,
-                              transport: session.transport, check: { try await session.check() }) {
+                              transport: session.transport, session: session, check: { try await session.check() }) {
             try await session.request.accountSecret(account, requiring: session.route.scopes)
         }
     }
 
     private init(subject: String, action: String, scopes: Set<String>, transport: ServiceTransport,
-                 check: @escaping @Sendable () async throws -> Void,
+                 session: ServiceSession? = nil, check: @escaping @Sendable () async throws -> Void,
                  credential: @escaping @Sendable () async throws -> String) async throws {
         try await check()
         let discovery = try await JMAPSession.discover(access: credential(), transport: transport,
@@ -114,6 +115,7 @@ struct JMAPClient: Sendable {
         self.service = discovery
         self.transport = transport
         self.action = action
+        self.session = session
         self.scopes = scopes
         self.check = check
         self.credential = credential
@@ -127,9 +129,9 @@ struct JMAPClient: Sendable {
 
     #if DEBUG
     static func fixture(subject: String, action: String, scopes: Set<String>, transport: ServiceTransport,
-                        check: @escaping @Sendable () async throws -> Void = {}) async throws -> Self {
+                        session: ServiceSession? = nil, check: @escaping @Sendable () async throws -> Void = {}) async throws -> Self {
         try await Self(subject: subject, action: action, scopes: scopes, transport: transport,
-                       check: check, credential: { "fixture" })
+                       session: session, check: check, credential: { "fixture" })
     }
     #endif
 }
