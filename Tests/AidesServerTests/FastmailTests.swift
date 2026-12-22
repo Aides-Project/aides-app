@@ -13,7 +13,6 @@ struct FastmailTests {
         func scenario(_ value: String) throws {
             try Data(value.utf8).write(to: root.appending(path: "scenario"))
         }
-
     }
 
     private func loopback(_ body: (Peer) async throws -> Void) async throws {
@@ -204,6 +203,8 @@ struct FastmailTests {
         await #expect(throws: ComponentAdapterError.conflict) {
             try await call("open",["id":try #require(row["id"]),"version":.string("old")])
         }
+        let reads = try String(contentsOf:peer.root.appending(path:"calls"), encoding:.utf8)
+        #expect(reads.split(separator:"\n").filter { $0 == "Body" }.count == 1)
         func approve(_ op: String, _ input: [String:CJ], key: UUID = UUID()) async throws -> CJ {
             #expect(try await call(op,input,key:key)["status"] == .string("waiting"))
             return try #require(try await call("approve",key:key)["data"])
@@ -312,6 +313,15 @@ struct FastmailTests {
             #expect(snapshot["data"]?["stale"] == .bool(true))
             #expect(try Data(contentsOf:calls) == previous)
         }
+        let revoked = try await gateway.manage(.object(["action":.string("disconnect"), "connection":.id(id),
+            "revision":.int(await service.store.snapshot().contextRevision ?? 0)]),device:owner.id,service:service)
+        #expect(revoked["local"] == .string("disconnected"))
+        #expect(revoked["provider"] == .string("accepted"))
+        let final = await service.store.snapshot()
+        #expect(final.components.connections[id] == nil)
+        #expect(final.components.sync?[rule] == nil)
+        #expect(throws: ComponentAdapterError.unavailable) { try HostAccountVault(host:host).read(account) }
+        await #expect(throws:(any Error).self) { try await call("inbox") }
     }
 
     private func fixture(_ routes: [ServiceRoute]) throws -> LocalImport {

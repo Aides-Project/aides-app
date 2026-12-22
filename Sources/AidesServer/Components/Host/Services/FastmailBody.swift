@@ -3,6 +3,9 @@ import Foundation
 
 extension FastmailReader {
     func open() async throws -> CJ {
+        // Reject stale references before requesting any body bytes, and
+        // check again on the response to cover a concurrent modification.
+        _ = try await selected()
         let fields = Self.revision + ["subject","bodyStructure","textBody","htmlBody","bodyValues"]
         let (item, _) = try await selected(fields, bytes: 256 << 10)
         let (body, type) = try Self.body(item)
