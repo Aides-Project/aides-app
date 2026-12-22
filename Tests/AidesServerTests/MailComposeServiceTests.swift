@@ -43,7 +43,7 @@ struct MailComposeServiceTests {
         }
     }
 
-    @Test func stageReviewDispatchAndRestart() async throws {
+    func smtpLoopback(_ work:(URL,ServiceTransport) async throws -> Void) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
         try FileManager.default.createDirectory(at:root,withIntermediateDirectories:false)
         defer { try? FileManager.default.removeItem(at:root) }
@@ -60,6 +60,16 @@ struct MailComposeServiceTests {
         let port = try #require(Int(line.trimmingCharacters(in:.whitespacesAndNewlines)))
         let anchor = try Data(contentsOf:root.appending(path:"ca.der"))
         let transport = ServiceTransport(loopbackTestAnchor:anchor,port:port)
+        try await work(root,transport)
+    }
+
+    @Test func stageReviewDispatchAndRestart() async throws {
+        try await smtpLoopback { root,transport in
+            try await stageAndRestart(root,transport:transport)
+        }
+    }
+
+    private func stageAndRestart(_ root:URL,transport:ServiceTransport) async throws {
         let fixture = SMTPClientTests()
         for scenario in ["ok-service","drop-service","upgrade-service"] {
             try Data(scenario.utf8).write(to:root.appending(path:"scenario"))
