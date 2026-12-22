@@ -39,6 +39,20 @@ struct NativeFieldTests {
         #expect(UUID(uuidString:mapped.fieldID) != nil && mapped["revision"] == .number(4))
     }
 
+    @Test func committedCreationConsumesOnlyItsOwnDraft() throws {
+        let insert = try json(#"{"input":{"records":[{"id":"$new.id"}]}}"#)
+        let edit = try json(#"{"input":{"records":[{"id":"$row.id"}]}}"#)
+        let saved = try json(#"{"changed":1,"revision":3}"#)
+        #expect(ComponentPage.completedInsert(insert,result:saved))
+        #expect(!ComponentPage.completedInsert(edit,result:saved))
+        #expect(!ComponentPage.completedInsert(insert,result:nil))
+        #expect(!ComponentPage.completedInsert(insert,result:.object(["changed":.number(0)])))
+        let fields = try json(#"{"title":"Draft","status":"done","search":"Retain"}"#)
+        let nodes = try json(#"[{"type":"input","id":"title"},{"type":"segmented","id":"status"}]"#)
+        let fresh = ComponentPage.reset(nodes.arrayValue ?? [],in:fields,defaults:.object(["status":.string("open")]))
+        #expect(fresh["title"] == nil && fresh.text("status") == "open" && fresh.text("search") == "Retain")
+    }
+
     @Test func partialRefreshPurgesOnlyRevokedSourcesAndRejectsLateResults() async throws {
         let page = try ComponentPage(json(#"""
         {"title":"Mixed","layout":[{"type":"text","text":"Data"}],"dataSources":[

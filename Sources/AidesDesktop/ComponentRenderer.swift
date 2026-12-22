@@ -64,6 +64,15 @@ struct ComponentRenderer: View {
             }
         }
         .frame(maxWidth:.infinity,alignment:.leading)
+        .onChange(of: result) {
+            guard page.content["presentationVersion"]?.intValue == 4,
+                  let editing, submittedRow == .null, let resultAction,
+                  let action = page.action(resultAction),
+                  ComponentPage.completedInsert(action, result:result) else { return }
+            self.editing = nil
+            submittedRow = nil
+            state = ComponentPage.reset(editing.items("children"),in:state,defaults:page.content["state"])
+        }
         .environment(\.componentMessages, page.localized ? page.copy : nil)
         .environment(\.layoutDirection, page.copy.direction)
         .environment(\.locale, page.copy.languages.first.map { Locale(identifier:$0) } ?? L10n.locale)

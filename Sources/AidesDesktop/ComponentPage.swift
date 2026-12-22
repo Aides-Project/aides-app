@@ -194,6 +194,14 @@ extension ComponentPage {
         return (id, version)
     }
 
+    /// A committed insert consumes this draft. A preview, a no-op or a failed
+    /// submission must leave the user's fields untouched.
+    static func completedInsert(_ action: ComponentJSON, result: ComponentJSON?) -> Bool {
+        guard let count = result?["changed"]?.intValue, count > 0,
+              let records = action["input"]?["records"]?.arrayValue else { return false }
+        return records.contains { $0["id"] == .string("$new.id") }
+    }
+
     /// Changing the selected row discards that editor's draft, never the page configuration.
     static func reset(_ nodes: [ComponentJSON], in state: ComponentJSON, defaults: ComponentJSON?, row: ComponentJSON? = nil) -> ComponentJSON {
         nodes.reduce(state) { value,node in
