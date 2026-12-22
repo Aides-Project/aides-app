@@ -1,5 +1,6 @@
 #if DEBUG
 import AidesCore
+import AidesExecution
 import Foundation
 import Testing
 @testable import AidesServer
@@ -24,7 +25,8 @@ struct CloudflareTests {
         let anchor = try Data(contentsOf: root.appending(path: "ca.der"))
         let transport = ServiceTransport(loopbackTestAnchor: anchor, port: port)
         let delivery = ComponentDelivery(testHostHandler: {
-            try await ServiceHost.execute($0, transport: transport)
+            if $0.capability == "sync" { return try await SyncHost.execute($0, transport:transport) }
+            return try await ServiceHost.execute($0, transport: transport)
         })
         let host = try Host(environment:["AIDES_DATA_DIR":root.appending(path:"workspace").path])
         let service = try await AidesService(host:host)
@@ -35,10 +37,18 @@ struct CloudflareTests {
          "connectors":[{"id":"source","name":"Source","entry":"connector/source.json"}],
          "views":[{"id":"panel","name":"Panel","entry":"views/panel.json","requires":["connector:source"]}]}
         """#
-        let routes = CloudflareService.routes.filter { $0.action != "refresh" }
+        let routes = CloudflareService.routes
         let names = routes.map(\.operation)
         let descriptors = routes.map { route in
             let action = route.action
+            if action == "refresh" {
+                return #"""
+                {"id":"refresh","name":"Sync","effects":["read","outbound"],"availability":["automation"],
+                 "connection":"cloudflare","resources":["item"],"input":{"type":"object","additionalProperties":true},
+                 "output":{"type":"object","additionalProperties":true},
+                 "execution":{"adapter":"host","capability":"sync","action":"refresh","version":1,"profile":{"id":"cloudflare"}}}
+                """#
+            }
             return #"""
             {"id":"\#(route.operation)","name":"Test","effects":["\#(action)","outbound"],"availability":["view"],
              "connection":"cloudflare","resources":["item"],"input":{"type":"object","additionalProperties":true},
@@ -51,7 +61,7 @@ struct CloudflareTests {
          "operations":[\#(descriptors.joined(separator:","))]}
         """#
         let sources = routes.filter { $0.action == "read" }.map { #"{"id":"\#($0.operation)","operation":"\#($0.operation)"}"# }
-        let actions = routes.filter { $0.action != "read" }.map { #"{"id":"\#($0.operation)","operation":"\#($0.operation)"}"# }
+        let actions = routes.filter { !["read","refresh"].contains($0.action) }.map { #"{"id":"\#($0.operation)","operation":"\#($0.operation)"}"# }
         let view = #"""
         {"title":"Panel","dataSources":[\#(sources.joined(separator:","))],"actions":[\#(actions.joined(separator:","))],
          "layout":[{"type":"text","text":"Cloudflare"}]}
@@ -123,6 +133,34 @@ struct CloudflareTests {
         }
         #expect(try await call("settings",selection)["data"]?["status"] == .string("partial"))
         await #expect(throws: ComponentAdapterError.denied) { try await call("versions",selection) }
+        let week: [String:CJ] = ["resource":.string(zone),"days":.int(7)]
+        let traffic = try #require(try await call("traffic",week)["data"])
+        #expect(traffic["requests"] == .int(700))
+        #expect(traffic["errors"] == .int(14))
+        #expect(traffic["hitRate"] == .int(90))
+        #expect(traffic["items"]?.list.count == 7)
+        #expect(traffic["summary"]?.list.first?["requests"] == .int(700))
+        try Data().write(to:root.appending(path:"missing"))
+        let partial = try await call("traffic",week)["data"]
+        #expect(partial?["status"] == .string("partial"))
+        #expect(partial?["requests"] == nil)
+        #expect(try await call("security",selection)["data"]?["events"] == .int(21))
+        #expect(try await call("workerstats",["resource":.string(resources[4])])["data"]?["errors"] == .int(3))
+        #expect(try await call("usage",["resource":.string(resources[6])])["data"]?["objects"] == .int(100))
+        let before = await service.store.snapshot()
+        let source = try before.pageConnector(page)
+        _ = try await manage("automate", ["binding":.id(source.id),"name":.string("Summary"),
+            "operation":.string("refresh"),"network":.bool(true),"budget":.int(10),
+            "trigger":.string("schedule"),"schedule":.string("14:00"),
+            "input":.object(selection),"timeZone":.string("UTC")])
+        let rule = try #require(await service.store.snapshot().components.rules.keys.first)
+        _ = try await service.triggerAutomation(.object(["action":.string("runRule"),
+            "requestID":.id(UUID()),"rule":.id(rule)]),device:owner.id)
+        let gateway = ModelGateway(host:host,store:service.store,chatGPT:service.chatGPT,
+                                   localModels:service.localModels,client:ModelClient())
+        try await service.automationTick(gateway:gateway,now:.now,delivery:delivery)
+        let saved = try await service.store.snapshot().components.checkpoint(rule)
+        #expect(saved?.committed?.rows["day"]?["requests"] == .int(100))
         let profile = try #require(try CloudflareOAuth.profile(.init(clientID: "fixture", remoteScopes: ["account.read":["account.read"]])))
         let callback = try await OAuthCallback(provider:profile,expiry:.now + .seconds(30))
         defer { callback.close() }
