@@ -90,3 +90,28 @@ package struct ComponentFilePin: Codable, Equatable, Sendable {
         }
     }
 }
+
+/// The handoff file stays on the host. The wire request carries only its
+/// random one-use identifier, never an absolute path or editable permission.
+package struct ComponentFileGrant: Codable, Sendable {
+    package let pin: ComponentFilePin
+    package let actions: Set<String>
+    package let resource: String
+    package let installation: String
+    package let area: UUID
+    package let entry: String
+    package let binding: UUID?
+    package let issued: Date
+
+    package init(pin: ComponentFilePin, actions: Set<String>, resource: String, installation: String,
+                 area: UUID, entry: String, binding: UUID?, issued: Date = .now) {
+        self.pin = pin
+        self.actions = actions
+        self.resource = resource
+        self.installation = installation
+        self.area = area
+        self.entry = entry
+        self.binding = binding
+        self.issued = issued
+    }
+}

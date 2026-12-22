@@ -1,0 +1,51 @@
+import AidesCore
+import Foundation
+
+enum HostFileSelection {
+    static let roles = ["source", "output"]
+
+    static func grants(_ settings: CJ) throws -> [String:ComponentFileGrant] {
+        guard let value = settings["fileGrants"] else { return [:] }
+        return try JSONDecoder().decode([String:ComponentFileGrant].self, from: JSONEncoder().encode(value))
+    }
+
+    static func visible(_ settings: CJ) -> CJ? {
+        guard let values = try? grants(settings), !values.isEmpty else { return nil }
+        return .object(values.mapValues { grant in
+            .object(["name":.string(grant.pin.name ?? grant.pin.root.lastPathComponent),
+                     "resource":.string(grant.resource), "actions":.array(grant.actions.sorted().map(CJ.string))])
+        })
+    }
+
+    static func edit(_ raw: CJ, prior: CJ, binding: ComponentBinding, registry: ComponentRegistry,
+                     fields: inout [String:CJ]) throws {
+        var values = try grants(prior)
+        let tokens = raw["fileTokens"]?.objectValue ?? [:]
+        let removed = Set(raw["revokeFiles"]?.strings ?? [])
+        guard Set(tokens.keys).isSubset(of: roles), removed.isSubset(of: roles),
+              removed.isDisjoint(with: tokens.keys) else { throw ComponentAdapterError.invalid }
+        for role in removed { values[role] = nil }
+        for (role, token) in tokens {
+            guard let key = token.uuid else { throw ComponentAdapterError.invalid }
+            let url = registry.data.appending(path: key.uuidString + ".file-grant")
+            let data = try LocalImport.read(url, limit: 16384)
+            try FileManager.default.removeItem(at: url)
+            let grant = try JSONDecoder().decode(ComponentFileGrant.self, from: data)
+            let pin = grant.pin
+            let selected = pin.name.map { pin.root.appending(path: $0) } ?? pin.root
+            let workspace = registry.workspace.resolvingSymlinksInPath().standardizedFileURL.path.lowercased() + "/"
+            let path = selected.resolvingSymlinksInPath().standardizedFileURL.path.lowercased() + "/"
+            let actions: Set<String> = role == "output" ? ["create"] : ["list","read","move","update","delete"]
+            guard !path.hasPrefix(workspace), !workspace.hasPrefix(path), pin.root.path != "/",
+                  grant.installation == binding.component, grant.area == binding.area, grant.entry == binding.entry,
+                  grant.binding == raw["id"]?.uuid, (0..<120).contains(-grant.issued.timeIntervalSinceNow),
+                  !grant.actions.isEmpty, grant.actions.isSubset(of: actions),
+                  role != "output" || pin.name == nil,
+                  !grant.resource.isEmpty, fields["resources"]?.strings.contains(grant.resource) == true,
+                  try ComponentFilePin.choose(selected, directory: pin.name == nil) == pin
+            else { throw ComponentAdapterError.denied }
+            values[role] = grant
+        }
+        if !values.isEmpty { fields["fileGrants"] = try CJ.encoding(values) }
+    }
+}

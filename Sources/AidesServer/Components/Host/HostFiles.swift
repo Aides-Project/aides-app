@@ -1,0 +1,91 @@
+import AidesCore
+import Foundation
+
+private actor HostFileBuffer {
+    var data = Data()
+    func add(_ bytes: Data) { data.append(bytes) }
+}
+
+enum HostFiles {
+    static func scope(_ request: HostRequest) async throws -> HostFileScope {
+        try await request.check()
+        let binding = request.binding
+        let state = await request.store.snapshot()
+        guard let workspace = state.workspaceID, let generation = binding.generation,
+              let package = state.installed?[binding.component], let build = package.generation,
+              let target = request.target, state.devices?.host == target,
+              let resource = request.selector, request.settings["resources"]?.strings.contains(resource) == true,
+              ["file","format","system"].contains(request.capability),
+              request.capability != "system" || request.action == "ocr",
+              request.caller == "view" || request.caller == "agent" && request.localModel == true ||
+                request.caller == "widget" && request.capability == "file" && request.action == "list"
+        else { throw ComponentAdapterError.denied }
+        return HostFileScope(workspace: workspace, installation: binding.component,
+            package: build.uuidString + "/" + package.manifest.version + "/" + (package.digest ?? ""),
+            area: binding.area, epoch: state.components.areaEpochs?[binding.area],
+            binding: binding.id, generation: generation, version: binding.version,
+            device: request.device, target: target, resource: resource, caller: request.caller)
+    }
+
+    static func check(_ request: HostRequest, file: HostFile) async throws {
+        try await request.check()
+        if case .managed(_, let document) = file.source {
+            let state = await request.store.snapshot()
+            guard try state.grantedDocuments(request.binding, slot: request.selector, permission: "read").contains(where: {
+                $0.id == document.id && $0.version == document.version && $0.digest == document.digest &&
+                    $0.generation == document.generation
+            }) else { throw ComponentAdapterError.denied }
+        }
+    }
+
+    static func stream(_ request: HostRequest, handle: String, limit: Int, range: Range<Int>? = nil,
+                       consume: @Sendable (Data) async throws -> Void) async throws -> String {
+        let key = try await scope(request)
+        guard request.caller != "widget", request.action != "list" else { throw ComponentAdapterError.denied }
+        return try await HostFileVault.shared.stream(handle, scope: key, limit: limit, range: range,
+            check: { try await check(request, file: $0) }, consume: consume)
+    }
+
+    static func read(_ request: HostRequest, handle: String, limit: Int) async throws -> Data {
+        let buffer = HostFileBuffer()
+        _ = try await stream(request, handle: handle, limit: min(limit, 64 << 20)) { await buffer.add($0) }
+        try await request.check()
+        return await buffer.data
+    }
+
+    static func stage(_ request: HostRequest, name: String, bytes: Data) async throws -> CJ {
+        guard request.capability == "format", ["render","transform"].contains(request.action) else {
+            throw ComponentAdapterError.denied
+        }
+        let key = try await scope(request)
+        let file = try HostFile.stage(bytes, name: name)
+        guard case .staged(_, let digest) = file.source else { throw ComponentAdapterError.failed }
+        try await request.check()
+        return try await file.metadata(HostFileVault.shared.issue(file, scope: key), digest: digest)
+    }
+
+    static func withTarget<T: Sendable>(_ request: HostRequest, handle: String, action: String,
+                                        _ body: @Sendable (Int32, String?) throws -> T) async throws -> T {
+        guard request.capability == "file", ["create","update","move","delete"].contains(action),
+              request.action == action || request.action == "move" && action == "create" else {
+            throw ComponentAdapterError.denied
+        }
+        let key = try await scope(request)
+        let file = try await HostFileVault.shared.resolve(handle, scope: key, action: action)
+        guard case .external(let pin) = file.source, (pin.name == nil) == (action == "create") else {
+            throw ComponentAdapterError.denied
+        }
+        try await request.check()
+        var entered = false
+        do {
+            return try pin.withParent { fd in
+                try Task.checkCancellation()
+                entered = true
+                return try body(fd, pin.name)
+            }
+        } catch {
+            if entered || error is CancellationError { throw error }
+            throw ComponentAdapterError.conflict
+        }
+    }
+}

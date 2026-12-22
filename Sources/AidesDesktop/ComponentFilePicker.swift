@@ -1,0 +1,102 @@
+import AidesCore
+import AppKit
+import SwiftUI
+
+struct ComponentFileChoices {
+    var pins: [String:ComponentFilePin] = [:]
+    var actions: Set<String> = ["list"]
+    var removed = Set<String>()
+    var changed: Bool { !pins.isEmpty || !removed.isEmpty }
+
+    func stage(_ value: ComponentJSON, in root: URL) throws -> (ComponentJSON, [URL]) {
+        guard let area = UUID(uuidString: value.text("area")), let resource = value.strings("resources").first,
+              pins["source"] == nil || !actions.isEmpty else { throw ServerError.invalidResponse }
+        var files = [URL](), tokens = [String:ComponentJSON]()
+        do {
+            try LocalImport.makeDirectory(root)
+            for (role,pin) in pins {
+                let grant = ComponentFileGrant(pin: pin, actions: role == "output" ? ["create"] : actions,
+                    resource: resource, installation: value.text("installation"), area: area,
+                    entry: value.text("entry"), binding: UUID(uuidString: value.text("id")))
+                let token = UUID().uuidString
+                let file = root.appending(path: token + ".file-grant")
+                try JSONEncoder().encode(grant).write(to: file, options: .withoutOverwriting)
+                files.append(file)
+                tokens[role] = .string(token)
+            }
+            return (value.updating("fileTokens", .object(tokens)), files)
+        } catch {
+            for file in files { try? FileManager.default.removeItem(at: file) }
+            throw error
+        }
+    }
+}
+
+struct ComponentFilePicker: View {
+    let local: Bool
+    let current: ComponentJSON
+    @Binding var choices: ComponentFileChoices
+    @Binding var error: String?
+
+    var body: some View {
+        Text(L10n.text("Files on the workspace host")).desktopUIFont(.headline)
+        HStack {
+            Button(L10n.text("Choose file")) { choose("source", folder: false) }
+            Button(L10n.text("Choose folder…")) { choose("source", folder: true) }
+        }.disabled(!local)
+        selection("source")
+        if choices.pins["source"] != nil {
+            ForEach(["list","read","update","move","delete"], id: \.self) { action in
+                Toggle(L10n.lookup(title(action)), isOn: Binding(get: { choices.actions.contains(action) }, set: {
+                    if $0 { choices.actions.insert(action) } else { choices.actions.remove(action) }
+                })).toggleStyle(.switch)
+            }
+        }
+        Button(L10n.text("Choose output folder for new files…")) { choose("output", folder: true) }
+            .disabled(!local)
+        selection("output")
+    }
+
+    private func title(_ action: String) -> String {
+        switch action {
+        case "list": "List files"
+        case "read": "Read file contents"
+        case "update": "Edit original files"
+        case "move": "Move original files"
+        case "delete": "Remove original files"
+        case "create": "Create new files"
+        default: ""
+        }
+    }
+
+    @ViewBuilder private func selection(_ role: String) -> some View {
+        if !choices.removed.contains(role),
+           let label = choices.pins[role].map({ $0.name.map($0.root.appendingPathComponent)?.path ?? $0.root.path })
+            ?? current[role]?["name"]?.stringValue {
+            Text(verbatim: label).desktopUIFont(.caption).textSelection(.enabled)
+            if choices.pins[role] == nil, let granted = current[role]?.strings("actions") {
+                Text(granted.map { L10n.lookup(title($0)) }.joined(separator: " · ")).desktopUIFont(.caption)
+            }
+            Button(L10n.text("Revoke access"), role: .destructive) {
+                choices.pins[role] = nil
+                choices.removed.insert(role)
+            }
+        }
+    }
+
+    private func choose(_ role: String, folder: Bool) {
+        let panel = NSOpenPanel()
+        panel.resolvesAliases = false
+        panel.canChooseFiles = !folder
+        panel.canChooseDirectories = folder
+        panel.begin { response in
+            guard response == .OK, let url = panel.url else { return }
+            do {
+                choices.pins[role] = try ComponentFilePin.choose(url, directory: folder)
+                choices.removed.remove(role)
+                if role == "source" { choices.actions = ["list"] }
+                error = nil
+            } catch { self.error = L10n.error(error.localizedDescription) }
+        }
+    }
+}
