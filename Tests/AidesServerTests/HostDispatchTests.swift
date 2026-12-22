@@ -71,6 +71,22 @@ struct HostDispatchTests {
                 "entry":.string("panel"),"connector":.id(source.id)]),registry:registry)
             return try #require(state.bindings?.last)
         }
+        let snapshot = await service.store.snapshot()
+        let old = try snapshot.componentCatalog(.object([:]))
+        #expect(old["installations"]?.list.first?["upgradeClient"] == .bool(true))
+        let catalog = try snapshot.componentCatalog(.object(["hostCapabilities":HostCapability.advertisement]))
+        #expect(catalog["installations"]?.list.first?["incompatible"] == .bool(false))
+        #expect(catalog["installations"]?.list.first?["hostRequirements"] == .object(["file":.int(1)]))
+        let gateway = OperationGateway(registry:registry)
+        for action in ["page","invoke","approve"] {
+            for advertised in [CJ.null,.object(["file":.int(2)]),.object(["format":.int(1)])] {
+                let payload = CJ.object(["binding":.id(page.id),"version":.int(page.version),"area":.id(area.id),
+                                         "action":.string(action),"hostCapabilities":advertised])
+                await #expect(throws:StorageError.self) {
+                    try await gateway.manage(payload,device:first.id,service:service)
+                }
+            }
+        }
         let probe = HostProbe()
         let delivery = ComponentDelivery(testHostHandler:{ try await probe.run($0) })
         func call(_ action:String, _ scenario:String = "", id:UUID = UUID(), device:UUID? = nil,

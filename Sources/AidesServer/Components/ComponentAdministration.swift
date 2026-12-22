@@ -109,7 +109,13 @@ extension ServerState {
             extra["memberAreas"] = .array((memberAreas[package.storageKey] ?? []).sorted().map(CJ.string))
             extra["bindingCount"] = .int(counts[package.storageKey] ?? 0)
             let incompatible = package.manifest.minAidesVersion.map { (try? PackageContract.supports($0)) != true } ?? false
-            extra["incompatible"] = .bool(incompatible)
+            let requirements = package.hostRequirements
+            let upgrade = !HostCapability.accepts(requirements, advertised:query["hostCapabilities"])
+            if requirements.objectValue?.isEmpty == false {
+                extra["hostRequirements"] = requirements
+                extra["upgradeClient"] = .bool(upgrade)
+            }
+            extra["incompatible"] = .bool(incompatible || upgrade)
             // Older stored manifests omitted icon. Recover just that field from the
             // pinned file in management views, without rewriting the installed record.
             var manifest = try CJ.encoding(package.manifest)
@@ -173,7 +179,8 @@ extension ServerState {
         let connections = components.connections.compactMap { id,row in
             project == nil || scopedAccounts.contains(id) ? row : nil
         }
-        return .object(["workspaceID":workspaceID.map(CJ.id) ?? .null, "memberships":.bool(true),"backgroundUpdates":.bool(true),
+        return .object(["hostCapabilities":HostCapability.advertisement,
+                        "workspaceID":workspaceID.map(CJ.id) ?? .null, "memberships":.bool(true),"backgroundUpdates":.bool(true),
                         "areaEnabled":.bool(area.map(componentsEnabled) ?? true),
                         "revision":.int(contextRevision ?? 0),"installations":.array(packages),"bindings":.array(rows),
                         "widgetRevision":.int(components.widgetRevision ?? 0),"activity":.bool(true),
