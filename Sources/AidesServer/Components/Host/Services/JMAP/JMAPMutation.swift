@@ -1,0 +1,135 @@
+import AidesCore
+import Foundation
+
+extension JMAPClient {
+    /// A mutation always consists of one approved change to a single object.
+    /// Never permit destroy, arbitrary PatchObject paths or creation references.
+    func updateEmail(id: String, state: String, patch: [String:CJ]) async throws -> CJ {
+        guard action == "update", !scopes.isDisjoint(with: ["mail.organize", "mail.trash"]),
+              JMAPSession.validID(id), (1...64).contains(patch.count)
+        else { throw ComponentAdapterError.denied }
+        for (path, value) in patch {
+            let prefix = "mailboxIds/"
+            switch path {
+            case "keywords/$seen", "keywords/$flagged":
+                guard scopes.contains("mail.organize") else { throw ComponentAdapterError.denied }
+            case "mailboxIds":
+                guard Self.mailboxes(value) else { throw ComponentAdapterError.denied }
+                continue
+            default:
+                guard patch["mailboxIds"] == nil, path.hasPrefix(prefix),
+                      JMAPSession.validID(String(path.dropFirst(prefix.count)))
+                else { throw ComponentAdapterError.denied }
+            }
+            guard value == .bool(true) || value == .null else { throw ComponentAdapterError.denied }
+        }
+        let result = try await set(.email, state: state, update: true, key: id, object: patch)
+        return result.0
+    }
+
+    static func mailboxes(_ value: CJ?) -> Bool {
+        guard let map = value?.objectValue, (1...64).contains(map.count) else { return false }
+        return map.allSatisfy { JMAPSession.validID($0.key) && $0.value == .bool(true) }
+    }
+
+    fileprivate func mutate<T: Sendable>(url: URL, body: Data, type: String,
+                             decode: (CJ) throws -> T) async throws -> T {
+        guard service.writable, let session, session.route.action == action, session.route.scopes == scopes else {
+            throw ComponentAdapterError.denied
+        }
+        let headers = ["Authorization": try await authorization(), "Content-Type": type]
+        try await session.beginSpecializedMutation()
+        do {
+            let response = try await transport.send(service.endpoint, url: url, method: "POST",
+                                                    headers: headers, body: body)
+            try await check()
+            switch response.status {
+            case 400, 401, 403, 404, 413, 415: throw JMAPError.rejected
+            case 409, 412: throw ComponentAdapterError.conflict
+            case 429: throw JMAPError.rateLimited(response.retryAfter)
+            default: break
+            }
+            let result = try decode(JMAPSession.json(response, status: url == service.api ? 200 : 201))
+            try await check()
+            return result
+        } catch let error as JMAPError {
+            session.rejectSpecializedMutation()
+            throw error
+        } catch ComponentAdapterError.conflict {
+            session.rejectSpecializedMutation()
+            throw ComponentAdapterError.conflict
+        } catch {
+            session.uncertainSpecializedMutation()
+            throw ComponentAdapterError.unknown
+        }
+    }
+
+    fileprivate func set(_ kind: JMAPKind, state: String, update: Bool, key: String,
+                         object: [String:CJ], filing: [String:CJ]? = nil) async throws -> (CJ, Bool) {
+        guard Self.state(.string(state)), service.limits["maxObjectsInSet"]?.intValue ?? 1 > 0,
+              service.limits["maxCallsInRequest"]?.intValue ?? 1 > 0 else { throw ComponentAdapterError.invalid }
+        let method = CJ.string(kind.rawValue + "/set")
+        var args: [String:CJ] = [
+            "accountId": .string(service.accountID), "ifInState": .string(state),
+            update ? "update" : "create": .object([key: .object(object)])
+        ]
+        if let filing { args["onSuccessUpdateEmail"] = .object(["#" + key: .object(filing)]) }
+        let call = CJ.array([method, .object(args), .string("c0")])
+        let data = try envelope([call], submission: kind.submission)
+        return try await mutate(url: service.api, body: data, type: "application/json") { doc in
+            guard let rows = doc["methodResponses"]?.arrayValue, let first = rows.first?.arrayValue,
+                  first.count == 3, first[2] == .string("c0"), rows.count == 1 || (rows.count == 2 && filing != nil)
+            else { throw ComponentAdapterError.unknown }
+            if first[0] == .string("error"), rows.count == 1 {
+                switch first[1]["type"] {
+                case .string("stateMismatch"): throw ComponentAdapterError.conflict
+                case .string("rateLimit"): throw JMAPError.rateLimited(nil)
+                case .string("invalidArguments"), .string("accountReadOnly"), .string("forbidden"),
+                     .string("accountNotFound"), .string("unknownMethod"): throw JMAPError.rejected
+                default: throw ComponentAdapterError.unknown
+                }
+            }
+            guard first[0] == method, first[1]["accountId"] == .string(service.accountID)
+            else { throw ComponentAdapterError.unknown }
+            let success = try Self.receipt(first[1], key: key, update: update)
+            if !success {
+                guard rows.count == 1 else { throw ComponentAdapterError.unknown }
+                throw JMAPError.rejected
+            }
+            guard first[1]["oldState"] == .string(state), Self.state(first[1]["newState"]) else {
+                throw ComponentAdapterError.unknown
+            }
+            if rows.count == 1 { return (first[1], false) }
+            guard let row = rows[1].arrayValue, row.count == 3, row[2] == .string("c0"),
+                  let email = object["emailId"]?.stringValue else { throw ComponentAdapterError.unknown }
+            if row[0] == .string("error") { return (first[1], false) }
+            guard row[0] == .string("Email/set"), row[1]["accountId"] == .string(service.accountID) else {
+                throw ComponentAdapterError.unknown
+            }
+            return try (first[1], Self.receipt(row[1], key: email, update: true))
+        }
+    }
+
+    private static func receipt(_ row: CJ, key: String, update: Bool) throws -> Bool {
+        let ok = update ? "updated" : "created"
+        let failure = update ? "notUpdated" : "notCreated"
+        let fields = ["created","updated","destroyed","notCreated","notUpdated","notDestroyed"]
+        let nonempty = fields.filter { field in
+            guard let item = row[field] else { return false }
+            return item != .null && item != .object([:]) && item != .array([])
+        }
+        guard nonempty.count == 1, let name = nonempty.first, let map = row[name]?.objectValue,
+              map.count == 1, let item = map[key] else { throw ComponentAdapterError.unknown }
+        if name == failure, let error = item["type"]?.stringValue, !error.isEmpty {
+            guard !error.hasPrefix("server") else { throw ComponentAdapterError.unknown }
+            return false
+        }
+        guard name == ok else { throw ComponentAdapterError.unknown }
+        if update {
+            guard item == .null || item.objectValue != nil else { throw ComponentAdapterError.unknown }
+        } else {
+            guard let id = item["id"]?.stringValue, JMAPSession.validID(id) else { throw ComponentAdapterError.unknown }
+        }
+        return true
+    }
+}

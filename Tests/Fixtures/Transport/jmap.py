@@ -94,7 +94,20 @@ class Peer(http.server.BaseHTTPRequestHandler):
             assert packet["using"] == ([core, mail, submission] if name.startswith(("Identity/", "EmailSubmission/"))
                                        else [core, mail])
             row = {"accountId": "B" if mode == "account" else "A"}
-            if name.endswith("/get"):
+            if name.endswith("/set"):
+                assert len(packet["methodCalls"]) == 1 and args["ifInState"] == "S"
+                if mode == "lost":
+                    return
+                if mode == "conflict":
+                    result.append(["error", {"type": "stateMismatch"}, tag])
+                    continue
+                row.update(oldState="S", newState="T")
+                assert set(args["update"]) == {"m"}
+                if mode == "refused":
+                    row["notUpdated"] = {"m": {"type": "forbidden"}}
+                else:
+                    row["updated"] = {"m": None}
+            elif name.endswith("/get"):
                 if index > 0:
                     assert args["#ids"] == dict(resultOf="c0", name="Email/query", path="/ids")
                 ids = args.get("ids", ["m"])
@@ -116,6 +129,7 @@ class Peer(http.server.BaseHTTPRequestHandler):
         if mode == "extra":
             result.append(["Email/set", {"accountId": "A"}, "c2"])
         self.reply(dict(methodResponses=result))
+
 
 
 with http.server.HTTPServer(("127.0.0.1", 0), Peer) as server:
