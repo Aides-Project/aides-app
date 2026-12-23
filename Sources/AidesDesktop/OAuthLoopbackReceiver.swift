@@ -1,0 +1,272 @@
+import Foundation
+import NIOCore
+import NIOHTTP1
+import NIOPosix
+import os
+
+/// One browser handoff on the initiating Mac. No verifier or tokens live here.
+/// The workspace must recheck the callback before exchanging the code.
+final class OAuthLoopbackReceiver: Sendable {
+    enum Kind { case component, chatGPT }
+    enum Failure: Error { case unavailable, invalidRequest, timedOut }
+
+    struct Response: Sendable {
+        let rawTarget: String
+        let state: String
+        let code: String?
+        let issuedClient: String?
+        let issuer: String?
+        let denied: Bool
+    }
+
+    let port: Int
+    private let kind: Kind
+    private let session: Session
+    private let timer: Task<Void, Never>
+
+    init(_ kind: Kind, timeout: Duration = .seconds(600)) async throws {
+        try Task.checkCancellation()
+        guard timeout > .zero, timeout <= .seconds(600) else { throw Failure.invalidRequest }
+        let session = Session(expiry: .now + timeout)
+        let server = ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            .serverChannelOption(ChannelOptions.backlog, value: 8)
+            .childChannelInitializer { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    try channel.pipeline.syncOperations.configureHTTPServerPipeline(withPipeliningAssistance: false)
+                    try channel.pipeline.syncOperations.addHandler(LoopbackHandler { head in
+                        session.accept(head, on: channel)
+                    })
+                    session.track(channel)
+                }
+            }
+        let listener: Channel
+        do {
+            listener = try await server.bind(to: SocketAddress(ipAddress: "127.0.0.1", port: 0)).get()
+        } catch { throw Failure.unavailable }
+        guard let port = listener.localAddress?.port, (1024...65535).contains(port) else {
+            listener.close(promise: nil)
+            throw Failure.unavailable
+        }
+        self.session = session
+        self.kind = kind
+        self.port = port
+        session.slot.withLock { $0.listener = listener }
+        timer = Task {
+            do { try await Task.sleep(until: session.expiry, clock: .continuous) } catch { return }
+            session.end(Failure.timedOut)
+        }
+        if Task.isCancelled { close(); throw CancellationError() }
+    }
+
+    deinit { close() }
+
+    /// Verify the authenticated host's challenge before opening the system browser.
+    func arm(authorizationURL: URL, callbackPath: String? = nil, issuer: String? = nil) throws {
+        let challenge = try Challenge(kind: kind, port: port, url: authorizationURL, path: callbackPath, issuer: issuer)
+        try session.slot.withLock { slot in
+            if let error = slot.error { throw error }
+            guard ContinuousClock.now < session.expiry else { throw Failure.timedOut }
+            guard slot.listener != nil, slot.challenge == nil else { throw Failure.invalidRequest }
+            slot.challenge = challenge
+        }
+    }
+
+    func receive() async throws -> Response {
+        try await withTaskCancellationHandler {
+            let response = try await withCheckedThrowingContinuation { (waiter: CheckedContinuation<Response, Error>) in
+                session.slot.withLock { slot in
+                    if let error = slot.error { waiter.resume(throwing: error) }
+                    else if ContinuousClock.now >= session.expiry { waiter.resume(throwing: Failure.timedOut) }
+                    else if let response = slot.buffered {
+                        slot.buffered = nil
+                        waiter.resume(returning: response)
+                    } else if slot.challenge != nil, slot.waiter == nil {
+                        slot.waiter = waiter
+                    } else { waiter.resume(throwing: Failure.invalidRequest) }
+                }
+            }
+            try Task.checkCancellation()
+            return response
+        } onCancel: { self.close() }
+    }
+
+    func close() {
+        timer.cancel()
+        session.end(CancellationError())
+    }
+
+    private struct Slot {
+        var listener: Channel?
+        var clients = [ObjectIdentifier: Channel]()
+        var challenge: Challenge?
+        var waiter: CheckedContinuation<Response, Error>?
+        var buffered: Response?
+        var error: Error?
+
+        // Closing NIO channels can synchronously run completion handlers.
+        // Take ownership here and close them only after releasing the lock.
+        mutating func detach() -> [Channel] {
+            var channels = Array(clients.values)
+            if let listener { channels.append(listener) }
+            listener = nil
+            challenge = nil
+            clients.removeAll()
+            return channels
+        }
+    }
+
+    private final class Session: Sendable {
+        let expiry: ContinuousClock.Instant
+        let slot = OSAllocatedUnfairLock(initialState: Slot())
+
+        init(expiry: ContinuousClock.Instant) { self.expiry = expiry }
+
+        func track(_ channel: Channel) {
+            let key = ObjectIdentifier(channel)
+            let allowed = slot.withLock { value in
+                guard value.listener != nil, value.clients.count < 12 else { return false }
+                value.clients[key] = channel
+                return true
+            }
+            guard allowed else { channel.close(promise: nil); return }
+            let timer = channel.eventLoop.scheduleTask(in: .seconds(4)) { channel.close(promise: nil) }
+            channel.closeFuture.whenComplete { [weak self] _ in
+                timer.cancel()
+                self?.slot.withLock { value in value.clients[key] = nil }
+            }
+        }
+
+        func accept(_ head: HTTPRequestHead, on channel: Channel) -> Bool {
+            let channels: [Channel]? = slot.withLock { value in
+                guard let response = value.challenge?.response(head), ContinuousClock.now < expiry else { return nil }
+                // Leave only this connection open long enough for its static reply.
+                value.clients[ObjectIdentifier(channel)] = nil
+                if let waiter = value.waiter {
+                    value.waiter = nil
+                    waiter.resume(returning: response)
+                } else {
+                    value.buffered = response
+                }
+                return value.detach()
+            }
+            guard let channels else { return false }
+            channels.forEach { $0.close(promise: nil) }
+            return true
+        }
+
+        func end(_ error: Error) {
+            let channels: [Channel] = slot.withLock { value in
+                guard value.error == nil else { return [] }
+                value.error = error
+                value.buffered = nil
+                value.waiter?.resume(throwing: error)
+                value.waiter = nil
+                return value.detach()
+            }
+            channels.forEach { $0.close(promise: nil) }
+        }
+    }
+}
+
+private extension OAuthLoopbackReceiver {
+    struct Challenge {
+        let kind: Kind
+        let authority: String
+        let path: String
+        let state: String
+        let issuer: String?
+
+        init(kind: Kind, port: Int, url: URL, path: String?, issuer: String?) throws {
+            let authority = "127.0.0.1:\(port)"
+            guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+                  parts.scheme == "https", let host = parts.host, !host.isEmpty,
+                  parts.user == nil, parts.password == nil, parts.fragment == nil,
+                  let fields = Self.fields(parts), fields["response_type"] == "code",
+                  fields["code_challenge_method"] == "S256",
+                  fields["code_challenge"]?.wholeMatch(of: /[A-Za-z0-9_-]{43}/) != nil,
+                  fields["code_verifier"] == nil, fields["client_secret"] == nil,
+                  let state = fields["state"], state.wholeMatch(of: /[A-Za-z0-9_-]{32,256}/) != nil
+            else { throw Failure.invalidRequest }
+            self.kind = kind
+            self.state = state
+            self.authority = authority
+            switch kind {
+            case .chatGPT:
+                guard path == nil, issuer == nil,
+                      url.absoluteString.hasPrefix("https://auth.openai.com/api/accounts/authorize?")
+                else { throw Failure.invalidRequest }
+                self.path = "/auth/callback"
+                self.issuer = "https://auth.openai.com"
+            case .component:
+                guard let path, path.hasPrefix("/oauth/"),
+                      path.dropFirst(7).wholeMatch(of: /[a-z][a-z0-9-]{0,62}/) != nil,
+                      issuer == nil || issuer?.hasPrefix("https://") == true
+                else { throw Failure.invalidRequest }
+                self.path = path
+                self.issuer = issuer
+            }
+            guard fields["redirect_uri"] == "http://\(authority)\(self.path)" else { throw Failure.invalidRequest }
+        }
+
+        private static func fields(_ parts: URLComponents) -> [String: String]? {
+            guard let items = parts.queryItems, items.count <= 64 else { return nil }
+            var result = [String: String]()
+            for item in items {
+                guard !item.name.isEmpty, result[item.name] == nil, let value = item.value else { return nil }
+                result[item.name] = value
+            }
+            return result
+        }
+
+        func response(_ head: HTTPRequestHead) -> Response? {
+            guard head.method == .GET, head.version == .http1_1,
+                  head.headers["host"] == [authority], head.headers["content-length"].isEmpty,
+                  head.headers["transfer-encoding"].isEmpty, head.headers["upgrade"].isEmpty,
+                  head.uri.utf8.count <= 12_288, head.uri.hasPrefix(path + "?"), !head.uri.contains("#"),
+                  let parts = URLComponents(string: head.uri.replacingOccurrences(of: "+", with: "%20"),
+                                            encodingInvalidCharacters: false),
+                  let fields = Self.fields(parts), fields["state"] == state,
+                  fields["iss"] == issuer || (kind == .chatGPT && fields["iss"] == nil),
+                  fields["access_token"] == nil, fields["id_token"] == nil, fields["refresh_token"] == nil,
+                  fields["client_secret"] == nil, fields["code_verifier"] == nil
+            else { return nil }
+            func valid(_ value: String, limit: Int) -> Bool {
+                (1...limit).contains(value.utf8.count) && value.utf8.allSatisfy { (33...126).contains($0) }
+            }
+            if let client = fields["client_id"], !valid(client, limit: 256) { return nil }
+            if let error = fields["error"] {
+                guard fields["code"] == nil, valid(error, limit: 256) else { return nil }
+            } else {
+                guard let code = fields["code"], valid(code, limit: kind == .chatGPT ? 4096 : 8192) else { return nil }
+            }
+            return Response(rawTarget: head.uri, state: state, code: fields["code"],
+                            issuedClient: fields["client_id"], issuer: fields["iss"], denied: fields["error"] != nil)
+        }
+    }
+}
+
+private final class LoopbackHandler: ChannelInboundHandler {
+    typealias InboundIn = HTTPServerRequestPart
+    typealias OutboundOut = HTTPServerResponsePart
+    private let receive: (HTTPRequestHead) -> Bool
+    private var answered = false
+
+    init(receive: @escaping (HTTPRequestHead) -> Bool) { self.receive = receive }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        guard !answered, case .head(let head) = unwrapInboundIn(data) else { return }
+        answered = true
+        let accepted = receive(head)
+        let text = accepted ? "Return to Aides to continue. / 请返回 Aides 继续。" : "Invalid callback. / 回调无效。"
+        let headers = HTTPHeaders([
+            ("Connection", "close"), ("Cache-Control", "no-store"), ("Referrer-Policy", "no-referrer"),
+            ("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'"),
+            ("Content-Type", "text/plain; charset=utf-8"), ("Content-Length", String(text.utf8.count))
+        ])
+        let response = HTTPResponseHead(version: .http1_1, status: accepted ? .ok : .badRequest, headers: headers)
+        context.write(wrapOutboundOut(.head(response)), promise: nil)
+        context.write(wrapOutboundOut(.body(.byteBuffer(ByteBuffer(string: text)))), promise: nil)
+        let channel = context.channel
+        context.writeAndFlush(wrapOutboundOut(.end(nil))).whenComplete { _ in channel.close(promise: nil) }
+    }
+}

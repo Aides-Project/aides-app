@@ -13,7 +13,12 @@ var dependencies: [Package.Dependency] = [
     .package(url: "https://github.com/swift-server/async-http-client.git", exact: "1.37.0")
 ]
 
-var desktopDependencies: [Target.Dependency] = ["AidesCore"]
+var desktopDependencies: [Target.Dependency] = [
+    "AidesCore",
+    .product(name: "NIOCore", package: "swift-nio"),
+    .product(name: "NIOPosix", package: "swift-nio"),
+    .product(name: "NIOHTTP1", package: "swift-nio")
+]
 var executionDependencies: [Target.Dependency] = ["AidesCore"]
 if enableMLX {
     dependencies += [
