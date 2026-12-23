@@ -16,6 +16,20 @@ extension GoogleDrivePurpose {
             : L10n.text("Google Drive Agent is unavailable. The host needs an approved AI client and Drive MCP access.")
     }
 
+    func permissionLabel(_ scope: String) -> String {
+        switch (self, scope) {
+        case (.view, "drive.list"): L10n.text("Browse authorized Google Drive items")
+        case (.view, "drive.read"): L10n.text("Preview and download files")
+        case (.view, "drive.export"): L10n.text("Export supported Google documents")
+        case (.view, "drive.write"): L10n.text("Upload new copies without replacing files")
+        case (.agent, "drive.list"): L10n.text("Search eligible files and review metadata")
+        case (.agent, "drive.agent"): L10n.text("Use Google Drive MCP for selected tasks")
+        case (.agent, "drive.local"): L10n.text("Share results only with a local model")
+        case (.agent, "drive.read"): L10n.text("Read approved text excerpts")
+        default: scope
+        }
+    }
+
     func validProfile(_ profile: ComponentJSON) -> Bool {
         profile.fieldID == rawValue && profile.text("origin") == origin &&
             profile.text("declaration") == rawValue && profile.text("drivePurpose") == rawValue &&
@@ -61,14 +75,6 @@ struct GoogleDriveConsent: View {
     let purpose: GoogleDrivePurpose
     @Binding var draft: ComponentAccountDraft
 
-    private func label(_ scope: String) -> String {
-        switch scope {
-        case "drive.write": L10n.text("Upload new copies without replacing files")
-        case "drive.export": L10n.text("Export supported Google documents")
-        default: purpose == .agent ? L10n.text("Read approved text excerpts") : L10n.text("Preview and download files")
-        }
-    }
-
     var body: some View {
         Text(verbatim:purpose.title).desktopUIFont(.headline)
         Text(purpose == .agent
@@ -78,7 +84,7 @@ struct GoogleDriveConsent: View {
         Text(L10n.text("Google grants openid and drive.file for your identity and files shared with this app. Google may allow edits. Aides only enables the actions you approve."))
             .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
         ForEach(purpose.options,id:\.self) { scope in
-            Toggle(label(scope),isOn:Binding(get:{ draft.scopes.contains(scope) },set:{ enabled in
+            Toggle(purpose.permissionLabel(scope),isOn:Binding(get:{ draft.scopes.contains(scope) },set:{ enabled in
                 var selected = Set(draft.scopes)
                 if enabled { selected.insert(scope) } else {
                     selected.remove(scope)
