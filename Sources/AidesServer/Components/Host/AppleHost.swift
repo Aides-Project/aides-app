@@ -42,6 +42,14 @@ struct AppleHost: Sendable {
               let readOnly = call.payload["readOnly"]?.boolValue, !readOnly || !route.requiresApproval,
               call.appleTransfer != nil || route.profile != "apple.files" || !["read", "create"].contains(route.operation)
         else { throw denied }
+        if route.profile == MapControl.profile {
+            guard !readOnly, MapProjection.accepts(operation: route.operation, input: call.input) else { throw denied }
+            if case .page(let page) = call.source {
+                guard page.kind == .view, let definition = package.definition(page),
+                      MapControl.declared(definition), call.payload["source"] == .string(route.operation)
+                else { throw denied }
+            }
+        }
         let cloud: Bool, target: UUID?, project: UUID?
         switch call.source {
         case .page(let page):
@@ -149,6 +157,9 @@ struct AppleHost: Sendable {
             guard let output = op["output"], result.objectValue != nil,
                   try JSONEncoder.sortedComponent(result).count <= 1 << 20 else { throw ComponentAdapterError.limit }
             try ComponentSchema.check(result,output)
+            if route.profile == MapControl.profile, MapProjection(operation: route.operation, data: result) == nil {
+                throw ComponentAdapterError.invalid
+            }
             audit(.completed)
             return result
         } catch {
@@ -178,6 +189,13 @@ struct AppleHost: Sendable {
     var appleNotice: String? { Self.impact(route, input:invocation.input) }
 
     static func impact(_ route: AppleRoute, input: CJ) -> String? {
+        if route.profile == MapControl.profile {
+            switch route.operation {
+            case "locate": return "Request the selected Mac’s location once. You can choose a point manually instead."
+            case "open": return "Open this point in Apple Maps on the selected Mac."
+            default: return "Send this request to Apple Maps from the selected Mac."
+            }
+        }
         guard route.requiresApproval else { return nil }
         if route.profile == "apple.shortcuts", route.operation == "run" {
             return "Aides cannot verify this shortcut’s steps or destinations. It may send data externally or change files. Review its current steps before approving this run."

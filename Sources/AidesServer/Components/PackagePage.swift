@@ -72,6 +72,9 @@ private struct PageContract {
                       let input = op["input"], let output = op["output"],
                       !read || (effects.contains("read") && Set(effects).isSubset(of:["read","outbound"]) &&
                                 op["execution"]?["adapter"]?.text != "mcp") else { throw error("\(group)/\(i)/operation") }
+                let maps = AppleRoute.resolve(op, caller: caller)?.profile == MapControl.profile
+                guard maps == MapControl.declared(page), !maps || (caller == "view" && !read)
+                else { throw error("layout/map") }
                 if op["execution"]?["adapter"] == .string("host"),
                    op["execution"]?["capability"] == .string("format"),
                    let arguments = ref["input"] {

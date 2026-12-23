@@ -590,11 +590,17 @@ struct ComponentInvocation: Sendable {
             let data:CJ
             if let grant { data = try await executeHost(op,state:initial,grant:grant) }
             else { data = try await execute(name:name,args:input) }
+            // Keep Apple Maps content out of *all* model evidence, including
+            // recovery and local inference. Only the initiating native card
+            // can ask for this short-lived projection.
+            let map = apple && source.name == "agent" &&
+                op["execution"]?["profile"]?["id"] == .string(MapControl.profile)
+            let answer = map ? AppleReview.mapReceipt : data
             if sensitive {
                 try await store.update { state in
                     // A completed effect is final even if authority changed during delivery.
                     if state.components.receipts[id]?["status"] == .string("dispatching") {
-                        var confirmation = try receipt("ok",result:data,grant:grant,fileJournal:state.components.receipts[id]?["fileJournal"])
+                        var confirmation = try receipt("ok",result:answer,grant:grant,fileJournal:state.components.receipts[id]?["fileJournal"])
                         if case .agent(let request) = source, let execution = op["execution"], ContentUse.privateTurn(execution) {
                             var fields = confirmation.objectValue ?? [:]
                             fields["evidence"] = nil
@@ -612,7 +618,7 @@ struct ComponentInvocation: Sendable {
                         }
                         state.recordOutcome(ModelHost.completion(confirmation,prior:state.components.receipts[id]), id:id)
                         if apple, case .agent = source, var fields = state.components.receipts[id]?.objectValue {
-                            try state.retainAppleReview(&fields,id:id)
+                            try state.retainAppleReview(&fields,id:id,map:map ? data : nil)
                             state.components.receipts[id] = .object(fields)
                         }
                         state.keepPageResult(data,id:id)
@@ -627,7 +633,7 @@ struct ComponentInvocation: Sendable {
                 throw ComponentAdapterError.denied
             }
             if let grant, try hostGrant(op,in:latest) != grant { throw ComponentAdapterError.denied }
-            return .object(["status":.string("ok"),"data":data])
+            return .object(["status":.string("ok"),"data":answer])
         } catch {
             if sensitive {
                 try await store.update { state in

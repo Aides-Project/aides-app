@@ -171,6 +171,7 @@ public struct OperationDetails: Codable, Sendable {
     public let entries: [OperationDetail]
     public let sequence: Int?
     public var componentReview: ComponentJSON?
+    package var mapCard: ComponentJSON?
     public var originDevice: UUID?
     public var executionDevice: UUID?
     public var approver: UUID?
