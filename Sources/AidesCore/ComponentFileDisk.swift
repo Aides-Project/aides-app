@@ -12,6 +12,20 @@ package protocol ComponentDiskFailure: Error {
     static var unknown: Self { get }
 }
 
+/// A dedicated *new destination* for a vetted, native Keynote archive.
+/// There is no general .key read, overwrite or file-picker exception.
+package struct KeynoteDestination: Sendable {
+    package let name: String
+
+    package init(_ name: String) throws {
+        guard FileAction.leaf(name), name.lowercased().hasSuffix(".key") else {
+            throw ChatAttachmentFileError.invalidPath
+        }
+        try ComponentFilePin.validate(String(name.dropLast(4)))
+        self.name = name
+    }
+}
+
 private let fileCommitLock = NSLock()
 
 /// All names besides the internal, random scratch/recovery leaf come from
@@ -25,6 +39,14 @@ package enum ComponentFileDisk<Failure: ComponentDiskFailure> {
 
     package static func vacant(_ name: String, in parent: Int32) throws {
         try ComponentFilePin.validate(name)
+        try vacantLeaf(name, in: parent)
+    }
+
+    package static func vacant(_ output: KeynoteDestination, in parent: Int32) throws {
+        try vacantLeaf(output.name, in: parent)
+    }
+
+    private static func vacantLeaf(_ name: String, in parent: Int32) throws {
         // Even on a case-sensitive volume, a case-only collision, including a
         // link or directory not visible in file.list, invalidates the proposal.
         let fd = openat(parent, ".", O_DIRECTORY | O_CLOEXEC | O_RDONLY)
@@ -126,12 +148,22 @@ package enum ComponentFileDisk<Failure: ComponentDiskFailure> {
         }
 
         package func install(parent: Int32, name: String, verified: String, replacing pin: ComponentFilePin?) throws {
+            try install(parent: parent, name: name, verified: verified, replacing: pin, keynote: nil)
+        }
+
+        package func install(parent: Int32, keynote: KeynoteDestination, verified: String) throws {
+            try install(parent: parent, name: keynote.name, verified: verified, replacing: nil, keynote: keynote)
+        }
+
+        private func install(parent: Int32, name: String, verified: String,
+                             replacing pin: ComponentFilePin?, keynote: KeynoteDestination?) throws {
             try commitLock.withLock {
                 if let pin {
                     guard pin.name == name, try ComponentFilePin.directoryID(parent) == pin.identity else {
                         throw Failure.denied
                     }
-                } else { try vacant(name, in: parent) }
+                } else if let keynote { try vacant(keynote, in: parent) }
+                else { try vacant(name, in: parent) }
                 guard try owns(parent, leaf), try stamp(info(parent, leaf)) == verified else {
                     throw Failure.conflict
                 }
