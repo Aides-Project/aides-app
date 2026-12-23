@@ -4,11 +4,15 @@ import Foundation
 extension OAuthProvider {
     /// Services with additional protocol or eligibility checks remain host
     /// adapters. A signed standard profile cannot override their identity.
-    static let installed: [OAuthProvider] = [
+    // Test-scoped registrations must not become process-wide defaults.
+    static var installed: [OAuthProvider] { builtins + [
+        try? GoogleDriveOAuth.profile(GoogleDriveOAuth.reviewed),
+        try? GoogleDriveAgentOAuth.profile(GoogleDriveAgentReview.installed)
+    ].compactMap { $0 } }
+
+    private static let builtins: [OAuthProvider] = [
         try? CloudflareOAuth.profile(CloudflareOAuth.reviewed), try? FastmailOAuth.profile(),
         try? GmailAgentOAuth.profile(GmailAgentReview.installed),
-        try? GoogleDriveOAuth.profile(GoogleDriveOAuth.reviewed),
-        try? GoogleDriveAgentOAuth.profile(GoogleDriveAgentReview.installed),
         try? OneDriveOAuth.profile(OneDriveOAuth.reviewed),
         try? OutlookOAuth.profile(OutlookOAuth.reviewed), GmailOAuth.installed
     ].compactMap { $0 }
