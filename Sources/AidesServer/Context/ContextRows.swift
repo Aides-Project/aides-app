@@ -26,6 +26,7 @@ struct ContextRows: Sendable {
     var finalCoverage: (task: UUID, verified: Int, missing: Int)?
     var operationChange: (revision: Int, run: UUID, action: ProjectAction)?
     var checkpointFailure: UUID?
+    var resourceChoices = [UUID:ResourceChoice]()
     var replyRevision: Int?
     var transitions: (revision: Int, indices: Set<Int>)?
     var titleChange: (revision: Int, chatID: UUID, origin: UUID)?
