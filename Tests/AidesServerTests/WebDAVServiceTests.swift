@@ -233,6 +233,54 @@ struct WebDAVTests {
         let visible = try await service.fileLocation(.init(workspace:who,area:area.id),device:remote.id)
         let location = try #require(visible.locations.first { $0.provider == .webdav })
         #expect(location.actions.contains(.preview) == remotePreview)
+        let listingRequest = FileLocationRequest(workspace:who,area:area.id,reference:location.id,action:.browse)
+        let rootRows = try await service.fileLocation(listingRequest,device:remote.id,delivery:delivery)
+        let folderRow = try #require(rootRows.items.first { $0.kind == "folder" })
+        let noTagRow = try #require(rootRows.items.first { $0.name == "no-tag" })
+        #expect(noTagRow.actions.isDisjoint(with:[.preview,.read,.move,.rename]))
+        let search = FileLocationRequest(workspace:who,area:area.id,reference:location.id,action:.browse,
+                                         item:folderRow.id,query:".TXT")
+        let found = try await service.fileLocation(search,device:remote.id,delivery:delivery)
+        #expect(found.status == .partial && found.items.count == 1)
+        let report = try #require(found.items.first)
+        #expect(report.name == "图 100%.txt" && report.actions.contains(.preview) == remotePreview)
+        func requestPreview(_ item:String, as device:UUID, id:UUID = UUID()) async throws -> FileLocationReply {
+            try await service.fileLocation(.init(workspace:who,area:area.id,reference:location.id,
+                action:.preview,item:item,offset:1,requestID:id),device:device,delivery:delivery)
+        }
+        for bad in [noTagRow.id,folderRow.id] {
+            await #expect(throws:ComponentAdapterError.denied) { try await requestPreview(bad,as:remote.id) }
+        }
+        await #expect(throws:ComponentAdapterError.denied) { try await requestPreview(report.id,as:owner.id) }
+        if remotePreview {
+            let initially = try Data(contentsOf:calls)
+            let rejected = try await requestPreview(report.id,as:remote.id)
+            #expect(rejected.status == .waiting && rejected.approvalPage == location.id.page)
+            let deniedID = try #require(rejected.approval)
+            #expect(try await call("approve",key:deniedID,allow:false)["status"] == .string("denied"))
+            #expect(try Data(contentsOf:calls) == initially)
+            // Even if the listing is valid, a redirect or a change after GET
+            // must never return a preview or a reusable download handle.
+            for mode in ["redirect-get","change-after-get","normal"] {
+                let flag = root.appending(path:mode)
+                try Data().write(to:flag)
+                let pending = try await requestPreview(report.id,as:remote.id)
+                let key = try #require(pending.approval)
+                switch mode {
+                case "redirect-get":
+                    await #expect(throws:(any Error).self) { try await call("approve",key:key) }
+                case "change-after-get":
+                    await #expect(throws:ComponentAdapterError.conflict) { try await call("approve",key:key) }
+                default:
+                    let accepted = try await call("approve",key:key)
+                    #expect(accepted["data"]?["preview"]?["text"] == .string("example"))
+                    #expect(accepted["data"]?["file"] == nil && accepted["data"]?["handle"] == nil)
+                }
+                try FileManager.default.removeItem(at:flag)
+            }
+        } else {
+            await #expect(throws:ComponentAdapterError.denied) { try await requestPreview(report.id,as:remote.id) }
+        }
         if remotePreview {
             let selection: [String:CJ] = ["path":.string("子目录/图 100%.txt"),"etag":.string("\"version-1\""),"page":.int(1)]
             let preview = try await call("previewfile",selection)
@@ -468,9 +516,36 @@ struct WebDAVTests {
         await #expect(throws:ComponentAdapterError.denied) { try await call("snapshot",group:rotated) }
         let pending = UUID()
         #expect(try await call("mkdir",["path":.string("later")],key:pending)["status"] == .string("waiting"))
+        // Retire the source while an approved GET is running. Existing copies
+        // are independent, but neither the in-flight nor a stale request can
+        // deliver the old preview, and other roots must continue to work.
+        let hold = root.appending(path:"hold-get")
+        var active: Task<CJ,Error>?
+        if remotePreview {
+            try Data().write(to:hold)
+            let preview = try await requestPreview(report.id,as:remote.id)
+            let key = try #require(preview.approval)
+            let panel = try #require(pages.first { $0.id == preview.approvalPage })
+            let approval = CJ.object(["action":.string("approve"),"binding":.id(panel.id),
+                "area":.id(area.id),"version":.int(panel.version),"hostCapabilities":HostCapability.advertisement,
+                "presentationVersion":.int(4),"allow":.bool(true),"approval":.id(key)])
+            active = Task { try await service.invokePage(approval,device:remote.id,delivery:delivery) }
+            let marker = root.appending(path:"reading")
+            for _ in 0..<300 {
+                if FileManager.default.fileExists(atPath:marker.path) { break }
+                try await Task.sleep(for:.milliseconds(10))
+            }
+            try #require(FileManager.default.fileExists(atPath:marker.path))
+        }
         _ = try await manage("disconnect",["connection":.id(id)])
+        if let active {
+            try FileManager.default.removeItem(at:hold)
+            await #expect(throws:(any Error).self) { try await active.value }
+        }
         await #expect(throws:(any Error).self) { try await call("approve",key:pending) }
         await #expect(throws:(any Error).self) { try await call("snapshot") }
+        await #expect(throws:ComponentAdapterError.denied) { try await requestPreview(report.id,as:remote.id) }
+        #expect(try Data(contentsOf:outputDir.appending(path:"copy.bin")) == bytes)
         let restarted = try await AidesService(host:host)
         #expect(try await call("browse",on:restarted,group:rotated)["data"]?["status"] == .string("empty"))
         await #expect(throws:(any Error).self) { try await call("snapshot",on:restarted) }
