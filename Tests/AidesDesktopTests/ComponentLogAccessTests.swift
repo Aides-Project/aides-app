@@ -12,6 +12,7 @@ final class LogFixture {
     var linkedVersion = 2
     var enabled = true
     var hidden = false
+    var window: Int?
     var granted = ["list", "page", "summary", "extract"]
     var restrictions = ["read"]
     var widget: Bool { kind == "widget" }
@@ -22,6 +23,7 @@ final class LogFixture {
         .object(["id": .string("reader"), "installation": .string("package"), "area": .string(area.uuidString),
                  "kind": .string(kind), "entry": .string(widget ? "errors" : "viewer"), "version": .number(3),
                  "connector": .string("selected"), "connectorVersion": .number(2), "enabled": .bool(true),
+                 "configuration": .object([:]).updating("window", window.map { .number(Double($0)) }),
                  "widgetLayout": .object(["hidden": .bool(hidden)])])
     }
 
