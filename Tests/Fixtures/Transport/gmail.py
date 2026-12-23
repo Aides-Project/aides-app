@@ -83,6 +83,34 @@ class Peer(http.server.BaseHTTPRequestHandler):
         if self.headers["Host"] == "oauth2.googleapis.com":
             assert self.headers.get("Authorization") is None and self.command == "POST"
             params = urllib.parse.parse_qs(raw.decode())
+            if scenario.startswith("drive"):
+                clients = {"123-human.apps.googleusercontent.com": "googledrive",
+                           "456-agent.apps.googleusercontent.com": "googledriveagent"}
+                entry = clients[params["client_id"][0]]
+                assert "client_secret" not in params
+                if self.path == "/revoke":
+                    assert params["token"] == [entry + "-refresh"]
+                    pathlib.Path(entry + ".revoked").touch()
+                    return self.reply({})
+                assert self.path == "/token"
+                if scenario == "drive-denied":
+                    return self.reply(dict(error="invalid_grant"), 400)
+                scope = "openid https://www.googleapis.com/auth/drive.file"
+                if scenario == "drive-extra":
+                    scope += " https://www.googleapis.com/auth/drive"
+                if scenario == "drive-duplicate":
+                    scope += " openid"
+                reply = dict(token_type="Bearer", expires_in=3600, access_token="fixture", scope=scope)
+                if scenario == "drive-missing":
+                    del reply["scope"]
+                if "code" in params:
+                    assert "code_verifier" in params and params["code"] == [entry]
+                    assert params["redirect_uri"] == ["http://127.0.0.1:50123/oauth/" + entry]
+                    reply.update(refresh_token=entry + "-refresh", expires_in=30)
+                else:
+                    assert params["refresh_token"] == [entry + "-refresh"]
+                    pathlib.Path(entry + ".refreshed").touch()
+                return self.reply(reply)
             assert params["client_id"] == ["123-fixture.apps.googleusercontent.com"]
             if self.path == "/revoke":
                 assert params["token"] == ["initial"]
@@ -105,7 +133,7 @@ class Peer(http.server.BaseHTTPRequestHandler):
         assert self.headers["Authorization"] == "Bearer fixture"
         if self.headers["Host"] == "openidconnect.googleapis.com":
             assert self.path == "/v1/userinfo" and self.command == "GET"
-            return self.reply(dict(sub="42" if scenario == "account" else "1234567890",
+            return self.reply(dict(sub="42" if scenario in ("account", "drive-other") else "1234567890",
                                    email="new@example.net" if scenario == "compose-identity" else "me@example.net",email_verified=True))
         assert self.headers["Host"] == "gmail.googleapis.com"
         url = urllib.parse.urlparse(self.path)
