@@ -124,12 +124,16 @@ struct ComponentDriveActions {
         guard !row.fieldID.isEmpty, !row.text("version").isEmpty,
               ["file","folder"].contains(row.text("type")) else { return false }
         let file = row.text("type") == "file"
-        let downloadable = file && (profile == .onedrive || row.flag("downloadable"))
+        let bytes = row["size"]?.intValue ?? -1
+        let downloadable = file && (0...(32 << 20)).contains(bytes) &&
+            (profile == .onedrive || row.flag("downloadable"))
         let directory = output && data["list"]?.text("directory").utf8.count == 64
         switch name {
         case "details","rename","move","browse": return true
         case "versions": return file
-        case "preview": return downloadable
+        case "preview":
+            guard downloadable, let limit = FilePreviewSupport.maximumBytes(for:row.text("title")) else { return false }
+            return bytes <= limit
         case "download": return downloadable && directory
         case "export": return file && directory
         default: return false

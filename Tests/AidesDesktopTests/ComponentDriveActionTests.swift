@@ -16,10 +16,10 @@ import Testing
     private var local: J { .object(["name":.string("Report.txt"),"handle":handle]) }
     private var file: J {
         .object(["id":.string("File"),"title":.string(title),"type":.string("file"),
-                 "version":.string("V"),"downloadable":.bool(true)])
+                 "version":.string("V"),"downloadable":.bool(true),"size":.number(12)])
     }
     private var doc: J {
-        file.updating("downloadable",.bool(false)).updating("exportFormats",.array([.string("pdf"),.string("docx")]))
+        file.updating("size",nil).updating("downloadable",.bool(false)).updating("exportFormats",.array([.string("pdf"),.string("docx")]))
     }
     private func listing(_ row: J, root: String = "R") -> [String:J] {
         ["browse":.object(["status":.string("ok"), "resource":.string(root),"folder":.string(""),"version":.string("V1"),
@@ -89,6 +89,7 @@ import Testing
             if !directory { data["list"] = nil }
             return grants(scope).shows(node,page:page,row:row,data:data,fields:fields)
         }
+        let file = self.file.updating("title",.string("Note.txt"))
         let folder = file.updating("type",.string("folder"))
         let limited = storage(scopes:["drive.list"])
         #expect(shows("details",folder,limited))
@@ -99,6 +100,21 @@ import Testing
             #expect(!shows(key,doc,storage()))
             #expect(!shows(key,file.updating("downloadable",nil),storage()))
             #expect(!shows(key,file,storage(excluded:["preview","download"])))
+        }
+        for profile in [Profile.googledrive,.onedrive] {
+            let scope = storage(profile)
+            for row in [file.updating("title",.string("Not supported.zip")),
+                        file.updating("size",.number(Double(FilePreviewSupport.textLimit + 1)))] {
+                #expect(!shows("preview",row,scope))
+                #expect(!shows("page",row,scope))
+                #expect(shows("download",row,scope))
+            }
+            for size in [J.number(-1), .number(Double((32 << 20) + 1)), .null] {
+                let row = file.updating("size",size)
+                #expect(!shows("preview",row,scope))
+                #expect(!shows("download",row,scope))
+                #expect(shows("details",row,scope))
+            }
         }
         #expect(shows("preview",file,storage(output:false,source:false),directory:false))
         #expect(!shows("download",file,storage(output:false)))
@@ -217,7 +233,7 @@ extension ComponentDriveActionTests {
                 let raw = try load(google ? "views/files.json" : "views/transfer.json")
                 let access = ComponentDriveActions(profile:profile,storage:storage(profile,source:false),
                     operations:connector.items("operations"))
-                let row = (google ? doc : file).updating("title",.string("Quarterly report"))
+                let row = (google ? doc : file).updating("title",.string(google ? "Quarterly report":"Quarterly report.txt"))
                 let data = listing(row,root:google ? "R" : "D/F")
                 for dark in [false,true] {
                     let language = dark ? "zh-Hans":"en"
@@ -275,9 +291,9 @@ extension ComponentDriveActionTests {
                     try click(google ? (dark ? 302 : 199) : (dark ? 486 : 437))
                     try await capture("-open")
                     #expect(sent == nil)
-                    try click(google ? (dark ? 526 : 400) : (dark ? 770 : 694))
+                    try click(google ? (dark ? 526 : 400) : (dark ? 802 : 718))
                     try await Task.sleep(for:.milliseconds(120))
-                    #expect(sent?["name"] == .string(google ? "Quarterly report.pdf":"Quarterly report"))
+                    #expect(sent?["name"] == .string(google ? "Quarterly report.pdf":"Quarterly report.txt"))
                     #expect(sent?["directory"] == directory)
                 }
             }
