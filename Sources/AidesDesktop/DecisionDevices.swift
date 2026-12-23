@@ -26,16 +26,18 @@ struct DecisionDevices: Equatable {
     }
 
     @MainActor func labels(in workspace: Workspace, reviewing: Bool = false) -> [String] {
-        var lines: [String] = []
-        func add(_ role: LocalizedText, _ id: UUID?) {
-            if let id { lines.append(L10n.text(role) + " · " + workspace.deviceLabel(id)) }
+        // Preserve legacy receipts with no role data. A missing executor must
+        // never be inferred from the host or from the Mac reading the receipt.
+        guard reviewing || origin != nil || executor != nil || approver != nil ||
+                serviceApprover != nil || cancelledBy != nil else { return [] }
+        func role(_ title: LocalizedText, _ id: UUID?) -> String {
+            L10n.text(title) + " · " + workspace.deviceLabel(id, includeHost: false)
         }
-        add("Initiator", origin)
-        add("Executor", executor)
-        add("Decision by", approver)
-        add("Service decision by", serviceApprover)
-        add("Cancelled by", cancelledBy)
-        if reviewing { add("Reviewing on", workspace.deviceID) }
+        var lines = [role("Initiator", origin), workspace.workspaceHostLabel, role("Executor", executor)]
+        if let approver { lines.append(role("Decision by", approver)) }
+        if let serviceApprover { lines.append(role("Service decision by", serviceApprover)) }
+        if let cancelledBy { lines.append(role("Cancelled by", cancelledBy)) }
+        if reviewing { lines.append(role("Reviewing on", workspace.deviceID)) }
         return lines
     }
 
