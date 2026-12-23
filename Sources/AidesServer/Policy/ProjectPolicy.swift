@@ -78,7 +78,7 @@ extension Policy {
             throw Abort(.forbidden, reason: "Check the project binding and choose a local model.")
         }
         try state.requireArea(area)
-        try state.requirePairedDevice(binding.grantor)
+        try binding.validateHost(in: state)
         let list = PlannedOperation.actions(for: intent).map { action in
             let environment: OperationEnvironment = action == .validate
                 ? (binding.binding.platform == .trustedMac ? .seatbelt : .linuxVM) : .native
@@ -108,7 +108,7 @@ extension Policy {
         try plan.validateFormat()
         try state.requireArea(plan.area)
         try state.requirePairedDevice(pin.deviceID)
-        try state.requirePairedDevice(live.grantor)
+        try live.validateHost(in: state)
         return live
     }
 

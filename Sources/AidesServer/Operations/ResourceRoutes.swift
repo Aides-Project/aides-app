@@ -1,0 +1,78 @@
+import AidesCore
+import Foundation
+import Vapor
+
+func registerResourceChoices(_ api: RoutesBuilder, service: AidesService) {
+    api.post("resource-choices") { req in
+        let device = try await service.authenticatedDevice(req)
+        do {
+            let reply = try await service.resourceChoice(decode(CJ.self, req), device: device)
+            _ = try await service.authenticatedDevice(req)
+            return try json(reply)
+        } catch let error as Abort { throw error }
+        catch { throw Abort(.conflict, reason: "Resource selection unavailable. Check access and choose again.") }
+    }
+}
+
+extension AidesService {
+    func resourceChoice(_ input: CJ, device: UUID) async throws -> CJ {
+        let gateway = OperationGateway(registry: ComponentRegistry(workspace: host.directory))
+        if ["list","available","status"].contains(input["op"]?.text ?? "") {
+            var state = await store.snapshot()
+            return try gateway.resourceChoice(input, device: device, state: &state)
+        }
+        return try await store.update { state in
+            try gateway.resourceChoice(input, device: device, state: &state)
+        }
+    }
+}
+
+extension OperationGateway {
+    func resourceChoice(_ input: CJ, device: UUID, state: inout ServerState) throws -> CJ {
+        let scope = try policy.page(device, in: state)
+        let action = try input.field("op")
+        let target = input["target"]?.uuid ?? input["id"]?.uuid.flatMap { state.context.resourceChoices[$0]?.target }
+        return try observed("resource.choice", scope: scope, target: target, key: TaskBasis.fingerprint(input)) {
+            switch action {
+            case "list":
+                try input.fields("op", action)
+                try ResourceChoice.host(device, in: state)
+                let choices = state.context.resourceChoices.values.filter {
+                    $0.status == "pending" && $0.target == device && (try? $0.check(state)) != nil
+                }
+                return .object(["items": .array(choices.sorted { $0.expires < $1.expires }.map(\.response))])
+            case "available", "start":
+                var choice = try ResourceChoice(input, device: device, state: state)
+                if action == "available" { return choice.available(in: state) }
+                state.context.resourceChoices = state.context.resourceChoices.filter { $0.value.expires > .now }
+                guard state.context.resourceChoices.count < 128,
+                      state.context.resourceChoices.values.count(where: {
+                          $0.requester == device && $0.status != "rejected" && $0.status != "cancelled"
+                      }) < 16 else { throw Abort(.tooManyRequests) }
+                if input["reuse"] != nil { try choice.select(nil, gateway: self, state: state) }
+                state.context.resourceChoices[choice.id] = choice
+                return choice.response
+            case "select", "reject", "cancel", "status":
+                try input.fields(action == "select" ? "op id ticket" : "op id", action)
+                let id = try input.identifier("id")
+                guard var choice = state.context.resourceChoices[id] else { throw Abort(.conflict) }
+                try choice.check(state)
+                if action == "status" || action == "cancel" {
+                    guard choice.requester == device else { throw Abort(.forbidden) }
+                    if action == "status" { return choice.response }
+                    guard ["pending","ready"].contains(choice.status) else { throw Abort(.conflict) }
+                    choice.status = "cancelled"
+                    choice.pin = nil
+                    choice.projectGrant = nil
+                } else {
+                    guard choice.target == device, choice.status == "pending" else { throw Abort(.forbidden) }
+                    if action == "reject" { choice.status = "rejected" }
+                    else { try choice.select(input.identifier("ticket"), gateway: self, state: state) }
+                }
+                state.context.resourceChoices[id] = choice
+                return choice.response
+            default: throw Abort(.badRequest)
+            }
+        }
+    }
+}

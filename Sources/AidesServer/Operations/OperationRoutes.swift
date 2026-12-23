@@ -3,6 +3,7 @@ import Foundation
 import Vapor
 
 func registerProjectOperations(_ api: RoutesBuilder, service: AidesService) {
+    registerResourceChoices(api, service: service)
     api.get("tasks", ":id", "operations") { req in
         let device = try await service.authenticatedDevice(req)
         let details = try await service.operationDetails(id(req), device: device)
@@ -35,23 +36,32 @@ extension AidesService {
     }
 
     func setFolder(_ project: UUID, change edit: BindingChange, device: UUID) async throws -> AppState {
-        let replacement: ProjectGrant?
-        let previous: UUID?
-        switch (edit.ticket, edit.remove) {
-        case (.some(let ticket), nil):
-            let gateway = OperationGateway(registry: ComponentRegistry(workspace: host.directory))
-            do {
-                (replacement, previous) = try gateway.folder(ticket: ticket, project: project, device: device,
-                                                           state: await store.snapshot())
-            } catch {
-                throw Abort(.forbidden, reason: "Choose a project folder on the host with a regular check.sh file.")
-            }
-        case (nil, .some(let old)):
-            (replacement, previous) = (nil, old)
-        default: throw Abort(.badRequest)
-        }
+        let gateway = OperationGateway(registry: ComponentRegistry(workspace: host.directory))
         return try await change { state in
-            try state.requirePairedDevice(device)
+            let scope = try gateway.policy.page(device, in: state)
+            let replacement: ProjectGrant?
+            let previous: UUID?
+            switch (edit.ticket, edit.remove) {
+            case (.some(let ticket), nil):
+                if let choice = state.context.resourceChoices[ticket] {
+                    guard choice.request["project"]?.uuid == project, let value = choice.projectGrant else {
+                        throw Abort(.forbidden)
+                    }
+                    try gateway.observed("project.bind", scope: scope, target: choice.target, key: ticket.uuidString) {
+                        _ = try choice.resolve("project", device: device, state: state)
+                    }
+                    (replacement, previous) = (value, choice.request["previous"]?.uuid)
+                    state.context.resourceChoices[ticket] = nil
+                } else {
+                    do {
+                        (replacement, previous) = try gateway.folder(ticket: ticket, project: project,
+                                                                     device: device, state: state)
+                    } catch { throw Abort(.forbidden, reason: "Choose a folder containing a regular check.sh file.") }
+                }
+            case (nil, .some(let old)):
+                (replacement, previous) = (nil, old)
+            default: throw Abort(.badRequest)
+            }
             guard let area = state.app.projects.first(where: { $0.id == project })?.areaID,
                   state.checkFolders?[project]?.binding.id == previous,
                   replacement == nil || (replacement?.area == area && replacement?.workspace == state.workspaceID)
