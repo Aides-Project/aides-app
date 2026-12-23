@@ -1,5 +1,4 @@
 import AidesCore
-import CryptoKit
 import Foundation
 
 extension ComponentClient {
@@ -59,20 +58,8 @@ enum ComponentNoteAction: String, CaseIterable {
 
     func accepts(_ response: ComponentJSON, request: ComponentJSON,
                  source: ComponentJSON, input: ComponentJSON) throws -> Bool {
-        guard review, response.text("status") == "waiting", response["approval"] == request,
-              response["executionDevice"] == source["apple"]?["device"],
-              let detail = response["review"],
-              let route = AppleRoute.resolve(profile: "apple.notes", operation: rawValue),
-              detail.strings("effects") == route.effects.sorted(),
-              let preview = OperationReview(summary: response.text("summary"), detail: detail),
-              preview.operation == rawValue, preview.resources == [source["apple"]?.text("label") ?? ""]
-        else { return false }
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        let bytes = try encoder.encode(input)
-        let hash = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
-        let arguments = String(decoding: bytes, as: UTF8.self) + "\nSHA-256 " + hash
-        return arguments.utf8.elementsEqual(preview.arguments.utf8)
+        try ComponentAppleReview.accepts(response, request: request, source: source, input: input,
+                                         profile: "apple.notes", operation: rawValue)
     }
 }
 
