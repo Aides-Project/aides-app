@@ -213,7 +213,7 @@ private extension OAuthLoopbackReceiver {
                       url.absoluteString.hasPrefix("https://accounts.google.com/o/oauth2/v2/auth?"),
                       fields["client_id"]?.wholeMatch(of:/[1-9][0-9]*-[a-z0-9]+\.apps\.googleusercontent\.com/) != nil,
                       fixed.allSatisfy({ fields[$0.key] == $0.value }),
-                      optional.allSatisfy({ fields[$0.key] == nil || fields[$0.key] == $0.value }),
+                      optional.allSatisfy({ (kind == .googleDrivePicker && fields[$0.key] == nil) || fields[$0.key] == $0.value }),
                       Set(fields.keys).isSubset(of:keys.union(fixed.keys).union(optional.keys))
                 else { throw Failure.invalidRequest }
                 self.path = kind == .googleDriveAgentPicker ? "/oauth/googledriveagent-picker" : "/oauth/googledrive-picker"

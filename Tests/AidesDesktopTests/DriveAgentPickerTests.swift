@@ -28,7 +28,7 @@ import Testing
         #expect(L10n.lookup("Google Drive Agent file access",language:.simplifiedChinese) == "Google 云端硬盘智能体的文件访问权限")
     }
 
-    enum Mode: CaseIterable { case submitted, denied, wrongClient, wrongPath, broaderScope, wrongReceipt, stale, failed }
+    enum Mode: CaseIterable { case submitted, denied, wrongClient, wrongPath, broaderScope, missingOptOut, wrongReceipt, stale, failed }
 
     @Test(arguments:Mode.allCases)
     func oneFileNoConnectionOrFurtherActions(_ mode: Mode) async throws {
@@ -71,7 +71,7 @@ import Testing
                 "&state=" + state + "&response_type=code&code_challenge_method=S256&code_challenge=" +
                 String(repeating:"a",count:43) + "&redirect_uri=http://127.0.0.1:\(port)" + callback +
                 "&scope=" + scopeValue + "&prompt=consent&trigger_onepick=true&allow_folder_selection=false" +
-                "&include_granted_scopes=false&access_type=online&allow_multiple=false"
+                (mode == .missingOptOut ? "" : "&include_granted_scopes=false") + "&access_type=online&allow_multiple=false"
             return .object(["authorization":.string(url),"flow":flow])
         },cancel:{ id in
             #expect(id == flow)
