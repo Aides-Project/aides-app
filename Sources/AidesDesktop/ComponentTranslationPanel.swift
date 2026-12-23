@@ -32,7 +32,7 @@ struct ComponentTranslationPanel: View {
             if !connected {
                 Text(L10n.text("Offline")).foregroundStyle(.secondary)
             } else if let session, session.current {
-                ComponentTranslationForm(session:session)
+                ComponentTranslationForm(session:session, devices: DecisionDevices.localReview(in: workspace))
             } else if failure != nil || session != nil {
                 Text(failure ?? L10n.text("Permission denied.")).foregroundStyle(DesktopWarning())
                 Button(L10n.text("Reload")) { reload = UUID() }.buttonStyle(.desktopFlat)
@@ -81,6 +81,7 @@ struct ComponentTranslationPanel: View {
 
 struct ComponentTranslationForm: View {
     @Bindable var session: TranslationSession
+    var devices: [String] = []
     @Environment(\.desktopTypography) private var typography
     @ViewState private var document = false
     @ViewState private var discard = false
@@ -157,9 +158,10 @@ struct ComponentTranslationForm: View {
         })) {
             if let review = session.waiting {
                 ComponentApprovalSheet(source:session.client.pagePresentation(session.binding).label,
-                    summary:review.text("summary"),detail:review["review"]) {
+                    summary:review.text("summary"),detail:review["review"], devices: devices) {
                     session.decide(review,allow:$0 == true)
                 }.interactiveDismissDisabled()
+                 .task { await session.pickup(review) }
             }
         }
         .alert(label("discard"),isPresented:$discard) {

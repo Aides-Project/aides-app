@@ -12,6 +12,8 @@ struct ComponentAccountAccess {
     let profiles: [ComponentJSON]
     var reservedOrigins: Set<String> = []
     var profileStatus = ""
+    var availability: String?
+    var refreshStatus = "idle"
 
     @MainActor
     static func discover(client: ComponentClient, installation: String, entry: String, workspace: ComponentJSON,
@@ -30,7 +32,8 @@ struct ComponentAccountAccess {
         guard result["profiles"]?.arrayValue != nil, current == result.flag("clientCallback"),
               client.revision == revision, workspace == client.catalog?["workspaceID"] else { throw Failure.invalidService }
         return Self(pairedCallbacks:current,profiles:result.items("profiles"),
-                    reservedOrigins:Set(result.strings("reservedOrigins")),profileStatus:result.text("profileStatus"))
+                    reservedOrigins:Set(result.strings("reservedOrigins")),profileStatus:result.text("profileStatus"),
+                    availability:result["availability"]?.stringValue,refreshStatus:result.text("refreshStatus"))
     }
 
     static func requiresStandardProfile(_ connector: ComponentJSON?) -> Bool {
@@ -51,7 +54,9 @@ struct ComponentAccountAccess {
         guard matches.count == 1, let profile = matches.first, profile.flag("standard") == standard,
               !profile.strings("scopes").isEmpty else { return nil }
         if standard {
-            guard pairedCallbacks, profile.fieldID == entry, choice.fieldID == entry,
+            guard pairedCallbacks, (availability ?? "available") == "available",
+                  profileStatus.isEmpty || profileStatus == "available",
+                  profile.fieldID == entry, choice.fieldID == entry,
                   profile.text("callbackPath") == "/oauth/" + entry,
                   let epoch = profile["profileEpoch"]?.intValue, epoch > 0, !profile.text("semanticDigest").isEmpty,
                   !profile.text("name").trimmed.isEmpty, profile.strings("scopes") == ["read"],

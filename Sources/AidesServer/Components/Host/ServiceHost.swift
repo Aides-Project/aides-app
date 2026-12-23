@@ -77,6 +77,9 @@ enum ServiceHost {
         guard let profile = request.profile, let operation = request.operation["id"]?.stringValue else {
             throw ComponentAdapterError.denied
         }
+        if profile.hasPrefix("oauth.") {
+            return try await OAuthServiceRead.execute(request, transport: transport)
+        }
         let matches = adapters.flatMap { adapter in
             adapter.routes.filter { $0.profile == profile && $0.operation == operation }.map { (adapter, $0) }
         }

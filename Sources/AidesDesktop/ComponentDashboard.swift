@@ -28,7 +28,7 @@ struct AreaDashboard: View {
             } else if client.revision == nil && !workspace.isPreview {
                 ProgressView().controlSize(.small)
             } else if selection == .activity {
-                ComponentReceipts(inbox: session.inbox,
+                ComponentReceipts(workspace: workspace, inbox: session.inbox,
                                   feed: AreaRunFeed(workspace: workspace, area: area.id), openChat: openChat)
             } else if case let .component(id) = selection,
                       let selected = client.pages("view").first(where: { $0.fieldID == id }) {
@@ -198,8 +198,8 @@ extension ComponentJSON {
 
 extension ComponentApprovalSheet {
     init(source: String, approval: ComponentJSON, waiting: Binding<ComponentJSON?>,
-         resolve: @escaping (ComponentJSON, Bool) -> Void) {
-        self.init(source: source, summary: approval.text("summary"), detail: approval["review"]) { choice in
+         devices: [String] = [], resolve: @escaping (ComponentJSON, Bool) -> Void) {
+        self.init(source: source, summary: approval.text("summary"), detail: approval["review"], devices: devices) { choice in
             guard waiting.wrappedValue == approval else { return }
             waiting.wrappedValue = nil
             // Esc and Cancel dismiss this sheet. The pending review stays in Activity.
@@ -481,8 +481,21 @@ struct ComponentPanel: View {
         panelContent
         .sheet(isPresented: Binding(get: { waiting != nil }, set: { if !$0 { waiting = nil } })) {
             if let approval = waiting {
-                ComponentApprovalSheet(source: label, approval: approval, waiting: $waiting, resolve: resolve)
+                ComponentApprovalSheet(source: label, approval: approval, waiting: $waiting,
+                                       devices: DecisionDevices.localReview(in: workspace), resolve: resolve)
                     .interactiveDismissDisabled()
+                    .task {
+                        guard let result = await client.pickup(approval, binding: binding, visible: {
+                            waiting == approval && online && client.bindings.contains(binding)
+                        }), waiting == approval else { return }
+                        waiting = nil
+                        if let notice = result.pickupNotice {
+                            message = notice
+                            uncertain = result.text("status") == "unknown"
+                        } else {
+                            launch { await apply(approval: approval["approval"]) { result } }
+                        }
+                    }
             }
         }
         .sheet(item:$filePreview) { item in

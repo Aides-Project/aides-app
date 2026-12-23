@@ -11,7 +11,8 @@ struct ComponentLogPanel: View {
     private let localization = DesktopLocalization.shared
     private var hostLabel: String {
         let language = localization.language
-        return L10n.lookup("Workspace host", language: language) + " · " + L10n.lookup("This Mac", language: language)
+        if host { return L10n.lookup("Workspace host", language: language) + " · " + L10n.lookup("This Mac", language: language) }
+        return workspace.deviceLabel(workspace.files.board.host)
     }
     @ViewState var reader = ComponentLogReader()
     @ViewState private var onScreen = false
@@ -26,8 +27,23 @@ struct ComponentLogPanel: View {
     private var host: Bool {
         workspace.isLocalMode && workspace.deviceID != nil && workspace.deviceID == workspace.files.board.host
     }
+    /// Redacted rows are loaded only on explicit request from a paired device.
+    /// Never broadcast log content just because a dashboard became visible.
+    private struct PairedRead: Equatable {
+        let session: ChatSession
+        let epoch: UUID
+        let target: UUID
+        let binding: ComponentJSON
+    }
+    @ViewState private var approved: PairedRead?
+    private var pairedRead: PairedRead? {
+        guard !workspace.isLocalMode, workspace.componentAccountChannel == .remote,
+              let session = ChatSession(workspace), let target = workspace.files.board.host else { return nil }
+        return PairedRead(session:session,epoch:client.epoch,target:target,binding:binding)
+    }
     private var session: ComponentLogSession? {
-        ComponentLogSession(client: client, binding: binding, visible: onScreen && inViewport && connected, localHost: host)
+        ComponentLogSession(client: client, binding: binding, visible: onScreen && inViewport && connected,
+                            localHost: host, pairedRead: approved != nil && pairedRead == approved)
     }
     private var messages: ComponentCopy {
         let package = client.installations.first { $0["id"] == binding["installation"] }
@@ -86,9 +102,14 @@ struct ComponentLogPanel: View {
                     }
                 }
             } else if onScreen && inViewport {
-                Text(!connected ? L10n.text("Offline") :
-                     !host ? L10n.text("Open this log on the workspace host.") : L10n.text("Check the binding"))
-                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+                if let pairedRead, pairedRead != approved {
+                    Text(verbatim: hostLabel).desktopUIFont(.callout)
+                    Button(L10n.text("View redacted logs on this device")) { approved = pairedRead }
+                        .accessibilityIdentifier("logs-paired-read")
+                } else {
+                    Text(!connected ? L10n.text("Offline") : L10n.text("Check the binding"))
+                        .desktopUIFont(.callout).foregroundStyle(.secondary)
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -100,7 +121,8 @@ struct ComponentLogPanel: View {
         .task(id: token) {
             await reader.run(token, client: client, binding: binding, current: { session })
         }
-        .onDisappear { reader.reset() }
+        .onChange(of: pairedRead) { approved = nil }
+        .onDisappear { approved = nil; reader.reset() }
     }
 }
 

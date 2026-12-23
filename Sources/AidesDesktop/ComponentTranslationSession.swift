@@ -35,7 +35,8 @@ final class TranslationSession {
     private(set) var uncertain = false
     private(set) var saving = false
     private var running: ComponentJSON?
-    private var review: CheckedContinuation<Bool,Never>?
+    private enum Resolution { case local(Bool), remote(ComponentJSON) }
+    private var review: CheckedContinuation<Resolution,Never>?
     private var closed = false
 
     init(client: ComponentClient, binding: ComponentJSON, page: ComponentPage,
@@ -183,7 +184,16 @@ final class TranslationSession {
     func decide(_ response: ComponentJSON, allow: Bool) {
         guard waiting == response else { return }
         waiting = nil
-        review?.resume(returning:allow && !stopping && current)
+        review?.resume(returning:.local(allow && !stopping && current))
+        review = nil
+    }
+
+    func pickup(_ response: ComponentJSON, interval: Duration = .seconds(2)) async {
+        guard let result = await client.pickup(response, binding: binding, visible: {
+            self.current && self.waiting == response && !self.stopping
+        }, interval: interval), waiting == response else { return }
+        waiting = nil
+        review?.resume(returning: .remote(result))
         review = nil
     }
 
@@ -195,7 +205,8 @@ final class TranslationSession {
             // Do not cancel the transport in place of revoking a dispatched task.
             Task {
                 do {
-                    let response = try await self.approve(running,false)
+                    let response = try await self.client.pageRequest("approve", binding: self.binding,
+                        fields: ["approval": running, "cancel": .bool(true), "allow": .bool(false)])
                     guard ["denied","cancelled"].contains(response.text("status")) else { self.unconfirmed(); return }
                 } catch { self.unconfirmed() }
             }
@@ -267,17 +278,29 @@ final class TranslationSession {
                 _ = try? await approve(id,false)
                 throw CancellationError()
             }
-            let allow = await withCheckedContinuation { continuation in
+            let resolution = await withCheckedContinuation { continuation in
                 review = continuation
                 waiting = response
             }
-            guard allow, current, !stopping, permits(operation), !model || self.input == input else {
-                _ = try await approve(id,false)
-                if !stopping { message = L10n.text("Permission denied.") }
-                throw CancellationError()
+            let valid = current && !stopping && permits(operation) && (!model || self.input == input)
+            switch resolution {
+            case .local(let allow):
+                guard allow && valid else {
+                    _ = try await approve(id,false)
+                    if !stopping { message = L10n.text("Permission denied.") }
+                    throw CancellationError()
+                }
+                if model { running = id } else { saving = true }
+                response = try await approve(id,true)
+            case .remote(let picked):
+                guard valid else { throw CancellationError() }
+                if let notice = picked.pickupNotice {
+                    uncertain = picked.text("status") == "unknown"
+                    message = notice
+                    throw CancellationError()
+                }
+                response = picked
             }
-            if model { running = id } else { saving = true }
-            response = try await approve(id,true)
         }
         guard current, !stopping else { throw CancellationError() }
         guard response.text("status") == "ok", let data = response["data"] else {

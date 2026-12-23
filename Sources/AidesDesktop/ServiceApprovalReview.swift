@@ -2,8 +2,8 @@ import AidesCore
 import Foundation
 import Observation
 
-/// Only the device that just approved this exact component operation can
-/// watch for its service questions. Never publish them to AppState or drafts.
+/// One exact operation and prompt at a time. Never publish service
+/// questions to AppState, drafts, or a different workspace session.
 @MainActor @Observable
 final class ServiceApprovalReview {
     enum Notice { case expired, unavailable, unconfirmed, invalid }
@@ -31,6 +31,10 @@ final class ServiceApprovalReview {
             if let answer { return try await client.post(route, body: answer) }
             return try await client.get(route)
         }
+    }
+
+    func canOpen(_ id: UUID) -> Bool {
+        !sending && !consumed.contains(id) && current()
     }
 
     func discard() {

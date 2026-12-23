@@ -5,18 +5,41 @@ import UniformTypeIdentifiers
 
 struct ComponentFileChoices {
     var pins: [String:ComponentFilePin] = [:]
+    var remote = [String:ReadyResource]()
+    var roles: Set<String> { Set(pins.keys).union(remote.keys) }
     var actions: Set<String> = ["list"]
     var removed = Set<String>()
     var metricSheet = ""
     var metricCell = ""
     var metric: ComponentCellMetric? {
-        guard actions == ["metric"], pins["source"] != nil else { return nil }
+        guard actions == ["metric"], roles.contains("source") else { return nil }
         return ComponentCellMetric(sheet:metricSheet, cell:metricCell)
     }
-    var changed: Bool { !pins.isEmpty || !removed.isEmpty }
+    var changed: Bool { !roles.isEmpty || !removed.isEmpty }
+
+    mutating func accept(_ selection: ReadyResource) {
+        let role = selection.scope.purpose
+        remote[role] = selection
+        removed.remove(role)
+        if role == "source" { actions = Set(selection.scope.fields.strings("actions")) }
+    }
+
+    func applyRemote(to value: ComponentJSON, host: UUID?, device: UUID?) throws -> ComponentJSON {
+        guard pins.isEmpty else { throw ServerError.invalidResponse }
+        var tokens = [String:ComponentJSON]()
+        for (role,selection) in remote {
+            let expected = ResourceScope(target: selection.scope.target, binding: value, purpose:role,
+                folder:selection.scope.folder, actions:role == "output" ? ["create"] : actions,
+                metric:role == "source" ? metric : nil)
+            guard ["source","output"].contains(role), selection.scope == expected, host == expected.target,
+                  device == selection.requester, !removed.contains(role) else { throw ServerError.invalidResponse }
+            tokens[role] = .string(selection.id.uuidString)
+        }
+        return value.updating("fileTokens", .object(tokens))
+    }
 
     func stage(_ value: ComponentJSON, in root: URL) throws -> (ComponentJSON, [URL]) {
-        guard let area = UUID(uuidString: value.text("area")), let resource = value.strings("resources").first,
+        guard remote.isEmpty, let area = UUID(uuidString: value.text("area")), let resource = value.strings("resources").first,
               pins["source"] == nil || !actions.isEmpty, metric?.isValid != false else { throw ServerError.invalidResponse }
         var files = [URL](), tokens = [String:ComponentJSON]()
         do {
@@ -41,7 +64,9 @@ struct ComponentFileChoices {
 }
 
 struct ComponentFilePicker: View {
-    let local: Bool
+    let workspace: Workspace
+    let binding: ComponentJSON
+    private var local: Bool { workspace.isLocalMode }
     let metricOnly: Bool
     let current: ComponentJSON
     @Binding var choices: ComponentFileChoices
@@ -68,27 +93,37 @@ struct ComponentFilePicker: View {
     @ViewBuilder private var metricPicker: some View {
         Text(L10n.text("Share one numeric cell with this widget. If the file changes, choose it again and save the widget again."))
             .desktopUIFont(.caption).foregroundStyle(.secondary)
-        Button(L10n.text("Choose XLSX workbook…")) { choose("source", folder: false) }
-            .disabled(!local)
-        if !local {
-            Text(L10n.text("Choose the workbook and cell on the host Mac.")).desktopUIFont(.caption)
+        if local {
+            Button(L10n.text("Choose XLSX workbook…")) { choose("source", folder: false) }
         }
         if let pin = choices.pins["source"] {
             Text(verbatim: pin.name ?? "").desktopUIFont(.callout).textSelection(.enabled)
+        }
+        if !local || choices.pins["source"] != nil {
+            let cell = ComponentCellMetric(sheet:choices.metricSheet,cell:choices.metricCell)
             TextField("", text: $choices.metricSheet).accessibilityLabel(L10n.text("Worksheet name"))
                 .desktopInput(label: L10n.text("Worksheet name"))
+                .disabled(choices.remote["source"] != nil)
             TextField("", text: $choices.metricCell).accessibilityLabel(L10n.text("Cell address (for example, A3)"))
                 .desktopInput(label: L10n.text("Cell address (for example, A3)"))
-            if choices.metric?.isValid == false {
+                .disabled(choices.remote["source"] != nil)
+            if !cell.isValid {
                 Text(L10n.text("Enter the exact worksheet name and one uppercase cell address."))
                     .desktopUIFont(.caption).foregroundStyle(.secondary)
             }
-        } else if !choices.removed.contains("source"), current["source"]?.strings("actions") == ["metric"] {
+            if !local {
+                remoteButton(L10n.text("Choose XLSX workbook…"),role:"source",folder:false,actions:["metric"],metric:cell)
+                    .disabled(!cell.isValid)
+            }
+        }
+        if !choices.removed.contains("source"), choices.remote["source"] != nil ||
+            (choices.pins["source"] == nil && current["source"]?.strings("actions") == ["metric"]) {
             Text(L10n.text("One cell is authorized.")).desktopUIFont(.callout)
         }
-        if !choices.removed.contains("source"), choices.pins["source"] != nil || current["source"] != nil {
+        if !choices.removed.contains("source"), choices.roles.contains("source") || current["source"] != nil {
             Button(L10n.text("Revoke access"), role: .destructive) {
                 choices.pins["source"] = nil
+                choices.remote["source"] = nil
                 choices.removed.insert("source")
                 choices.metricSheet = ""
                 choices.metricCell = ""
@@ -96,65 +131,73 @@ struct ComponentFilePicker: View {
         }
     }
 
+    private func remoteButton(_ title: String, role: String, folder: Bool, actions: Set<String>,
+                              metric: ComponentCellMetric? = nil) -> some View {
+        ResourceChoiceButton(workspace:workspace,title:title) { target in
+            ResourceScope(target:target,binding:binding,purpose:role,folder:folder,actions:actions,metric:metric)
+        } selected: { choices.accept($0) }
+        .disabled(actions.isEmpty)
+    }
+
     @ViewBuilder private var filePicker: some View {
-        if storageRoles != nil && !local {
-            Text(L10n.text("Choose upload files and download folders on the host Mac.")).desktopUIFont(.caption)
-        }
-        if sourceAllowed {
+        if sourceAllowed && local {
             HStack {
                 Button(L10n.text("Choose file")) { choose("source", folder: false) }
                 Button(L10n.text("Choose folder…")) { choose("source", folder: true) }
-            }.disabled(!local)
+            }
         }
         selection("source")
         if logs {
-            Text(L10n.text("Read logs only on the workspace host. A folder also allows listing its files. Select a single file for the widget."))
+            Text(L10n.text("Log access is read-only. A folder also allows listing its files. Select a single file for the widget."))
                 .desktopUIFont(.caption).foregroundStyle(.secondary)
-            if choices.pins["source"] != nil {
-                Text(choices.actions.sorted().map { L10n.lookup(title($0)) }.joined(separator: " · "))
+            if choices.roles.contains("source") {
+                Text(choices.actions.sorted().map(ResourceNotice.action).joined(separator: " · "))
                     .desktopUIFont(.caption)
             }
-        } else if choices.pins["source"] != nil {
+        } else if sourceAllowed && (choices.pins["source"] != nil || !local) {
             let actions = attachmentOperations == nil && storageRoles == nil ? ["list","read","transfer","update","move","delete"] : ["list","read"]
+            if !local {
+                Text(L10n.text("Choose access before selecting a new source."))
+                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+            }
             ForEach(actions, id: \.self) { action in
-                Toggle(L10n.lookup(title(action)), isOn: Binding(get: { choices.actions.contains(action) }, set: {
+                Toggle(ResourceNotice.action(action), isOn: Binding(get: { choices.actions.contains(action) }, set: {
                     if $0 { choices.actions.insert(action) } else { choices.actions.remove(action) }
                     if !choices.actions.contains("read") { choices.actions.remove("transfer") }
                 })).toggleStyle(.switch)
-                    .disabled(action == "transfer" && !choices.actions.contains("read"))
+                    .disabled(choices.remote["source"] != nil || (action == "transfer" && !choices.actions.contains("read")))
+            }
+        }
+        if sourceAllowed && !local {
+            HStack {
+                remoteButton(L10n.text("Choose file"),role:"source",folder:false,
+                             actions:logs ? ComponentLogAccess.actions(folder:false) : choices.actions)
+                remoteButton(L10n.text("Choose folder…"),role:"source",folder:true,
+                             actions:logs ? ComponentLogAccess.actions(folder:true) : choices.actions)
             }
         }
         if outputAllowed {
-            Button(L10n.text("Choose output folder for new files…")) { choose("output", folder: true) }
-                .disabled(!local)
+            if local {
+                Button(L10n.text("Choose output folder for new files…")) { choose("output", folder: true) }
+            } else {
+                remoteButton(L10n.text("Choose output folder for new files…"),role:"output",folder:true,actions:["create"])
+            }
         }
         selection("output")
-    }
-
-    private func title(_ action: String) -> String {
-        switch action {
-        case "list": "List files"
-        case "read": "Read file contents"
-        case "transfer": "Allow transfers to paired devices"
-        case "update": "Edit original files"
-        case "move": "Move original files"
-        case "delete": "Remove original files"
-        case "create": "Create new files"
-        default: ""
-        }
     }
 
     @ViewBuilder private func selection(_ role: String) -> some View {
         if !choices.removed.contains(role),
            let label = choices.pins[role].map({ $0.name.map($0.root.appendingPathComponent)?.path ?? $0.root.path })
-            ?? current[role]?["name"]?.stringValue {
-            Text(verbatim: logs && !local ? L10n.text("Configured on the host") : label)
+            ?? choices.remote[role]?.name ?? current[role]?["name"]?.stringValue {
+            Text(verbatim: label)
                 .desktopUIFont(.caption).textSelection(.enabled)
-            if choices.pins[role] == nil, let granted = current[role]?.strings("actions") {
-                Text(granted.map { L10n.lookup(title($0)) }.joined(separator: " · ")).desktopUIFont(.caption)
+            if !choices.roles.contains(role), let granted = current[role]?.strings("actions") {
+                Text(granted.map(ResourceNotice.action).joined(separator: " · ")).desktopUIFont(.caption)
             }
             Button(L10n.text("Revoke access"), role: .destructive) {
                 choices.pins[role] = nil
+                choices.remote[role] = nil
                 choices.removed.insert(role)
             }
         }

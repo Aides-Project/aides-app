@@ -89,6 +89,8 @@ struct ComponentLogAccessTests {
         #expect(f.session?.action == "page")
         #expect(ComponentLogSession(client: f.client, binding: f.binding, visible: false, localHost: true) == nil)
         #expect(ComponentLogSession(client: f.client, binding: f.binding, visible: true, localHost: false) == nil)
+        #expect(ComponentLogSession(client:f.client,binding:f.binding,visible:true,localHost:false,pairedRead:true) != nil)
+        #expect(ComponentLogSession(client:f.client,binding:f.binding,visible:false,localHost:false,pairedRead:true) == nil)
         #expect(ComponentLogAccess.actions(folder: true) == ["list", "read"])
         #expect(ComponentLogAccess.actions(folder: false) == ["read"])
         for state in ["disabled", "replaced", "revoked", "write", "transfer", "scope", "hidden", "widget"] {

@@ -16,6 +16,7 @@ struct ComponentTranslationSessionTests {
         var paused: CheckedContinuation<Void,Never>?
         var pageReads = 0
         var partial = false
+        var pickupStatus: String?
         var spoof = false
         var mismatch = false
         var modelInput = JSON.null
@@ -104,9 +105,15 @@ struct ComponentTranslationSessionTests {
                 }
                 if operation.hasPrefix("translate-") { modelInput = input }
                 return .object(["status":.string("waiting"),"approval":spoof ? .string(UUID().uuidString) : request,
-                                "summary":.string("Review")])
+                                "summary":.string("Review")]).updating("pickup", pickupStatus == nil ? nil : .bool(true))
             }
             guard body["action"] == .string("approve") else { throw ServerError.invalidResponse }
+            if body["pickup"] == .bool(true) {
+                #expect(body["allow"] == nil && body["cancel"] == nil)
+                if let status = pickupStatus, status != "ok" {
+                    return .object(["status": .string(status)])
+                }
+            }
             if body["allow"] == .bool(false) {
                 paused?.resume()
                 paused = nil
@@ -156,11 +163,31 @@ struct ComponentTranslationSessionTests {
         try await waitFor { !session.busy }
         #expect(session.result == nil)
         #expect(fixture.replies.compactMap { $0["allow"]?.boolValue } == [true,false])
+        #expect(fixture.replies.last?["cancel"] == .bool(true))
         for body in fixture.replies {
             #expect(body["binding"] == fixture.binding["id"] && body["version"] == .number(3))
             #expect(body["area"] == .string(fixture.area.uuidString) && body["presentationVersion"] == .number(4))
             #expect((body["approval"] ?? body["requestID"]) == review["approval"])
         }
+    }
+
+    @Test(arguments: ["ok", "denied", "failed", "unknown", "cancelled"])
+    func remoteDecisionResolvesTheOriginalSheetWithoutDispatchingAgain(_ status: String) async throws {
+        let fixture = try Fixture()
+        fixture.pickupStatus = status
+        let session = await fixture.session()
+        session.translate()
+        try await waitFor { session.waiting != nil }
+        let review = try #require(session.waiting)
+        await session.pickup(review, interval: .zero)
+        session.decide(review, allow: false)
+        try await waitFor { !session.busy }
+        #expect(session.waiting == nil)
+        #expect((session.result != nil) == (status == "ok"))
+        #expect(session.uncertain == (status == "unknown"))
+        #expect(fixture.replies.count == 2)
+        #expect(fixture.replies.last?["pickup"] == .bool(true))
+        #expect(fixture.replies.allSatisfy { $0["allow"] == nil })
     }
 
     @Test(arguments:["deny","spoof","disabled","closed","revoked"])

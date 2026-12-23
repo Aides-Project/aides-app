@@ -113,10 +113,14 @@ extension ComponentGitPageTests {
                 let locked = try #require(GitPage(definition:definition,grant:grant,view:view,page:page,data:restricted))
                 #expect(locked.restriction != nil)
                 try await capture(GitStatusLine(git:locked).padding(),name:"detached",tag:tag,folder:folder)
+                let workspace = Workspace(preview:true)
+                workspace.deviceID = UUID()
+                workspace.files.board.host = tag == "en" ? workspace.deviceID : UUID()
+                if tag != "en" { workspace.previewConnection(WorkspaceConnection(mode:.remote("https://fixture.invalid"))) }
                 let picker = Form {
                     Section {
-                        ComponentGitPicker(local:tag=="en",host:page.assets["$workspaceHost"]?.stringValue ?? "",
-                            draft:.constant(BindingDraft(existing:grant)),directory:.constant(nil))
+                        ComponentGitPicker(workspace:workspace, draft:.constant(BindingDraft(existing:grant)),
+                                           directory:.constant(nil),remote:.constant(nil))
                     }
                     Section {
                         ForEach(definition.items("operations"),id:\.fieldID) { op in

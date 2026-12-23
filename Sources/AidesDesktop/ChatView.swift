@@ -329,11 +329,19 @@ struct ChatView: View {
         geometry.contentSize.height - geometry.visibleRect.maxY < 44
     }
 
+    private struct ServiceRunKey: Hashable { let task: UUID; let session: ChatSession }
+
     private var composerArea: some View {
         VStack(spacing: 0) {
             if let review = workspace.serviceReview(for: chat.id) {
                 ServiceApprovalView(review: review)
                     .id(review.operationID)
+                    .frame(maxWidth: chatWidth)
+                    .padding(.horizontal, DesktopSurface.pageInset)
+            } else if let running = pendingReply, running.status == .running, running.hasOperations == true,
+               let session = ChatSession(workspace), !workspace.isPreview {
+                ServiceApprovalMonitorView(workspace: workspace, session: session, run: running)
+                    .id(ServiceRunKey(task: running.id, session: session))
                     .frame(maxWidth: chatWidth)
                     .padding(.horizontal, DesktopSurface.pageInset)
             }
@@ -448,9 +456,15 @@ struct ChatView: View {
         .disabled(workspace.isWorking || ChatSession(workspace) == nil)
     }
 
+    static func sendLabel(for model: ModelProfile?) -> String {
+        guard let model else { return L10n.text("Send") }
+        return model.kind.isLocal ? L10n.text("Send to local model \(model.name)") :
+            L10n.text("Send this message and approved context to \(model.name) in the cloud once")
+    }
+
     private var sendButton: some View {
         let canAct = pendingReply == nil ? canSendDraft : !workspace.isWorking
-        let title = pendingReply == nil ? L10n.text("Send") : L10n.text("Stop reply")
+        let title = pendingReply == nil ? Self.sendLabel(for: selectedModel) : L10n.text("Stop reply")
         return Button {
             if let reply = pendingReply {
                 Task { await workspace.cancel(reply.id) }

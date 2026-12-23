@@ -18,9 +18,10 @@ final class OAuthDelivery: Sendable, Codable {
 
     enum Refresh: String, Sendable { case idle, accepted, offline, rejected }
 
-    static func referenced(by manifest: ComponentManifest, definitions: [String:CJ]?) -> Bool {
+    static func referenced(by manifest: ComponentManifest, definitions: [String:CJ]?, entry: String? = nil) -> Bool {
         manifest.connectors?.contains { connector in
-            definitions?[connector.entry]?["operations"]?.list.contains {
+            guard entry == nil || connector.id == entry else { return false }
+            return definitions?[connector.entry]?["operations"]?.list.contains {
                 $0["execution"]?["profile"]?["id"]?.text.hasPrefix("oauth.") == true
             } == true
         } == true
@@ -34,7 +35,7 @@ final class OAuthDelivery: Sendable, Codable {
 
         var status: String {
             guard !damaged else { return "invalid" }
-            guard let snapshot else { return "missing" }
+            guard let snapshot else { return refresh == .rejected ? "invalid" : "missing" }
             return (try? snapshot.checkTime()) != nil ? "available" : "expired"
         }
 
@@ -84,6 +85,22 @@ extension ServerState {
     var oauthLifetime: TimeInterval { oauthView.snapshot?.expiresAt.timeIntervalSinceNow ?? 0 }
     var oauthReservedOrigins: Set<String> { oauthView.stamp?.origins ?? [] }
     var oauthReservedIDs: Set<String> { oauthView.stamp.map { Set($0.profiles.keys) } ?? [] }
+
+    /// For presentation only. Never expose another installation's registration
+    /// or use this result to authorize a callback, credential or API operation.
+    func oauthAvailability(installation: UUID, entry: String) -> String? {
+        guard let package = installed?[installation.uuidString], package.installation == installation,
+              OAuthDelivery.referenced(by: package.manifest, definitions: package.definitions, entry: entry)
+        else { return nil }
+        let view = oauthView
+        guard view.status != "invalid" else { return "invalid" }
+        guard let snapshot = view.snapshot else { return view.refresh == .offline ? "offline" : "unregistered" }
+        guard let profile = snapshot.profiles.first(where: { $0.id == entry }), profile.matches(package)
+        else { return "unregistered" }
+        guard view.status == "available" else { return "expired" }
+        guard profile.status == "active" else { return profile.status }
+        return profile.isActive ? "available" : "incompatible"
+    }
 
     func oauthIdentity(_ id: String) -> (profile: OAuthServiceProfile, epoch: Int)? {
         let view = oauthView

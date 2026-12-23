@@ -45,6 +45,8 @@ struct OAuthProvider: Sendable {
     private let service: OAuthStandardService?
     var standard: OAuthServiceProfile? { service?.profile }
     var profileEpoch: Int? { service?.epoch }
+    /// These interactive flows can start without a user-supplied identifier.
+    var verifiesIdentity: Bool { standard != nil || id == "fastmail" }
     private let authorization: ServiceEndpoint
     private let token: ServiceEndpoint
     private let revoke: ServiceEndpoint?
@@ -150,14 +152,20 @@ struct OAuthProvider: Sendable {
                        service.profile.semanticDigest,String(service.epoch)]
         }
         return try OAuthRegistration(client:value,profile:TaskBasis.fingerprint(fields),standard:trusted,
-                                     verifiedSubject:service == nil ? nil : prior?.verifiedSubject)
+                                     verifiedSubject:verifiesIdentity ? prior?.verifiedSubject : nil)
     }
 
     func accepts(_ secret: HostAccountSecret, for account: HostAccount) -> Bool {
         guard let stored = secret.oauth,
               let actual = try? registration(stored.client,account:account,preserving:stored), actual == stored
         else { return false }
-        return service == nil || stored.verifiedSubject?.utf8.elementsEqual(account.subject.utf8) == true
+        return matchesSubject(stored,account:account)
+    }
+
+    private func matchesSubject(_ stored: OAuthRegistration, account: HostAccount) -> Bool {
+        // Pre-existing adapter accounts pin the verified subject in the vault envelope.
+        guard let subject = stored.verifiedSubject else { return service == nil }
+        return subject.utf8.elementsEqual(account.subject.utf8)
     }
 
     func begin(_ account: HostAccount, callback: OAuthCallback,
@@ -221,8 +229,7 @@ struct OAuthProvider: Sendable {
             fields["code_verifier"] = callback.verifier
             fields["redirect_uri"] = callback.redirect
         case .refresh(let old):
-            guard service == nil || registration.verifiedSubject?.utf8.elementsEqual(account.subject.utf8) == true
-            else { throw ComponentAdapterError.denied }
+            guard matchesSubject(registration,account:account) else { throw ComponentAdapterError.denied }
             fields["grant_type"] = "refresh_token"
             fields["refresh_token"] = old
         }
@@ -272,7 +279,10 @@ struct OAuthProvider: Sendable {
                                requested:remote,response:body,transport:transport,check:check)
         let subject = try await verify(proof)
         var verified = registration
-        if service != nil, case .code = grant {
+        if verifiesIdentity, case .code = grant, account.subject == "oauth" {
+            guard ![access,refresh,body["id_token"]?.stringValue].compactMap({ $0 }).contains(where:{
+                !$0.isEmpty && subject.contains($0)
+            }) else { throw ComponentAdapterError.denied }
             verified.verifiedSubject = subject
         } else if !subject.utf8.elementsEqual(account.subject.utf8) {
             throw ComponentAdapterError.denied

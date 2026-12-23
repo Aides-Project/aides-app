@@ -48,6 +48,8 @@ final class Workspace {
     var isLocalMode: Bool { connection.mode.isLocal }
     var hasPendingTransition: Bool { connection.transition != nil }
 
+    // Legacy servers do not advertise pending component operations on
+    // running replies. Only they need a watcher seeded by a local decision.
     private var serviceReviews: [UUID: ServiceApprovalReview] = [:]
     private var drafts = ReplyDrafts()
     private(set) var taskProgress: [UUID: TaskProgress]?
@@ -924,9 +926,27 @@ final class Workspace {
         return saved
     }
 
+    func bindRemoteCheckFolder(_ selected: ReadyResource, for scope: ResourceScope) async {
+        await perform {
+            guard !isLocalMode, selected.requester == deviceID, selected.scope == scope,
+                  selected.scope.target == files.board.host, scope.purpose == "project",
+                  let project = UUID(uuidString: scope.fields.text("project")),
+                  let current = state.projects.first(where: { $0.id == project }),
+                  current.areaID?.uuidString == scope.fields.text("area"),
+                  current.checkBinding?.id.uuidString == scope.fields["previous"]?.stringValue
+            else { throw ServerError.invalidResponse }
+            do {
+                try await update(["projects", project.uuidString, "check-folder"], BindingChange(ticket: selected.id))
+            } catch {
+                throw ServerError.response(status: 409, message: ResourceNotice.message(error))
+            }
+        }
+    }
+
     func removeCheckFolder(_ id: UUID, project: UUID) async {
         await perform {
-            guard isLocalMode, try authenticated().endpoint.isLoopback else { throw ServerError.invalidAddress }
+            guard state.projects.first(where: { $0.id == project })?.checkBinding?.id == id
+            else { throw ServerError.invalidResponse }
             try await update(["projects", project.uuidString, "check-folder"], BindingChange(remove: id))
         }
     }
@@ -1015,12 +1035,13 @@ final class Workspace {
         guard let run = state.tasks.first(where: { $0.id == id }), run.status == .waiting,
               run.hasOperations == true || taskProgress?[id]?.operation != nil else { return }
         if let approve {
-            guard let decision = details.decision(approve: approve, at: .now) else { return }
+            guard let decision = details.decision(approve: approve, at: .now),
+                  let session = ChatSession(self) else { return }
             await perform {
                 try await update(["tasks", id.uuidString, "operations", "decision"], decision)
-                guard approve, details.componentReview != nil, let chat = run.chatID,
+                guard approve, details.componentReview != nil, details.originDevice == nil, let chat = run.chatID,
                       state.tasks.contains(where: { $0.id == id && $0.isPendingReply }),
-                      let session = ChatSession(self) else { return }
+                      ChatSession(self) == session else { return }
                 serviceReviews[id] = ServiceApprovalReview(task: id, operationID: decision.id,
                                                           client: try authenticated()) { [weak self] in
                     guard let self, ChatSession(self) == session else { return false }

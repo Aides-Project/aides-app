@@ -56,6 +56,20 @@ struct ComponentAccountAccessTests {
         }
     }
 
+    @Test func staleOrWithdrawnProfilesCannotStartSignIn() {
+        for status in ["expired","invalid","offline","disabled","withdrawn","incompatible","unregistered","unknown"] {
+            let access = ComponentAccountAccess(pairedCallbacks:true,profiles:[profile],availability:status)
+            #expect(access.profile(entry:"atlas",choice:choice,standard:true) == nil)
+        }
+        for result in ["offline","rejected"] {
+            var access = ComponentAccountAccess(pairedCallbacks:true,profiles:[profile],profileStatus:"available",
+                                                availability:"available",refreshStatus:result)
+            #expect(access.profile(entry:"atlas",choice:choice,standard:true) == profile)
+            access.profileStatus = "expired"
+            #expect(access.profile(entry:"atlas",choice:choice,standard:true) == nil)
+        }
+    }
+
     @Test func pairedDiscoveryAndLocalLegacyNegotiation() async throws {
         let id = ComponentJSON.string(UUID().uuidString)
         for current in [true,false] {

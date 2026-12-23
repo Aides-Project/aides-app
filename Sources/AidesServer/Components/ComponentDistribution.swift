@@ -30,13 +30,14 @@ struct ComponentDistribution: Sendable {
         let session = URLSession(configuration:config,delegate:ReleaseSession(),delegateQueue:nil)
         defer { session.invalidateAndCancel() }
         let (stream,response) = try await session.bytes(from:url)
-        guard (response as? HTTPURLResponse)?.statusCode == 200, response.expectedContentLength <= 5_242_880,
+        let limit = path == ComponentDistribution.oauthURL ? 2 * OAuthServiceSnapshot.maximumBytes : 5_242_880
+        guard (response as? HTTPURLResponse)?.statusCode == 200, response.expectedContentLength <= limit,
               response.url == url else {
             throw StorageError("Release unavailable.")
         }
         var result = Data()
         for try await byte in stream {
-            guard result.count < 5_242_880 else { throw StorageError("Release too large.") }
+            guard result.count < limit else { throw StorageError("Release too large.") }
             result.append(byte)
         }
         return result
