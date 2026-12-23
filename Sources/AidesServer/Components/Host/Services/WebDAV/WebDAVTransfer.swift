@@ -1,5 +1,6 @@
 import AidesCore
 import Foundation
+import UniformTypeIdentifiers
 
 extension WebDAVClient {
     private static let limit = 32 << 20
@@ -18,11 +19,12 @@ extension WebDAVClient {
             credential:{ throw ComponentAdapterError.denied })
     }
 
-    private func read(_ item: WebDAVEntry) async throws -> Data {
-        guard item.kind == "file" else { throw ComponentAdapterError.invalid }
-        guard item.size <= Self.limit else { throw ComponentAdapterError.limit }
+    private func read(_ item: WebDAVEntry, maximum: Int = Self.limit) async throws -> Data {
+        guard item.kind == "file", !item.partial else { throw ComponentAdapterError.invalid }
+        let limit = min(Self.limit,maximum)
+        guard item.size <= limit else { throw ComponentAdapterError.limit }
         let headers = item.etag.isEmpty ? [:] : ["If-Match":item.etag]
-        let response = try await session.send(.get, path:item.path.parts, headers:headers, limit:Self.limit)
+        let response = try await session.send(.get, path:item.path.parts, headers:headers, limit:limit)
         guard response.status == 200 else { throw try WebDAVFailure(response) }
         guard response.headers["content-range"] == nil,
               item.etag.isEmpty || response.headers["etag"] == item.etag,
@@ -30,14 +32,49 @@ extension WebDAVClient {
         return response.body
     }
 
-    func download() async throws -> CJ {
-        let request = try fileRequest()
-        // Even a read-only connector must not stage files from a page data source.
+    /// A current, strong tag and an exact length are mandatory whenever
+    /// the user selected a specific row for a preview or a cross-source copy.
+    func pinnedBytes(_ item: WebDAVEntry, maximum: Int) async throws -> Data {
+        guard item.path == path, WebDAVEntry.strong(item.etag), item.size >= 0 else {
+            throw ComponentAdapterError.conflict
+        }
+        let data = try await read(item,maximum:maximum)
+        let checked = try await find(path,depth:0).selfItem
+        guard !checked.partial, checked.kind == "file", checked.size == data.count,
+              checked.etag == item.etag else { throw ComponentAdapterError.conflict }
+        return data
+    }
+
+    private func requireApprovedRead() async throws {
+        let request = session.request
         let receipt = await request.store.snapshot().components.receipts[request.id]
-        guard receipt?["status"] == .string("dispatching"), receipt?["device"]?.uuid == request.device,
-              receipt?["binding"]?.uuid == request.binding.id, receipt?["operation"] == .string("download")
+        guard request.caller == "view", request.localModel == nil,
+              receipt?["status"] == .string("dispatching"), receipt?["device"]?.uuid == request.device,
+              receipt?["binding"]?.uuid == request.binding.id, receipt?["operation"] == .string(session.route.operation)
         else { throw ComponentAdapterError.denied }
         try ComponentFilePin.validate(path.name)
+    }
+
+    /// A native preview is projected in memory. No staging, file token,
+    /// document URL or credential is passed to the requesting page.
+    func preview() async throws -> CJ {
+        try await requireApprovedRead()
+        guard let page = (input["page"] ?? .int(1)).intValue, (1...500).contains(page),
+              session.request.operation["output"]?["properties"]?["preview"]?["type"] == .string("object")
+        else { throw ComponentAdapterError.invalid }
+        let item = try await existing(path)
+        let projection = try await FilePreviewHost.project(name:path.name,page:page,token:"inline",
+                                                           check:{ try await session.check() }) { limit in
+            try await pinnedBytes(item,maximum:limit)
+        }
+        let type = UTType(filenameExtension:(path.name as NSString).pathExtension)?.preferredMIMEType
+        return .object(["name":.string(path.name),"kind":.string("staged"),"size":.int(item.size),
+                        "mediaType":.string(type ?? "application/octet-stream"),"preview":projection])
+    }
+
+    func download() async throws -> CJ {
+        let request = try fileRequest()
+        try await requireApprovedRead()
         guard let expected = (input["etag"] ?? .string("")).stringValue else { throw ComponentAdapterError.invalid }
         let item = try await find(path, depth:0).selfItem
         guard expected.isEmpty || expected == item.etag else { throw ComponentAdapterError.conflict }
@@ -65,6 +102,7 @@ extension WebDAVClient {
     }
 
     func vacant(_ target: WebDAVPath) async throws {
+        try await checkParents(of:target)
         let response = try await session.send(.propfind(depth:0),path:target.parts)
         if response.status == 404 { return }
         if response.status == 207 || response.status == 200 { throw ComponentAdapterError.conflict }
@@ -80,7 +118,7 @@ extension WebDAVClient {
             // error on read-back after COPY is still an unknown outcome.
             throw ComponentAdapterError.conflict
         }
-        guard item.kind == "file", item.etag == tag else { throw ComponentAdapterError.conflict }
+        guard item.kind == "file", !item.partial, item.etag == tag else { throw ComponentAdapterError.conflict }
         return item
     }
 

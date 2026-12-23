@@ -68,7 +68,8 @@ extension ComponentStorageProfile {
             case (.onedrive,"read","browse"), (.onedrive,"read","details"), (.onedrive,"read","versions"),
                  (.onedrive,"read","recent"), (.webdav,"read","browse"), (.webdav,"read","capabilities"),
                  (.webdav,"read","inspect"): return true
-            case (.onedrive,"read","preview"), (.onedrive,"create","download"), (.webdav,"read","download"):
+            case (.onedrive,"read","preview"), (.onedrive,"create","download"), (.webdav,"read","download"),
+                 (.webdav,"read","previewfile"):
                 return roles.contains("output")
             case (.onedrive,"create","upload"): return roles.contains("source")
             case (.onedrive,"create","mkdir"), (.onedrive,"update","rename"), (.onedrive,"update","move"):
