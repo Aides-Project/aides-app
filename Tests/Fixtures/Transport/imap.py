@@ -43,7 +43,7 @@ class Peer(socketserver.StreamRequestHandler):
     def handle(self):
         mode = pathlib.Path("scenario").read_text()
         self.reply("* PREAUTH unexpected" if mode == "preauth" else "* OK fixture")
-        authorized = False
+        authorized = second = False
         while True:
             raw = self.rfile.readline()
             if not raw:
@@ -63,7 +63,9 @@ class Peer(socketserver.StreamRequestHandler):
                 authorized = True
             elif command == "AUTHENTICATE PLAIN":
                 self.reply("+ ")
-                authorized = base64.b64decode(self.rfile.readline()) == b"\x00user\x00fixture"
+                identity = base64.b64decode(self.rfile.readline())
+                second = identity == b"\x00second\x00fixture2"
+                authorized = second or identity == b"\x00user\x00fixture"
                 if not authorized:
                     self.reply(tag + " NO bad auth")
                     return
@@ -146,6 +148,8 @@ class Peer(socketserver.StreamRequestHandler):
                 if mode == "stat-drop":
                     return
                 for uid, flags in ((44, "\\Flagged \\Seen"), (42, "\\Flagged"), (40, "")):
+                    if second and uid == 42:
+                        flags = "\\Seen"
                     if mode == "stat-partial" and uid == 40:
                         continue
                     self.reply('* 1 FETCH (FLAGS (%s) INTERNALDATE "22-Dec-2024 00:15:12 +0200" UID %d)' %
