@@ -21,6 +21,11 @@ struct HostNegotiationTests {
         for (required, advertised, supported) in [
             (ComponentJSON.object(["file":.number(1)]), HostCapability.advertisement, true),
             (.object(["file":.number(1)]), .object(["format":.number(1)]), false),
+            (.object(["file":.number(1)]), HostCapability.capabilities(for: "0.8.0"), true),
+            (.object(["apple":.number(1)]), HostCapability.capabilities(for: "0.8.0"), false),
+            (.object(["apple":.number(1)]), HostCapability.capabilities(for: "0.8.1"), true),
+            (.object(["apple":.number(1), "file":.number(1)]), .object(["apple":.number(1)]), false),
+            (.object(["apple":.number(2)]), .object(["apple":.number(2)]), false),
             (.object(["unknown":.number(1)]), .object(["unknown":.number(1)]), false),
             (.object(["file":.number(2)]), .object(["file":.number(2)]), false)
         ] {
