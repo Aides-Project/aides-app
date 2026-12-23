@@ -164,6 +164,11 @@ struct ComponentRenderer: View {
 
     private func control(_ node: ComponentJSON, row: ComponentJSON, inForm: Bool) -> AnyView {
         let title = page.localize(node.text("title"))
+        if ["plot","formula"].contains(node.text("type")) {
+            guard row == .null || node["source"] != nil || row == submittedRow else { return AnyView(EmptyView()) }
+            return AnyView(PlotProjection(title:title,node:node,data:data,result:result,
+                                          resultAction:resultAction,preview:preview))
+        }
         let fields = node.strings("fields")
         let response = data[node.text("source")]
         let rows = ComponentPage.rows(response)

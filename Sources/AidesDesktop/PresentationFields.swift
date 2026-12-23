@@ -26,6 +26,7 @@ enum PageField {
     }
 
     static func valid(_ node: ComponentJSON, value: ComponentJSON?, choices: [String]) -> Bool {
+        if node["type"] == .string("slider") { return PlotSlider(node)?.index(value) != nil }
         guard let value else { return !node.flag("required") }
         guard value != .null else { return false }
         switch node.text("type") {
@@ -139,6 +140,21 @@ struct PresentationField: View {
             }
         case "input":
             TextField("",text:selection).desktopInput(label:title)
+        case "slider":
+            if let scale = PlotSlider(node) {
+                let index = scale.index(value) ?? 0
+                let formatted = String(format:"%.12g",scale.rawValue(index)).replacingOccurrences(
+                    of:".",with:locale.decimalSeparator ?? ".")
+                HStack {
+                    Text(title)
+                    Spacer()
+                    Text(verbatim:formatted).monospacedDigit()
+                }.desktopUIFont(.callout)
+                Slider(value:Binding(get:{ Double(index) },set:{ next in
+                    if next.isFinite { change(scale.value(Int(max(0,min(Double(scale.steps),next.rounded()))))) }
+                }),in:0...Double(scale.steps),step:1) { Text(title) }
+                    .labelsHidden().accessibilityLabel(title).accessibilityValue(formatted)
+            }
         case "number","decimal":
             TextField("",text:Binding(get:{
                 draft ?? (value?.printable ?? "").replacingOccurrences(of:".",with:locale.decimalSeparator ?? ".")
