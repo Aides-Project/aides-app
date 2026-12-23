@@ -95,8 +95,10 @@ struct RSSFeed: Sendable {
             let text = try ContentHost.plainText(body:content, mediaType:field.mediaType)
             let name = entry["title"] ?? RSSField()
             let label = try ContentHost.plainText(body:Data(name.value.utf8),mediaType:name.mediaType)
-            let title = (label.isEmpty ? text : label).split(whereSeparator:\.isWhitespace).joined(separator:" ")
-            guard !title.isEmpty || !link.isEmpty else { dropped = true; continue }
+            // A title-only consumer (Widget or Agent search) is not a body
+            // grant, even when a valid RSS item has only a description.
+            let title = label.split(whereSeparator:\.isWhitespace).joined(separator:" ")
+            guard !title.isEmpty || !link.isEmpty || !text.isEmpty else { dropped = true; continue }
             let stamp = entry["date"]?.value ?? entry["updated"]?.value ?? ""
             let date = dates.utc(stamp)
             let key = !identifier.isEmpty ? ["id",identifier] : !link.isEmpty ? ["link",link] : ["item",title,stamp,text]
@@ -107,7 +109,8 @@ struct RSSFeed: Sendable {
             let newLink = link.isEmpty || links.insert(link).inserted
             guard unique && newLink else { continue }
             let version = try TaskBasis.fingerprint([id,title,date,link,field.mediaType,field.value])
-            parsed.append(.init(id:id, version:version, title:Self.clip(title.isEmpty ? link : title, 512),
+            let display = title.isEmpty ? (link.isEmpty ? source.endpoint.host : link) : title
+            parsed.append(.init(id:id, version:version, title:Self.clip(display,512),
                                 date:date, link:link, text:text, content:content, mediaType:field.mediaType))
         }
         // Unknown times retain feed order. Do not supply the host's time zone.
