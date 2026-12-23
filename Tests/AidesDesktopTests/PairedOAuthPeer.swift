@@ -87,6 +87,8 @@ private final class PeerTrust: NSObject, URLSessionTaskDelegate {
             let credential: AccountCredential = try await server.post(["pair"], body: body)
             server.credential = credential
             return .object(["id": .string(credential.deviceID.uuidString), "pid": .number(Double(getpid()))])
+        case "area":
+            return try await server.post(["areas"], body: body)
         case "sync":
             return try await server.get(["sync", "bootstrap"])
         case "revoke":
@@ -97,6 +99,13 @@ private final class PeerTrust: NSObject, URLSessionTaskDelegate {
             await components.refresh()
             guard let catalog = components.catalog else { throw ServerError.invalidResponse }
             return catalog
+        case "signIn":
+            let browser = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+                .appending(path: "Fixtures/Transport/standard_oauth.py")
+            guard let folder = ProcessInfo.processInfo.environment["AIDES_PEER_CA"],
+                  let port = message["port"]?.intValue else { throw ServerError.invalidResponse }
+            let issuer = URL(filePath: folder).deletingLastPathComponent().appending(path: "issuer")
+            return try await signIn(browser: browser, issuer: issuer, port: port)
         case "listen":
             listener?.close()
             listener = try await OAuthLoopbackReceiver(.component, timeout: .seconds(60))
@@ -112,6 +121,43 @@ private final class PeerTrust: NSObject, URLSessionTaskDelegate {
             return .string(try await listener.receive().rawTarget)
         default: throw ServerError.invalidResponse
         }
+    }
+
+    private func signIn(browser: URL, issuer: URL, port: Int) async throws -> ComponentJSON {
+        await components.refresh()
+        guard let revision = components.revision, let workspace = components.catalog?["workspaceID"],
+              let installation = components.installations.first, installation.flag("official"),
+              let connector = installation["connectors"]?["demo"],
+              ComponentAccountAccess.requiresStandardProfile(connector),
+              let choice = connector.items("connections").first else { throw ServerError.invalidResponse }
+        let access = try await ComponentAccountAccess.discover(client: components, installation: installation.fieldID,
+            entry: "demo", workspace: workspace, local: false, standard: true)
+        guard let profile = access.profile(entry: "demo", choice: choice, standard: true) else {
+            throw ServerError.invalidResponse
+        }
+        let fields: ComponentClient.Payload = ["workspaceID": workspace, "installation": .string(installation.fieldID),
+            "entry": .string("demo"), "name": .string("Native sign-in"), "method": .string("oauth"),
+            "subject": .string("oauth"), "declaration": .string(profile.text("declaration")),
+            "origin": .string(profile.text("origin")), "scopes": .array([.string("read")])]
+        var attempts = 0
+        let connected = try await components.signIn(fields, at: revision, profile: profile, exchanging: { attempts += 1 }) { url in
+            let process = Process(), input = Pipe()
+            process.executableURL = URL(filePath: "/usr/bin/python3")
+            process.arguments = ["-I", browser.path, "browse", String(port)]
+            process.currentDirectoryURL = issuer
+            process.standardInput = input
+            process.standardError = FileHandle.nullDevice
+            do {
+                try process.run()
+                try input.fileHandleForWriting.write(contentsOf: Data(url.absoluteString.utf8))
+                try input.fileHandleForWriting.close()
+                process.waitUntilExit()
+                return process.terminationStatus == 0
+            } catch { return false }
+        }
+        guard connected, attempts == 1, components.connections.count == 1,
+              let account = components.connections.first?["id"] else { throw ServerError.invalidResponse }
+        return account
     }
 }
 #endif
