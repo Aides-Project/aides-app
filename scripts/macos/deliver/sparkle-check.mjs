@@ -18,7 +18,7 @@ const key=publicKey.export({type:'spki',format:'der'}).subarray(-32).toString('b
 function stage(tag,build,channel='production') {
   const v=version(tag)
   const url=channel==='github'?oldBase+'latest/download/appcast.xml':base+'appcast.xml'
-  const dir=join(scratch,v),image=join(dir,'image'),dist=join(dir,'dist')
+  const dir=join(scratch,channel,v),image=join(dir,'image'),dist=join(dir,'dist')
   const app=join(image,'Aides.app'),mac=join(app,'Contents','MacOS')
   const plist=join(app,'Contents','Info.plist')
   mkdirSync(mac,{recursive:true})
@@ -47,6 +47,10 @@ try {
   assert.equal(next.m.releaseNotesURL,oldBase+'tag/0.8.0')
   const build=await nextBuild('v0.8.1',1,{...feed(next.xml,publicKey),bridge:false})
   assert.equal(build,18)
+  const update=stage('0.8.1',build,'github')
+  assert.equal(feed(update.xml,publicKey).build,18)
+  assert.equal(update.m.downloadURL,oldBase+'download/0.8.1/Aides-0.8.1-arm64.dmg')
+  assert.equal(update.m.releaseNotesURL,oldBase+'tag/0.8.1')
   const first=stage('v0.8.1',build)
   assert.equal(first.m.downloadURL,base+'0.8.1/Aides-0.8.1-arm64.dmg')
   assert.equal(first.m.releaseNotesURL,'https://aides.dev/changelog/0.8.1')
@@ -58,7 +62,7 @@ try {
   assert.equal(secondBuild,19)
   const second=stage('0.8.2',secondBuild)
   assert.ok(feed(second.xml,publicKey).build>feed(first.xml,publicKey).build)
-  console.log('Verified GitHub 0.7.4 → 0.8.0 → production 0.8.1 → simulated 0.8.2 signed feeds and arm64 DMGs. Production key rejected all test signatures.')
+  console.log('Verified GitHub 0.7.4 → 0.8.0 → 0.8.1 and simulated production transition with signed feeds and arm64 DMGs. Production key rejected all test signatures.')
 } finally {
   rmSync(scratch,{force:true,recursive:true})
 }

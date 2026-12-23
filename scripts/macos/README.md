@@ -33,7 +33,7 @@ requires confirmation. Older clients without Sparkle use the latest stable
 [GitHub Release](https://github.com/Aides-Project/aides-app/releases/latest)
 to download a matching DMG manually.
 
-Versions 0.6.0 through 0.8.0 keep the same GitHub feed and check the GitHub Releases API
+Versions 0.6.0 through 0.8.1 keep the same GitHub feed and check the GitHub Releases API
 when Sparkle is unavailable. They use ad hoc signing without Apple notarization.
 The first notarized transition release must keep both GitHub entry points
 working. Its signed appcast points to the same DMG on the download domain.
@@ -130,7 +130,8 @@ a release key. Final signing and mounted image checks run on hosted macOS.
 Linux restores those exact bytes, validates metadata, checksums and Sparkle
 signatures again, and publishes them.
 
-Only a diff confined to `distribution/notes.json` skips macOS jobs. This
+Only a change to `distribution/notes.json`, optionally accompanied by deletion
+of a single versioned preview in `distribution/upcoming/`, skips macOS jobs. This
 still checks release history on Linux and produces no reusable DMG.
 
 ## Isolated delivery tests
@@ -144,8 +145,8 @@ node --test scripts/macos/deliver/*.test.mjs
 ```
 
 On Apple silicon, CI builds inert test applications in a temporary directory.
-They exercise GitHub 0.7.4 (16) and 0.8.0 (17), the production transition
-for 0.8.1 (18) and a simulated later release (19). Sparkle signs and verifies
+They exercise the GitHub feeds for 0.7.4 (16), 0.8.0 (17) and 0.8.1 (18).
+Separate fixtures simulate a production transition and a later release. Sparkle signs and verifies
 the test disk images and feeds. An independent Ed25519 check rejects the test releases under the production
 public key. The test never installs a package or writes to Keychain.
 
@@ -154,24 +155,23 @@ AIDES_ENABLE_SPARKLE=1 swift package --force-resolved-versions resolve
 node scripts/macos/deliver/sparkle-check.mjs
 ```
 
-## Previous GitHub release (0.8.0)
+## GitHub release for 0.8.1
 
-The workflow selects `AIDES_RELEASE_CHANNEL=github` only for `0.8.0` and
-`v0.8.0`. The published release is `0.8.0`, build 17. Keep that tag intact.
-The GitHub job uses the two Sparkle settings in `macos-release` and the
-workflow token. It verifies the public 0.7.4 build 16. The same CI restore,
-source fallback, MLX and runner checks apply. The GitHub release contains
-the DMG, signed appcast and checksum with [English notes](deliver/0.8.0.md).
-Write all GitHub release descriptions in English only.
-The internal release record stays in the workflow artifact. If delivery
-fails, retry the delivery job with that artifact.
+Only `0.8.1` and `v0.8.1` select `AIDES_RELEASE_CHANNEL=github`. Push one tag
+after the exact default-branch commit passes CI. The workflow checks the
+signed 0.8.0 (17) predecessor, assigns a build of at least 18 and uses
+the existing Sparkle key pair in `macos-release`. The app uses ad hoc signing.
+Publish the DMG, signed appcast and checksum with
+[English notes](deliver/0.8.1.md). Keep the release record in the workflow
+artifact for delivery retries. After publication, move the bilingual preview
+to [website history](deliver/README.md#website-changelog-after-a-github-release).
 
-## Production releases after 0.8.0
+## Future production releases
 
-Both `0.8.1` and `v0.8.1` select production. The first transition requires
-the signed GitHub 0.8.0 (17) predecessor and build 18 or higher. The exact
-number comes from the protected release run. Preserve the historical
-GitHub feed while preparing the [transition](deliver/README.md).
+Keep the GitHub feed available. Before tagging the first notarized release,
+verify the signed predecessor and update the [transition checks](deliver/README.md)
+for the chosen version and build. Configure and verify the protected
+credentials and download infrastructure first.
 A local development image, including one with Sparkle linked for testing,
 does not qualify for publication.
 

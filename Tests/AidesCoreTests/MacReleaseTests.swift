@@ -6,7 +6,7 @@ struct MacReleaseTests {
     @Test func manualGitHubChecksOnlyOfferCompleteStableUpgrades() throws {
         let channel = MacRelease.Channel.github
         #expect(channel.latestURL.absoluteString == "https://api.github.com/repos/Aides-Project/aides-app/releases/latest")
-        if AidesVersion.current == "0.8.0" { #expect(MacRelease.Channel.current == channel) }
+        if AidesVersion.current == "0.8.1" { #expect(MacRelease.Channel.current == channel) }
         func check(_ tag: String, installed: String = "0.5.0", arch: String = "arm64",
                    draft: Bool = false, preview: Bool = false, state: String = "uploaded") throws -> MacRelease.Available? {
             let names = ["Aides-0.8.0-arm64.dmg", "appcast.xml", "SHA256SUMS.txt"]
@@ -37,7 +37,6 @@ struct MacReleaseTests {
     @Test func manualUpdateCanCrossTheBridgeWithoutChangingLegacyDiscovery() throws {
         let legacy = MacRelease.Channel.github
         let stable = MacRelease.Channel.production
-        if AidesVersion.current == "0.8.1" { #expect(MacRelease.Channel.current == stable) }
         for tag in ["0.8.1", "v0.8.1"] {
             let assets = ["Aides-0.8.1-arm64.dmg", "appcast.xml", "SHA256SUMS.txt"].map {
                 ["name": $0, "state": "uploaded", "size": 100] as [String: Any]

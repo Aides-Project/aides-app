@@ -12,9 +12,14 @@ def notes_only(before, after):
     if not re.fullmatch("[0-9a-f]{40}", before) or before == "0" * 40:
         return False
     result = subprocess.run(
-        ["git", "diff", "--no-renames", "--name-only", "-z", before, after, "--"], capture_output=True
+        ["git", "diff", "--no-renames", "--name-status", "-z", before, after, "--"], capture_output=True
     )
-    return result.returncode == 0 and result.stdout == b"distribution/notes.json\x00"
+    # Publishing a preview changes history and deletes one versioned notes file.
+    history = b"M\0distribution/notes.json\0"
+    if result.returncode or not result.stdout.startswith(history):
+        return False
+    remaining = result.stdout[len(history):]
+    return not remaining or bool(re.fullmatch(rb"D\x00distribution/upcoming/[0-9]+\.[0-9]+\.[0-9]+\.json\x00", remaining))
 
 
 def check_notes(path):

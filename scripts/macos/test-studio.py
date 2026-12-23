@@ -40,13 +40,19 @@ class Routing(unittest.TestCase):
         with patch("subprocess.run") as call:
             diff = call.return_value
             diff.returncode = 0
-            diff.stdout = b"distribution/notes.json\0"
+            diff.stdout = b"M\0distribution/notes.json\0"
             self.assertTrue(route["notes_only"](SHA, "HEAD"))
             self.assertFalse(route["notes_only"]("0" * 40, "HEAD"))
             diff.returncode = 1
             self.assertFalse(route["notes_only"](SHA, "HEAD"))
             diff.returncode = 0
-            diff.stdout += b"Package.swift\0"
+            history = diff.stdout
+            preview = b"distribution/upcoming/0.8.1.json\0"
+            diff.stdout = history + b"M\0" + preview
+            self.assertFalse(route["notes_only"](SHA, "HEAD"))
+            diff.stdout = history + b"D\0" + preview
+            self.assertTrue(route["notes_only"](SHA, "HEAD"))
+            diff.stdout += b"M\0Package.swift\0"
             self.assertFalse(route["notes_only"](SHA, "HEAD"))
 
     def test_ineligible_runs_always_hosted(self):

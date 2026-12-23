@@ -2,9 +2,10 @@
 
 Run `node --test scripts/macos/deliver/*.test.mjs` at the repository root on Node.js 24. The transport fixtures are in memory, use ephemeral Ed25519 keys and never issue network requests. They exercise the two distinct update entry points, a second simulated build, interruptions and stale writes. The synthetic bytes cannot pass the production trust check.
 
-## GitHub Releases for 0.8.0
+## GitHub Releases for 0.8.1
 
-The workflow selects `github` for 0.8.0 only. The app and its nested products
+The workflow selects `github` for 0.8.1 only. It requires the signed
+0.8.0 (17) predecessor and uses the larger of 18 and the release run number. The app and its nested products
 use ad hoc signatures. The workflow verifies the Sparkle feed and DMG against
 the public key from 0.5.0, checks the three GitHub draft assets, and reads
 them back again through the public latest URLs after promotion. Keep the
@@ -18,7 +19,8 @@ branch. Uploading a DMG or editing the GitHub release description alone does
 not update the changelog. Prepare English and Simplified Chinese copy with
 the release. Once the release is public, verify the final tag, the commit
 it resolves to and the GitHub release's UTC `published_at`. Append one entry
-with these values to the notes file in a follow-up commit. Keep the tag and
+with these values to the notes file and remove its matching upcoming
+preview in the same follow-up commit. Keep the tag and
 historical entries intact. Never publish a draft date or substitute a build
 timestamp.
 
@@ -31,14 +33,14 @@ enable a different download or component installation channel.
 
 ### Preparing the first transition
 
-The 0.8.1 release requires GitHub 0.8.0 (17) at both planning and delivery.
-Its build is the larger of 18 and the release workflow run number. Verify
+0.8.1 stays on GitHub. For a later transition, update both planning and
+delivery checks for the actual signed GitHub predecessor and next build. Verify
 the production signing and notarization configuration, the existing Sparkle
 key pair, and the download domain and bucket before tagging. Missing
 credentials or unavailable infrastructure stop the release. Keep 0.8.0
 available while those checks are pending.
 
-1. Prepare `distribution/upcoming/0.8.1.json` with `version`, `en` and `zh`.
+1. Prepare `distribution/upcoming/<version>.json` with `version`, `en` and `zh`.
    Follow the section names in [release history](../../../distribution/notes.json).
    Omit the tag, SHA and publication date until observed. Merge reviewed
    copy into the application default branch and reconcile the website's
@@ -49,7 +51,7 @@ available while those checks are pending.
    canonical URL and version in the title.
 
    ```sh
-   node --input-type=module -e "import {checkNotes} from './scripts/macos/deliver/downloads.mjs'; await checkNotes('https://aides.dev/changelog/0.8.1')"
+   node --input-type=module -e "import {checkNotes} from './scripts/macos/deliver/downloads.mjs'; await checkNotes('https://aides.dev/changelog/<version>')"
    ```
 
 3. After a successful first promotion, verify the GitHub transition release

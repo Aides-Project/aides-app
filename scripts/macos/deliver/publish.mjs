@@ -96,7 +96,7 @@ export async function deliver(input,{store,github,commit,save,key=publicKey}) {
 
 export async function deliverGitHub(input,{github,commit}) {
   const {m,tag,xml}=input
-  requireValid(m.version==='0.8.0' && m.build>16,'GitHub delivery is limited to 0.8.0 after build 16')
+  requireValid(m.version==='0.8.1' && m.build>17,'GitHub delivery is limited to 0.8.1 after build 17')
   await github.validateTag(tag,commit)
   const old=await github.latest(true)
   const summary={version:m.version,build:m.build,sha256:m.sha256,commit,tag}
@@ -104,8 +104,8 @@ export async function deliverGitHub(input,{github,commit}) {
     requireValid(old.digest===m.sha256 && old.xml.equals(xml),'Conflicting GitHub release')
     return {...summary,changed:false}
   }
-  requireValid(old.version==='0.7.4' && old.build===16,'Expected the signed 0.7.4 (16) GitHub predecessor')
-  const notes=readFileSync(new URL('./0.8.0.md',import.meta.url),'utf8').trim()
+  checkPredecessor(m.version,old)
+  const notes=readFileSync(new URL('./0.8.1.md',import.meta.url),'utf8').trim()
   const publish=await github.stage(input,commit,notes)
   await github.validateTag(tag,commit)
   const current=await github.latest(true)
