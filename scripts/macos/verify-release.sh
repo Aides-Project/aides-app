@@ -45,7 +45,7 @@ for flag in SUVerifyUpdateBeforeExtraction SURequireSignedFeed SUEnableAutomatic
     [[ "$(plist "$flag")" == true ]]
 done
 [[ "$(plist SUAllowsAutomaticUpdates)" == false ]]
-codesign --verify --deep --strict "$app"
+python3 -I "$(dirname "$0")/privacy.py" verify "$app"
 if [[ "$channel" == production ]]; then
     xcrun stapler validate "$app"
     spctl --assess --type execute --verbose=2 "$app"

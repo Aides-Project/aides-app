@@ -57,6 +57,7 @@ if [[ -n "$feed_url" || -n "$update_key" ]]; then
     export AIDES_ENABLE_SPARKLE=1
 fi
 
+python3 -I "$script_dir/privacy.py" check
 mkdir -p "$output_dir"
 output_dir="$(cd "$output_dir" && pwd -P)"
 stage="$(mktemp -d "$output_dir/.package.XXXXXX")"
@@ -144,6 +145,7 @@ if [[ -n "$feed_url" ]]; then
     plutil -insert SUAllowsAutomaticUpdates -bool NO "$contents/Info.plist"
 fi
 
+python3 -I "$script_dir/privacy.py" prepare "$app" "$stage/desktop.plist"
 sign=(codesign --force --sign "$identity")
 if [[ "$identity" != - ]]; then
     sign+=(--options runtime --timestamp)
@@ -172,8 +174,8 @@ if [[ -n "$framework" ]]; then
     fi
     "${sign[@]}" "$framework"
 fi
-"${sign[@]}" "$app"
-codesign --verify --deep --strict "$app"
+"${sign[@]}" --entitlements "$stage/desktop.plist" "$app"
+python3 -I "$script_dir/privacy.py" verify "$app"
 if [[ -x "$contents/Helpers/AidesLinuxVM" ]]; then
     bash "$script_dir/verify-linux-vm.sh" "$contents"
 fi

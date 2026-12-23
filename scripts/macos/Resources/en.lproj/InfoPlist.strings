@@ -1,0 +1,10 @@
+"NSCalendarsWriteOnlyAccessUsageDescription" = "Aides adds events you request to Calendar without reading your existing events.";
+"NSCalendarsFullAccessUsageDescription" = "Aides reads events in the calendars you choose and can create, edit or delete events at your request.";
+"NSRemindersFullAccessUsageDescription" = "Aides reads the lists you choose and can add, edit, complete or delete reminders at your request.";
+"NSContactsUsageDescription" = "Aides looks up names, phone numbers and email addresses and can add or update contacts you choose.";
+"NSPhotoLibraryAddUsageDescription" = "Aides saves images you choose to your photo library.";
+"NSPhotoLibraryUsageDescription" = "Aides browses the photos and albums you choose, saves selected images and organizes albums at your request.";
+"NSLocationUsageDescription" = "Aides uses this Mac’s location when you choose your current location on a map or for a route.";
+"NSAppleMusicUsageDescription" = "Aides shows your music library and can create playlists or add songs you select.";
+"NSAppleEventsUsageDescription" = "Aides controls Pages, Numbers, Keynote or Notes to read or edit the documents and notes you choose.";
+"NSLocalNetworkUsageDescription" = "Connect to your Aides server on your local network.";
