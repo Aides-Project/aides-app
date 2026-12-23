@@ -20,20 +20,24 @@ import Testing
         workspace.deviceID = peer
         workspace.files.board.host = host
         workspace.files.board.profiles = [.init(host, alias: "Studio", enabled: false), .init(peer, alias: "MacBook", enabled: false)]
+        let mail = UUID()
         let entry = ComponentJSON.object(["id": .string("files"), "name": .string("Files")])
         let item = ComponentJSON.object(["id": .string(install.uuidString), "manifest": .object([
             "id": .string("drive"), "name": .string("OneDrive"), "version": .string("1.0.0"), "connectors": .array([entry])]),
             "connectors": .object(["files": .object(["connections": .array([entry])])])])
+        let outlook = ComponentJSON.object(["id": .string(mail.uuidString), "manifest": .object([
+            "id": .string("outlook"), "name": .string("Outlook"), "version": .string("1.0.0")])])
         let binding = AccountBindingSummary(id: UUID(), area: UUID(), areaName: "School", enabled: true,
             rules: [UUID()], name: "Seminars", operations: ["list", "download"], ruleNames: ["Read course updates"])
-        func row(_ name: String, id: UUID, status: AccountConnectionStatus) -> AccountConnectionSummary {
-            .init(id: id, installation: name == "OneDrive" ? install : UUID(), component: name,
-                  entry: name == "OneDrive" ? "files" : "mail", declaration: name.lowercased(), method: "oauth",
-                  name: "Example", scopes: ["read"], owner: host, paused: false, status: status, bindings: [binding], canReauthorize: true)
+        func row(_ name: String, id: UUID, status: AccountConnectionStatus, pending: Bool = false) -> AccountConnectionSummary {
+            .init(id: id, installation: name == "OneDrive" ? install : (name == "Outlook" ? mail : UUID()), component: name,
+                  entry: name == "Outlook" ? "mail" : "files", declaration: name.lowercased(), method: "oauth",
+                  name: "Example", scopes: ["read"], owner: host, paused: false, status: status, bindings: [binding],
+                  canReauthorize: true, pendingRecovery: pending)
         }
         let school = WorkspaceAccountSummary(id: account, provider: "Microsoft", name: "Example University", paused: false,
             category: .education, expectedExpiry: "2027-08-11", reminderEnabled: true,
-            connections: [row("OneDrive", id: connection, status: .reauthorizationRequired), row("Outlook", id: UUID(), status: .active)])
+            connections: [row("OneDrive", id: connection, status: .reauthorizationRequired), row("Outlook", id: UUID(), status: .active, pending: true)])
         let personal = WorkspaceAccountSummary(id: UUID(), provider: "Microsoft", name: "Personal", paused: false,
             category: .personal, expectedExpiry: nil, reminderEnabled: false, connections: [row("Outlook", id: UUID(), status: .active)])
         let other = WorkspaceAccountSummary(id: UUID(), provider: "Google", name: "Family", paused: true,
@@ -44,7 +48,7 @@ import Testing
             switch fields["action"] {
             case .string("revision"): return .object(["revision": .number(7), "accountDirectory": .number(1)])
             case .string("catalog"):
-                return .object(["workspaceID": .string(workspaceID.uuidString), "revision": .number(7), "installations": .array([item])])
+                return .object(["workspaceID": .string(workspaceID.uuidString), "revision": .number(7), "installations": .array([item, outlook])])
             case .string("accounts"): return response
             case .string("accountReceipts"): return .object(["receipts": .array([])])
             case .string("accountImpact"):
@@ -92,6 +96,12 @@ import Testing
                 await detail.refresh()
                 try await capture("detail", AccountsPane(workspace: workspace, workspaceID: workspaceID, client: detail,
                     location: .init(workspace: workspaceID, destination: .connection(connection)), navigate: { _ in }))
+                try await capture("recovery", AccountRecoverySheet(workspace: workspace,
+                    client: ComponentClient(area: nil, transport: transport),
+                    target: .init(workspace: workspaceID, account: school.id)))
+                try await capture("recovery-paused", AccountRecoverySheet(workspace: workspace,
+                    client: ComponentClient(area: nil, transport: transport),
+                    target: .init(workspace: workspaceID, account: other.id)))
                 await client.refresh()
                 let draft = AccountMetadataDraft(school, workspace: workspaceID, revision: 7)
                 let editor = AccountMetadataEditor(client: client, initial: draft, currentWorkspace: { workspaceID }, completion: {})

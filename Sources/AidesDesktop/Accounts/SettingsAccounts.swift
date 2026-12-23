@@ -36,6 +36,7 @@ struct AccountsPane: View {
     @ViewState private var snapshot: AccountsSnapshot?
     @ViewState private var filter = AccountsSnapshot.Filter.all
     @ViewState private var accountEditor: AccountConnectTarget?
+    @ViewState private var recovery: AccountRecoveryTarget?
     @ViewState private var retirement: AccountRetirementRequest?
     @ViewState private var pause: ComponentConfirmation?
     @ViewState private var receipts = [AccountActionReceipt]()
@@ -94,17 +95,20 @@ struct AccountsPane: View {
         .disabled(client.busy || loading)
         .task(id: refresh) { await load() }
         .onChange(of: workspace.state.revision) {
-            if !editingMetadata && !client.busy && accountEditor == nil && retirement == nil { reload() }
+            if !editingMetadata && !client.busy && accountEditor == nil && retirement == nil && recovery == nil { reload() }
         }
         .onChange(of: client.busy) {
             // Nested editors can replace the catalog before their sheet dismisses.
             if !editingMetadata, !client.busy, let snapshot, snapshot.directory.revision != client.revision,
-               accountEditor == nil, retirement == nil { reload() }
+               accountEditor == nil, retirement == nil, recovery == nil { reload() }
         }
         .onDisappear { client.invalidate() }
         .sheet(item: $accountEditor, onDismiss: reload) { target in
             ComponentAccountEditor(workspace: workspace, client: client, revision: target.revision,
                                    item: target.item, entry: target.entry)
+        }
+        .sheet(item: $recovery, onDismiss: reload) { target in
+            AccountRecoverySheet(workspace: workspace, client: client, target: target)
         }
         .sheet(item: $retirement, onDismiss: reload) { request in
             AccountReviewSheet(request: request, client: client) { result in
@@ -132,7 +136,8 @@ struct AccountsPane: View {
         if let location {
             if let account = value.account(at: location) {
                 AccountDetails(workspace: workspace, client: client, directory: value.directory, account: account,
-                               highlighted: highlighted, pause: confirmPause, retire: { retirement = $0 }, reload: reload) { active in
+                               highlighted: highlighted, pause: confirmPause, recover: { recovery = $0 },
+                               retire: { retirement = $0 }, reload: reload) { active in
                     // Refresh after closing. A remote edit must not unmount an open
                     // draft. The host still checks the original revision at save.
                     editingMetadata = active

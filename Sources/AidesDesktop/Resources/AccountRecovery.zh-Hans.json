@@ -1,4 +1,13 @@
 {
+  "Previous scopes · [[1]]": "原授权范围 · [[1]]",
+  "Reauthorize this account…": "为此账户重新授权…",
+  "Reauthorize this account": "为此账户重新授权",
+  "Resume this account in account details before signing in again.": "请先在账户详情中恢复此账户，再重新登录。",
+  "This account has no connections.": "此账户没有连接。",
+  "Sign in to each connection separately. Review its previous access before restoring any bindings.": "请逐条登录，并在恢复绑定前检查该连接的原有权限。",
+  "Resume this connection in account details before signing in again.": "请先在账户详情中恢复此连接，再重新登录。",
+  "The original component is unavailable. Check its installation and reload.": "原组件不可用。请检查安装状态后重新加载。",
+  "This connection cannot verify the original identity. Manage it separately in account details.": "此连接无法核实原身份。请在账户详情中单独管理。",
   "Resource selections to clear: [[1]]": "将清除的资源选择数：[[1]]",
   "Review previous access…": "检查原有访问权限…",
   "Review previous access": "检查原有访问权限",
