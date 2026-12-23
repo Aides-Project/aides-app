@@ -5,7 +5,7 @@ import Testing
 @testable import AidesServer
 
 struct HTTPAccountTests {
-    private func install(_ f: AccountFixture) async throws -> UUID {
+    func install(_ f: AccountFixture) async throws -> UUID {
         let manifest = #"""
         {"id":"legacy","name":"Legacy","schemaVersion":1,"minAidesVersion":"0.8.0","version":"1.0.0",
          "connectors":[{"id":"web","name":"Web","entry":"connector/web.json"}],
