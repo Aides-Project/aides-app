@@ -14,9 +14,11 @@ struct ModelTaskApproval: Sendable {
     // Do not keep the payload or a workspace alive in the expiry task.
     static func scheduleExpiry(_ id: UUID, store: StateStore<ServerState>) {
         Task { [weak store] in
-            try await Task.sleep(for:.seconds(300))
+            try? await Task.sleep(for:.seconds(300))
             guard let store, await store.snapshot().context.modelApprovals[id] != nil else { return }
-            try await store.update { state in
+            // Authority expires independently of disk availability. A failed
+            // best-effort cleanup is retried on the next state revision.
+            try? await store.update { state in
                 state.context.modelApprovals[id] = nil
             }
         }
