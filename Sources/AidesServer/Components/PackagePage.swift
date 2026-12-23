@@ -64,7 +64,7 @@ private struct PageContract {
         let targets = Set((manifest["views"]?.list ?? []).compactMap { $0["id"]?.stringValue })
         if let target = page["target"], !targets.contains(target.text) { throw error("target") }
         guard sources.isEmpty && actions.isEmpty || selected.count == 1 else { throw error("dataSources") }
-        let operations = definitions[selected.first?["entry"]?.text ?? ""]?["operations"]?.list ?? []
+        let operations = selected.flatMap { definitions[$0["entry"]?.text ?? ""]?["operations"]?.list ?? [] }
         if operations.contains(where: { $0["execution"]?["profile"]?["id"] == .string("apple.weather") }),
            !AppleRoute.acceptsWeatherPage(page) { throw error("dataSources") }
         var sourceShapes = [String:CJ](), actionShapes = [String:CJ]()

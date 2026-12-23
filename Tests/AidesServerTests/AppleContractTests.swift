@@ -74,10 +74,14 @@ struct AppleContractTests {
         }
     }
 
-    @Test func appleWeatherPageVectorsMatchBothNativeSurfaces() throws {
+    private func weatherPages() throws -> [CJ] {
         let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .appending(path: "Fixtures/ComponentContract/apple-weather-pages.json")
-        let pages = try JSONDecoder().decode([CJ].self, from: Data(contentsOf: url))
+        return try JSONDecoder().decode([CJ].self, from: Data(contentsOf: url))
+    }
+
+    @Test func appleWeatherPageVectorsMatchBothNativeSurfaces() throws {
+        let pages = try weatherPages()
         let rows = try cases()
         let row = try #require(rows.first { $0["name"] == .string("apple.weather.forecast") })
         let connector = try #require(row["connector"])
@@ -126,6 +130,56 @@ struct AppleContractTests {
         for cloud in [false, true] {
             #expect(throws: (any Error).self) {
                 try AppleHost.selection(op, caller: "agent", binding: binding, settings: settings, state: state, cloud: cloud)
+            }
+        }
+    }
+
+    @Test func forecastHostRechecksTheInstalledPageBeforeDispatch() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let fixture = try await AppleSourceFixture(f)
+        let rows = try cases()
+        let row = try #require(rows.first { $0["name"] == .string("apple.weather.forecast") })
+        let op = try #require(row["connector"]?["operations"]?.list.first)
+        var state = await f.service.store.snapshot()
+        let key = fixture.instance.uuidString
+        let initial = try #require(state.installed?[key])
+        let manifest = try JSONDecoder().decode(ComponentManifest.self, from: Data(#"""
+        {"id":"synthetic","name":"Demo","schemaVersion":1,"minAidesVersion":"0.8.1","version":"1.0.0",
+         "connectors":[{"id":"source","name":"Source","entry":"connector/source.json"}],
+         "views":[{"id":"panel","name":"Panel","entry":"views/panel.json","requires":["connector:source"]}],
+         "widgets":[{"id":"panel","name":"Panel","entry":"widgets/panel.json","requires":["connector:source"]}]}
+        """#.utf8))
+        state.installed?[key] = InstalledComponent(manifest: manifest, source: initial.source, hashes: [:],
+            generation: initial.generation, installation: initial.installation, github: initial.github,
+            digest: initial.digest, definitions: ["connector/source.json":try #require(row["connector"])])
+        var raw = fixture.scope
+        raw["projects"] = .array([])
+        raw["operations"] = .array([.string("forecast")])
+        let ticket = try fixture.choose(raw, state: &state)
+        let binding = try fixture.save(raw, ticket: ticket.invocation.id, in: &state)
+        let settings = try #require(state.components.settings[binding.id])
+        let workspace = try #require(state.workspaceID)
+        let gateway = OperationGateway(registry: fixture.registry)
+        let pages = try weatherPages()
+        for kind in [EntryKind.view, .widget] {
+            let page = ComponentBinding(area: fixture.area, component: key, kind: kind, entry: "panel")
+            let path = kind.rawValue + "s/panel.json"
+            func request(_ readOnly: Bool) throws -> AppleHost {
+                let id = UUID()
+                let payload = CJ.object(["requestID":.id(id), "workspaceID":.id(workspace), "action":.string("invoke"),
+                    "binding":.id(page.id), "source":.string("forecast"), "operation":.string("forecast"),
+                    "readOnly":.bool(readOnly), "input":.object([:])])
+                let call = ComponentInvocation(device:f.peer, source:.page(page), binding:binding,
+                    payload:payload, settings:settings, id:id, store:f.service.store, gateway:gateway,
+                    host:f.service.host, areaEpoch:nil)
+                return try AppleHost(call, op:op, grant:"", state:state)
+            }
+            for test in pages {
+                state.installed?[key]?.definitions?[path] = test["page"]
+                let accepted = (try? request(true)) != nil
+                #expect(accepted == (test["valid"] == .bool(true)))
+                #expect(throws: (any Error).self) { try request(false) }
             }
         }
     }
