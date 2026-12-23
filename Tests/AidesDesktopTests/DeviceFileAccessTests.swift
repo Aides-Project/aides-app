@@ -1,7 +1,6 @@
 import AidesCore
 import Darwin
 import Foundation
-import Synchronization
 import Testing
 @testable import AidesDesktop
 
@@ -119,5 +118,71 @@ struct DeviceFileAccessTests {
         #expect(try Data(contentsOf: target) == original)
         #expect(try Data(contentsOf: file) == original)
         #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).count == 2)
+    }
+
+    @Test func changedDestinationBeforeReadbackSurvivesUncertainReceipt() async throws {
+        let file = try setup()
+        defer { try? cleanup() }
+        let target = directory.appending(path: "review.txt")
+        let external = Data("Other device's new revision".utf8)
+        let files = Files(check: {
+            if FileManager.default.fileExists(atPath: target.path) {
+                try external.write(to: target, options: .atomic)
+            }
+        })
+        await #expect(throws: AppleFailure.unknown) {
+            try await files.saveCopy(original, to: directory, revision: Files.metadata(directory).revision, name: "review.txt")
+        }
+        #expect(try Data(contentsOf: target) == external)
+        #expect(try Data(contentsOf: file) == original)
+    }
+
+    @Test func competingCopiesNeverReplaceTheWinner() async throws {
+        let file = try setup()
+        defer { try? cleanup() }
+        let destination = directory.appending(path: "race.txt")
+        let revision = try Files.metadata(directory).revision
+        let winner = try await withThrowingTaskGroup(of: Data?.self) { group in
+            for data in [Data("left".utf8), Data("right".utf8)] {
+                group.addTask {
+                    do {
+                        _ = try await Files(check: {}).saveCopy(data, to: directory, revision: revision, name: "race.txt")
+                        return data
+                    } catch AppleFailure.conflict { return nil }
+                }
+            }
+            var writes = [Data]()
+            for try await result in group { if let result { writes.append(result) } }
+            #expect(writes.count == 1)
+            return try #require(writes.first)
+        }
+        #expect(try Data(contentsOf: destination) == winner)
+        #expect(try Data(contentsOf: file) == original)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).count == 2)
+    }
+
+    @Test func offlineReceiptRequiresAPositiveICloudSignal() async throws {
+        let file = try setup()
+        defer { try? cleanup() }
+        let local = try Files.metadata(file)
+        #expect(local.offlineReceipt().state == .local)
+        let unknown = try Files.metadata(file, iCloud: true)
+        #expect(unknown.state == .unknown && unknown.offlineReceipt().state == .unknown)
+        // Keep normal local metadata for the byte comparison. Inject a stale
+        // cloud confirmation only at receipt time for the newly saved file.
+        let provider = DeviceFileProvider(inspect: { url, expected in
+            let snapshot = try DeviceFileSnapshot.inspect(url, iCloud: false)
+            let value = snapshot.metadata
+            let parent = value.isDirectory
+            guard parent || expected else { return snapshot }
+            let cloud = DeviceFileMetadata(state: .synced, revision: value.revision, byteCount: value.byteCount,
+                                           isDirectory: parent, isPackage: false, isLocal: true,
+                                           isUbiquitous: true, issue: nil)
+            return DeviceFileSnapshot(metadata: cloud, contentStamp: snapshot.contentStamp)
+        }, online: { false })
+        let receipt = try await Files(provider: provider, check: {})
+            .saveCopy(original, to: directory, revision: Files.metadata(directory).revision, name: "offline.txt")
+        #expect(receipt.isLocal)
+        #expect(receipt.state == .pendingUpload && receipt.issue == "offline")
     }
 }

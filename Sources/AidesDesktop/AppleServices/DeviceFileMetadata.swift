@@ -19,6 +19,15 @@ struct DeviceFileMetadata: Sendable {
     let isLocal: Bool
     let isUbiquitous: Bool
     let issue: String?
+
+    /// This inference applies only to a freshly verified local write, never to
+    /// directory listings or API copies outside the selected iCloud account.
+    func offlineReceipt() -> Self {
+        guard isUbiquitous, isLocal, state != .conflict, state != .error else { return self }
+        return Self(state: .pendingUpload, revision: revision, byteCount: byteCount,
+                    isDirectory: isDirectory, isPackage: isPackage, isLocal: true,
+                    isUbiquitous: true, issue: "offline")
+    }
 }
 
 struct DeviceFileCloud: Sendable {
@@ -85,7 +94,8 @@ struct DeviceFileSnapshot: Sendable {
     }
 
     static func inspect(_ url: URL, iCloud: Bool) throws -> Self {
-        guard url.isFileURL, url.baseURL == nil, !url.pathComponents.contains(".."),
+        guard url.isFileURL, url.host(percentEncoded: false)?.isEmpty != false, url.baseURL == nil,
+              !url.pathComponents.contains(".."), !url.pathComponents.contains("."),
               !url.path.contains("\0"), (try? ComponentFilePin.validate(url.lastPathComponent)) != nil
         else { throw AppleFailure.invalid }
         do {

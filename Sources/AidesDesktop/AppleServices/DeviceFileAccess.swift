@@ -91,7 +91,7 @@ extension DeviceFileCoordinator {
             let current = try provider.inspect(url, iCloud).metadata
             guard current.revision == ready.revision, current.isLocal, current.state != .conflict,
                   current.byteCount == size, !current.isDirectory, !current.isPackage else { throw AppleFailure.conflict }
-            if current.isUbiquitous, NSFileVersion.unresolvedConflictVersionsOfItem(at: url)?.isEmpty == false {
+            if current.isUbiquitous, NSFileVersion.unresolvedConflictVersionsOfItem(at: url)?.isEmpty != true {
                 throw AppleFailure.conflict
             }
             guard let pin = try? ComponentFilePin.choose(url, directory: false), let stamp = pin.version,
@@ -127,6 +127,9 @@ extension DeviceFileCoordinator {
         let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
         let stamp: String
         do {
+            // Never ask an existing document's presenter for write access,
+            // even if it would later be rejected by the exclusive rename.
+            try ChatAttachmentFiles.withDirectory(in: folder) { try Disk.vacant(name, in: $0) }
             stamp = try await DeviceFileAccess(self).run(target, writing: true) { access in
                 let current = try provider.inspect(folder, iCloud).metadata
                 guard current.revision == revision, current.state != .conflict else { throw AppleFailure.conflict }
@@ -173,6 +176,10 @@ extension DeviceFileCoordinator {
             let receipt = try provider.inspect(target, iCloud || initial.isUbiquitous)
             guard receipt.contentStamp == stamp, receipt.metadata.revision == installed.metadata.revision else {
                 throw AppleFailure.unknown
+            }
+            if receipt.metadata.isUbiquitous, !(await provider.online()) {
+                try await validate()
+                return receipt.metadata.offlineReceipt()
             }
             return receipt.metadata
         } catch { throw AppleFailure.unknown }

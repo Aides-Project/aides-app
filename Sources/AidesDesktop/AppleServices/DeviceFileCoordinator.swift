@@ -84,7 +84,10 @@ struct DeviceFileCoordinator: Sendable {
         guard file.state != .conflict else { throw AppleFailure.conflict }
         if file.isLocal {
             try await validate()
-            return file
+            let verified = try provider.inspect(url, iCloud).metadata
+            guard verified.revision == revision, verified.state != .conflict, verified.isLocal,
+                  verified.isUbiquitous == file.isUbiquitous else { throw AppleFailure.conflict }
+            return verified
         }
         guard file.isUbiquitous, allowDownload else { throw Self.failure(file.issue) }
         guard let size = file.byteCount else { throw AppleFailure.unavailable }
