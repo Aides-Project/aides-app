@@ -109,7 +109,8 @@ struct AccountDetails: View {
             } else {
                 ForEach(connection.bindings) { binding in bindingSummary(binding) }
             }
-            AccountRecoveryControls(workspace: workspace, client: client, revision: directory.revision,
+            AccountRecoveryControls(workspace: workspace, client: client, workspaceID: directory.workspaceID,
+                                    revision: directory.revision,
                                     account: account, connection: connection, completion: reload)
             SettingsActions { connectionActions(connection) }
         }
