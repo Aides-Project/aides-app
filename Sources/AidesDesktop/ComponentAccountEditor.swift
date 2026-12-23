@@ -66,6 +66,12 @@ struct ComponentAccountDraft {
                 else { return nil }
             }
         }
+        if entry == GmailAgentPermissions.entry || declaration == GmailAgentPermissions.entry ||
+            replacing?.text("declaration") == GmailAgentPermissions.entry {
+            guard replacing == nil, entry == GmailAgentPermissions.entry, declaration == entry,
+                  GmailAgentPermissions.matches(choices), method == "oauth",
+                  GmailAgentPermissions.validSelection(scopes) else { return nil }
+        }
         var payload = [String:ComponentJSON]()
         if let replacing {
             guard replacing.text("installation") == installation, replacing.text("entry") == entry,
@@ -278,6 +284,8 @@ struct ComponentAccountEditor: View {
                 .desktopUIFont(.callout)
             if oauthMail != nil {
                 MailAccountPermissions(profile:nil,scopes:oauthScopes,draft:$draft)
+            } else if entry.fieldID == GmailAgentPermissions.entry {
+                GmailAgentAccountPermissions(scopes:oauthScopes,draft:$draft)
             } else {
                 ForEach(oauthScopes,id:\.self) { scope in
                     Toggle(isOn:Binding(get:{ draft.scopes.contains(scope) },set:{ enabled in
