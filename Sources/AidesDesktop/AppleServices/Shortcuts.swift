@@ -12,7 +12,7 @@ typealias ShortcutView = @MainActor (ShortcutIdentity) async throws -> Void
 protocol ShortcutPicker: AnyObject {
     func choose(_ catalog: ShortcutCatalog, actions: Set<String>, expires: Date,
                 view: @escaping ShortcutView) async throws -> ShortcutChoice
-    func file(for choice: ShortcutChoice, expires: Date) async throws -> ComponentFilePin
+    func file(for choice: ShortcutChoice, expires: Date, check: @escaping ShortcutCheck) async throws -> ComponentFilePin
     func cancel()
 }
 
@@ -78,7 +78,7 @@ final class AppleShortcutsAdapter: AppleServiceAdapter {
         let input: ShortcutPayload
         if scope.input == .file {
             let choice = ShortcutChoice(item: item, scope: scope)
-            input = .file(try await picker.file(for: choice, expires: request.expires))
+            input = .file(try await picker.file(for: choice, expires: request.expires, check: check))
             try await check()
         } else if let text { input = .text(text) }
         else { input = .none }

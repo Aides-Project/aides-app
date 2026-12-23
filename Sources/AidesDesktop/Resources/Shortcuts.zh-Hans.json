@@ -7,7 +7,9 @@
   "Choose one local UTF-8 .txt file up to 128 KiB. The shortcut may send its contents outside this Mac.": "请选择一个不超过 128 KiB 的本机 UTF-8 .txt 文件。快捷指令可能会将文件内容发送到这台 Mac 之外。",
   "Choose a shortcut…": "选择快捷指令…",
   "View in Shortcuts": "在快捷指令中查看",
-  "Briefly describe what this shortcut is for (up to 64 UTF-8 bytes).": "简述这条快捷指令的用途（最多 64 个 UTF-8 字节）。",
+  "For example, format meeting notes": "例如，整理会议记录格式",
+  "Enter a short purpose without links or extra spaces (up to 64 UTF-8 bytes).": "请简述用途，不要包含链接或首尾空格（最多 64 个 UTF-8 字节）。",
+  "Connecting does not run the shortcut. Its steps can change and may send data externally or modify files. Review the steps before each run.": "连接时不会运行快捷指令。它的步骤可能变化，也可能向外发送数据或修改文件。每次运行前请核对步骤。",
   "Shortcut input": "快捷指令输入",
   "Aides cannot verify this shortcut’s steps or destinations. It may send data externally or change files. Review its current steps before approving this run.": "Aides 无法核实这条快捷指令的步骤和目标。它可能向外发送数据或修改文件。请在批准本次运行前核对当前步骤。",
   "Use this shortcut": "使用这条快捷指令"
