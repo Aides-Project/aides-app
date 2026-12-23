@@ -3,14 +3,14 @@ import Foundation
 
 enum AutomationCommand: String {
     case get = "coregetd", count = "corecnte", make = "corecrel", set = "coresetd"
-    case open = "aevtodoc", save = "coresave"
+    case open = "aevtodoc", save = "coresave", close = "coreclos", exists = "coredoex"
     case pagesExport = "Pgstexpo", numbersExport = "Nmstexpo", keynoteExport = "Knstexpo"
     case duplicate = "coreclon", move = "coremove", sort = "NmTbSORT", chart = "KntcAddc"
     case rowAbove = "NMTbARab", rowBelow = "NMTbARaf", columnBefore = "NMTbACbf"
     case columnAfter = "NMTbACaf", remove = "NmTbDLT "
     case start = "KnstplaY", stop = "KnststoP", next = "KntcsteF", previous = "KntcsteB", show = "noteshow"
 
-    var changesState: Bool { self != .get && self != .count }
+    var changesState: Bool { self != .get && self != .count && self != .exists }
 }
 
 /// One non-Sendable transaction, tied to a single verified process and a
@@ -26,6 +26,9 @@ final class AutomationSession {
     private let preflight: (Bool) throws -> Void
     private let terms: Set<String>
     private var document: AEObject?
+    private var stagedCopy: AutomationCopy?
+    private enum CopyState { case initial, saved, reopened, closed }
+    private var copyState = CopyState.initial
     private var unconfirmed = false
     private var readBack = false
     private var sentMutation = false
@@ -58,7 +61,7 @@ final class AutomationSession {
         defer { finished = true }
         do {
             let result = try body(self)
-            guard !unconfirmed else { throw AppleFailure.unknown }
+            guard !unconfirmed, copyState != .saved, copyState != .reopened else { throw AppleFailure.unknown }
             try preflight(true)
             return result
         } catch {
@@ -75,10 +78,11 @@ final class AutomationSession {
 
     @discardableResult
     private func send(_ command: AutomationCommand, _ parameters: [String: D], evidence: Bool = true,
-                      pin: AutomationFile? = nil) throws -> AEReply {
+                      pin: AutomationFile? = nil, validate: (() throws -> Void)? = nil) throws -> AEReply {
         guard !finished else { throw AppleFailure.revoked }
         try preflight(command.changesState || (unconfirmed && !readBack))
         if let pin { try files.require(pin, target: target) }
+        try validate?()
         if command.changesState {
             unconfirmed = true
             readBack = false
@@ -161,7 +165,7 @@ final class AutomationSession {
 
     private func mutable(_ object: AEObject, kinds: Set<AEKind> = []) throws {
         try requireScope(object)
-        guard let document, object.steps.starts(with: document.steps),
+        guard copyState == .initial, let document, object.steps.starts(with: document.steps),
               !["templates", "open", "inspect", "export", "savecopy", "present", "next", "previous", "stop"].contains(operation),
               kinds.isEmpty || object.kind.map(kinds.contains) == true else { throw AppleFailure.unauthorized }
     }
@@ -295,7 +299,8 @@ final class AutomationSession {
         let allowed: Set<AEField>
         switch type {
         case .document:
-            guard operation == "create", parent == .application, target.nativeExtension != nil, document == nil else {
+            guard operation == "create", parent == .application, target.nativeExtension != nil,
+                  document == nil, copyState == .initial else {
                 throw AppleFailure.unauthorized
             }
             allowed = target == .keynote ? [.documentTheme, .width, .height] : [.documentTemplate]
@@ -341,27 +346,96 @@ final class AutomationSession {
     }
 
     func open(_ copy: URL) throws -> AEObject {
-        guard target.nativeExtension != nil, document == nil,
+        guard target.nativeExtension != nil, document == nil, copyState == .initial,
               !["templates", "next", "previous", "stop"].contains(operation) else { throw AppleFailure.unauthorized }
-        let result = try send(.open, ["----": D.aeList([D(fileURL: copy)])], pin: .document(copy))
-        let object = try AEObject.application.child(.document, result.selector(.document))
-        guard let id = object.id, try metadata(.id, object).text() == id,
-              try metadata(.file, object).url().standardizedFileURL.path == copy.standardizedFileURL.path,
-              try !metadata(.modified, object).bool(), try !metadata(.protectedDocument, object).bool() else {
-            throw AppleFailure.conflict
+        try files.require(.document(copy), target: target)
+        return try openCopy(AutomationCopy(copy, target: target))
+    }
+
+    // Count without enumerating identities, titles, or other document contents.
+    // Reusing an already-open window is not evidence of ownership.
+    private func documentCount() throws -> Int {
+        let count = try send(.count, ["----": D.null(), "kocl": D(typeCode: automationCode("docu"))],
+                             evidence: false).int()
+        guard (0...100_000).contains(count) else { throw AppleFailure.conflict }
+        return count
+    }
+
+    private func openCopy(_ copy: AutomationCopy) throws -> AEObject {
+        let previous = try documentCount()
+        let result = try send(.open, ["----": D.aeList([D(fileURL: copy.url)])]) { [self] in
+            if copyState == .initial { try files.require(.document(copy.url), target: target) }
+            try copy.requireUnchanged()
         }
+        let object = try AEObject.application.child(.document, result.selector(.document))
+        guard try documentCount() == previous + 1 else { throw AppleFailure.conflict }
+        try requireClean(object, copy: copy)
         document = object
+        stagedCopy = copy
         return object
     }
 
+    private func requireClean(_ object: AEObject, copy: AutomationCopy) throws {
+        guard let id = object.id, !id.isEmpty, try metadata(.id, object).text() == id else {
+            throw AppleFailure.conflict
+        }
+        let file = try metadata(.file, object).url()
+        guard [nil, "", "localhost"].contains(file.host), file.query == nil, file.fragment == nil,
+              file.standardizedFileURL.path == copy.url.path,
+              try !metadata(.protectedDocument, object).bool(),
+              try !metadata(.modified, object).bool() else { throw AppleFailure.conflict }
+        try copy.requireUnchanged()
+    }
+
     func save(_ document: AEObject, to output: URL) throws {
-        guard document == self.document, output.pathExtension.lowercased() == target.nativeExtension,
+        guard document == self.document, copyState == .initial, output.pathExtension.lowercased() == target.nativeExtension,
               !["open", "inspect", "export", "present", "next", "previous", "stop"].contains(operation) else {
             throw AppleFailure.unauthorized
         }
         try send(.save, ["----": D.aeReference(document), "kfil": D(fileURL: output)], pin: .output(output))
-        guard try metadata(.file, document).url().standardizedFileURL.path == output.standardizedFileURL.path,
-              try !metadata(.modified, document).bool() else { throw AppleFailure.unknown }
+        copyState = .saved
+        stagedCopy = nil
+        let copy = try files.savedCopy(output, target: target)
+        try requireClean(document, copy: copy)
+        stagedCopy = copy
+    }
+
+    /// Only the exact native save in this session can be reopened. A second
+    /// "open" on a still-open document would just read the in-memory model.
+    func reopen(_ document: AEObject, at output: URL) throws -> AEObject {
+        guard copyState == .saved, self.document == document, let copy = stagedCopy, copy.url == output else {
+            throw AppleFailure.unauthorized
+        }
+        try closeCopy(document, copy: copy)
+        let result = try openCopy(copy)
+        copyState = .reopened
+        return result
+    }
+
+    func finishCopy(_ document: AEObject) throws {
+        guard self.document == document, let copy = stagedCopy,
+              copyState == .reopened || (copyState == .initial && ["inspect", "export"].contains(operation))
+        else { throw AppleFailure.unauthorized }
+        // A close receipt must never stand in for the adapter's content check.
+        guard !unconfirmed else { throw AppleFailure.unknown }
+        try closeCopy(document, copy: copy)
+        copyState = .closed
+        unconfirmed = false
+    }
+
+    private func closeCopy(_ object: AEObject, copy: AutomationCopy) throws {
+        // Check after the last lease refresh. Never save or discard changes
+        // on the user's behalf. "ask" + neverInteract fails closed for edits
+        // arriving between the modified check and the close command.
+        let ref = try D.aeReference(object)
+        try send(.close, ["----": ref, "savo": D(enumCode: automationCode("ask "))]) { [self] in
+            if target == .keynote, try metadata(.playing, .application).bool() { throw AppleFailure.busy }
+            try requireClean(object, copy: copy)
+        }
+        document = nil
+        stagedCopy = nil
+        guard try !send(.exists, ["----": ref], evidence: false).bool() else { throw AppleFailure.unknown }
+        try copy.requireUnchanged()
     }
 
     func export(_ document: AEObject, to output: URL, as format: AEExport) throws {

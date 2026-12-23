@@ -9,16 +9,18 @@ import Testing
     let action = ComponentJSON.object(["id":.string("click"),"operation":.string("preview")])
 
     private func setup(_ profile: ComponentStorageProfile, granted: Bool = true,
-                       approval: Bool = false) async throws -> (ComponentClient,ComponentJSON) {
-        let drive = profile == .onedrive
-        let permission = drive ? "drive.download" : "dav.read"
+                       approval: Bool = false, remote: Bool = false) async throws -> (ComponentClient,ComponentJSON) {
+        let drive = profile != .webdav
+        let name = remote ? "previewfile" : "preview"
+        let service = drive || remote
+        let permission = profile == .googledrive ? "drive.read" : drive ? "drive.download" : "dav.read"
         let scopes = [profile.required] + (granted ? [permission] : [])
         let execution = ComponentJSON.object(["adapter":.string("host"),"version":.number(1),
-            "capability":.string(drive ? "service" : "file"),"action":.string(drive ? "read" : "preview")])
-            .updating("profile",drive ? .object(["id":.string(profile.rawValue)]) : nil)
-        let op = ComponentJSON.object(["id":.string("preview"),"execution":execution,"availability":.array([.string("view")]),
+            "capability":.string(service ? "service" : "file"),"action":.string(service ? "read" : "preview")])
+            .updating("profile",service ? .object(["id":.string(profile.rawValue)]) : nil)
+        let op = ComponentJSON.object(["id":.string(name),"execution":execution,"availability":.array([.string("view")]),
             "output":.object(["properties":.object(["preview":.object(["type":.string("object")])])])])
-            .updating("connection",drive ? .string(profile.rawValue) : nil)
+            .updating("connection",service ? .string(profile.rawValue) : nil)
         let account = ComponentJSON.object(["id":.string("account"),"name":.string("Studio"),"installation":.string("I"),
             "origin":.string(profile.origin),"entry":.string(profile.rawValue),"method":.string(profile.method),
             "scopes":.array(scopes.map(ComponentJSON.string)),"declaration":.string(profile.rawValue)])
@@ -28,7 +30,7 @@ import Testing
             .updating("connectorVersion",.number(1))
         let connector = binding.updating("id",.string("connector")).updating("kind",.string("connector"))
             .updating("entry",.string(profile.rawValue)).updating("connection",.string("account"))
-            .updating("resources",.array([.string(drive ? "D/F" : "dav")])).updating("operations",.array([.string("preview")]))
+            .updating("resources",.array([.string(profile == .googledrive ? "Id_A" : drive ? "D/F" : "dav")])).updating("operations",.array([.string(name)]))
         let package = ComponentJSON.object(["id":.string("I"),"connectors":.object([profile.rawValue:.object(["operations":.array([op])])])])
         let catalog = ComponentJSON.object(["revision":.number(1),"installations":.array([package]),
             "connections":.array([account]),"bindings":.array([page,connector])])
@@ -44,6 +46,22 @@ import Testing
         }
         await client.refresh()
         return (client,page)
+    }
+
+    @Test func googleDrivePreviewRequiresReadButNoLocalFolderAndIsPurged() async throws {
+        for granted in [false,true] {
+            let (client,page) = try await setup(.googledrive,granted:granted,approval:true)
+            #expect(client.storageRead(action,page:page) == granted)
+            var output = sample
+            if granted {
+                _ = try client.consumeFilePreview(&output,action:action,page:page,submittedEpoch:client.epoch)
+                #expect(output["preview"] == nil && !output.prettyJSON.contains("A123"))
+            } else {
+                #expect(throws:ServerError.self) {
+                    try client.consumeFilePreview(&output,action:action,page:page,submittedEpoch:client.epoch)
+                }
+            }
+        }
     }
 
     @Test func onlyLiveOneDrivePreviewsAreProjectedBeforePublication() async throws {
@@ -82,6 +100,24 @@ import Testing
             var output = sample
             #expect(throws:ServerError.self) {
                 try client.consumeFilePreview(&output,action:input,page:page,submittedEpoch:client.epoch)
+            }
+        }
+    }
+
+    @Test func webDAVRemotePreviewRequiresReadAndCannotGrantSave() async throws {
+        let remote = action.updating("operation",.string("previewfile"))
+        for granted in [true,false] {
+            let (client,page) = try await setup(.webdav,granted:granted,remote:true)
+            #expect(client.isDrivePreview(remote,page:page))
+            #expect(client.storageRead(remote,page:page) == granted)
+            var output = sample
+            if granted {
+                _ = try client.consumeFilePreview(&output,action:remote,page:page,submittedEpoch:client.epoch)
+                #expect(output["preview"] == nil && output["file"] == nil && !output.prettyJSON.contains("A123"))
+            } else {
+                #expect(throws:ServerError.self) {
+                    try client.consumeFilePreview(&output,action:remote,page:page,submittedEpoch:client.epoch)
+                }
             }
         }
     }

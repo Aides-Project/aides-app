@@ -122,3 +122,39 @@ import Testing
         }
     }
 }
+
+extension ComponentStorageBindingTests {
+    @Test func googleDriveIsViewOnlyWithSeparateLocalAndRemoteScopes() {
+        let drive = Profile.googledrive
+        let choice = ComponentJSON.object(["id":.string("googledrive"),"origin":.string(drive.origin)])
+        #expect(Profile.binding(entry:"googledrive",choices:[choice]) == drive)
+        #expect(Profile.binding(entry:"googledriveagent",choices:[choice]) == nil)
+        #expect(Profile.connector(entry:"googledrive",choices:[choice]) == nil)
+        for resources in [[],["root"],["ROOT"],["file","folder"],["folder/child"],[" Report "],["%20"]] {
+            #expect(!drive.acceptsResources(resources))
+        }
+        #expect(drive.acceptsResources(["A_B-c"]))
+        let actions = ["browse","details","preview","download","export","upload","replace","list","read","delete"]
+        let ops = actions.map { name -> ComponentJSON in
+            let local = ["list","read","delete"].contains(name)
+            let action = local ? name : ["browse","details","preview"].contains(name) ? "read" : "create"
+            let exec = ComponentJSON.object(["adapter":.string("host"),"version":.number(1),"action":.string(action),
+                "capability":.string(local ? "file" : "service")]).updating("profile",local ? nil : choice)
+            return ComponentJSON.object(["id":.string(name),"execution":exec,"availability":.array([.string("view")])])
+                .updating("connection",local ? nil : .string("googledrive"))
+        }
+        let all = account(drive,drive.permissions)
+        let list = account(drive,["drive.list"])
+        let read = account(drive,["drive.list","drive.read"])
+        let write = account(drive,["drive.list","drive.write"])
+        #expect(drive.permitted(ops,account:list) == ["browse","details"])
+        #expect(drive.permitted(ops,account:read) == ["browse","details","preview","download","list"])
+        #expect(drive.permitted(ops,account:write) == ["browse","details","upload","list","read"])
+        #expect(drive.permitted(ops,account:all) == Set(actions).subtracting(["delete","replace"]))
+        #expect(drive.permitted(ops,account:account(drive,["drive.list","drive.export"])).isEmpty)
+        #expect(drive.permitted(ops,account:account(drive,["drive.list","drive.agent"])).isEmpty)
+        #expect(drive.permitted(ops.map { $0.updating("availability",.array([.string("agent")])) },account:all).isEmpty)
+        #expect(drive.fileRoles(write) == ["source"] && drive.fileRoles(read) == ["output"])
+        #expect(!drive.allowsCloud(all))
+    }
+}

@@ -434,9 +434,9 @@ struct OneDriveTests {
         #expect(try Data(contentsOf:calls) == log)
     }
 
-    private func fixture(_ routes: [ServiceRoute]) throws -> LocalImport {
+    func fixture(_ routes: [ServiceRoute], component: String = "demo") throws -> LocalImport {
         let manifest = #"""
-        {"id":"demo","name":"Demo","schemaVersion":1,"minAidesVersion":"0.8.0","version":"1.0.0",
+        {"id":"\#(component)","name":"Demo","schemaVersion":1,"minAidesVersion":"0.8.0","version":"1.0.0",
          "connectors":[{"id":"onedrive","name":"Source","entry":"connector/source.json"}],
          "views":[{"id":"onedrive","name":"Panel","entry":"views/panel.json","requires":["connector:onedrive"]}]}
         """#
