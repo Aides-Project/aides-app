@@ -56,6 +56,9 @@ struct ComponentAccountAccess {
         let matches = profiles.filter { $0["origin"] == choice["origin"] && $0["declaration"] == choice["id"] }
         guard matches.count == 1, let profile = matches.first, profile.flag("standard") == standard,
               !profile.strings("scopes").isEmpty else { return nil }
+        if let purpose = GoogleDrivePurpose(rawValue:entry) {
+            guard pairedCallbacks, availability == "available", purpose.validProfile(profile) else { return nil }
+        }
         if standard {
             guard pairedCallbacks, (availability ?? "available") == "available",
                   profileStatus.isEmpty || profileStatus == "available",
@@ -89,6 +92,10 @@ struct ComponentAccountAccess {
               url.fragment == nil else { throw Failure.invalidService }
         guard let profile else { return url } // Local pre-callback server.
         var endpoint = URLComponents(url:url,resolvingAgainstBaseURL:false)
+        if let purpose = GoogleDrivePurpose(rawValue:profile.fieldID) {
+            guard purpose.validProfile(profile), purpose.verifies(response,query:endpoint?.queryItems ?? [])
+            else { throw Failure.invalidService }
+        }
         if profile.flag("standard") {
             let scopes = endpoint?.queryItems?.filter { $0.name == "scope" } ?? []
             guard let scope = externalScope(profile), scope == externalScope(response),

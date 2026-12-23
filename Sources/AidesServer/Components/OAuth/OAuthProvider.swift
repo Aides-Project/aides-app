@@ -94,6 +94,12 @@ struct OAuthProvider: Sendable {
         self.verify = verify
     }
 
+    func driveReviewValid(_ purpose: GoogleDrivePurpose) -> Bool {
+        guard id == purpose.rawValue, declaration == id, origin == purpose.origin,
+              standard == nil, scopes == purpose.scopes, verifiesIdentity else { return false }
+        return (try? requested(purpose.required)) == Set(GoogleDrivePurpose.providerScopes)
+    }
+
     func sameAuthorization(as other: Self) -> Bool {
         guard id == other.id, origin == other.origin, declaration == other.declaration,
               authorizationURL == other.authorizationURL, issuer == other.issuer, scopes == other.scopes
@@ -122,6 +128,9 @@ struct OAuthProvider: Sendable {
         guard account.origin == origin, account.declaration == declaration, account.method == "oauth",
               account.scopes.isSubset(of:scopes), account.endpoint == nil, !account.privateNetwork
         else { throw ComponentAdapterError.denied }
+        if let purpose = GoogleDrivePurpose(rawValue:id) {
+            guard account.entry == id, purpose.origin == origin else { throw ComponentAdapterError.denied }
+        }
         try service?.validate(account)
         let result = try requested(account.scopes)
         guard Self.valid(result) else { throw ComponentAdapterError.denied }
@@ -143,6 +152,11 @@ struct OAuthProvider: Sendable {
         var fields = try [id, origin, declaration, kind, value,
             authorization.url().absoluteString, token.url().absoluteString, revoke?.url().absoluteString ?? "",
             issuer ?? "", String(rotating), remote.joined(separator:" "), TaskBasis.fingerprint(parameters)]
+        if GoogleDrivePurpose(rawValue:id) != nil {
+            // Local masks may map to the same remote scope. Pin both to one vault row.
+            fields += [account.workspace.uuidString,account.installation.uuidString,account.owner.uuidString,
+                       account.generation.uuidString,account.scopes.sorted().joined(separator:" ")]
+        }
         var trusted: OAuthRegistration.Standard?
         if let service {
             let revision = prior?.standard?.revision ?? service.profile.revision

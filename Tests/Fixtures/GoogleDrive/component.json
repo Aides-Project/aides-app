@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "id": "demo",
+  "name": "Authorized files",
+  "version": "1.0.0",
+  "minAidesVersion": "0.8.1",
+  "connectors": [
+    {"id":"googledrive","name":"Google Drive","entry":"connector/googledrive.json"},
+    {"id":"googledriveagent","name":"Google Drive for Agent","entry":"connector/googledriveagent.json"}
+  ]
+}

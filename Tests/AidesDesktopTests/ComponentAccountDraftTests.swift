@@ -75,6 +75,8 @@ struct ComponentAccountDraftTests {
         let choice = ComponentJSON.object(["id":.string(name),"origin":.string(service.origin)])
         let scopes: [String] = switch service {
         case .gmailagent: ["mail.agent","mail.list","mail.local"]
+        case .googledrive: ["drive.list"]
+        case .googledriveagent: ["drive.list","drive.agent","drive.local"]
         case .onedrive: ["drive.read"]
         case .vercel: ["project.read"]
         default: ["mail.list"]
@@ -85,11 +87,12 @@ struct ComponentAccountDraftTests {
         #expect(draft.browserRequired(entry:name,choices:[choice]))
         draft.name = "Test"
         draft.declaration = name
-        draft.subject = subject
+        let drive = GoogleDrivePurpose(rawValue:name)
+        draft.subject = drive == nil ? subject : ""
         draft.scopeText = scopes.joined(separator:",")
         func submit(_ profiles: [ComponentJSON]) -> [String:ComponentJSON]? {
             let allowed = draft.profileScopes(choices:[choice],profiles:profiles)
-            return draft.fields(installation:"item",entry:name,choices:[choice],replacing:nil,allowedOAuthScopes:allowed)
+            return draft.fields(installation:"item",entry:name,choices:[choice],replacing:nil,allowedOAuthScopes:allowed,verifiesIdentity:drive != nil)
         }
         for method in ["token","appPassword"] {
             draft.method = method

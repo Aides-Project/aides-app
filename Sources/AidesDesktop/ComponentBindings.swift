@@ -256,7 +256,9 @@ private struct ComponentBindingEditor: View {
         return ComponentMailProfile.connector(entry:entry.fieldID,choices:ComponentAccountDraft.declarations(connector))
     }
     private var gmailAgent: Bool { kind == "connector" && entry.fieldID == GmailAgentPermissions.entry }
+    private var driveAgent: Bool { kind == "connector" && entry.fieldID == GoogleDrivePurpose.agent.rawValue }
     private var allowsCloud: Bool {
+        if driveAgent { return false }
         if gmailAgent { return selectedAccount?.strings("scopes").contains("mail.cloud") == true }
         return storage?.allowsCloud(selectedAccount) != false
     }
@@ -276,6 +278,9 @@ private struct ComponentBindingEditor: View {
         if notion {
             return client.availableAccounts.filter { $0["installation"] == item["id"] && NotionConnection.matches($0) }
         }
+        if driveAgent {
+            return client.availableAccounts.filter { GoogleDrivePurpose.matchesAgent($0,installation:item.fieldID) }
+        }
         if gmailAgent {
             return client.availableAccounts.filter { GmailAgentPermissions.matches($0, installation:item.fieldID) }
         }
@@ -288,6 +293,7 @@ private struct ComponentBindingEditor: View {
     }
     private var permitted: Set<String>? {
         if let standard { return selectedAccount == nil ? [] : [standard.operation] }
+        if driveAgent { return GoogleDrivePurpose.agentActions(connector,selectedAccount,installation:item.fieldID) }
         if gmailAgent {
             return GmailAgentPermissions.permitted(connector, account:selectedAccount, installation:item.fieldID)
         }
@@ -315,6 +321,9 @@ private struct ComponentBindingEditor: View {
         if let storage, !draft.validStorage(storage,account:selectedAccount,files:fileChoices) { return true }
         guard let permitted else { return false }
         let operations = Set(draft.value.strings("operations"))
+        if driveAgent {
+            return operations.isEmpty || !operations.contains("find") || !operations.isSubset(of:permitted)
+        }
         if notion { return operations.isEmpty || !operations.isSubset(of: permitted) }
         return selectedAccount == nil || !operations.isSubset(of:permitted) || !MailWidgetCounter.validBinding(operations)
     }
@@ -377,7 +386,7 @@ private struct ComponentBindingEditor: View {
                             set: { put("expires", .number($0.timeIntervalSince1970.rounded())) })).desktopSelectionControl()
                     }
                     if kind == "skill" { Toggle(L10n.text("Manual only"), isOn: flag("manual")).toggleStyle(.switch) }
-                    if !gitOnly && !logs && (kind == "skill" || (kind == "connector" && !metricOnly && !systemAccess && standard == nil)) {
+                    if !gitOnly && !logs && !driveAgent && (kind == "skill" || (kind == "connector" && !metricOnly && !systemAccess && standard == nil)) {
                         Toggle(L10n.text("Eligible for cloud approval"), isOn: flag("eligible")).toggleStyle(.switch)
                             .disabled(!allowsCloud && !draft.value.flag("eligible"))
                     }
@@ -561,6 +570,10 @@ private struct ComponentBindingEditor: View {
         }
         Section {
             let allowed = permitted
+            if driveAgent {
+                Text(L10n.text("Allow search first. Select this source explicitly for each local task. Cloud models cannot access these files."))
+                    .desktopUIFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            }
             if gmailAgent {
                 Text(L10n.text("Enable each Gmail action separately. Sending uses a draft from this task. Replies and forwards also require the original message from this task."))
                     .desktopUIFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
@@ -626,6 +639,14 @@ private struct ComponentBindingEditor: View {
                 draft.value = standard.selecting(value,in:draft.value)
                 return
             }
+            if key == "connection", driveAgent {
+                if value != draft.value.text(key) {
+                    put("operations",.array([]))
+                    put("eligible",.bool(false))
+                    put(key,value.isEmpty ? nil : .string(value))
+                }
+                return
+            }
             if key == "connection", notion {
                 draft.selectNotionAccount(value)
                 return
@@ -673,7 +694,8 @@ private struct ComponentBindingEditor: View {
                         return
                     }
                 }
-                var binding = (gitOnly || logs) ? fileBinding.updating("eligible", .bool(false)) : fileBinding
+                var binding = (gitOnly || logs || driveAgent) ? fileBinding.updating("eligible", .bool(false)) : fileBinding
+                if driveAgent { binding = binding.updating("manual",.bool(true)) }
                 if let standard, binding["connection"] != nil {
                     binding = binding.updating("resources",.array([.string(standard.entry)]))
                 }
