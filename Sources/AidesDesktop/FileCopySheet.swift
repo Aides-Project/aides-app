@@ -18,7 +18,8 @@ struct FileCopyButton: View {
             .sheet(item:$session) { live in
                 FileCopySheet(workspace:workspace,session:live,reference:source.reference,original:item)
             }
-        } else if item.actions.contains(.read), (item.size ?? 0) > FileCopyPlan.maximumBytes {
+        } else if source.status == .available, source.actions.contains(.read), item.kind == "file",
+                  (item.size ?? 0) > FileCopyPlan.maximumBytes {
             Text(L10n.text("Copies support files up to 192 KiB.")).desktopUIFont(.caption).foregroundStyle(.secondary)
         }
     }
@@ -155,14 +156,21 @@ private struct FileCopySheet: View {
             Text(L10n.text("No writable locations. Check your connections and folder permissions."))
         } else {
             ForEach(locations) { location in
-                Button {
-                    target = location
-                    path = []
-                    browse(location)
-                } label: {
-                    Label(workspace.copyLabel(location,saving:true),systemImage:"folder")
-                        .frame(maxWidth:.infinity,alignment:.leading)
-                }.buttonStyle(.desktopFlat)
+                if FileCopyPlan.accepts(bytes:file.size ?? -1,at:location.provider) {
+                    Button {
+                        target = location
+                        path = []
+                        browse(location)
+                    } label: {
+                        Label(workspace.copyLabel(location,saving:true),systemImage:"folder")
+                            .frame(maxWidth:.infinity,alignment:.leading)
+                    }.buttonStyle(.desktopFlat)
+                } else if location.provider == .onedrive, file.size == 0 {
+                    VStack(alignment:.leading) {
+                        Text(verbatim:workspace.copyLabel(location,saving:true))
+                        Text(L10n.text("OneDrive uploads require a nonempty file.")).desktopUIFont(.caption)
+                    }.foregroundStyle(.secondary)
+                }
             }
         }
     }
@@ -184,7 +192,7 @@ private struct FileCopySheet: View {
     }
 
     private var draft: FileCopyPlan? {
-        guard let original, let target else { return nil }
+        guard let original, let target, FileCopyPlan.accepts(bytes:original.size ?? -1,at:target.provider) else { return nil }
         return .init(source:reference,item:original.id,target:target.reference,folder:path.last?.id,name:name)
     }
 
