@@ -60,7 +60,7 @@ struct RemindersContractTests {
         }
         for fields: [String: ComponentJSON] in [
             ["status": .bool(false)], ["offset": .number(-1)], ["limit": .number(101)],
-            ["query": .number(1)], ["status": .string("cancelled")], ["list": .string("a")]
+            ["search": .number(1)], ["status": .string("cancelled")], ["list": .string("a")]
         ] {
             #expect(throws: AppleFailure.invalid) { try SystemReminderInput(fixture.call("list", fields)) }
         }

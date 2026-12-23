@@ -123,7 +123,7 @@ struct SystemReminderInput: Sendable {
     private let fields: [String: ComponentJSON]
     var id: String { fields["id"]?.stringValue ?? "" }
     var status: String { fields["status"]?.stringValue ?? "pending" }
-    var query: String { fields["query"]?.stringValue ?? "" }
+    var search: String { fields["search"]?.stringValue ?? "" }
     var offset: Int { fields["offset"]?.intValue ?? 0 }
     var limit: Int { fields["limit"]?.intValue ?? 50 }
 
@@ -143,10 +143,10 @@ struct SystemReminderInput: Sendable {
         }
         switch call.operation {
         case "list":
-            guard keys.isSubset(of: ["query", "status", "offset", "limit"]),
+            guard keys.isSubset(of: ["search", "status", "offset", "limit"]),
                   ["pending", "done", "all"].contains(status),
                   (0...1_000_000).contains(offset), (1...100).contains(limit),
-                  query.utf8.count <= 256 else { throw AppleFailure.invalid }
+                  search.utf8.count <= 256 else { throw AppleFailure.invalid }
         case "get":
             guard keys == ["id"], isDigest("id") else { throw AppleFailure.invalid }
         case "create":
