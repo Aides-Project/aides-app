@@ -65,6 +65,27 @@ struct LocationAccessTests {
         #expect(directory.items == [row])
     }
 
+    @Test func grapherPageCannotListOtherLocationsOrSwitchToAnotherBinding() throws {
+        let page = UUID(), connector = UUID()
+        var restricted = scope
+        restricted.grapher = .init(page:page.uuidString,connector:connector.uuidString)
+        func graph(_ view:UUID, _ link:UUID, actions:Set<FileLocationAction> = [.browse,.grapher]) -> FileLocation {
+            let ref = FileLocationReference(workspace:scope.workspace,area:scope.area,page:view,binding:link,revision:"rev")
+            return .init(reference:ref,provider:.apple,name:"Graph",device:UUID(),root:"A.gcx",
+                         status:actions.isEmpty ? .offline : .available,actions:actions)
+        }
+        let original = graph(page,connector)
+        let others = [graph(UUID(),connector),graph(page,UUID()),root()]
+        let reply = FileLocationReply(status:.available,locations:others+[original])
+        #expect(try scope.authorized(reply) == others+[original])
+        #expect(try restricted.authorized(reply) == [original])
+        #expect(try restricted.authorized(.init(status:.available,locations:others)).isEmpty)
+        let offline = graph(page,connector,actions:[])
+        #expect(try restricted.authorized(.init(status:.available,locations:[offline])) == [offline])
+        let expanded = graph(page,connector,actions:[.browse,.open])
+        #expect(try restricted.authorized(.init(status:.available,locations:[expanded])).isEmpty)
+    }
+
     @Test func nativeOperationsOnly() {
         func op(_ id:String, _ profile:String, capability:String = "file") -> ComponentJSON {
             .object(["id":.string(id),"availability":.array([.string("view")]),"execution":.object([
@@ -73,7 +94,12 @@ struct LocationAccessTests {
             ])])
         }
         let device = op("browse","apple.files",capability:"apple")
+        let grapher = op("grapher","apple.files",capability:"apple")
+        let execute = grapher.updating("execution",grapher["execution"]?.updating("action",.string("execute")))
         #expect(FilesPage(operations:[device]) == .device)
+        #expect(FilesPage(operations:[device,execute]) == .grapher)
+        #expect(FilesPage(operations:[device,grapher]) == .device)
+        #expect(FilesPage(operations:[device,execute,op("details","apple.files",capability:"apple")]) == .device)
         #expect(FilesPage(operations:[device.updating("execution",nil)]) == nil)
         #expect(FilesPage(operations:[op("files",""),op("compare","compare"),op("plan","plan")]) == .organizer)
         #expect(FilesPage(operations:[op("files",""),op("preview","preview")]) == nil)

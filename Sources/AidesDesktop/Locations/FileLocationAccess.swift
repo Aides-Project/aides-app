@@ -2,7 +2,7 @@ import AidesCore
 import Foundation
 
 enum FilesPage: Equatable {
-    case organizer, device
+    case organizer, device, grapher
 
     /// Identify a host presentation by its actual connector operations. Never
     /// allow an entry title, local alias or package ID to opt in a script.
@@ -16,7 +16,14 @@ enum FilesPage: Equatable {
                 op["execution"]?["profile"]?["id"] == .string("apple.files") &&
                 op["execution"]?["action"] == .string("read")
         }) {
-            self = .device
+            // A dedicated Grapher connector shares the file browser and
+            // approval flow, but must not turn into an all-locations page.
+            let graphOnly = operations.count == 2 && native.contains { op in
+                op.fieldID == "grapher" && op["execution"]?["capability"] == .string("apple") &&
+                    op["execution"]?["profile"]?["id"] == .string("apple.files") &&
+                    op["execution"]?["action"] == .string("execute")
+            }
+            self = graphOnly ? .grapher : .device
             return
         }
         let files = native.filter { $0["execution"]?["capability"] == .string("file") }
@@ -41,6 +48,10 @@ extension ComponentClient {
 struct LocationScope: Equatable {
     let workspace, area: UUID
     let project: UUID?
+    struct GrapherSource: Equatable {
+        let page, connector: String
+    }
+    var grapher: GrapherSource? = nil
 
     func list() -> FileLocationRequest { .init(workspace:workspace, area:area, project:project) }
 
@@ -52,7 +63,12 @@ struct LocationScope: Equatable {
                   row.id.workspace == workspace && row.id.area == area && row.id.project == project &&
                   !row.id.revision.isEmpty && (row.status == .available || row.actions.isEmpty)
               }) else { throw ServerError.invalidResponse }
-        return reply.locations
+        guard let grapher else { return reply.locations }
+        return reply.locations.filter {
+            $0.provider == .apple && $0.id.page.uuidString == grapher.page &&
+                $0.id.binding.uuidString == grapher.connector &&
+                $0.actions.isSubset(of:[.browse, .grapher])
+        }
     }
 
     /// An approval can use a separate transfer View. Stay on the same
