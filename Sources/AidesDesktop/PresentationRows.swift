@@ -258,7 +258,9 @@ struct PresentationResult: View {
             HStack(alignment:.firstTextBaseline,spacing:12) {
                 Text(column.label).desktopUIFont(.callout).foregroundStyle(.secondary)
                 if column.numeric { Spacer() }
-                if column.numeric || (node.text("action") == "lookup" && column.key != "term") {
+                if node.text("action") == "lookup", result.text("source") == "system", column.key != "term" {
+                    Text(highlight(value)).textSelection(.disabled).fixedSize(horizontal:false,vertical:true)
+                } else if column.numeric {
                     Text(highlight(value)).monospacedDigit().textSelection(.enabled)
                         .fixedSize(horizontal:false, vertical:true)
                 } else {
