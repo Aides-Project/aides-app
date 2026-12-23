@@ -81,15 +81,27 @@ import Testing
             "generation":try #require(install["generation"]),"workspaceID":.string(workspace.uuidString)])
         let grants = work.appending(path:"Context")
         try LocalImport.makeDirectory(grants)
+        let copies = root.appending(path:"copies")
+        try LocalImport.makeDirectory(copies)
         func bind(_ actions:Set<String>) async throws -> JSON {
             let token = UUID()
             let grant = ComponentFileGrant(pin:try ComponentFilePin.choose(source,directory:true),actions:actions,resource:"source",
                 installation:try #require(installation.stringValue),area:area,entry:"files",binding:nil)
             try JSONEncoder().encode(grant).write(to:grants.appending(path:token.uuidString+".file-grant"))
+            var tokens: [String:JSON] = ["source":.string(token.uuidString)]
+            var operations = ["files","receive"]
+            if actions.contains("transfer") {
+                let outputToken = UUID()
+                let writable = ComponentFileGrant(pin:try ComponentFilePin.choose(copies,directory:true),actions:["create"],
+                    resource:"source",installation:try #require(installation.stringValue),area:area,entry:"files",binding:nil)
+                try JSONEncoder().encode(writable).write(to:grants.appending(path:outputToken.uuidString+".file-grant"))
+                tokens["output"] = .string(outputToken.uuidString)
+                operations.append("copy")
+            }
             _ = try await edit("bind",["binding":.object(["area":.string(area.uuidString),"installation":installation,
                 "kind":.string("connector"),"entry":.string("files"),"resources":.array([.string("source")]),
-                "operations":.array([.string("files"),.string("receive")]),
-                "fileTokens":.object(["source":.string(token.uuidString)])])])
+                "operations":.array(operations.map(JSON.string)),
+                "fileTokens":.object(tokens)])])
             let connector = try #require(admin.bindings.first { $0.text("kind") == "connector" })
             _ = try await edit("bind",["binding":.object(["area":.string(area.uuidString),"installation":installation,
                 "kind":.string("view"),"entry":.string("organizer"),"connector":.string(connector.fieldID)])])
@@ -128,6 +140,32 @@ import Testing
             _ = try await edit("remove",["binding":.string(binding.fieldID)])
         }
         let binding = try await bind(["list","read","transfer"])
+        // A second paired client reviews an explicit copy using the shipped
+        // Files connector. Neither client supplies bytes or a trusted path.
+        let sample = Data(repeating:0xff,count:FileCopyPlan.maximumBytes)
+        try sample.write(to:original,options:.atomic)
+        let locations: FileLocationReply = try await remote.post(["file-locations"],body:FileLocationRequest(workspace:workspace,area:area))
+        let location = try #require(locations.locations.first)
+        #expect(location.outputRoot == "copies")
+        let listing: FileLocationReply = try await remote.post(["file-locations"],body:FileLocationRequest(
+            workspace:workspace,area:area,reference:location.reference,action:.browse))
+        let selected = try #require(listing.items.first)
+        let plan = FileCopyPlan(source:location.reference,item:selected.id,target:location.reference,name:"copy.bin")
+        let review: FileCopyReply = try await remote.post(["file-copy"],body:FileCopyRequest.prepare(plan))
+        let pending = try #require(review.id)
+        let inspect = FileCopyRequest.status(workspace:workspace,id:pending)
+        let inspected: FileCopyReply = try await local.post(["file-copy"],body:inspect)
+        let proof = try #require(inspected.review?.approval)
+        let vote = FileCopyRequest.approve(workspace:workspace,id:pending,approval:proof)
+        var receipt: FileCopyReply = try await local.post(["file-copy"],body:vote)
+        for _ in 0..<100 where receipt.status.running {
+            try await Task.sleep(for:.milliseconds(25))
+            receipt = try await remote.post(["file-copy"],body:inspect)
+        }
+        #expect(receipt.status == .verified)
+        #expect(try Data(contentsOf:copies.appending(path:plan.name)) == sample)
+        #expect(try Data(contentsOf:original) == sample)
+        try bytes.write(to:original,options:.atomic)
         let item = try await prepare(binding)
         let destination = try item.choose(output,protected:[work.path])
         #expect(!FileManager.default.fileExists(atPath:destination.url.path))

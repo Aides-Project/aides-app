@@ -58,6 +58,11 @@ struct FileCopyScope: Sendable {
         }
         try source.check(in:state,device:origin)
         try target.check(in:state,device:origin)
+        let tickets = state.context.fileLocationTickets
+        guard try tickets.resolve(plan.item,reference:plan.source,device:origin) == source.item,
+              try tickets.item(plan.folder,reference:plan.target,device:origin) == target.item else {
+            throw ComponentAdapterError.denied
+        }
         for location in [source,target] {
             guard location.areaEpoch == state.components.areaEpochs?[plan.source.area],
                   location.binding.projects.isEmpty || plan.source.project.map(location.binding.projects.contains) == true
