@@ -76,6 +76,9 @@ class IsolatedServer:
         self.log_path = temporary / "server.log"
         self.environment = {
             "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+            "HOME": str(temporary),
+            "CFFIXED_USER_HOME": str(temporary),
+            "TMPDIR": str(temporary),
             "AIDES_DATA_DIR": str(self.data),
             "AIDES_HOST": "127.0.0.1",
         }

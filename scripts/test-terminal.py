@@ -33,7 +33,7 @@ def rejected(client, payload):
         conn.close()
 
 
-def upgraded(package):
+def upgraded(package, version):
     """Change the declared version on a disposable copy using the canonical v1 ZIP profile."""
     class Member(zipfile.ZipInfo):
         def _encodeFilenameFlags(self):
@@ -47,7 +47,7 @@ def upgraded(package):
             data = old.read(name)
             if name == "component.json":
                 manifest = json.loads(data)
-                manifest["version"] = "1.0.1"
+                manifest["version"] = version
                 data = json.dumps(manifest).encode()
             new.writestr(member, data)
     return base64.b64encode(value.getvalue()).decode()
@@ -60,14 +60,15 @@ def exercise(server, root, package):
     for filename in ("A.txt", "Notes.md", ".hidden"):
         (folder / filename).write_text("private fixture")
     public = server.start()
-    clients = [Client(server.port, public.post("/pair", {"code": server.invite(), "name": name})["token"])
-               for name in ("Terminal host", "Terminal peer")]
-    owner, peer = clients
+    pairs = [public.post("/pair", {"code": server.invite(), "name": name})
+             for name in ("Terminal host", "Terminal peer")]
+    owner, peer = (Client(server.port, pair["token"]) for pair in pairs)
+    workspace = smoke["register_local_desktop"](server, owner, pairs[0]["deviceID"])
     area = uid()
     owner.post("/areas", {"id": area, "name": "Terminal", "icon": "hammer"})
 
     def catalog():
-        return owner.post(route, {"action": "catalog", "area": area})
+        return owner.post(route, {"action": "catalog", "area": area, "localeCapability": 3})
 
     def change(action, **fields):
         owner.post(route, {"revision": catalog()["revision"], "action": action, **fields})
@@ -78,21 +79,27 @@ def exercise(server, root, package):
     installation = change("install", zip=archive)["installations"][0]
     require(installation["manifest"]["id"] == "terminal", "Expected the terminal component ZIP")
     identity = installation["id"]
-    change("join", workspaceID=owner.request("GET", "/sync/bootstrap")["cursor"]["workspaceID"],
+    change("join", workspaceID=workspace,
            area=area, installation=identity, generation=installation["generation"])
     ticket = uid()
     handoff = server.data / "Context"
     handoff.mkdir(exist_ok=True)
     (handoff / (ticket + ".directory")).write_text(json.dumps({"path": str(folder.resolve())}))
     fields = {"installation": identity, "area": area}
-    bindings = change("bind", binding={**fields, "kind": "connector", "entry": "folder",
-                      "name": "Synthetic folder", "directoryToken": ticket, "operations": ["location", "entries"]})["bindings"]
+    grant = {**fields, "kind": "connector", "entry": "folder", "name": "Synthetic folder",
+             "directoryToken": ticket, "operations": ["location", "entries"]}
+    peer.post(route, {"revision": catalog()["revision"], "action": "bind", "binding": grant}, status=403)
+    bindings = change("bind", binding=grant)["bindings"]
     first = bindings[0]
     require("directoryID" not in first and str(folder.resolve()) not in str(first), "Leaked filesystem details")
     bindings = change("bind", binding={**fields, "kind": "view", "entry": "inspect",
                       "name": "Inspect", "connector": first["id"]})["bindings"]
     view = next(row for row in bindings if row["kind"] == "view")
     page = {"binding": view["id"], "area": area, "version": view["version"]}
+    presentation = installation["presentations"].get("view.inspect")
+    if presentation is not None:
+        rejected(peer, {"action": "page", **page})
+        page["presentationVersion"] = presentation
     description = peer.post(route, {"action": "page", **page})["page"]
     require(not description.get("dataSources"), "A page load must not run a process")
 
@@ -120,8 +127,10 @@ def exercise(server, root, package):
     folder.mkdir()
     rejected(peer, pending)
     stale = request("entries")
-    refreshed = change("install", installation=identity, zip=upgraded(package))
-    require(refreshed["installations"][0]["manifest"]["version"] == "1.0.1", "Upgrade did not commit")
+    base, patch = installation["manifest"]["version"].rsplit(".", 1)
+    next_version = f"{base}.{int(patch) + 1}"
+    refreshed = change("install", installation=identity, zip=upgraded(package, next_version))
+    require(refreshed["installations"][0]["manifest"]["version"] == next_version, "Upgrade did not commit")
     rejected(peer, stale)
     require(not any(b["enabled"] for b in refreshed["bindings"]), "Changed generation reused a grant")
     rejected(peer, {"action": "page", **page})
