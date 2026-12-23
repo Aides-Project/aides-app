@@ -9,6 +9,8 @@ struct FormatRegistration: Sendable {
     let extensions: [String]
     let actions: [String]
     let enabled: Bool
+    var fileLimit = 16
+    var byteLimit = FormatRegistration.maxBytes
 
     static let all: [Self] = [.text, .docx, .xlsx, .pptx, .pdf, .data]
     static let maxBytes = 32 << 20
@@ -23,8 +25,8 @@ struct FormatRegistration: Sendable {
     func describe(target: UUID, directory: URL) -> CJ {
         .object(["profile":.string(id), "version":.int(1), "target":.id(target),
                  "available":.bool((try? executable(in:directory)) != nil),
-                 "extensions":.array(extensions.map(CJ.string)), "maxFiles":.int(16),
-                 "maxInputBytes":.int(Self.maxBytes), "maxOutputBytes":.int(Self.maxBytes),
+                 "extensions":.array(extensions.map(CJ.string)), "maxFiles":.int(fileLimit),
+                 "maxInputBytes":.int(byteLimit), "maxOutputBytes":.int(byteLimit),
                  "maxProjectionBytes":.int(960 << 10),
                  "operations":.array(actions.map { action in
                      .object(["action":.string(action), "input":.string("handles"),
@@ -81,7 +83,7 @@ struct FormatInvocation: Sendable {
         self.params = .object(params)
         hasSource = input["handle"] != nil
         let tokens = (input["handle"].map { [$0] } ?? []) + attachments
-        guard tokens.count <= 16 else { throw ComponentAdapterError.limit }
+        guard tokens.count <= registration.fileLimit else { throw ComponentAdapterError.limit }
         handles = try tokens.map {
             guard let value = $0.stringValue, value.utf8.count == 64 else { throw ComponentAdapterError.denied }
             return value
@@ -114,7 +116,7 @@ struct FormatInvocation: Sendable {
     func run(_ files: [Data], directory: URL, timeout: Duration = .seconds(15),
              check: @escaping @Sendable () async throws -> Void) async throws -> Output {
         guard !discovery, files.count == (hasSource && handles.isEmpty ? 1 : handles.count),
-              files.reduce(0, { $0 + $1.count }) <= FormatRegistration.maxBytes else { throw ComponentAdapterError.limit }
+              files.reduce(0, { $0 + $1.count }) <= registration.byteLimit else { throw ComponentAdapterError.limit }
         let metadata = CJ.object(["profile":.string(registration.id), "action":.string(action),
             "hasSource":.bool(hasSource), "params":params, "extensionName":extensionName.map(CJ.string) ?? .null,
             "sizes":.array(files.map { .int($0.count) })])
@@ -169,7 +171,7 @@ struct FormatInvocation: Sendable {
         }
         let size = data.count - 4 - length
         guard response.objectValue?.count == 2, let result = response["result"], result.objectValue != nil,
-              response["size"]?.intValue == size, size <= FormatRegistration.maxBytes,
+              response["size"]?.intValue == size, size <= registration.byteLimit,
               (size == 0) == (action == "inspect") else { throw ComponentAdapterError.invalid }
         return Output(result: result, bytes: Data(data.suffix(size)))
     }
@@ -252,7 +254,7 @@ enum FormatHost {
         }
         return try await capacity.withSlot {
             var inputs = [Data]()
-            var remaining = FormatRegistration.maxBytes
+            var remaining = job.registration.byteLimit
             for token in job.handles {
                 let file = try await HostFiles.read(request, handle:token, limit:remaining)
                 remaining -= file.count

@@ -129,6 +129,16 @@ class Queries(unittest.TestCase):
                 self.assertEqual(read["rows"], call(text=text)[0]["rows"])
         self.assertEqual(call(text=text, name="a.csv"), ({"error": "invalid"}, b""))
 
+    def test_no_unreadable_copy(self):
+        # A JSON escape can decode to NUL even though the original bytes are valid.
+        text = json.dumps({"a": "before" + chr(0) + "after"})
+        for ext in ("csv", "xml"):
+            self.assertEqual(call(text=text, name="out." + ext), ({"error": "invalid"}, b""))
+        result, data = call(text=text, name="out.json")
+        self.assertEqual(result["valid"], True)
+        self.assertEqual(json.loads(data), [json.loads(text)])
+        self.assertEqual(call(("a: 1" + chr(0x2028) * 60000).encode(), format="yaml")[0], {"error": "limit"})
+
     def test_formula_protection(self):
         values = {"=cmd": "=1+1", "b": "  -4", "c": "\t@a", "d": "＠1", "e": "+20", "f": "\ufeff=1"}
         result, data = call(text=json.dumps(values), name="a.csv")

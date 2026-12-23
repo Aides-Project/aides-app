@@ -15,7 +15,7 @@ struct FileSaveFixture {
     let second: UUID
 
     static func make(_ root: URL, sameFolder: Bool = false, widget: Bool = false,
-                     single: Bool = false, grants: Set<String> = ["list","read","move","update","delete"]) async throws -> Self {
+                     single: Bool = false, transformProfile: String = "text", grants: Set<String> = ["list","read","move","update","delete"]) async throws -> Self {
         let host = try Host(environment:["AIDES_DATA_DIR":root.appending(path:"workspace").path])
         let service = try await AidesService(host:host)
         let registry = ComponentRegistry(workspace:host.directory)
@@ -39,7 +39,7 @@ struct FileSaveFixture {
             let availability = name == "pinned" ? #""view","widget""# : #""view""#
             let capability = name == "transform" ? "format" : "file"
             let effect = reads.contains(name) ? "read" : (name == "move" ? "update" : name)
-            let profile = name == "transform" ? "text" : name
+            let profile = name == "transform" ? transformProfile : name
             return #"""
             {"id":"\#(name)","name":"Test","effects":["\#(effect)"],"availability":[\#(availability)],
              "resources":["file"],"input":{"type":"object","additionalProperties":true},

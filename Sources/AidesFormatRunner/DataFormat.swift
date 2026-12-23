@@ -22,8 +22,7 @@ enum DataFormat {
         let bom = data.starts(with: [239, 187, 191])
         let encoding = bom ? "UTF-8 BOM" : "UTF-8"
         do {
-            guard let source = String(data: data.dropFirst(bom ? 3 : 0), encoding: .utf8),
-                  !source.utf8.contains(0) else { throw TableIssue("encoding", 1, 1) }
+            guard let source = String(data: data.dropFirst(bom ? 3 : 0), encoding: .utf8) else { throw TableIssue("encoding", 1, 1) }
             if format == "auto" { format = DataTable.detect(source) }
             var table = try DataTable.parse(source, format: format, delimiter: delimiter)
             if bom { table.notices.append("bomRemoved") }
