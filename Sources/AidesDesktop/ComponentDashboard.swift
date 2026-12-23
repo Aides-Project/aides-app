@@ -842,7 +842,7 @@ struct ComponentPanel: View {
             // The primary grant is resolved first. A denial may close the
             // editor before any dependent reads are scheduled.
             let batch = try await PageReadBatch.load(loaded, fields: form.fields, files:files,
-                only:sources?.visible(on:loaded,fields:form.fields).intersection(["inbox"]) ?? client.storageSources(loaded,binding:binding), invoke: { source in
+                only:sources?.initial(on:loaded,fields:form.fields,continuing:opening != nil) ?? client.storageSources(loaded,binding:binding), invoke: { source in
                 let first = try await invoke(source,row:.null,readOnly:true)
                 if account != nil, source.fieldID == "inbox", first["data"]?.text("status") == "restricted" {
                     form.purge(source.fieldID,on:loaded,inbox:true)
@@ -880,6 +880,10 @@ struct ComponentPanel: View {
                 form.fields = fields
             }
             data = batch.data
+            if opening != nil, let identity = data.removeValue(forKey:"identities") {
+                // Reuse the exact identity verified above. A second read can rotate its token.
+                mailReads.seedReplyIdentity(identity)
+            }
             if let sources {
                 if let value = data["inbox"], !["ok","empty","partial"].contains(value.text("status")) {
                     data["inbox"] = value.updating("items",.array([])).updating("next",nil)

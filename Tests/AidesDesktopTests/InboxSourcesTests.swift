@@ -79,15 +79,22 @@ import Testing
                 #expect(plan.visible(on:page,fields:advanced,review:review).isEmpty)
             }
             let area = UUID()
+            let install = UUID().uuidString
+            let package = ComponentJSON.object(["id":.string(install),"manifest":try read("component"),
+                "connectors":.object([profile:try read("connector/"+profile)]),
+                "presentations":.object(["view."+profile:.number(4)])])
             let view = try json(#"{"id":"v","kind":"view","enabled":true,"connector":"c","connectorVersion":1}"#)
-                .updating("area",.string(area.uuidString)).updating("entry",.string(profile))
+                .updating("installation",.string(install)).updating("area",.string(area.uuidString)).updating("entry",.string(profile))
             let connector = try json(#"{"id":"c","kind":"connector","enabled":true,"version":1,"connection":"a"}"#)
-                .updating("area",view["area"]).updating("entry",.string(profile))
+                .updating("installation",.string(install)).updating("area",view["area"]).updating("entry",.string(profile))
                 .updating("operations",.array(account.operations.map(ComponentJSON.string)))
             let connection = try json(#"{"id":"a","scopes":["mail.draft"]}"#)
                 .updating("entry",.string(profile)).updating("declaration",.string(profile))
+                .updating("installation",.string(install))
+                .updating("method",.string("appPassword"))
+                .updating("origin",ComponentMailProfile(rawValue:profile).map { .string($0.origin) })
             let client = ComponentClient(area:area) { _ in
-                .object(["revision":.number(1),"installations":.array([]),"bindings":.array([view,connector]),
+                .object(["revision":.number(1),"installations":.array([package]),"bindings":.array([view,connector]),
                          "connections":.array([connection])])
             }
             await client.refresh()

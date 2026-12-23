@@ -23,6 +23,13 @@ struct InboxSources {
             ? sources.first { $0.fieldID == "filelist" } : nil
     }
 
+    /// An explicitly continued reply must verify its sender before the editor opens.
+    /// Ordinary SMTP pages stay idle until the user opens a form.
+    func initial(on page: ComponentPage, fields: ComponentJSON, continuing: Bool) -> Set<String> {
+        if continuing { return available.intersection(["identities"]) }
+        return visible(on:page,fields:fields).intersection(["inbox"])
+    }
+
     /// A hidden ancestor also hides all its descendants. The native batch
     /// editor replaces the page and needs only the Move destination choices.
     func visible(on page: ComponentPage, fields: ComponentJSON, review: InboxReview? = nil) -> Set<String> {

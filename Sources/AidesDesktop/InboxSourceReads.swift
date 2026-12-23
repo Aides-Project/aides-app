@@ -12,6 +12,12 @@ final class InboxSourceReads {
     private(set) var failures = [String:String]()
     var loading: Bool { !pending.isEmpty }
 
+    func seedReplyIdentity(_ value: ComponentJSON) {
+        pending.removeValue(forKey:"identities")?.cancel()
+        failures["identities"] = nil
+        data["identities"] = value
+    }
+
     func reset() {
         for task in pending.values { task.cancel() }
         pending.removeAll()
