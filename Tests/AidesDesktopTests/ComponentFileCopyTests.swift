@@ -1,6 +1,8 @@
 import AidesCore
 import Darwin
 import Foundation
+import SwiftUI
+import AppKit
 import Testing
 @testable import AidesDesktop
 
@@ -53,5 +55,38 @@ import Testing
         #expect(throws:(any Error).self) { try item.choose(alias,protected:[]) }
         try FileManager.default.createSymbolicLink(at:original.appending(path:item.name),withDestinationURL:folder)
         #expect(throws:(any Error).self) { try item.choose(original,protected:[]) }
+    }
+
+    @Test(.enabled(if:ProcessInfo.processInfo.environment["AIDES_FILE_COPY_EVIDENCE"] != nil))
+    func reviewSheetLayout() throws {
+        let folder = URL(fileURLWithPath:try #require(ProcessInfo.processInfo.environment["AIDES_FILE_COPY_EVIDENCE"]))
+        try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+        let suite = "aides.copy." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName:suite))
+        defer { defaults.removePersistentDomain(forName:suite) }
+        let local = DesktopLocalization(preferences:defaults)
+        let item = try ComponentFileCopy(sample,selected:sample,epoch:UUID(),host:UUID(),device:UUID())
+        try DesktopLocalization.$shared.withValue(local) {
+            for dark in [false,true] {
+                local.language = dark ? .simplifiedChinese : .english
+                let size = NSSize(width:dark ? 365 : 490,height:440)
+                let sheet = ComponentFileCopySheet(item:item,source:"Studio · " + L10n.text("Workspace host"),
+                    receiver:"Air · " + L10n.text("This Mac"),server:nil,permissions:{ [] })
+                let view = NSHostingView(rootView:sheet.frame(width:size.width,height:size.height)
+                    .background(Color(nsColor:.windowBackgroundColor))
+                    .environment(\.desktopTypography,DesktopTypography(ui:dark ? 18 : 13))
+                    .environment(\.colorScheme,dark ? .dark : .light))
+                let window = NSWindow(contentRect:NSRect(origin:.zero,size:size),styleMask:.borderless,backing:.buffered,defer:false)
+                window.appearance = NSAppearance(named:dark ? .darkAqua : .aqua)
+                window.isReleasedWhenClosed = false
+                window.contentView = view
+                view.layoutSubtreeIfNeeded()
+                let image = try #require(view.bitmapImageRepForCachingDisplay(in:view.bounds))
+                view.cacheDisplay(in:view.bounds,to:image)
+                let data = try #require(image.representation(using:.png,properties:[:]))
+                try data.write(to:folder.appending(path:dark ? "transfer-zh.png" : "transfer-en.png"))
+                window.close()
+            }
+        }
     }
 }
