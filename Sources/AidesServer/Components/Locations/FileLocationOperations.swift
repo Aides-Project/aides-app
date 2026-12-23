@@ -156,7 +156,8 @@ enum FileLocationProjection {
             let (rows, first) = try await store.update { [values] state in
                 try resolved.check(in:state,device:device)
                 let first = state.context.fileLocationTickets.isEmpty
-                let rows = try state.context.fileLocationTickets.issue(values,reference:resolved.location.reference,device:device)
+                let rows = try state.context.fileLocationTickets.issue(
+                    values, reference:resolved.location.reference, device:device, target:resolved.location.device)
                 return (rows,first)
             }
             if first { FileLocationTickets.scheduleExpiry(in:store) }

@@ -104,6 +104,7 @@ struct FileLocationTickets: Sendable {
     private struct Ticket: Sendable {
         let reference: FileLocationReference
         let device: UUID
+        let target: UUID?
         let value: ResolvedLocationItem
         let expires: ContinuousClock.Instant
     }
@@ -115,13 +116,13 @@ struct FileLocationTickets: Sendable {
     init(lifetime: Duration = .seconds(120)) { self.lifetime = lifetime }
 
     mutating func issue(_ items:[ResolvedLocationItem], reference:FileLocationReference,
-                        device:UUID) throws -> [FileLocationItem] {
+                        device:UUID, target:UUID? = nil) throws -> [FileLocationItem] {
         expire()
         guard items.count <= 200, entries.count + items.count <= 8192 else { throw ComponentAdapterError.limit }
         let expires = ContinuousClock.now + lifetime
         return items.map { item in
             let key = Host.token()
-            entries[key] = Ticket(reference:reference, device:device, value:item, expires:expires)
+            entries[key] = Ticket(reference:reference, device:device, target:target, value:item, expires:expires)
             return item.visible(id:key)
         }
     }
@@ -131,6 +132,10 @@ struct FileLocationTickets: Sendable {
         entries = entries.filter {
             !bindings.contains($0.value.reference.binding) && !bindings.contains($0.value.reference.page)
         }
+    }
+
+    mutating func revoke(device: UUID) {
+        entries = entries.filter { $0.value.device != device && $0.value.target != device }
     }
 
     private mutating func expire() {

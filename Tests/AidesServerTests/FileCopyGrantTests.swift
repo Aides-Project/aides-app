@@ -107,6 +107,54 @@ struct FileCopyGrantTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath:f.output.path).isEmpty)
     }
 
+    @Test func revocationOnlyRetiresAffectedCopiesAndTickets() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let fixture = try await FileSaveFixture.make(root,grants:["list","read","transfer"])
+        let plan = try await fixture.copyPlan()
+        let reply = try await fixture.service.fileCopy(.prepare(plan),device:fixture.second)
+        let id = try #require(reply.id), proof = try #require(reply.review?.approval)
+        let snapshot = await fixture.service.store.snapshot()
+        let grant = try #require(snapshot.lookupCopy(id))
+        let unrelated = PairedDevice(name:"One")
+        var state = snapshot
+        state.app.devices.append(unrelated)
+        state.revokeResourceChoices(for:unrelated.id)
+        state.cancelComponentReviews([UUID()])
+        try grant.check(state,status:.waiting,approver:nil)
+        #expect(!state.context.fileLocationTickets.isEmpty)
+        for endpoint in [plan.source.page, plan.source.binding] {
+            var detached = snapshot
+            detached.detach([endpoint])
+            #expect(detached.context.fileLocationTickets.isEmpty)
+            #expect(detached.lookupCopy(id) == nil && detached.components.fileCopies?[id]?.status == .expired)
+        }
+        var edited = snapshot
+        try edited.bind(fixture.page)
+        #expect(edited.lookupCopy(id) == nil && edited.context.fileLocationTickets.isEmpty)
+        for device in [fixture.first,fixture.second] {
+            var revoked = snapshot
+            revoked.revokeResourceChoices(for:device)
+            #expect(revoked.lookupCopy(id) == nil && revoked.context.fileLocationTickets.isEmpty)
+            #expect(revoked.components.fileCopies?[id]?.status == .expired)
+        }
+        // An independent reviewer can invalidate a dispatch without invalidating the
+        // originating device's independent picker or any unrelated read grant.
+        try state.authorizeCopy(grant,device:fixture.second,approval:proof)
+        var inFlight = snapshot
+        inFlight.app.devices.append(unrelated)
+        let approval = try grant.review(for:unrelated.id).approval
+        try inFlight.authorizeCopy(grant,device:unrelated.id,approval:approval)
+        var writing = inFlight
+        try writing.startCopyWrite(grant,approver:unrelated.id)
+        writing.revokeResourceChoices(for:unrelated.id)
+        inFlight.revokeResourceChoices(for:unrelated.id)
+        #expect(inFlight.lookupCopy(id) == nil && inFlight.components.fileCopies?[id]?.status == .denied)
+        #expect(writing.lookupCopy(id) == nil && writing.components.fileCopies?[id]?.status == .unknown)
+        #expect(!writing.context.fileLocationTickets.isEmpty)
+        #expect(try FileManager.default.contentsOfDirectory(atPath:fixture.output.path).isEmpty)
+    }
+
     @Test func limitsAndPrivateSessions() async throws {
         let queue = FileCopyQueue()
         for _ in 0..<4 { try await queue.begin() }
