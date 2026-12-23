@@ -575,14 +575,7 @@ struct ComponentPanel: View {
             }
         }
         .environment(\.selectionSource,binding)
-        .onChange(of:visibleMailSources) {
-            if !visibleMailSources.contains("filelist"), locationPicks.hasRow(source:"filelist") {
-                locationPicks.set(nil,source:"filelist",field:"")
-                if form.actionID == "fileinspect" { form.clearSubmission() }
-            }
-            updateMailReads()
-        }
-        .onChange(of:ChatSession(workspace)) { clearLocationPicks() }
+        .onChange(of:visibleMailSources) { updateMailReads() }
         .onChange(of:driveListing) { previous, current in
             if page != nil && previous != nil && current != previous { clearDriveAccess() }
         }
@@ -600,6 +593,7 @@ struct ComponentPanel: View {
             fileCopy = nil
             if !online && driveListing != nil { clearDriveAccess() }
         }
+        .onChange(of:ChatSession(workspace)) { clearLocationPicks() }
         .onChange(of:workspace.files.board.host) {
             clearLocationPicks()
             clearReceived(revoke:true)
@@ -711,7 +705,12 @@ struct ComponentPanel: View {
 
     private func updateMailReads() {
         guard let page, mailSources != nil else { return }
-        mailReads.update(visibleMailSources,page:page,invoke:{ source in
+        let visible = visibleMailSources
+        if !visible.contains("filelist"), locationPicks.hasRow(source:"filelist") {
+            locationPicks.set(nil,source:"filelist",field:"")
+            if form.actionID == "fileinspect" { form.clearSubmission() }
+        }
+        mailReads.update(visible,page:page,invoke:{ source in
             try await invoke(source,row:.null,readOnly:true)
         },revoke:revoke)
     }
