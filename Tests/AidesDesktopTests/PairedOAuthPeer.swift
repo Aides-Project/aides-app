@@ -72,6 +72,7 @@ private final class PeerTrust: NSObject, URLSessionTaskDelegate {
 @MainActor private final class Peer {
     private var server: ServerClient
     private var listener: OAuthLoopbackReceiver?
+    private let apple = PairedApplePeer()
     private lazy var components = ComponentClient(area: nil) { [unowned self] fields in
         try await self.server.post(["components", "manage"], body: fields)
     }
@@ -87,6 +88,12 @@ private final class PeerTrust: NSObject, URLSessionTaskDelegate {
             let credential: AccountCredential = try await server.post(["pair"], body: body)
             server.credential = credential
             return .object(["id": .string(credential.deviceID.uuidString), "pid": .number(Double(getpid()))])
+        case "apple":
+            guard let workspace = UUID(uuidString: message.text("workspace")) else { throw ServerError.invalidResponse }
+            return try await apple.run(server, workspace: workspace)
+        case "stopApple":
+            try await apple.stop()
+            return .bool(true)
         case "area":
             return try await server.post(["areas"], body: body)
         case "sync":
