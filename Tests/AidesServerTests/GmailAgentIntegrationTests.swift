@@ -139,7 +139,9 @@ extension GmailMCPTests {
                         continue
                     }
                     #expect(prompt.message == "**Preview**\nOriginal")
-                    #expect(await ServiceApprovals.shared.prompt(at:.init(store,task:task,device:owner.id)) == nil)
+                    let hostAddress = ServiceApprovals.Address(store,task:task,device:owner.id)
+                    #expect(await ServiceApprovals.shared.prompt(at:hostAddress) == prompt)
+                    #expect(await ServiceApprovals.shared.prompt(at:.init(store,task:task,device:UUID())) == nil)
                     #expect(prompt.choices.count == (prompt.tool == "trash_message" ? 2 : 3))
                     #expect(prompt.choices.last?.persistent == (prompt.tool != "trash_message"))
                     if trial == "revoke" {
@@ -149,7 +151,7 @@ extension GmailMCPTests {
                     let deny = trial == "decline" || (trial == "rejectWrite" && prompt.tool == "update_message_labels")
                     let answer = ServiceApprovalAnswer(id:prompt.id,operationID:prompt.operationID,
                                                        choice:deny ? "DENY_ONCE" : "ALLOW_ONCE")
-                    try await ServiceApprovals.shared.answer(answer,at:address)
+                    try await ServiceApprovals.shared.answer(answer,at:hostAddress)
                 }
                 Issue.record("Unexpected wait for service approval")
             }

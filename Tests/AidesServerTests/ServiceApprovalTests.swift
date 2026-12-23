@@ -9,7 +9,9 @@ struct ServiceApprovalTests {
         let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }
         let service = try await AidesService(host:Host(environment:["AIDES_DATA_DIR":root.path]))
-        let approvals = ServiceApprovals(), task = UUID(), device = UUID()
+        let origin = PairedDevice(name:"Origin"), peer = PairedDevice(name:"Peer")
+        try await service.store.update { $0.app.devices += [origin,peer] }
+        let approvals = ServiceApprovals(), task = UUID(), device = origin.id
         let address = ServiceApprovals.Address(service.store,task:task,device:device)
         let card = ServiceApprovalPrompt(id:UUID(),operationID:UUID(),provider:"Test",account:"Synthetic",
             tool:"read",message:"Preview",question:"Proceed?",choices:[
@@ -36,9 +38,30 @@ struct ServiceApprovalTests {
                        .init(id:card.id,operationID:card.operationID,choice:"other")] {
             await #expect(throws:(any Error).self) { try await approvals.answer(forged,at:address) }
         }
-        try await approvals.answer(answer,at:address)
-        #expect(try await first.value == "allow")
+        let alternate = ServiceApprovals.Address(service.store,task:task,device:peer.id)
+        #expect(await approvals.prompt(at:alternate) == card)
+        try await approvals.answer(answer,at:alternate)
+        let accepted = try #require(try await first.value)
+        #expect(accepted.choice == "allow" && accepted.device == peer.id)
         await #expect(throws:(any Error).self) { try await approvals.answer(answer,at:address) }
+        let race = Task { try await approvals.ask(card,at:address,check:{}) }
+        defer { race.cancel() }
+        try await wait()
+        let refuse = ServiceApprovalAnswer(id:card.id,operationID:card.operationID,choice:"deny")
+        let winners = await withTaskGroup(of:UUID?.self) { group in
+            for (sender, vote) in [(address,answer),(alternate,refuse)] {
+                group.addTask {
+                    do { try await approvals.answer(vote,at:sender); return sender.device }
+                    catch { return nil }
+                }
+            }
+            var ids = [UUID]()
+            for await result in group { if let result { ids.append(result) } }
+            return ids
+        }
+        let outcome = try #require(try await race.value)
+        #expect(winners == [outcome.device])
+        #expect(outcome.choice == (outcome.device == device ? "allow" : "deny"))
         let revoked = Mutex(false)
         let second = Task {
             try await approvals.ask(card,at:address) {
@@ -50,6 +73,13 @@ struct ServiceApprovalTests {
         revoked.withLock { $0 = true }
         #expect(await approvals.prompt(at:address) == nil)
         #expect(try await second.value == nil)
+        let revokedPeer = Task { try await approvals.ask(card,at:address,check:{}) }
+        try await wait()
+        try await service.store.update { $0.app.devices.removeAll { $0.id == peer.id } }
+        await #expect(throws:(any Error).self) { try await approvals.answer(answer,at:alternate) }
+        #expect(await approvals.prompt(at:address) == card)
+        await approvals.invalidate(service.store,device:device)
+        #expect(try await revokedPeer.value == nil)
         let third = Task { try await approvals.ask(card,at:address,check:{}) }
         try await wait()
         third.cancel()
