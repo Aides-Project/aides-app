@@ -48,6 +48,7 @@ struct HostRequest: Sendable {
         case .system: try await SystemHost.execute(self)
         case .command: try await CommandHost.execute(self)
         case .model: try await ModelHost.execute(self)
+        case .apple: throw ComponentAdapterError.denied
         }
     }
 }
