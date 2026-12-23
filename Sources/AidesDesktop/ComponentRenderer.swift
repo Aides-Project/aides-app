@@ -83,7 +83,7 @@ struct ComponentRenderer: View {
                     Text(page.localize(editing.text("title"))).desktopUIFont(.headline)
                     Spacer()
                 }
-                controls(editing.items("children"),row:.null)
+                controls(editing.items("children"),row:.null,inForm:true)
             } else {
                 controls(page.controls,row:.null)
             }
@@ -140,14 +140,14 @@ struct ComponentRenderer: View {
         return Binding(get:{ state },set:{ state = editor.edit($0,after:state,data:data) })
     }
 
-    private func controls(_ nodes: [ComponentJSON], row: ComponentJSON) -> some View {
+    private func controls(_ nodes: [ComponentJSON], row: ComponentJSON, inForm: Bool = false) -> some View {
         ForEach(nodes.indices, id: \.self) { index in
             let node = nodes[index]
             if node["visibleWhen"] == nil || state.flag(node.text("visibleWhen")) {
                 if let label = node["accessibility"]?.stringValue {
-                    control(node, row:row).accessibilityLabel(page.localize(label))
+                    control(node, row:row, inForm:inForm).accessibilityLabel(page.localize(label))
                 } else {
-                    control(node, row:row)
+                    control(node, row:row, inForm:inForm)
                 }
             }
         }
@@ -157,7 +157,7 @@ struct ComponentRenderer: View {
         Binding(get: { state[key]?.printable ?? "" }, set: { state = state.updating(key, .string($0)) })
     }
 
-    private func control(_ node: ComponentJSON, row: ComponentJSON) -> AnyView {
+    private func control(_ node: ComponentJSON, row: ComponentJSON, inForm: Bool) -> AnyView {
         let title = page.localize(node.text("title"))
         let fields = node.strings("fields")
         let response = data[node.text("source")]
@@ -221,10 +221,10 @@ struct ComponentRenderer: View {
             return AnyView(ProgressView(title,value:fraction.map { min(1,max(0,$0)) }))
         case "row":
             return AnyView(ViewThatFits(in:.horizontal) {
-                HStack(alignment:.top,spacing:16) { controls(children,row:row) }.fixedSize(horizontal:true,vertical:false)
-                VStack(alignment:.leading,spacing:10) { controls(children,row:row) }
+                HStack(alignment:.top,spacing:16) { controls(children,row:row,inForm:inForm) }.fixedSize(horizontal:true,vertical:false)
+                VStack(alignment:.leading,spacing:10) { controls(children,row:row,inForm:inForm) }
             })
-        case "stack": return AnyView(VStack(alignment:.leading,spacing:12) { controls(children,row:row) })
+        case "stack": return AnyView(VStack(alignment:.leading,spacing:12) { controls(children,row:row,inForm:inForm) })
         case "group", "form":
             return AnyView(VStack(alignment:.leading,spacing:10) {
                 if kind == "form", page.editor?.form == key {
@@ -236,7 +236,7 @@ struct ComponentRenderer: View {
                         }.buttonStyle(.desktopFlat).accessibilityIdentifier("component-new-entry")
                     }.id("component-editor-" + (binding?.fieldID ?? ""))
                 } else if !title.isEmpty { Text(title).desktopUIFont(.headline) }
-                controls(children,row:row)
+                controls(children,row:row,inForm:inForm || kind == "form")
                 if kind == "form", page.editor?.form == key, let mailReplyMenu {
                     mailReplyMenu
                 }
@@ -263,7 +263,7 @@ struct ComponentRenderer: View {
             // Preserve full instructions in scrolling forms, even when nested
             // groups propose a smaller height. Dashboard cards can compress.
             return AnyView(Text(text).textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: binding?.text("kind") != "widget"))
+                .fixedSize(horizontal: false, vertical: inForm && binding?.text("kind") != "widget"))
         case "icon": return AnyView(Image(systemName:text).accessibilityLabel(page.localize(node.text("accessibility"))))
         case "stat":
             return AnyView(VStack(alignment:.leading,spacing:5) {
