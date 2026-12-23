@@ -6,6 +6,7 @@ struct LocationOperation: Sendable {
     let presentation: CJ
     let definition: CJ
     let source: String
+    let grant: String
     let automatic: Bool
 }
 
@@ -17,6 +18,8 @@ struct ResolvedFileLocation: Sendable {
     let page: ComponentBinding
     let settings: CJ
     let resource: String
+    let packageKey: String
+    let areaEpoch: UUID?
     let operations: [FileLocationAction:LocationOperation]
     var item: ResolvedLocationItem?
     var provider: FileLocationProvider { location.provider }
@@ -94,7 +97,13 @@ extension ServerState {
                 guard parts.count == 2, parts.allSatisfy(OneDrive.validID), parts[1].lowercased() != "root" else { continue }
             }
             if provider == .webdav && resource != "dav" { continue }
-            let status: FileLocationStatus = account.expired ? .expired : .available
+            let status: FileLocationStatus
+            switch accountState(key) {
+            case .active: status = account.expired ? .expired : .available
+            case .paused: status = .paused
+            case .reauthorizationRequired: status = .expired
+            case .disconnected: continue
+            }
             let root = String(binding.id.uuidString.prefix(8))
             if let location = try? scope.resolve(provider, root: root, resource: resource, account: account, status:status) {
                 results.append(location)
@@ -144,7 +153,7 @@ private struct LocationScope {
                 let automatic = action == .browse && source != nil
                 guard let id = (automatic ? source : manual)?["id"]?.stringValue else { continue }
                 operations[action] = LocationOperation(page:page, presentation:body["presentationVersion"] ?? .int(NativePresentation.version),
-                                                       definition:op, source:id, automatic:automatic)
+                                                       definition:op, source:id, grant:try state.pageGrant(page,binding), automatic:automatic)
             }
         }
         guard let page = operations[.browse]?.page else { throw ComponentAdapterError.denied }
@@ -152,7 +161,8 @@ private struct LocationScope {
             guard let page = pages.first(where:{ $0.id == id }) else { throw ComponentAdapterError.denied }
             return try state.pageGrant(page, binding)
         }
-        let revision = try TaskBasis.fingerprint(grants + [provider.rawValue, resource, project?.uuidString ?? ""])
+        let epoch = account.flatMap { state.accounts.links[$0.id]?.generation.uuidString } ?? ""
+        let revision = try TaskBasis.fingerprint(grants + [provider.rawValue, resource, epoch, project?.uuidString ?? ""])
         let reference = FileLocationReference(workspace:workspace, area:binding.area, project:project, page:page.id,
                                               binding:binding.id, revision:revision)
         var actions = Set(operations.keys)
@@ -163,7 +173,9 @@ private struct LocationScope {
                                     account:label, device:device, root:Self.label(root, fallback:String(binding.id.uuidString.prefix(8))),
                                     status:status, actions:live ? actions : [])
         return ResolvedFileLocation(location:location, binding:binding, page:page, settings:settings,
-                                    resource:resource, operations:live ? operations : [:])
+                                    resource:resource,
+                                    packageKey:(package.generation?.uuidString ?? "") + "/" + package.manifest.version + "/" + (package.digest ?? ""),
+                                    areaEpoch:state.components.areaEpochs?[binding.area], operations:live ? operations : [:])
     }
 
     private func action(for op:CJ, execution:CJ, name:String, provider:FileLocationProvider,
