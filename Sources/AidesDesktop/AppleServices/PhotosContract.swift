@@ -183,7 +183,7 @@ struct PhotosTicket: Sendable {
               ref.id == id, ref.version == version, expires > now else { throw AppleFailure.conflict }
     }
 
-    func output(status: String, extra: [String: ComponentJSON] = [:]) -> ComponentJSON {
+    func output(status: String, vision: Bool, extra: [String: ComponentJSON] = [:]) -> ComponentJSON {
         var result = extra
         result["id"] = .string(id.uuidString)
         result["version"] = .string(version.uuidString)
@@ -191,6 +191,7 @@ struct PhotosTicket: Sendable {
         result["width"] = .number(Double(asset?.width ?? image?.width ?? 0))
         result["height"] = .number(Double(asset?.height ?? image?.height ?? 0))
         result["status"] = .string(status)
+        result["vision"] = .bool(vision)
         if let date = asset?.date { result["date"] = .string(date.ISO8601Format()) }
         return .object(result)
     }

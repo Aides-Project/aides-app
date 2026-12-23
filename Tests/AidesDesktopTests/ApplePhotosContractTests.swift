@@ -93,7 +93,7 @@ struct ApplePhotosContractTests {
                       fixture.call("export", [:], resource: resource)] {
             #expect(throws: AppleFailure.conflict) { try ticket.resolve(ref, grant: grant, call: wrong) }
         }
-        let data = try JSONEncoder().encode(ticket.output(status: "unknown"))
+        let data = try JSONEncoder().encode(ticket.output(status: "unknown", vision: true))
         #expect(!String(decoding: data, as: UTF8.self).contains("private"))
     }
 
