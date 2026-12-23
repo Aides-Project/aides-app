@@ -136,7 +136,7 @@ struct ComponentMapForm: View {
             AppleMapSurface(places:draft.places,route:draft.route,from:draft.from,to:draft.to,
                             choose:choose,centerLabel:label("center","Choose map center"),
                             chooseLabel:label("choose","Choose point"))
-            Button(label("clear","Clear map")) { session.draft = MapDraft(); latitude = ""; longitude = "" }
+            Button(label("clear","Clear map")) { session.clear(); latitude = ""; longitude = "" }
         }
         .buttonStyle(.desktopFlat)
         .desktopUIFont(.body)

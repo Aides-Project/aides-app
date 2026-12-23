@@ -124,14 +124,19 @@ final class ComponentMapSession {
         closed = true
         work?.cancel()
         pending = nil
+        clear()
+    }
+
+    func clear() {
         draft = MapDraft()
         expires = nil
+        // An uncertain handoff remains blocked until the user reloads.
+        if !uncertain { message = nil }
     }
 
     func expire(at date: ContinuousClock.Instant) {
         guard expires == date, date <= .now else { return }
-        draft = MapDraft()
-        expires = nil
+        clear()
     }
 
     func perform(_ operation: String) {
@@ -192,8 +197,13 @@ final class ComponentMapSession {
                 guard let response = try await send() else { return }
                 guard current, !Task.isCancelled else { close(); return }
                 if let notice = response.pickupNotice {
-                    if ["revoked","unauthorized"].contains(response.text("appleFailure")) { draft = MapDraft() }
-                    if operation == "open" && response.text("status") == "unknown" { uncertain = true }
+                    let failure = response.text("appleFailure")
+                    // The registry may remove locate from a Mac’s advertised
+                    // operations before the provider sees the revoked grant.
+                    if ["revoked","unauthorized"].contains(failure) ||
+                        (operation == "locate" && ["unsupported","unavailable"].contains(failure)) { clear() }
+                    if operation == "open" && (["unknown","dispatching"].contains(response.text("status")) ||
+                        ["unknown","partial"].contains(failure)) { uncertain = true }
                     message = operation == "locate" ? notice + " " + L10n.text("Choose a point manually.") : notice
                     return
                 }
