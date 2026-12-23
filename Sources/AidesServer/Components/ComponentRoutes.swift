@@ -315,6 +315,7 @@ extension OperationGateway {
                 return try current.notices(p,device:device,now:now)
             }
         case "recoveryPreview","restoreBindings": return try await recoverBindings(p,device:device,service:service)
+        case "pauseAccount": return try await pauseAccount(p, device: device, service: service)
         case "runRule","event": return try await service.triggerAutomation(p,device:device)
         case "index":
             return try await officialIndex(service, scope: principal, distribution: distribution, client: p)
@@ -504,6 +505,7 @@ extension OperationGateway {
                 if let old {
                     guard let prior = current.components.connections[old], prior["generation"] == nil,
                           prior["method"] == nil, prior["id"]?.uuid == old else { throw Abort(.conflict) }
+                    try current.requireActiveConnection(old)
                     try current.checkHTTPAccount(prior)
                     source = prior
                 } else { source = p }
@@ -597,8 +599,9 @@ extension OperationGateway {
                     let verified = try OAuthIdentityChoice.proof(account,secret:secret,provider:approvedProvider)
                     try recovery.commit(account,verified:verified,in:&current)
                 } else if old != nil {
-                    guard current.accounts.links[account.id]?.paused != true,
-                          current.accounts.links[account.id].flatMap({ current.accounts.identities[$0.account] })?.paused != true
+                    guard let link = current.accounts.links[account.id], !link.paused,
+                          link.status != .disconnected, link.cleanup == nil,
+                          current.accounts.identities[link.account]?.paused == false
                     else { throw ComponentAdapterError.denied }
                     current.retireAccount(account.id)
                     current.accounts.links[account.id]?.status = .active
