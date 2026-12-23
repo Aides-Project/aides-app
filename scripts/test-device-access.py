@@ -93,6 +93,10 @@ def exercise(server):
         stale = a("register", accessVersion=1, profile=dict(profile, systemGrant=enabled["systemGrant"]))
         require(stale["profiles"][0].get("systemGrant") is None and stale["profiles"][0]["enabled"],
                 "Stale heartbeat overwrote a decision")
+        c("revoke", id=target)
+        c("access", edit=edit, status=409)
+        require(not c("poll")["profiles"], "Stale target invalidated the administrator")
+        a("poll", status=401)
         print("PASS three paired processes: host proof, enable, stale conflict, revoke, independent file authority")
 
 

@@ -103,7 +103,7 @@ extension Policy {
               (edit.action == .publishFolder) == (edit.folder != nil),
               [.requestFolder, .publishFolder].contains(edit.action) == (edit.chat != nil)
         else { throw Abort(.badRequest) }
-        try state.requirePairedDevice(edit.target)
+        try state.requireDeviceParticipant(edit.target)
         guard let i = board.profiles.firstIndex(where: { $0.id == edit.target }),
               var access = board.profiles[i].access else { throw Abort(.conflict) }
         var profile = board.profiles[i]
@@ -141,7 +141,7 @@ extension Policy {
                 guard device == edit.target, grant.version == edit.revision, grant.matches(chat)
                 else { throw Abort(.forbidden) }
                 if let request = access.pending {
-                    try state.requirePairedDevice(request.requester)
+                    try state.requireDeviceParticipant(request.requester)
                     guard request.expires > .now, request.matches(chat) else { throw Abort(.conflict) }
                 }
                 try validateInventory(grant, workspace: input.workspace, device: device, in: state)

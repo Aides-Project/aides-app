@@ -169,7 +169,7 @@ extension OperationGateway {
                 t.stop()
             } else {
                 _ = try policy.validated(b,in:state,board:board)
-                if let approver = t.approver { try state.requirePairedDevice(approver) }
+                if let approver = t.approver { try state.requireDeviceParticipant(approver) }
                 switch input.action {
                 case .decide:
                     guard t.status == .pending else { throw Abort(.conflict) }
