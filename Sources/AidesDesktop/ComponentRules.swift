@@ -20,6 +20,9 @@ struct ComponentRules: View {
                         Text(L10n.lookup(status.capitalized) + " · " + String(rule.text("target").prefix(8)))
                             .desktopUIFont(.caption).foregroundStyle(.secondary)
                     }
+                    if let guidance = RecordRuleGuidance.message(rule) {
+                        Text(guidance).desktopUIFont(.caption).foregroundStyle(.secondary)
+                    }
                     let sync = BackgroundReadDisclosure.status(rule)
                     if !sync.isEmpty {
                         Text(verbatim: sync.joined(separator:" · "))
@@ -59,6 +62,17 @@ struct ComponentRules: View {
             if action == "pauseRule" { payload["enabled"] = .bool(!rule.flag("enabled")) }
             try await client.change(action, payload, at: revision)
         }
+    }
+}
+
+enum RecordRuleGuidance {
+    static func message(_ rule: ComponentJSON, language: AppLanguage = DesktopLocalization.shared.language) -> String? {
+        guard rule.flag("enabled"), rule.text("trigger") == "record" else { return nil }
+        if rule.text("status") == "exhausted" {
+            return L10n.lookup("The reminder limit has been reached. To continue, remove this rule and authorize a new one.",language:language)
+        }
+        guard rule.flag("noUpcomingRecords") else { return nil }
+        return L10n.lookup("No future reminders are scheduled. Open the component to review or extend your schedule.",language:language)
     }
 }
 
@@ -242,6 +256,11 @@ private struct ComponentRuleEditor: View {
                         }.desktopSelectionControl()
                         Text(L10n.text("Notify only on this device") + " · " + (workspace.deviceID.map {String($0.uuidString.prefix(8))} ?? ""))
                         Toggle(L10n.text("Include record title in notifications"),isOn:$showPreview).toggleStyle(.switch)
+                        if let selected = notices.first(where: { $0.fieldID == notice }),
+                           selected["timeField"] != nil || selected["zoneField"] != nil {
+                            Text(L10n.text("Each record’s time and time zone take priority. The settings below fill in missing values."))
+                                .desktopUIFont(.caption).foregroundStyle(.secondary)
+                        }
                         DatePicker(TimeZone.current.identifier,selection:$time,displayedComponents:.hourAndMinute)
                     }
                     if trigger == "schedule" {

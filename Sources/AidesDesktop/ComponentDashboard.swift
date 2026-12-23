@@ -9,6 +9,7 @@ struct AreaDashboard: View {
     let show: (WorkspacePage) -> Void
     let openChat: (UUID) -> Void
     let openSettings: () -> Void
+    @ViewState private var daySelection: WidgetDaySelection?
     @ViewState private var editor: WidgetLayoutDraft?
     @ViewState private var setup: Setup?
     @ViewState private var nextSetup: Setup?
@@ -55,6 +56,10 @@ struct AreaDashboard: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("area-dashboard")
+        .onChange(of:selection) {
+            if let daySelection, selection != .component(daySelection.view.fieldID) { self.daySelection = nil }
+        }
+        .onChange(of:client.epoch) { daySelection = nil }
         .sheet(item: $editor, onDismiss: {
             if let nextSetup { setup = nextSetup; self.nextSetup = nil }
         }) { draft in
@@ -164,7 +169,7 @@ struct AreaDashboard: View {
                 .id(client.epoch.uuidString + item.fieldID)
         } else {
             ComponentPanel(workspace: workspace, client: client, binding: item, alias: title,
-                           label: client.pagePresentation(item).label, inbox: inbox, scroll: scroll, navigate: navigate)
+                           label: client.pagePresentation(item).label, inbox: inbox, scroll: scroll, navigate: navigate, daySelection:$daySelection)
                 // InboxGroup already remounts the collection on a new lease.
                 // Changing both identities can launch a second read on revocation.
                 .id(inbox == nil ? client.epoch.uuidString + item.fieldID : item.fieldID)
@@ -261,6 +266,7 @@ struct ComponentPanel: View {
     @ViewState private var standaloneWriter: InboxAccount?
     var scroll: ScrollViewProxy? = nil
     let navigate: (String) -> Bool
+    @Binding var daySelection: WidgetDaySelection?
     @ViewState private var page: ComponentPage?
     @ViewState private var form = ComponentActionForm()
     @ViewState private var data = [String: ComponentJSON]()
@@ -325,7 +331,7 @@ struct ComponentPanel: View {
             .frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
     }
 
-    var body: some View {
+    private var panelContent: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .center, spacing: 8) {
                 if let destination {
@@ -392,6 +398,7 @@ struct ComponentPanel: View {
                                   refresh: { launch { form.result = nil; await refresh() } },
                                   inbox:inbox ?? standaloneWriter, received:received, saveReceipt:saveReceipt,
                                   resetReceived:{ clearReceived() }, selectMessages:selectMessages, highlightedRecord:highlight,
+                                  openDay:dayAction,
                                   clearReceipt:{ form.result = nil; fileReceipt = nil }, scroll:scroll, git:gitPage(page,data:data))
                     .disabled(busy || waiting != nil || uncertain)
                 if let output = form.result, !page.rendersResult {
@@ -408,6 +415,10 @@ struct ComponentPanel: View {
                 }.buttonStyle(.plain).accessibilityHidden(true)
             }
         }
+    }
+
+    var body: some View {
+        panelContent
         .sheet(isPresented: Binding(get: { waiting != nil }, set: { if !$0 { waiting = nil } })) {
             if let approval = waiting {
                 ComponentApprovalSheet(source: label, approval: approval, waiting: $waiting, resolve: resolve)
@@ -546,6 +557,37 @@ struct ComponentPanel: View {
         } else if !navigate(target) { message = L10n.text("Choose a compatible view in Area Settings.") }
     }
 
+    private var dayAction: ((ComponentJSON) -> Void)? {
+        guard isWidget, let page, WidgetDaySelection.supports(page.content) else { return nil }
+        return openDay
+    }
+
+    private func openDay(_ row: ComponentJSON) {
+        guard let destination, let response = data["remaining"] else {
+            message = L10n.text("Choose a compatible view in Area Settings.")
+            return
+        }
+        launch {
+            busy = true
+            defer { busy = false }
+            do {
+                guard let selection = try await WidgetDaySelection.open(row,in:response,widget:binding,
+                                                                         target:destination,client:client),
+                      navigate(destination) else {
+                    message = L10n.text("This record is no longer available. Reload to see the latest items.")
+                    return
+                }
+                daySelection = selection
+            } catch {
+                guard !Task.isCancelled else { return }
+                data = [:]
+                offers = [:]
+                message = L10n.text("This source is no longer available.")
+                await client.refresh(force:true)
+            }
+        }
+    }
+
     private func stopReading() {
         selectionRead?.cancel()
         selectionRead = nil
@@ -630,6 +672,8 @@ struct ComponentPanel: View {
         stopReading()
         busy = true
         let notice = pendingSelection
+        let day = daySelection?.view == binding ? daySelection : nil
+        if day != nil { daySelection = nil }
         defer {
             if let notice, pendingSelection == notice { client.noticeSelection = nil }
             busy = false
@@ -716,6 +760,13 @@ struct ComponentPanel: View {
                     highlight = (target,notice.record)
                 } else if !uncertain {
                     message = L10n.text("This reminder is no longer available.")
+                }
+            }
+            if let day, notice == nil {
+                if day.matches(batch,page:loaded,client:client) {
+                    highlight = ("today",day.id)
+                } else {
+                    message = L10n.text("This record is no longer available. Reload to see the latest items.")
                 }
             }
             if !uncertain && (!batch.failures.isEmpty || data.values.contains(where: { $0.flag("partial") })) {

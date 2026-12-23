@@ -172,14 +172,16 @@ extension ServerState {
                       let row = try? plan.current(item,state:self,rule:rule,now:now) else { continue }
                 active.append(.id(item.id))
                 if action == "openNotice" && p["event"]?.uuid == item.id {
-                    guard item.status == "delivered" || item.status == "claimed",
-                          let page = bindings?.first(where: { page in
-                              page.kind == .view && page.projects.isEmpty && page.area == rule.area &&
-                              (try? activeBinding(page.id)) != nil && (try? pageConnector(page).id) == rule.binding &&
-                              installed?[page.component]?.definition(page)?["dataSources"]?.list.contains(where: {
-                                  $0["operation"]?.text == rule.operation
-                              }) == true
-                          }) else { throw Abort(.gone) }
+                    guard item.status == "delivered" || item.status == "claimed" else { throw Abort(.gone) }
+                    // Never guess between two pages configured against the same grant.
+                    let candidates = (bindings ?? []).filter { page in
+                        page.kind == .view && page.projects.isEmpty && page.area == rule.area &&
+                        (try? activeBinding(page.id)) != nil && (try? pageConnector(page).id) == rule.binding &&
+                        installed?[page.component]?.definition(page)?["dataSources"]?.list.contains(where: {
+                            $0["operation"]?.text == rule.operation
+                        }) == true
+                    }
+                    guard candidates.count == 1, let page = candidates.first else { throw Abort(.gone) }
                     return .object(["area":.id(rule.area),"view":.id(page.id),"record":.string(item.record),
                                     "operation":.string(rule.operation),"recordVersion":.int(item.version)])
                 }
