@@ -15,6 +15,10 @@ case "${AIDES_RELEASE_CHANNEL:-production}" in
         export AIDES_UPDATE_FEED_URL=https://github.com/Aides-Project/aides-app/releases/latest/download/appcast.xml
         ;;
     production)
+        if [[ "${2#v}" == 0.8.1 && "$3" -le 17 ]]; then
+            echo 'Aides 0.8.1 requires a build newer than 0.8.0 (17).' >&2
+            exit 64
+        fi
         required+=(AIDES_DEVELOPER_ID_P12 AIDES_DEVELOPER_ID_PASSWORD AIDES_CODESIGN_IDENTITY
                    AIDES_NOTARY_P8 AIDES_NOTARY_KEY_ID AIDES_NOTARY_ISSUER)
         ;;
