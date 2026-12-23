@@ -3,6 +3,11 @@ import SwiftUI
 import AppKit
 
 extension ComponentJSON {
+    var allowsCredentialReplacement: Bool {
+        ["token","appPassword"].contains(text("method")) &&
+            !ComponentOAuthService.required(entry:text("entry"),declaration:text("declaration"),origin:text("origin"))
+    }
+
     var accountDetail: String {
         let title = NotionConnection.matches(self) ? "Notion" : ComponentMailProfile.account(self)?.title ?? ComponentStorageProfile.account(self)?.title
         let service = title.map { [$0] } ?? [text("origin"), text("declaration")]
@@ -52,6 +57,24 @@ struct ComponentAccountDraft {
         return connector?.items("connections").filter { ids.contains($0.fieldID) } ?? []
     }
 
+    // Resolve a single declared service before onAppear, including while the
+    // host profile request is pending. Never briefly offer a password fallback.
+    func browserRequired(entry: String, choices: [ComponentJSON], replacing: ComponentJSON? = nil) -> Bool {
+        if let replacing {
+            return ComponentOAuthService.required(entry:entry,declaration:replacing.text("declaration"),
+                                                  origin:replacing.text("origin"))
+        }
+        let choice = choices.count == 1 ? choices.first : choices.first { $0.fieldID == declaration }
+        return ComponentOAuthService.required(entry:entry,declaration:choice?.fieldID ?? declaration,
+                                              origin:choice?.text("origin") ?? origin.trimmed)
+    }
+
+    func profileScopes(choices: [ComponentJSON], profiles: [ComponentJSON]) -> [String] {
+        guard let choice = choices.first(where:{ $0.fieldID == declaration }) else { return [] }
+        let matching = profiles.filter { $0["origin"] == choice["origin"] && $0["declaration"] == choice["id"] }
+        return matching.count == 1 ? matching[0].strings("scopes") : []
+    }
+
     func fields(installation:String,entry:String,choices:[ComponentJSON],replacing:ComponentJSON?,
                 allowedOAuthScopes: [String] = []) -> [String:ComponentJSON]? {
         if entry == NotionConnection.declaration || declaration == NotionConnection.declaration ||
@@ -69,7 +92,7 @@ struct ComponentAccountDraft {
         var payload = [String:ComponentJSON]()
         if let replacing {
             guard replacing.text("installation") == installation, replacing.text("entry") == entry,
-                  ["token","appPassword"].contains(replacing.text("method")),
+                  replacing.allowsCredentialReplacement,
                   Set(scopes).isSubset(of:replacing.strings("scopes")) else { return nil }
             if let mail = ComponentMailProfile(rawValue: replacing.text("declaration")) {
                 guard ComponentMailProfile.account(replacing) == mail, method == "appPassword",
@@ -84,12 +107,17 @@ struct ComponentAccountDraft {
             guard !name.trimmed.isEmpty else { return nil }
             payload = ["installation":.string(installation),"entry":.string(entry),"name":.string(name.trimmed)]
             if choices.isEmpty {
-                guard origin.trimmed.hasPrefix("https://") else { return nil }
+                guard origin.trimmed.hasPrefix("https://"), !browserRequired(entry:entry,choices:choices) else { return nil }
                 payload["origin"] = .string(origin.trimmed)
                 return payload
             }
             guard let choice = choices.first(where:{ $0.fieldID == declaration }), !subject.trimmed.isEmpty,
                   ["appPassword","token","oauth"].contains(method), choice.text("origin").hasPrefix("https://") else { return nil }
+            if ComponentOAuthService.required(entry:entry,declaration:declaration,origin:choice.text("origin"),
+                                              endpoint:endpoint.trimmed) {
+                guard method == "oauth", ComponentOAuthService.matches(entry:entry,declaration:declaration,
+                                                                       origin:choice.text("origin")) else { return nil }
+            }
             if MailOAuthProvider.connector(entry:entry,choices:choices) != nil {
                 guard method == "oauth", MailWidgetCounter.validSelection(scopes) else { return nil }
             }
@@ -107,7 +135,8 @@ struct ComponentAccountDraft {
             if let mail = ComponentMailProfile(rawValue: declaration) {
                 guard entry == declaration, choice.text("origin") == mail.origin, method == "appPassword",
                       endpoint.isEmpty, mail.acceptsLogin(subject.trimmed), mail.allows(scopes),
-                      let address = mail.endpoint(mailServer, privateNetwork: privateNetwork) else { return nil }
+                      let address = mail.endpoint(mailServer, privateNetwork: privateNetwork),
+                      !ComponentOAuthService.required(entry:entry,declaration:declaration,origin:address) else { return nil }
                 payload["endpoint"] = .string(address)
                 payload["privateNetwork"] = .bool(privateNetwork)
             } else if !endpoint.trimmed.isEmpty {
@@ -163,10 +192,15 @@ struct ComponentAccountEditor: View {
     private var offered: [String] {
         MailWidgetCounter.offered(by:item["connectors"]?[entry.fieldID],provider:entry.fieldID)
     }
+    private var browserRequired: Bool {
+        draft.browserRequired(entry:entry.fieldID,choices:choices,replacing:replacing)
+    }
     private var oauthScopes: [String] {
-        guard let choice = choices.first(where:{ $0.fieldID == draft.declaration }) else { return [] }
-        let scopes = profiles.first { $0["origin"] == choice["origin"] && $0["declaration"] == choice["id"] }?.strings("scopes") ?? []
+        let scopes = draft.profileScopes(choices:choices,profiles:profiles)
         return scopes.filter { !MailWidgetCounter.optionalScopes.contains($0) || (oauthMail != nil && offered.contains($0)) }
+    }
+    private var unavailable: Bool {
+        browserRequired && choices.count == 1 && storage == nil && oauthScopes.isEmpty
     }
     private var fields: [String:ComponentJSON]? {
         draft.fields(installation:item.fieldID,entry:entry.fieldID,choices:choices,replacing:replacing,allowedOAuthScopes:oauthScopes)
@@ -177,7 +211,10 @@ struct ComponentAccountEditor: View {
             Text(replacing == nil ? L10n.text("Connect account") : L10n.text("Replace credential")).desktopUIFont(.title2)
             Label(item.packageLabel, systemImage:item.componentSymbol).desktopUIFont(.caption).foregroundStyle(.secondary)
             Form {
-                if let mail {
+                if unavailable {
+                    Text(verbatim:choices[0].text("origin")).desktopUIFont(.callout)
+                    signInUnavailable
+                } else if let mail {
                     ComponentMailForm(profile:mail,replacing:replacing,draft:$draft,secret:$secret,offered:offered)
                     expiration
                 } else if notion {
@@ -203,7 +240,7 @@ struct ComponentAccountEditor: View {
                     if dirty { confirmDiscard = true } else { dismiss() }
                 }.keyboardShortcut(.cancelAction).disabled(client.busy && signIn == nil)
                 Spacer()
-                if draft.method == "oauth" {
+                if browserRequired || draft.method == "oauth" {
                     Button(L10n.text("Sign in with browser")) { startSignIn() }
                         .disabled(client.busy || signIn != nil || !workspace.isLocalMode || fields == nil)
                 } else {
@@ -211,7 +248,8 @@ struct ComponentAccountEditor: View {
                         .disabled(client.busy || !workspace.isLocalMode || !validSecret || fields == nil)
                 }
             }
-        }.padding(20).frame(width:540,height:choices.isEmpty && replacing == nil ? 395 : (replacing == nil ? 605 : 555))
+        }.padding(20).frame(width:540,height:unavailable ? 300 :
+            (choices.isEmpty && replacing == nil ? 395 : (replacing == nil ? 605 : 555)))
         .interactiveDismissDisabled(client.busy || dirty)
         .alert(L10n.text("Discard unsaved changes?"), isPresented:$confirmDiscard) {
             Button(L10n.text("Keep editing"), role:.cancel) {}
@@ -223,7 +261,7 @@ struct ComponentAccountEditor: View {
                 draft.method = replacing.text("method")
             } else if choices.count == 1 && draft.declaration.isEmpty {
                 draft.declaration = choices[0].fieldID
-                if oauthMail != nil { draft.method = "oauth" }
+                if browserRequired { draft.method = "oauth" }
                 if notion {
                     draft.scopeText = NotionConnection.required
                 } else if let storage {
@@ -249,6 +287,11 @@ struct ComponentAccountEditor: View {
         if draft.limited { DatePicker(L10n.text("Expires"),selection:$draft.expiry).desktopSelectionControl() }
     }
 
+    private var signInUnavailable: some View {
+        Text(L10n.text("Browser sign-in is unavailable for this service on the host."))
+            .desktopUIFont(.callout).foregroundStyle(DesktopWarning()).fixedSize(horizontal:false,vertical:true)
+    }
+
     @ViewBuilder private var genericAccount: some View {
         if let replacing {
             Text(verbatim: replacing.fieldName + " · " + String(replacing.fieldID.prefix(8)))
@@ -265,15 +308,14 @@ struct ComponentAccountEditor: View {
             if choices.isEmpty {
                 TextField("", text:$draft.origin, prompt:Text(verbatim:"https://api.example.com"))
                     .desktopInput(label:L10n.text("Service origin"))
-            } else if let oauthMail {
-                Text(verbatim:oauthMail.origin).desktopUIFont(.callout)
-                if oauthScopes.isEmpty {
-                    Text(L10n.text("Browser sign-in is unavailable for this service on the host."))
-                        .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
-                }
+                    .onChange(of:draft.origin) { _,_ in secret = "" }
+            } else if browserRequired, choices.count == 1 {
+                Text(verbatim:choices[0].text("origin")).desktopUIFont(.callout)
             } else { service }
         }
-        if draft.method == "oauth" {
+        if browserRequired && oauthScopes.isEmpty {
+            signInUnavailable
+        } else if browserRequired || draft.method == "oauth" {
             Text(L10n.text("Choose permissions for this account. Sign in on the host Mac using your browser."))
                 .desktopUIFont(.callout)
             if oauthMail != nil {
@@ -291,7 +333,10 @@ struct ComponentAccountEditor: View {
             TextField("",text:$draft.scopeText).desktopInput(label:L10n.text("Scopes, separated by commas"))
             expiration
         }
-        if draft.method != "oauth" {
+        if ComponentOAuthService.required(entry:"",declaration:"",origin:draft.endpoint.trimmed) {
+            signInUnavailable
+        } else if !browserRequired, draft.method != "oauth",
+                  replacing != nil || choices.isEmpty || !draft.declaration.isEmpty {
             SecureField("",text:$secret).desktopInput(label:draft.method == "token" ?
                 L10n.text("Access token") : L10n.text("App-specific password"))
         }
@@ -305,11 +350,18 @@ struct ComponentAccountEditor: View {
             }
         }.desktopSelectionControl().onChange(of:draft.declaration) { _,_ in
             secret = ""
-            if draft.method == "oauth" { draft.method = "token" }
+            draft.method = browserRequired ? "oauth" : "token"
+            draft.limited = false
             draft.scopeText = ""
             draft.endpoint = ""
             draft.privateNetwork = false
         }
+        if !browserRequired, !draft.declaration.isEmpty {
+            connectionMethod
+        }
+    }
+
+    @ViewBuilder private var connectionMethod: some View {
         Picker(L10n.text("Connection method"),selection:$draft.method) {
             Text(L10n.text("Access token")).tag("token")
             Text(L10n.text("App-specific password")).tag("appPassword")
@@ -344,7 +396,8 @@ struct ComponentAccountEditor: View {
         signIn = Task {
             defer { signIn = nil }
             do {
-                guard workspace.isLocalMode, try workspace.authenticated().endpoint.isLoopback,
+                guard draft.method == "oauth", replacing == nil, workspace.isLocalMode,
+                      try workspace.authenticated().endpoint.isLoopback,
                       var payload = fields, client.installations.contains(item) else { throw ServerError.invalidResponse }
                 payload["workspaceID"] = client.catalog?["workspaceID"]
                 let authorized = try await client.signIn(payload,at:revision) { NSWorkspace.shared.open($0) }
@@ -363,7 +416,8 @@ struct ComponentAccountEditor: View {
             defer { secret = "" }
             do {
                 guard workspace.isLocalMode, try workspace.authenticated().endpoint.isLoopback else { throw ServerError.insecureAddress }
-                guard validSecret, var payload = fields, client.installations.contains(item),
+                guard !browserRequired, draft.method != "oauth", validSecret,
+                      var payload = fields, client.installations.contains(item),
                       replacing.map(client.connections.contains) ?? true else { throw ServerError.invalidResponse }
                 if !choices.isEmpty || replacing != nil { payload["workspaceID"] = client.catalog?["workspaceID"] }
                 payload["secret"] = .string(secret)

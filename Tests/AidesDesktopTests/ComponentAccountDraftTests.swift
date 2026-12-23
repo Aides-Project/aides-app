@@ -69,6 +69,67 @@ struct ComponentAccountDraftTests {
         #expect(L10n.lookup("Sign in with browser",language:.simplifiedChinese) == "在浏览器中登录")
     }
 
+    @Test(arguments:ComponentOAuthService.allCases)
+    func browserOnlyServicesNeverOfferOrSubmitTypedCredentials(_ service: ComponentOAuthService) throws {
+        let name = service.rawValue
+        let choice = ComponentJSON.object(["id":.string(name),"origin":.string(service.origin)])
+        let scopes: [String] = switch service {
+        case .gmailagent: ["mail.agent","mail.list","mail.local"]
+        case .onedrive: ["drive.read"]
+        case .vercel: ["project.read"]
+        default: ["mail.list"]
+        }
+        let subject = service == .onedrive ? UUID().uuidString.lowercased() + ":Example-1" : "test-user"
+        let profile = choice.updating("declaration",.string(name)).updating("scopes",.array(scopes.map(ComponentJSON.string)))
+        var draft = ComponentAccountDraft()
+        #expect(draft.browserRequired(entry:name,choices:[choice]))
+        draft.name = "Test"
+        draft.declaration = name
+        draft.subject = subject
+        draft.scopeText = scopes.joined(separator:",")
+        func submit(_ profiles: [ComponentJSON]) -> [String:ComponentJSON]? {
+            let allowed = draft.profileScopes(choices:[choice],profiles:profiles)
+            return draft.fields(installation:"item",entry:name,choices:[choice],replacing:nil,allowedOAuthScopes:allowed)
+        }
+        for method in ["token","appPassword"] {
+            draft.method = method
+            #expect(submit([]) == nil)
+            #expect(submit([profile]) == nil)
+            let old = profile.updating("entry",.string(name)).updating("method",.string(method))
+                .updating("installation",.string("item"))
+            #expect(!old.allowsCredentialReplacement)
+            #expect(draft.fields(installation:"item",entry:name,choices:[choice],replacing:old) == nil)
+        }
+        draft.method = "oauth"
+        #expect(submit([]) == nil)
+        #expect(submit([profile,profile]) == nil)
+        #expect(submit([profile.updating("origin",.string("https://untrusted.example"))]) == nil)
+        #expect(submit([profile.updating("declaration",.string("other"))]) == nil)
+        let valid = try #require(submit([profile]))
+        #expect(valid["method"] == .string("oauth") && valid["secret"] == nil)
+        draft.endpoint = "https://untrusted.example"
+        #expect(submit([profile]) == nil)
+    }
+
+    @Test func reservedOriginsDoNotFallThroughMixedOrLegacyForms() {
+        let legacy = ComponentJSON.object(["id":.string("alias"),"origin":.string("https://GMAIL.GOOGLEAPIS.COM.")])
+        let cloud = ComponentJSON.object(["id":.string("cloudflare"),"origin":.string("https://api.cloudflare.com")])
+        let choices = [legacy,cloud]
+        var draft = ComponentAccountDraft(name:"Demo",declaration:"alias",subject:"test",scopeText:"read")
+        #expect(draft.browserRequired(entry:"source",choices:choices))
+        #expect(draft.fields(installation:"item",entry:"source",choices:choices,replacing:nil) == nil)
+        draft.declaration = "cloudflare"
+        #expect(!draft.browserRequired(entry:"source",choices:choices))
+        #expect(draft.fields(installation:"item",entry:"source",choices:choices,replacing:nil)?["method"] == .string("token"))
+        draft.endpoint = "https://gmailmcp.googleapis.com:443/mcp/v1"
+        #expect(draft.fields(installation:"item",entry:"source",choices:choices,replacing:nil) == nil)
+        draft.origin = ComponentOAuthService.gmail.origin
+        #expect(draft.browserRequired(entry:"source",choices:[]))
+        #expect(draft.fields(installation:"item",entry:"source",choices:[],replacing:nil) == nil)
+        #expect(L10n.lookup("Browser sign-in is unavailable for this service on the host.",language:.simplifiedChinese)
+            == "主机暂不支持通过浏览器登录此服务。")
+    }
+
     @Test func browserAndCancel() async throws {
         let workspace = ComponentJSON.string(UUID().uuidString)
         let flow = ComponentJSON.string(UUID().uuidString)
@@ -154,7 +215,7 @@ extension ComponentAccountDraftTests {
             for dark in [false,true] {
                 local.language = dark ? .simplifiedChinese : .english
                 let type = DesktopTypography(ui:dark ? 18 : 14)
-                for mode in ["connect","replace","oauth"] + ComponentMailProfile.allCases.map(\.rawValue) {
+                for mode in ["connect","replace","oauth","gmail","gmailagent","vercel"] + ComponentMailProfile.allCases.map(\.rawValue) {
                     let replacing = mode == "replace"
                     let editor: ComponentAccountEditor
                     if let mail = ComponentMailProfile(rawValue:mode) {
@@ -169,6 +230,12 @@ extension ComponentAccountDraftTests {
                         }
                         editor = ComponentAccountEditor(preview:workspace,client:client,
                             item:item.updating("connectors",.object([mode:connector])),entry:choice,draft:draft,profiles:[])
+                    } else if let restricted = ComponentOAuthService(rawValue:mode) {
+                        let choice = ComponentJSON.object(["id":.string(mode),"origin":.string(restricted.origin)])
+                        let connector = ComponentJSON.object(["connections":.array([choice]),"operations":.array([
+                            .object(["connection":.string(mode),"execution":.object(["adapter":.string("host")])])])])
+                        editor = ComponentAccountEditor(preview:workspace,client:client,
+                            item:item.updating("connectors",.object([mode:connector])),entry:choice,draft:.init(),profiles:[])
                     } else if mode == "oauth" {
                         let profile = ComponentJSON.object(["origin":row["origin"]!,"declaration":.string("work"),"scopes":account["scopes"]!])
                         let draft = ComponentAccountDraft(name:"Demo",declaration:"work",method:"oauth",subject:"demo-user",scopeText:"files.read")
@@ -180,7 +247,8 @@ extension ComponentAccountDraftTests {
                     let body = editor.background(Color(nsColor:.windowBackgroundColor))
                         .environment(\.desktopTypography,type).environment(\.colorScheme,dark ? .dark : .light)
                         .font(type.uiFont(.body))
-                    let rect = NSRect(x:0,y:0,width:540,height:replacing ? 555 : 605)
+                    let height: CGFloat = ComponentOAuthService(rawValue:mode) == nil ? (replacing ? 555 : 605) : 300
+                    let rect = NSRect(x:0,y:0,width:540,height:height)
                     let window = NSWindow(contentRect:rect,styleMask:[.titled,.closable],backing:.buffered,defer:false)
                     window.appearance = NSAppearance(named:dark ? .darkAqua : .aqua)
                     window.isReleasedWhenClosed = false
