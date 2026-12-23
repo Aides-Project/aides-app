@@ -120,6 +120,11 @@ package struct ComponentMessages: Sendable {
         var labels = ["component.name", "component.description"]
         labels += ["previous_week","next_week","today","start_date","new_event","move_event","event_title",
                    "all_day_date","cancel","create_event","filter","no_results","no_visible_entries","copy","bool.true","bool.false"].map { "ui." + $0 }
+        // Consent, opening Maps and approval wording always belong to the host.
+        if modern.contains(where: MapControl.declared) {
+            labels += ["search","geocode","query","from","to","walking","driving","route",
+                       "latitude","longitude","select","center","choose","clear"].map { "ui.maps." + $0 }
+        }
         for kind in ["view", "widget", "connector", "skill"] {
             for entry in manifest?[kind + "s"]?.arrayValue ?? [] {
                 if let id = entry["id"]?.stringValue {
