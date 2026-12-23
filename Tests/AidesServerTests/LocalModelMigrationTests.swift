@@ -112,7 +112,8 @@ struct LocalModelMigrationTests {
         let mlx = ModelProfile(name: "Verified fixture profile", kind: .mlx, endpoint: "", model: "fixture",
                                supportsVision: false, downloadAvailable: true)
         try await restarted.store.update { $0.app.models.append(mlx) }
-        let rebound = try await restarted.rebindTaskModel(pending, to: mlx.id)
+        let peer = try await restarted.pair(code: host.createInvite(), name: "Paired client")
+        let rebound = try await restarted.rebindTaskModel(pending, to: mlx.id, deviceID: peer.deviceID)
         let task = try #require(rebound.tasks.first { $0.id == pending })
         #expect(task.modelID == mlx.id && task.status == .waiting)
         let after = await restarted.store.snapshot()
