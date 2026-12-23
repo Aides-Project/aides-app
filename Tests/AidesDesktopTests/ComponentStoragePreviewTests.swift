@@ -10,10 +10,10 @@ import Testing
 
     private func setup(_ profile: ComponentStorageProfile, granted: Bool = true,
                        approval: Bool = false, remote: Bool = false) async throws -> (ComponentClient,ComponentJSON) {
-        let drive = profile == .onedrive
+        let drive = profile != .webdav
         let name = remote ? "previewfile" : "preview"
         let service = drive || remote
-        let permission = drive ? "drive.download" : "dav.read"
+        let permission = profile == .googledrive ? "drive.read" : drive ? "drive.download" : "dav.read"
         let scopes = [profile.required] + (granted ? [permission] : [])
         let execution = ComponentJSON.object(["adapter":.string("host"),"version":.number(1),
             "capability":.string(service ? "service" : "file"),"action":.string(service ? "read" : "preview")])
@@ -30,7 +30,7 @@ import Testing
             .updating("connectorVersion",.number(1))
         let connector = binding.updating("id",.string("connector")).updating("kind",.string("connector"))
             .updating("entry",.string(profile.rawValue)).updating("connection",.string("account"))
-            .updating("resources",.array([.string(drive ? "D/F" : "dav")])).updating("operations",.array([.string(name)]))
+            .updating("resources",.array([.string(profile == .googledrive ? "Id_A" : drive ? "D/F" : "dav")])).updating("operations",.array([.string(name)]))
         let package = ComponentJSON.object(["id":.string("I"),"connectors":.object([profile.rawValue:.object(["operations":.array([op])])])])
         let catalog = ComponentJSON.object(["revision":.number(1),"installations":.array([package]),
             "connections":.array([account]),"bindings":.array([page,connector])])
@@ -46,6 +46,22 @@ import Testing
         }
         await client.refresh()
         return (client,page)
+    }
+
+    @Test func googleDrivePreviewRequiresReadButNoLocalFolderAndIsPurged() async throws {
+        for granted in [false,true] {
+            let (client,page) = try await setup(.googledrive,granted:granted,approval:true)
+            #expect(client.storageRead(action,page:page) == granted)
+            var output = sample
+            if granted {
+                _ = try client.consumeFilePreview(&output,action:action,page:page,submittedEpoch:client.epoch)
+                #expect(output["preview"] == nil && !output.prettyJSON.contains("A123"))
+            } else {
+                #expect(throws:ServerError.self) {
+                    try client.consumeFilePreview(&output,action:action,page:page,submittedEpoch:client.epoch)
+                }
+            }
+        }
     }
 
     @Test func onlyLiveOneDrivePreviewsAreProjectedBeforePublication() async throws {
