@@ -17,7 +17,7 @@ keyUsage = critical, keyCertSign, cRLSign
 basicConstraints = critical, CA:FALSE
 keyUsage = critical, digitalSignature, keyEncipherment
 extendedKeyUsage = serverAuth
-subjectAltName = DNS:gmail.googleapis.com,DNS:oauth2.googleapis.com,DNS:openidconnect.googleapis.com
+subjectAltName = DNS:gmail.googleapis.com,DNS:oauth2.googleapis.com,DNS:openidconnect.googleapis.com,DNS:www.googleapis.com
 """)
 
 
@@ -152,6 +152,8 @@ class Peer(http.server.BaseHTTPRequestHandler):
             assert self.path == "/v1/userinfo" and self.command == "GET"
             return self.reply(dict(sub="42" if scenario in ("account", "drive-other") else "1234567890",
                                    email="new@example.net" if scenario == "compose-identity" else "me@example.net",email_verified=True))
+        if self.headers["Host"] == "www.googleapis.com":
+            return self.drive(raw, scenario)
         assert self.headers["Host"] == "gmail.googleapis.com"
         url = urllib.parse.urlparse(self.path)
         assert url.path.startswith("/gmail/v1/users/me/")
@@ -283,6 +285,74 @@ class Peer(http.server.BaseHTTPRequestHandler):
                 return self.reply(dict(nextPageToken="next",history=[dict(messages=[dict(id="a")])]))
             return self.reply(dict(historyId="45",history=[dict(messages=[dict(id="a"),dict(id="b")])]))
         return self.reply({},404)
+
+    uploads = {}
+
+    def drive(self, raw, scenario):
+        assert scenario.startswith("drive")
+        url = urllib.parse.urlparse(self.path)
+        params = urllib.parse.parse_qs(url.query)
+
+        def item(key, name, mime, parent=None, data=None):
+            info = dict(id=key, name=name, mimeType=mime, version="3", isAppAuthorized=True,
+                        trashed=False, modifiedTime="2026-05-01T00:00:00.000Z",
+                        capabilities=dict(canDownload=True, canAddChildren=True, canListChildren=True))
+            if parent:
+                info["parents"] = [parent]
+            if data is not None:
+                info["size"] = str(len(data))
+            return info
+
+        def content(data, mime="application/octet-stream"):
+            self.send_response(200)
+            self.send_header("Content-Type", mime)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        folder = item("Folder", "Reports", "application/vnd.google-apps.folder")
+        doc = item("Doc", "Minutes", "application/vnd.google-apps.document", "Folder")
+        doc["exportLinks"] = {"application/pdf":"https://ignored.invalid"}
+        blob = item("Blob", "file.txt", "text/plain", "Folder", b"hello")
+        if scenario == "drive-changed":
+            blob["version"] = "4"
+        if scenario == "drive-limited":
+            return self.reply({}, 429)
+        if scenario == "drive-private":
+            return self.reply({}, 403)
+        if url.path == "/drive/v3/files/Doc/export":
+            assert params == {"mimeType":["application/pdf"]}
+            return content(b"%PDF-copy", "application/pdf")
+        assert params["supportsAllDrives"] == ["true"]
+        if self.command == "POST":
+            assert url.path == "/upload/drive/v3/files" and params["uploadType"] == ["multipart"]
+            boundary = b"--" + self.headers["Content-Type"].split("boundary=")[1].encode()
+            _, metadata, body, end = raw.split(boundary)
+            assert end == b"--\r\n"
+            fields = json.loads(metadata.split(b"\r\n\r\n")[1])
+            data = body.split(b"\r\n\r\n", 1)[1][:-2]
+            assert fields["parents"] == ["Folder"]
+            assert set(fields) == {"name","parents","mimeType"}
+            key = "Upload" + str(len(self.uploads))
+            row = item(key, fields["name"], fields["mimeType"], "Folder", data)
+            self.uploads[key] = (row,data)
+            return self.reply(row)
+        assert self.command == "GET"
+        if url.path == "/drive/v3/files":
+            if params["q"] == ["trashed = false"]:
+                return self.reply(dict(files=[folder,blob]))
+            assert params["q"] == ["'Folder' in parents and trashed = false"]
+            return self.reply(dict(files=[blob,doc] + [pair[0] for pair in self.uploads.values()]))
+        key = url.path.split("/")[-1]
+        assert url.path == "/drive/v3/files/" + key
+        if params.get("alt") == ["media"]:
+            if key == "Blob":
+                return content(b"hello")
+            return content(self.uploads[key][1])
+        if key in self.uploads:
+            return self.reply(self.uploads[key][0])
+        by_id = {row["id"]:row for row in (folder,blob,doc)}
+        return self.reply(by_id[key]) if key in by_id else self.reply({},404)
 
     do_POST = do_GET = do_PATCH = do_DELETE = handle_call
 

@@ -28,7 +28,10 @@ struct PresentationRows: View {
     @ViewState private var sort = ""
     @ViewState private var descending = false
     @ViewState private var page = 0
-    private let pageSize = 25
+    var drivePager: ComponentDrivePager?
+    // The server already bounded the page and supplied its continuation.
+    // Do not present two competing sets of pagination controls.
+    private var pageSize: Int { drivePager == nil ? 25 : 500 }
     @ViewState private var width: CGFloat = 0
 
     private var visible: [PageColumn] { columns.filter { !$0.detailOnly } }
@@ -63,6 +66,7 @@ struct PresentationRows: View {
         let matches = filtered.dropFirst(page * pageSize).prefix(pageSize)
         VStack(alignment:.leading,spacing:8) {
             if !title.isEmpty { Text(title).desktopUIFont(.headline) }
+            drivePager
             if rows.count > 6 || (table && rows.count > 1) || !search.isEmpty {
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
@@ -134,7 +138,7 @@ struct PresentationRows: View {
                                 ForEach(columns,id:\.key) { field in
                                     if let value = item[field.key] {
                                         LabeledContent(field.label) {
-                                            Text(field.display(value)).textSelection(.enabled)
+                                            SelectionText(field.display(value))
                                                 .fixedSize(horizontal:false,vertical:true)
                                         }
                                     }
@@ -258,8 +262,15 @@ struct PresentationResult: View {
             HStack(alignment:.firstTextBaseline,spacing:12) {
                 Text(column.label).desktopUIFont(.callout).foregroundStyle(.secondary)
                 if column.numeric { Spacer() }
-                Text(highlight(value)).monospacedDigit().textSelection(.enabled)
-                    .fixedSize(horizontal:false, vertical:true)
+                if node.text("action") == "lookup", result.text("source") == "system", column.key != "term" {
+                    Text(highlight(value)).textSelection(.disabled).fixedSize(horizontal:false,vertical:true)
+                } else if column.numeric {
+                    Text(highlight(value)).monospacedDigit().textSelection(.enabled)
+                        .fixedSize(horizontal:false, vertical:true)
+                } else {
+                    SelectionText(value,style:column.key == "text" ? .content : .body,emphasis:query)
+                        .fixedSize(horizontal:false,vertical:true)
+                }
             }
         }
     }

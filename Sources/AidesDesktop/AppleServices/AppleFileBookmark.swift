@@ -21,8 +21,14 @@ struct AppleFileGrantList: Decodable, Sendable {
     let grants: [AppleFileGrant]
 }
 
+protocol AppleBookmarkRecord: Codable, Sendable {
+    var device: AppleFileDevice { get }
+    var grant: AppleFileGrant { get }
+    func permits(_ invocation: AppleInvocation) -> Bool
+}
+
 /// This record never leaves the executing desktop's local keychain.
-struct AppleFileBookmark: Codable, Sendable {
+struct AppleFileBookmark: AppleBookmarkRecord {
     let grant: AppleFileGrant
     let device: AppleFileDevice
     let area: UUID
@@ -101,6 +107,8 @@ struct AppleFileBookmark: Codable, Sendable {
 /// The local index contains only random handles, binding generation and expiry
 /// for pending choices. There are no names, URLs or bookmarks in defaults.
 actor AppleFileVault {
+    static let profiles = ["apple.files", "apple.pages", "apple.numbers", "apple.keynote"]
+
     struct Item: Codable, Sendable {
         let grant: AppleFileGrant
         let pendingUntil: Date?
@@ -133,7 +141,7 @@ actor AppleFileVault {
         writeIndex(values.isEmpty ? nil : try JSONEncoder().encode(values), device.key)
     }
 
-    func insert(_ record: AppleFileBookmark, expires: Date) throws {
+    func insert(_ record: some AppleBookmarkRecord, expires: Date) throws {
         var values = try index(record.device)
         guard values.count < 512 else { throw AppleFailure.tooLarge }
         let account = record.device.key + "." + record.grant.resource.uuidString
@@ -147,12 +155,17 @@ actor AppleFileVault {
     }
 
     func load(_ invocation: AppleInvocation) throws -> AppleFileBookmark {
+        guard invocation.profile == "apple.files" else { throw AppleFailure.revoked }
+        return try load(invocation, as: AppleFileBookmark.self)
+    }
+
+    func load<T: AppleBookmarkRecord>(_ invocation: AppleInvocation, as type: T.Type) throws -> T {
         let device = AppleFileDevice(workspace: invocation.workspace, target: invocation.target)
-        guard let item = try index(device).first(where: { $0.grant.resource.uuidString == invocation.resource }),
+        guard let item = try index(device).first(where: { $0.grant.resource.uuidString == invocation.resource && $0.grant.profile == invocation.profile }),
               let data = try read(device.key + "." + item.grant.resource.uuidString) else {
             throw AppleFailure.revoked
         }
-        let record = try JSONDecoder().decode(AppleFileBookmark.self, from: data)
+        let record = try JSONDecoder().decode(type, from: data)
         guard record.grant == item.grant, record.permits(invocation) else { throw AppleFailure.revoked }
         return record
     }
@@ -165,7 +178,7 @@ actor AppleFileVault {
     }
 
     func reconcile(_ reply: AppleFileGrantList, device: AppleFileDevice, snapshot: [Item], now: Date = .now) throws {
-        guard reply.workspaceID == device.workspace, reply.grants.allSatisfy({ $0.profile == "apple.files" }) else {
+        guard reply.workspaceID == device.workspace, reply.grants.allSatisfy({ Self.profiles.contains($0.profile) }) else {
             throw AppleFailure.invalid
         }
         let known = Set(reply.grants)

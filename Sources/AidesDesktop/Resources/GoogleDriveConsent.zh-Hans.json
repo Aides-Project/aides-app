@@ -5,7 +5,6 @@
   "Google Drive sign-in is unavailable. The host has no approved Drive API configuration for files.": "暂时无法登录 Google 云端硬盘。主机缺少已审核的文件访问 API 配置。",
   "Google Drive Agent is unavailable. The host needs an approved AI client and Drive MCP access.": "暂时无法使用 Google 云端硬盘智能体。主机需要已审核的 AI 客户端和 Drive MCP 访问权限。",
   "Upload new copies without replacing files": "上传新副本，不替换已有文件",
-  "Export supported Google documents": "导出支持的 Google 文档",
   "Read approved text excerpts": "读取已批准的文本片段",
   "Preview and download files": "预览和下载文件",
   "Search eligible files and review metadata through Google Drive MCP. Select this source for each task. Only a local model can use the results.": "通过 Google Drive MCP 搜索符合条件的文件并查看元数据。每项任务都需要单独选择此来源。只有本地模型能使用结果。",

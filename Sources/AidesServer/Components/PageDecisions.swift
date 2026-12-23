@@ -8,6 +8,14 @@ struct PageDecisionResult: Sendable {
     let data: CJ
     let device: UUID
     let expires: Date
+    var privateDigest: CJ?
+
+    func matches(_ receipt: CJ) throws -> Bool {
+        if receipt["driveView"] == .bool(true) {
+            return privateDigest == .string(LocalImport.digest(try JSONEncoder.sortedComponent(data)))
+        }
+        return receipt["resultDigest"] == .string(try TaskBasis.fingerprint(data))
+    }
 
     static func scheduleExpiry(_ id: UUID, in store: StateStore<ServerState>) {
         Task { [weak store] in
@@ -56,9 +64,8 @@ extension ServerState {
             }
             try requirePairedDevice(target)
             if let project = row["project"]?.uuid { _ = try chatArea(page.area,projectID:project) }
-            return appleReview(row,id:key)
         }
-        return row
+        return appleReview(row,id:key)
     }
 
     func reviewPage(_ key: UUID, payload: CJ, device: UUID) throws -> CJ {
@@ -70,6 +77,7 @@ extension ServerState {
               row["digest"] == .string(try TaskBasis.fingerprint(original)),
               let summary = row["summary"] ?? context.modelApprovals[key]?.summary,
               let detail = row["review"] ?? context.modelApprovals[key]?.review else { throw Abort(.conflict) }
+        try SelectionSourceGrant.check(original,in:self)
         let digest = try TaskBasis.fingerprint([device.uuidString, key.uuidString, TaskBasis.fingerprint(row)])
         return .object(["status":.string("waiting"),"summary":summary,"review":detail,
                         "reviewDigest":.string(digest),"originDevice":row["device"] ?? .null,
@@ -83,7 +91,9 @@ extension ServerState {
               (try? requirePairedDevice(origin)) != nil, (try? requirePairedDevice(actor)) != nil else { return }
         context.pageResults = context.pageResults.filter { $0.value.expires > .now }
         guard context.pageResults.count < 16 else { return }
-        context.pageResults[id] = PageDecisionResult(data:result,device:origin,expires:.now.addingTimeInterval(300))
+        let digest = row["driveView"] == .bool(true) ? CJ.string(LocalImport.digest(bytes)) : nil
+        context.pageResults[id] = PageDecisionResult(data:result,device:origin,expires:.now.addingTimeInterval(300),
+                                                     privateDigest:digest)
     }
 }
 
@@ -102,7 +112,7 @@ extension AidesService {
             try state.requirePairedDevice(actor)
             guard let result = state.context.pageResults.removeValue(forKey:key),
                   result.device == device, result.expires > .now,
-                  latest["resultDigest"] == .string(try TaskBasis.fingerprint(result.data))
+                  try result.matches(latest)
             else { return .object(["status":status]) }
             return .object(["status":status,"data":result.data])
         }

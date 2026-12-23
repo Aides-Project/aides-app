@@ -125,3 +125,61 @@ struct ComponentDrivePaging: Equatable {
         return data[listing.remote]?.text("version") == version
     }
 }
+
+@MainActor struct ComponentDriveControls {
+    let listing: ComponentDriveListing
+    let paging: ComponentDrivePaging
+    let move: (ComponentDrivePaging.Page,ComponentDrivePaging.Direction) -> Void
+
+    func pager(_ source: String, fields: ComponentJSON, data: [String:ComponentJSON]) -> ComponentDrivePager? {
+        guard let page = paging.page(source,listing:listing,fields:fields,data:data) else { return nil }
+        return ComponentDrivePager(page:page,move:{ move(page,$0) })
+    }
+}
+
+struct ComponentDrivePager: View {
+    let page: ComponentDrivePaging.Page
+    let move: (ComponentDrivePaging.Direction) -> Void
+
+    var body: some View {
+        if page.allows(.previous) || page.allows(.next) {
+            HStack(spacing:8) {
+                control(.first,"First page","backward.end")
+                control(.previous,"Previous page","chevron.left")
+                Text(verbatim:String(page.number)).monospacedDigit()
+                    .accessibilityLabel(L10n.text("Page") + " " + String(page.number))
+                control(.next,"Next page","chevron.right")
+            }.desktopUIFont(.body)
+        }
+    }
+
+    private func control(_ direction: ComponentDrivePaging.Direction, _ title: LocalizedText, _ icon: String) -> some View {
+        Button { move(direction) } label: { Label(L10n.text(title),systemImage:icon) }
+            .labelStyle(.iconOnly).buttonStyle(.desktopFlat)
+            .help(L10n.text(title)).disabled(!page.allows(direction))
+            .accessibilityIdentifier("component-drive-" + page.source + "-" + direction.rawValue)
+    }
+}
+
+extension ComponentDriveListing {
+    /// Do not publish rows, references or local grants after a failed browse
+    /// or if the server response does not match the selected root and folder.
+    func validate(_ batch: inout PageReadBatch, fields: ComponentJSON) -> Bool {
+        let result = batch.data[remote]
+        if folders(fields,data:batch.data) != nil, result?.text("version").isEmpty == false { return true }
+        batch.offers = [:]
+        batch.data = [:]
+        if let result {
+            if ["restricted","unavailable","rateLimited","offline"].contains(result.text("status")) {
+                var status = ComponentJSON.object(["status":.string(result.text("status")),"items":.array([])])
+                if let retry = result["retryAfter"]?.intValue, retry >= 0 {
+                    status = status.updating("retryAfter",.number(Double(retry)))
+                }
+                batch.data[remote] = status
+            } else {
+                batch.failures.append(L10n.text("This record is no longer available. Reload to see the latest items."))
+            }
+        }
+        return false
+    }
+}

@@ -134,6 +134,11 @@ extension ServerState {
               !app.chats[chat].messages.contains(where: { $0.id == id }),
               context.calls[result.id]?.purpose == .reply, context.calls[result.id]?.modelID == model.id,
               receive(result, for: claim.owner) else { throw ObsoleteAttempt() }
+        // A late model answer must not become an ordinary durable reply
+        // after the private review or the source grant expired.
+        if components.receipts.values.contains(where: { $0["task"]?.uuid == id && $0["mail"] == .bool(true) }) {
+            guard context.mail[id]?.active(id,in:self) == true else { throw ObsoleteAttempt() }
+        }
         transitionRun(at: index, to: .completed)
         runs[index].updatedAt = .now
         var saved = trace
@@ -141,6 +146,7 @@ extension ServerState {
         if context.mail[id] != nil {
             context.mail[id]?.reply = text
             if context.mail[id]?.driveUse != nil {
+                saved.sources.removeAll()
                 text = "Private Drive reply expired. Select Google Drive again to review the current file."
             } else {
                 text = context.mail[id]?.log == true

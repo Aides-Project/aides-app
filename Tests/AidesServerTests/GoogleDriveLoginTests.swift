@@ -11,10 +11,10 @@ struct GoogleDriveLoginTests {
         let installation: UUID
         let workspace: UUID
 
-        init(_ root: URL, official: Bool = true) async throws {
+        init(_ root: URL, official: Bool = true, archive: LocalImport? = nil) async throws {
             f = try await AccountFixture(root.appending(path:"workspace"))
             gateway = OperationGateway(registry:ComponentRegistry(workspace:f.service.host.directory))
-            installation = try await GoogleDriveContractTests.install(f,trusted:official)
+            installation = try await GoogleDriveContractTests.install(f,trusted:official,override:archive)
             workspace = try #require(await f.service.store.snapshot().workspaceID)
         }
 
@@ -68,6 +68,40 @@ struct GoogleDriveLoginTests {
             let row = try await client.discover(purpose)
             #expect(row["availability"] == .string(trusted ? "missingReview" : "untrustedComponent"))
             #expect(row["profiles"]?.list.contains { $0["id"] == .string(purpose.rawValue) } == false)
+        }
+    }
+
+    @Test func authenticDeclarationsStillRejectTypedOrOverbroadGrants() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let client = try await Client(root)
+        let coordinator = try OAuthCoordinator(providers:[GoogleDriveOAuth.profile(GoogleDriveOAuthTests.human),
+            GoogleDriveAgentOAuth.profile(GoogleDriveOAuthTests.agent())])
+        await OAuthCoordinator.$current.withValue(coordinator) {
+            for purpose in GoogleDrivePurpose.allCases {
+                var fields: [String:CJ] = ["workspaceID":.id(client.workspace),"installation":.id(client.installation),
+                    "name":.string("Synthetic"),"entry":.string(purpose.rawValue),"declaration":.string(purpose.rawValue),
+                    "subject":.string("oauth"),"origin":.string(purpose.origin),
+                    "scopes":.array(purpose.required.sorted().map(CJ.string)),"secret":.string("fixture")]
+                for method in ["token","appPassword","oauth"] {
+                    fields["method"] = .string(method)
+                    await #expect(throws:ComponentAdapterError.denied) {
+                        try await client.f.manage("connect",fields,as:client.f.remote.id)
+                    }
+                }
+                fields["secret"] = nil
+                fields["port"] = .int(50123)
+                fields["drivePurpose"] = .string(purpose == .view ? "googledriveagent" : "googledrive")
+                await #expect(throws:ComponentAdapterError.denied) {
+                    try await client.f.manage("oauthBegin",fields,as:client.f.remote.id)
+                }
+                fields["drivePurpose"] = .string(purpose.rawValue)
+                fields["scopes"] = .array(purpose.required.union(["drive.cloud"]).sorted().map(CJ.string))
+                await #expect(throws:ComponentAdapterError.denied) {
+                    try await client.f.manage("oauthBegin",fields,as:client.f.remote.id)
+                }
+            }
+            #expect(await client.f.service.store.snapshot().components.connections.isEmpty)
         }
     }
 

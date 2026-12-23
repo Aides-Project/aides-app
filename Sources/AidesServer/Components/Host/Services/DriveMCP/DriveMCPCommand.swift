@@ -1,0 +1,146 @@
+import AidesCore
+import Foundation
+
+enum DriveMCPError: Error { case restricted }
+
+/// The only Drive operations that can cross the MCP boundary. Tool names,
+/// search syntax, fields and page size are chosen here, never by a manifest.
+enum DriveMCPCommand: Sendable {
+    case search(String, token: String?)
+    case metadata(DriveMCPFile)
+    case read(DriveMCPFile)
+
+    var name: String {
+        switch self {
+        case .search: "search_files"
+        case .metadata: "get_file_metadata"
+        case .read: "read_file_content"
+        }
+    }
+
+    static func keyword(_ raw: String) throws -> String {
+        let value = try GmailMCPScreen.text(raw, limit: 255)
+        let normalized = value.precomposedStringWithCompatibilityMapping
+        guard !value.isEmpty, value.count <= 255, value == value.trimmingCharacters(in: .whitespacesAndNewlines),
+              normalized.range(of: #"['\\]"#, options: .regularExpression) == nil,
+              normalized.rangeOfCharacter(from: .alphanumerics) != nil
+        else { throw ComponentAdapterError.invalid }
+        return value
+    }
+
+    func arguments(for route: ServiceRoute) throws -> CJ {
+        let denied = ComponentAdapterError.denied
+        guard route.profile == "googledriveagent", route.action == "read",
+              route.scopes.isSuperset(of: ["drive.agent", "drive.list", "drive.local"]) else { throw denied }
+        switch self {
+        case .search(let keyword, let token):
+            guard route.operation == "find" else { throw denied }
+            var args: [String:CJ] = [
+                "query": .string("title contains '" + (try Self.keyword(keyword)) + "' and trashed = false"),
+                "pageSize": .int(5), "excludeContentSnippets": .bool(true)
+            ]
+            if let token { args["pageToken"] = .string(token) }
+            return .object(args)
+        case .metadata(let file):
+            guard ["details","extract"].contains(route.operation) else { throw denied }
+            return .object(["fileId": .string(file.id), "excludeContentSnippets": .bool(true)])
+        case .read(let file):
+            guard route.operation == "extract", route.scopes.contains("drive.read"), file.readable else { throw denied }
+            return .object(["fileId": .string(file.id), "includeComments": .bool(false)])
+        }
+    }
+
+    enum Result: Sendable {
+        case page([DriveMCPFile], next: String?, filtered: Bool)
+        case metadata
+        case excerpt(String)
+    }
+
+    func project(_ value: CJ) throws -> Result {
+        let invalid = ComponentAdapterError.invalid
+        guard value.objectValue != nil else { throw invalid }
+        switch self {
+        case .search(let keyword, _):
+            guard let fields = value.objectValue, Set(fields.keys).isSubset(of:["files","nextPageToken"]),
+                  let rows = (value["files"] ?? .array([])).arrayValue, rows.count <= 5 else { throw invalid }
+            let next = value["nextPageToken"]?.stringValue
+            if value["nextPageToken"] != nil {
+                guard let next, (1...4096).contains(next.utf8.count),
+                      next.utf8.allSatisfy({ (33...126).contains($0) }) else { throw invalid }
+            }
+            var seen = Set<String>()
+            let files = try rows.compactMap { row -> DriveMCPFile? in
+                guard let file = try DriveMCPFile(row),
+                      file.title.range(of:keyword, options:[.caseInsensitive,.diacriticInsensitive]) != nil else { return nil }
+                guard seen.insert(file.id).inserted else { throw invalid }
+                return file
+            }
+            return .page(files, next:next, filtered:files.count != rows.count)
+        case .metadata(let expected):
+            guard let current = try DriveMCPFile(value), current == expected else { throw ComponentAdapterError.conflict }
+            return .metadata
+        case .read(let file):
+            guard file.readable, value["title"] == .string(file.title),
+                  value["sharedDriveId"] == file.sharedDrive.map(CJ.string),
+                  value["fileId"] == nil || value["fileId"] == .string(file.id),
+                  value["commentThreads"] == nil || value["commentThreads"] == .array([]),
+                  value["textFormattingNotSupported"] == nil || value["textFormattingNotSupported"] == .bool(false),
+                  let body = value["fileContent"]?.stringValue, !body.isEmpty
+            else { throw ComponentAdapterError.denied }
+            // Google supplies a possibly incomplete representation, not the original document.
+            var bytes = body.utf8.prefix(4096)
+            while String(bytes:bytes, encoding:.utf8) == nil { bytes = bytes.dropLast() }
+            let excerpt = try GmailMCPScreen.text(String(decoding:bytes, as:UTF8.self), limit:4096, multiline:true)
+            return .excerpt(excerpt)
+        }
+    }
+}
+
+/// Google independently filters against ACL, IRM/DLP, CAA, CSE and abuse
+/// status on every call. Never follow a shortcut or bridge an omitted result
+/// using human REST credentials. Also enforce explicit restrictions locally.
+struct DriveMCPFile: Equatable, Sendable {
+    let id: String
+    let title: String
+    let etag: String
+    let mime: String
+    let sharedDrive: String?
+
+    var folder: Bool { mime == "application/vnd.google-apps.folder" }
+    var readable: Bool {
+        mime.hasPrefix("text/") || mime.hasPrefix("video/") || [
+            "application/vnd.google-apps.document", "application/vnd.google-apps.presentation",
+            "application/vnd.google-apps.spreadsheet", "application/pdf", "application/msword",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            "application/vnd.oasis.opendocument.spreadsheet", "application/vnd.oasis.opendocument.presentation",
+            "application/vnd.oasis.opendocument.text", "image/png", "image/jpeg", "image/jpg"
+        ].contains(mime)
+    }
+
+    init?(_ row: CJ) throws {
+        guard let id = row["id"]?.stringValue, id.wholeMatch(of:/[A-Za-z0-9_-]{1,256}/) != nil,
+              let title = row["title"]?.stringValue, !title.isEmpty,
+              let mime = row["mimeType"]?.stringValue, mime.wholeMatch(of:/[A-Za-z0-9.+_-]{1,64}\/[A-Za-z0-9.+_-]{1,128}/) != nil,
+              let etag = row["etag"]?.stringValue, (1...512).contains(etag.utf8.count)
+        else { throw ComponentAdapterError.invalid }
+        let sharedDrive = row["sharedDriveId"]?.stringValue
+        if row["sharedDriveId"] != nil {
+            guard let sharedDrive, sharedDrive.wholeMatch(of:/[A-Za-z0-9_-]{1,256}/) != nil
+            else { throw ComponentAdapterError.invalid }
+        }
+        guard row["trashed"] == nil || row["trashed"] == .bool(false),
+              row["shortcutDetails"] == nil, mime != "application/vnd.google-apps.shortcut",
+              row["downloadRestriction"]?.objectValue?.values.allSatisfy({ $0 == .bool(false) })
+                ?? (row["downloadRestriction"] == nil),
+              row["capabilities"] == nil || row["capabilities"]?.objectValue != nil,
+              row["capabilities"]?["canDownload"] == nil || row["capabilities"]?["canDownload"] == .bool(true)
+        else { return nil }
+        self.id = id
+        self.title = try GmailMCPScreen.text(title, limit:512)
+        self.etag = etag
+        self.mime = mime
+        self.sharedDrive = sharedDrive
+    }
+}

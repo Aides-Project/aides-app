@@ -2,6 +2,24 @@ import AidesCore
 import Foundation
 import Observation
 
+extension ComponentClient {
+    /// Never forward selected material to an older server which cannot
+    /// revalidate the originating page during a decision on another device.
+    func selectionFields(_ source:ComponentJSON?, _ input:Payload) throws -> Payload {
+        guard let source else { return input }
+        guard selectionMayRetain(from:source), let connector = selectionConnector(for:source),
+              let package = installations.first(where:{ $0.fieldID == source.text("installation") }),
+              let workspace = catalog?["workspaceID"], let generation = package["generation"],
+              let version = connector["version"], let pageVersion = source["version"]
+        else { throw ComponentPage.Invalid.upgrade }
+        var fields = input
+        fields["selectionSource"] = .object(["workspace":workspace,"generation":generation,
+            "page":.string(source.fieldID),"version":pageVersion,
+            "connector":.string(connector.fieldID),"connectorVersion":version])
+        return fields
+    }
+}
+
 /// A one-shot lease for a specific page. The host is asked for both pages
 /// again before disclosure. Only target actions go through invoke / approve.
 @MainActor
@@ -49,10 +67,10 @@ struct SelectionHandoff {
     func lookUp(_ excerpt: SelectionExcerpt) async throws -> (AppleDictionaryResult, Bool) {
         guard target.destination == .dictionary, excerpt.canLookUp else { throw ServerError.invalidResponse }
         try await check()
-        let response = try await client.pageRequest("invoke",binding:target.page,fields:[
+        let response = try await client.pageRequest("invoke",binding:target.page,fields:client.selectionFields(source,[
             "source":.string("lookup"),"operation":.string("lookup"),"readOnly":.bool(false),
             "requestID":.string(UUID().uuidString),"input":.object(["text":.string(excerpt.text)])
-        ])
+        ]))
         guard current else { throw CancellationError() }
         if let message = response.appleGatewayNotice { throw StorageError(message) }
         guard response.text("status") == "ok", let data = response["data"], data.text("source") == "system",
@@ -83,10 +101,11 @@ final class SelectionCardReview {
         defer { busy = false }
         do {
             try await handoff.check()
-            let review = try await handoff.client.pageRequest("invoke",binding:handoff.target.page,fields:[
+            let fields = try handoff.client.selectionFields(handoff.source,[
                 "source":.string("selection-save"),"operation":.string("save"),"readOnly":.bool(false),
                 "requestID":request,"input":input
             ])
+            let review = try await handoff.client.pageRequest("invoke",binding:handoff.target.page,fields:fields)
             guard handoff.current, review.text("status") == "waiting", review["approval"] == request,
                   !review.text("summary").isEmpty else {
                 message = review.text("status") == "denied" ? L10n.text("Permission denied.") : unknown

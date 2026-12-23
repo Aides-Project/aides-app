@@ -679,6 +679,9 @@ struct WorkspaceView: View {
                     selection: navigation.page, show: { navigation.show($0) }, openChat: selectChat,
                     openSettings: { showsComponents = true })
                     .id(active.scope.id)
+                    // Only a child with an explicit active binding may hand off Area content.
+                    .environment(\.selectionSource,ComponentJSON.null)
+                    .environment(\.selectionContext, areaSelection(active))
                     .environment(\.recordOffer, { offer in
                         guard self.active === active, navigation.location.areaID == area.id,
                               let id = UUID(uuidString:offer.text("token")) else { return }
@@ -703,6 +706,43 @@ struct WorkspaceView: View {
         } else if let draft = unsentChats[.home] {
             chatView(draft, destination: .home)
         }
+    }
+
+    private func areaSelection(_ session: AreaSession) -> SelectionContext {
+        let page = navigation.page
+        let location = DraftChatLocation(location:.area(session.scope.id),projectID:nil)
+        let valid = { @MainActor in
+            self.active === session && navigation.page == page && navigation.location == location.location
+        }
+        return SelectionContext(workspace:workspace,workspaceID:workspace.currentWorkspaceID,client:session.client,ask:{ attachment in
+            guard valid(), !workspace.isWorking else { throw CancellationError() }
+            let chat = unsentChats[location] ?? location.makeChat()
+            let files = (draftAttachments[chat.id] ?? []) + [attachment]
+            try ChatFileAttachment.validate(files)
+            unsentChats[location] = chat
+            draftAttachments[chat.id] = files
+            showComposer(at:location)
+        },active:valid)
+    }
+
+    private func chatSelection(_ chat: Chat, destination: DraftChatLocation?) -> SelectionContext {
+        let valid = { @MainActor in
+            if let destination {
+                return navigation.page == .compose(destination) && unsentChats[destination]?.id == chat.id
+            }
+            return navigation.page == .chat(chat.id) && scopedChats.contains {
+                $0.id == chat.id && $0.areaID == chat.areaID && $0.projectID == chat.projectID &&
+                    $0.archivedAt == chat.archivedAt
+            }
+        }
+        let client = chat.projectID == nil && active?.client.area == chat.areaID ? active?.client : nil
+        let attach: @MainActor (ChatFileAttachment) throws -> Void = { attachment in
+            guard valid(), chat.archivedAt == nil, !workspace.isWorking else { throw CancellationError() }
+            let files = (draftAttachments[chat.id] ?? []) + [attachment]
+            try ChatFileAttachment.validate(files)
+            draftAttachments[chat.id] = files
+        }
+        return SelectionContext(workspace:workspace,workspaceID:workspace.currentWorkspaceID,client:client,ask:chat.archivedAt == nil ? attach : nil,active:valid)
     }
 
     private func chatView(_ chat: Chat, destination: DraftChatLocation? = nil) -> some View {
@@ -733,6 +773,7 @@ struct WorkspaceView: View {
             documentRequest: $documentRequest
         )
         .id(chat.id)
+        .environment(\.selectionContext, chatSelection(chat,destination:destination))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(DesktopSurface.chat(in: colorScheme))
     }

@@ -38,6 +38,7 @@ struct ChatView: View {
     private let chatWidth: CGFloat = 736
     private let headerHeight: CGFloat = 50
 
+    @ViewState private var textRequest: SelectionRequest?
     @ViewState private var showContext = false
     @ViewState private var remember: Message?
     @ViewState private var reference: Message?
@@ -95,9 +96,7 @@ struct ChatView: View {
                         .desktopUIFont(.caption, weight: .semibold).foregroundStyle(.secondary)
                     if let report = chat.report, !report.isEmpty {
                         ScrollView {
-                            Text(report)
-                                .desktopContentFont()
-                                .textSelection(.enabled)
+                            SelectionText(report,style:.content)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         .frame(maxHeight: 110)
@@ -427,8 +426,10 @@ struct ChatView: View {
             }
             ChatComposerInput(
                 text: $draft, placeholder: L10n.text("Message Aides ..."), fontSize: typography.contentSize,
-                send: sendDraft, focus: editor, sources: turnTarget == nil ? nil : sources
+                send: sendDraft, focus: editor, sources: turnTarget == nil ? nil : sources,
+                presentSelection: { textRequest = $0 }
             )
+                .sheet(item:$textRequest) { SelectionSheet(request:$0) }
                 .padding(.vertical, 4)
                 .padding(.horizontal, 3)
             ChatComposerToolbar(minimumModelWidth: typography.uiSize * 7.5) {
@@ -674,10 +675,7 @@ private struct ChatMessageView: View {
                 HStack(alignment: .top, spacing: 0) {
                     Spacer(minLength: 38)
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(message.text)
-                            .desktopContentFont()
-                            .lineSpacing(typography.contentSize * 0.30)
-                            .textSelection(.enabled)
+                        SelectionText(message.text,style:.message,foreground:palette.bubble.foreground)
                         if let attachments = message.attachments {
                             ForEach(attachments) { attachment in
                                 Label(attachment.name, systemImage: attachment.icon)
@@ -696,10 +694,7 @@ private struct ChatMessageView: View {
             } else if message.role == .assistant {
                 ChatMarkdownView(source: message.text, streaming: isPreview)
             } else {
-                Text(systemMessageText)
-                    .desktopContentFont()
-                    .lineSpacing(typography.contentSize * 0.30)
-                    .textSelection(.enabled)
+                SelectionText(systemMessageText,style:.message)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }

@@ -46,7 +46,7 @@ struct GmailMCPTests {
         }
         func call(_ session: ServiceSession, _ cmd: GmailMCPCommand,
                   ask: @escaping @Sendable (GmailMCPForm) async throws -> String? = { _ in "ALLOW_ONCE" }) async throws -> CJ {
-            let client = try await GmailMCPClient.fixture(session,configuration:config(for:cmd,ask:ask))
+            let client = try await WorkspaceMCPClient.fixture(session,configuration:config(for:cmd,ask:ask))
             return try await client.call(cmd)
         }
     }
@@ -106,12 +106,12 @@ struct GmailMCPTests {
     @Test func disabledAndCrossService() async throws {
         try await loopback { peer in
             let session = peer.session("find"), config = try peer.config(for:.labels)
-            await #expect(throws:ComponentAdapterError.unavailable) { try await GmailMCPClient.open(session) }
-            await #expect(throws:ComponentAdapterError.denied) { try await GmailMCPClient.open(session,configuration:config) }
+            await #expect(throws:ComponentAdapterError.unavailable) { try await WorkspaceMCPClient.open(session) }
+            await #expect(throws:ComponentAdapterError.denied) { try await WorkspaceMCPClient.open(session,configuration:config) }
             for age: TimeInterval in [-100,30 * 86400] {
                 let expired = try peer.config(for:.labels,at:Date.now.addingTimeInterval(-age))
                 await #expect(throws:ComponentAdapterError.unavailable) {
-                    try await GmailMCPClient.fixture(session,configuration:expired)
+                    try await WorkspaceMCPClient.fixture(session,configuration:expired)
                 }
             }
             for url in ["https://gmail.googleapis.com/mcp/v1","https://gmailmcp.googleapis.com/mcp/v1self",
@@ -133,7 +133,7 @@ struct GmailMCPTests {
                 await #expect(throws:(any Error).self) { try await peer.call(peer.session("find"),.labels) }
             }
             try peer.scenario("normal")
-            let client = try await GmailMCPClient.fixture(peer.session("find"), configuration:peer.config(for:.labels))
+            let client = try await WorkspaceMCPClient.fixture(peer.session("find"), configuration:peer.config(for:.labels))
             await #expect(throws:ComponentAdapterError.unavailable) {
                 try await client.call(.message(id:"m",body:false))
             }

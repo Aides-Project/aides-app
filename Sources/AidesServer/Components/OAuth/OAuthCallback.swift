@@ -130,7 +130,7 @@ struct OAuthCallback: Sendable {
             input[pair.name] = value
         }
         guard input["state"] == state, input["iss"] == issuer, input["access_token"] == nil,
-              input["id_token"] == nil, input["refresh_token"] == nil else {
+              input["id_token"] == nil, input["refresh_token"] == nil, input["picked_file_ids"] == nil else {
             return nil
         }
         if input["error"] != nil { return input["code"] == nil ? .denied : nil }

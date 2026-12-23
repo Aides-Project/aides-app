@@ -206,7 +206,7 @@ struct ComponentFilePreviewSheet: View {
                         GridRow {
                             Text(String(row+1)).monospacedDigit().foregroundStyle(.secondary).padding(6)
                             ForEach(rows[row].indices,id:\.self) { column in
-                                Text(verbatim:rows[row][column]).desktopContentFont().textSelection(.enabled)
+                                SelectionText(rows[row][column],style:.content)
                                     .frame(minWidth:60,maxWidth:225,alignment:.leading).padding(6)
                                     .background(.primary.opacity(0.05))
                             }
@@ -222,8 +222,8 @@ struct ComponentFilePreviewSheet: View {
                     LazyVStack(alignment:.leading,spacing:6) {
                         ForEach(changes.indices,id:\.self) { index in
                             let change = changes[index]
-                            Text(verbatim:change.text("op") + " " + (change["line"]?.printable ?? "") + "  " + change.text("text"))
-                                .foregroundStyle(change.text("op") == "+" ? palette.addition : palette.deletion)
+                            SelectionText(change.text("op") + " " + (change["line"]?.printable ?? "") + "  " + change.text("text"),
+                                style:.code,foreground:change.text("op") == "+" ? palette.addition : palette.deletion)
                         }
                     }.desktopCodeFont().textSelection(.enabled)
                 }
@@ -249,8 +249,8 @@ struct ComponentFilePreviewSheet: View {
 
     private func plain(_ text:String) -> some View {
         ScrollView {
-            Text(verbatim:text.isEmpty ? L10n.text("(Empty file)") : text)
-                .desktopContentFont().textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading)
+            SelectionText(text.isEmpty ? L10n.text("(Empty file)") : text,style:.content)
+                .frame(maxWidth:.infinity,alignment:.leading)
         }
     }
 

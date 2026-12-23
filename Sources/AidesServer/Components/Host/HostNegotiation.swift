@@ -13,8 +13,15 @@ extension InstalledComponent {
             for op in definitions?[entry.entry]?["operations"]?.list ?? [] {
                 guard let execution = op["execution"], execution["adapter"] == .string("host") else { continue }
                 let key = execution["capability"]?.text ?? ""
-                if key == "service", let profile = execution["profile"]?["id"]?.stringValue,
-                   ["googledrive","googledriveagent"].contains(profile) {
+                // An older View short-circuits the empty query on the first
+                // page and has no way to consume a continuation. Keep legacy
+                // OneDrive versions readable with the original service ABI.
+                let profile = execution["profile"]?["id"]?.stringValue
+                let pagedDrive = profile == "onedrive" && op["id"] == .string("browse") &&
+                    op["availability"]?.list.contains(.string("view")) == true &&
+                    op["input"]?["properties"]?["offset"]?["type"] == .string("integer") &&
+                    op["output"]?["properties"]?["next"]?["type"] == .string("integer")
+                if key == "service", profile == "googledrive" || profile == "googledriveagent" || pagedDrive {
                     required[HostCapability.driveView] = .int(HostCapability.version)
                 }
                 let version = execution["version"] ?? .null

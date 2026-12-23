@@ -20,6 +20,14 @@ final class TranslationSession {
     let page: ComponentPage
     let epoch: UUID
     private let connector: ComponentJSON?
+    private let selectionSource: ComponentJSON?
+    private let selectionGrant: ComponentJSON?
+
+    var permitsCloudSelection: Bool {
+        guard let selectionSource else { return true }
+        return current && client.selectionAllowsCloud(from:selectionSource)
+    }
+
     let app: () -> AppState
     let connected: () -> Bool
     var draft = TranslationDraft()
@@ -46,10 +54,13 @@ final class TranslationSession {
     private var closed = false
 
     init(client: ComponentClient, binding: ComponentJSON, page: ComponentPage,
+         selectionSource: ComponentJSON? = nil,
          app: @escaping () -> AppState, connected: @escaping () -> Bool) {
         self.client = client
         self.binding = binding
         connector = client.bindings.first { $0["id"] == binding["connector"] }
+        self.selectionSource = selectionSource
+        self.selectionGrant = selectionSource.flatMap { client.selectionConnector(for:$0) }
         self.page = page
         self.app = app
         self.connected = connected
@@ -67,14 +78,17 @@ final class TranslationSession {
 
     func label(_ key: String) -> String { page.copy.message("ui.translator." + key) ?? "—" }
     var current: Bool {
-        !closed && client.epoch == epoch && connected() && client.areaEnabled &&
+        if let selectionSource {
+            guard let selectionGrant, client.selectionConnector(for:selectionSource) == selectionGrant else { return false }
+        }
+        return !closed && client.epoch == epoch && connected() && client.areaEnabled &&
             client.bindings.contains(binding) && !client.pagePresentation(binding).needsReview &&
             connector == client.bindings.first { $0["id"] == binding["connector"] }
     }
     // Older packages have one explicit picker containing both model kinds.
     var hasEnginePicker: Bool { page.action("translate") != nil }
     var models: [ModelProfile] {
-        let all = TranslationDraft.models(in: app())
+        let all = TranslationDraft.models(in: app()).filter { $0.kind.isLocal || permitsCloudSelection }
         guard hasEnginePicker else { return all }
         switch engine {
         case .localAI: return all.filter { $0.kind.isLocal }
@@ -102,6 +116,7 @@ final class TranslationSession {
 
     func choose(_ value: Engine?) {
         guard current, hasEnginePicker, !busy, !uncertain, result == nil, value != engine else { return }
+        guard value != .cloudAI || permitsCloudSelection else { return }
         engine = value
         draft.model = nil
         if value == .apple && draft.source == "auto" { draft.source = "" }
@@ -395,14 +410,20 @@ final class TranslationSession {
         guard current, !stopping, permits(operation) else { throw ComponentPage.Invalid.unsupported }
         let model = operation.hasPrefix("translate-")
         guard !model || self.input == input else { throw ComponentPage.Invalid.missingValue }
+        if let selectionSource, model || operation == "translate" {
+            _ = try await client.pageRequest("page",binding:selectionSource)
+            guard current, !stopping, self.input == input else { throw CancellationError() }
+        }
         let id = ComponentJSON.string(UUID().uuidString)
         let download = operation == "download"
         let apple = ["availability", "translate", "download"].contains(operation)
         if apple && !download { appleRunning = (operation, id) }
-        var response = try await client.pageRequest("invoke",binding:binding,fields:[
+        let excerpt = (operation == "translate" || operation == "translate-text") && draft.file == nil
+        let fields = try client.selectionFields(excerpt ? selectionSource : nil, [
             "source":.string(operation),"operation":.string(operation),"readOnly":.bool(false),
             "requestID":id,"input":input
         ])
+        var response = try await client.pageRequest("invoke",binding:binding,fields:fields)
         if download, current, !stopping, let notice = response.appleGatewayNotice {
             message = notice
             throw CancellationError()
@@ -425,6 +446,15 @@ final class TranslationSession {
                 guard allow && valid else {
                     try await decline(id, download: download)
                     throw CancellationError()
+                }
+                if let selectionSource, model {
+                    do {
+                        _ = try await client.pageRequest("page",binding:selectionSource)
+                        guard current, !stopping, self.input == input else { throw CancellationError() }
+                    } catch {
+                        _ = try? await approve(id,false)
+                        throw error
+                    }
                 }
                 if download { appleRunning = (operation, id) }
                 else if model { running = id }

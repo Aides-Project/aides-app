@@ -108,10 +108,14 @@ extension ServerState {
                 let parts = resource.components(separatedBy:"/")
                 guard parts.count == 2, parts.allSatisfy(OneDrive.validID), parts[1].lowercased() != "root" else { continue }
             }
+            if provider == .googledrive && !GoogleDriveItem.valid(resource) { continue }
             if provider == .webdav && resource != "dav" { continue }
             let status: FileLocationStatus
             switch accountState(key) {
-            case .active: status = account.expired ? .expired : .available
+            case .active:
+                if account.expired { status = .expired }
+                else if provider == .googledrive, (try? GoogleDriveService.requireView(account)) == nil { status = .unavailable }
+                else { status = .available }
             case .paused: status = .paused
             case .reauthorizationRequired: status = .expired
             case .disconnected: continue
@@ -121,7 +125,7 @@ extension ServerState {
             if provider == .webdav, let endpoint = account.endpoint, let url = URL(string:endpoint),
                !url.lastPathComponent.isEmpty && url.lastPathComponent != "/" {
                 root = LocationScope.label(url.lastPathComponent, fallback:"•••") + " · " + shortID
-            } else if provider == .onedrive, let folder = resource.split(separator:"/").last {
+            } else if provider == .onedrive || provider == .googledrive, let folder = resource.split(separator:"/").last {
                 root = "…" + String(folder.suffix(6)) + " · " + shortID
             } else { root = shortID }
             if let location = try? scope.resolve(provider, root: root, resource: resource, account: account, status:status) {

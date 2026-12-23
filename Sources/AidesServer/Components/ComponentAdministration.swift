@@ -146,6 +146,10 @@ extension ServerState {
         let rows = try visible.map { binding -> CJ in
             var fields = components.settings[binding.id]?.objectValue ?? [:]
             fields.merge(try CJ.encoding(binding).objectValue ?? [:]) { _,new in new }
+            if binding.kind == .connector, let definition = installed?[binding.component]?.definition(binding),
+               let settings = components.settings[binding.id] {
+                fields["selectionRestricted"] = .bool(!SelectionSourceGrant.mayRetain(binding,settings:settings,original:definition,in:self))
+            }
             fields.removeValue(forKey:"generation")
             fields.removeValue(forKey:"directoryID")
             fields["fileSelections"] = HostFileSelection.visible(.object(fields))
@@ -196,6 +200,7 @@ extension ServerState {
                         "workspaceID":workspaceID.map(CJ.id) ?? .null, "memberships":.bool(true),"backgroundUpdates":.bool(true),
                         "areaEnabled":.bool(area.map(componentsEnabled) ?? true),
                         "revision":.int(contextRevision ?? 0),"installations":.array(packages),"bindings":.array(rows),
+                        "selectionHandoffs":.bool(true),
                         "widgetRevision":.int(components.widgetRevision ?? 0),"activity":.bool(true),
                         "datasets":.array(sets),"connections":.array(connections),
                         "unavailablePages":.array(unavailable),
@@ -290,6 +295,7 @@ extension ServerState {
         if let schema = definition?["configuration"] { try ComponentSchema.check(raw["configuration"] ?? .object([:]),schema) }
         var reservedGeneration: UUID?
         if kind == .connector {
+            try requireDriveAgentChoice(raw, binding:&b)
             reservedGeneration = try bindAppleSource(raw, to: b, definition: definition, device: device, fields: &fields)
             let ops = Set(definition?["operations"]?.list.compactMap { $0["id"]?.stringValue } ?? [])
             guard Set(raw["operations"]?.strings ?? []).isSubset(of:ops) else { throw Abort(.forbidden) }
@@ -414,6 +420,7 @@ extension ServerState {
                 }
             }
         }
+        if kind == .connector { try requireDriveChoice(fields,binding:b,device:device) }
         if [.view,.widget].contains(kind), b.enabled {
             guard let definition else { throw Abort(.badRequest) }
             if let connector = raw["connector"]?.uuid {

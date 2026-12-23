@@ -3,9 +3,16 @@ import Foundation
 
 /// Task-local driver. No connection pooling, browser credentials, alternate
 /// endpoint, REST fallback, persisted technical metadata or automatic retry.
-struct GmailMCPClient: Sendable {
+struct WorkspaceMCPClient: Sendable {
     private static let version = "2026-07-28"
-    private static let origin = "https://gmailmcp.googleapis.com"
+    /// A generic service transport call cannot impersonate this protocol.
+    struct DrivePermit: Sendable { fileprivate init() {} }
+
+    private enum Provider: String, Sendable {
+        case gmail = "https://gmailmcp.googleapis.com"
+        case drive = "https://drivemcp.googleapis.com"
+    }
+    private let provider: Provider
     private let endpoint: ServiceEndpoint
     private let session: ServiceSession
     private let configuration: GmailMCPConfiguration
@@ -15,11 +22,11 @@ struct GmailMCPClient: Sendable {
         guard let configuration else { throw ComponentAdapterError.unavailable }
         let route = session.route, request = session.request
         let account = try session.principal()
-        guard case .specialized = route.endpoint, route.profile == "gmailagent", route.origin == origin,
+        guard case .specialized = route.endpoint, route.profile == "gmailagent", route.origin == Provider.gmail.rawValue,
               request.profile == route.profile, request.operation["id"] == .string(route.operation),
               request.caller == "agent", request.action == route.action, request.capability == "service",
               route.scopes.contains("mail.agent"), route.scopes.isSubset(of:account.scopes),
-              account.origin == origin, account.method == "oauth", account.declaration == route.profile,
+              account.origin == Provider.gmail.rawValue, account.method == "oauth", account.declaration == route.profile,
               !account.expired, !account.privateNetwork, account.endpoint == nil else {
             throw ComponentAdapterError.denied
         }
@@ -29,15 +36,38 @@ struct GmailMCPClient: Sendable {
         }
     }
 
+    static func drive(_ session: ServiceSession, configuration: GmailMCPConfiguration) async throws -> Self {
+        let account = try session.principal()
+        let route = session.route, request = session.request
+        guard case .specialized = route.endpoint, route.profile == "googledriveagent",
+              route.origin == Provider.drive.rawValue, request.profile == route.profile,
+              request.operation["id"] == .string(route.operation), request.caller == "agent",
+              request.action == "read", route.action == "read", request.capability == "service",
+              request.localModel == true, request.selector == nil,
+              route.scopes.isSuperset(of:["drive.agent","drive.list","drive.local"]),
+              route.scopes.isSubset(of:account.scopes), account.origin == route.origin,
+              account.method == "oauth", account.declaration == route.profile, account.entry == route.profile,
+              !account.expired, !account.privateNetwork, account.endpoint == nil, configuration.lease != nil
+        else { throw ComponentAdapterError.denied }
+        try ContentUse.authorize(request, account:account)
+        return try await Self(session, configuration:configuration, provider:.drive) {
+            try await request.accountSecret(account, requiring:route.scopes)
+        }
+    }
+
     #if DEBUG
     static func fixture(_ session: ServiceSession, configuration: GmailMCPConfiguration) async throws -> Self {
         try await Self(session, configuration:configuration) { "synthetic-mcp-access" }
     }
+    static func driveFixture(_ session: ServiceSession, configuration: GmailMCPConfiguration) async throws -> Self {
+        try await Self(session, configuration:configuration, provider:.drive) { "synthetic-mcp-access" }
+    }
     #endif
 
     private init(_ session: ServiceSession, configuration: GmailMCPConfiguration,
-                 credential: @escaping @Sendable () async throws -> String) async throws {
-        self.endpoint = try ServiceEndpoint(official:Self.origin + "/mcp/v1")
+                 provider: Provider = .gmail, credential: @escaping @Sendable () async throws -> String) async throws {
+        self.provider = provider
+        self.endpoint = try ServiceEndpoint(official:provider.rawValue + "/mcp/v1")
         self.configuration = configuration
         self.session = session
         self.credential = credential
@@ -53,8 +83,8 @@ struct GmailMCPClient: Sendable {
         else { try await session.check() }
     }
 
-    private func verify(_ command: GmailMCPCommand) async throws {
-        guard let pin = configuration.pins[command.name], pin.wholeMatch(of:/[0-9a-f]{64}/) != nil else {
+    private func verify(_ name: String) async throws {
+        guard let pin = configuration.pins[name], pin.wholeMatch(of:/[0-9a-f]{64}/) != nil else {
             throw ComponentAdapterError.unavailable
         }
         let list = try await rpc("tools/list")
@@ -62,14 +92,14 @@ struct GmailMCPClient: Sendable {
         else { throw ComponentAdapterError.unavailable }
         let names = tools.compactMap { $0["name"]?.stringValue }
         guard names.count == tools.count, Set(names).count == names.count,
-              let descriptor = tools.first(where:{ $0["name"] == .string(command.name) }),
+              let descriptor = tools.first(where:{ $0["name"] == .string(name) }),
               let schema = descriptor["inputSchema"], schema["type"] == .string("object"),
               !Self.mirrorsInput(schema),
               try ComponentAdapterHost.digest(JSONEncoder.sortedComponent(descriptor)) == pin
         else { throw ComponentAdapterError.conflict }
     }
 
-    // Never mirror Gmail arguments into headers or trust custom MCP extensions.
+    // Never mirror Workspace arguments into headers or trust custom MCP extensions.
     private static func mirrorsInput(_ schema: CJ) -> Bool {
         switch schema {
         case .object(let fields): fields["x-mcp-header"] != nil || fields.values.contains(where:mirrorsInput)
@@ -97,6 +127,7 @@ struct GmailMCPClient: Sendable {
 
     func confirm(_ review: String, saving: Bool) async throws {
         try await check()
+        guard provider == .gmail else { throw ComponentAdapterError.denied }
         let form = try GmailMCPForm(review:review,operationID:session.request.id,saving:saving)
         let deadline = ContinuousClock.now.advanced(by:.seconds(300))
         guard try await ask(form,until:deadline) == "ALLOW_ONCE", ContinuousClock.now < deadline,
@@ -106,14 +137,30 @@ struct GmailMCPClient: Sendable {
 
     func call(_ command: GmailMCPCommand, revalidate: (() async throws -> Void)? = nil) async throws -> CJ {
         let route = session.route
+        guard provider == .gmail else { throw ComponentAdapterError.denied }
         try command.authorize(operation:route.operation,action:route.action,scopes:route.scopes)
         if case .change(_, let change) = command {
             guard session.request.input["change"] == .string(change.rawValue) else { throw ComponentAdapterError.denied }
         }
-        let original: [String:CJ] = ["name":.string(command.name), "arguments":try command.arguments()]
+        let trash: Bool
+        if case .trash = command { trash = true } else { trash = false }
+        return try await invoke(name:command.name, arguments:command.arguments(), mutating:command.mutating,
+                                requiresPrompt:trash, revalidate:revalidate, project:command.projection)
+    }
+
+    func callDrive(_ command: DriveMCPCommand) async throws -> DriveMCPCommand.Result {
+        guard provider == .drive else { throw ComponentAdapterError.denied }
+        return try await invoke(name:command.name, arguments:command.arguments(for:session.route),
+                                mutating:false, requiresPrompt:false, revalidate:nil, project:command.project)
+    }
+
+    private func invoke<Value: Sendable>(name: String, arguments: CJ, mutating: Bool, requiresPrompt: Bool,
+                                         revalidate: (() async throws -> Void)?,
+                                         project: (CJ) throws -> Value) async throws -> Value {
+        let original: [String:CJ] = ["name":.string(name), "arguments":arguments]
         try await revalidate?()
-        try await verify(command)
-        if command.mutating { try await session.beginSpecializedMutation() }
+        try await verify(name)
+        if mutating { try await session.beginSpecializedMutation() }
         var paused = false
         do {
             var result = try await rpc("tools/call", original)
@@ -122,15 +169,24 @@ struct GmailMCPClient: Sendable {
                 paused = true
                 guard let state = result["requestState"]?.stringValue, (1...65_536).contains(state.utf8.count)
                 else { throw ComponentAdapterError.invalid }
-                let form = try GmailMCPForm(result,operationID:session.request.id,tool:command.name)
+                let form = try GmailMCPForm(result,operationID:session.request.id,tool:name)
                 let deadline = ContinuousClock.now.advanced(by:.seconds(300))
                 let answer = try await ask(form,until:deadline)
                 try await check()
                 var continuation = original
                 continuation["requestState"] = .string(state)
+                if provider == .drive && (answer == "DENY_ONCE" || answer == nil) {
+                    // Tell the service the user refused. Never consume any data
+                    // returned after refusal, including contradictory success.
+                    continuation["inputResponses"] = form.refusal(dismissed:answer == nil)
+                    try await verify(name)
+                    guard ContinuousClock.now < deadline else { throw ComponentAdapterError.denied }
+                    _ = try? await rpc("tools/call", continuation, expiresAt:form.expiresAt)
+                    throw ComponentAdapterError.denied
+                }
                 continuation["inputResponses"] = try form.response(answer)
                 try await revalidate?()
-                try await verify(command)
+                try await verify(name)
                 guard ContinuousClock.now < deadline, Date.now < form.expiresAt else {
                     throw ComponentAdapterError.denied
                 }
@@ -153,6 +209,7 @@ struct GmailMCPClient: Sendable {
                     paused = true
                     throw ComponentAdapterError.denied
                 }
+                if provider == .drive { throw DriveMCPError.restricted }
                 throw ComponentAdapterError.failed
             }
             guard result["isError"] == nil || result["isError"] == .bool(false),
@@ -160,12 +217,12 @@ struct GmailMCPClient: Sendable {
                   let content = result["structuredContent"] else { throw ComponentAdapterError.invalid }
             // Google documents trash as requiring an individual decision.
             // A contradictory success cannot be verified and must not be retried.
-            if case .trash = command, !prompted { throw ComponentAdapterError.unknown }
-            let projected = try command.projection(content)
+            if requiresPrompt, !prompted { throw ComponentAdapterError.unknown }
+            let projected = try project(content)
             try await check()
             return projected
         } catch {
-            if command.mutating {
+            if mutating {
                 if paused || error is GmailMCPError {
                     session.rejectSpecializedMutation()
                 } else {
@@ -200,7 +257,10 @@ struct GmailMCPClient: Sendable {
         try await configuration.quota?.reserve()
         if let expiresAt, Date.now >= expiresAt { throw ComponentAdapterError.denied }
         let response = try await session.transport.send(endpoint,url:endpoint.url(),method:"POST",
-            headers:headers,body:body,limit:2 << 20,timeout:30)
+            headers:headers,body:body,limit:2 << 20,timeout:30,drivePermit:provider == .drive ? DrivePermit() : nil,beforeWrite:{
+                try await check()
+                if let expiresAt, Date.now >= expiresAt { throw ComponentAdapterError.denied }
+            })
         if response.status == 429 { await configuration.quota?.throttle(response.retryAfter) }
         try await check()
         return try GmailMCPResponse.result(response,id:id,access:access,state:fields["requestState"]?.stringValue)
