@@ -66,8 +66,10 @@ private final class DeviceFileAccess: @unchecked Sendable {
                         if writing {
                             coordinator.coordinate(writingItemAt: url, options: [], error: &error, byAccessor: access)
                         } else {
-                            coordinator.coordinate(readingItemAt: url, options: .withoutChanges,
-                                                   error: &error, byAccessor: access)
+                            try DeviceFileSnapshot.withoutHydration {
+                                coordinator.coordinate(readingItemAt: url, options: .withoutChanges,
+                                                       error: &error, byAccessor: access)
+                            }
                         }
                         if let result { continuation.resume(with: result) }
                         else {

@@ -18,6 +18,22 @@ struct DeviceFileAccessTests {
 
     private func cleanup() throws { try FileManager.default.removeItem(at: directory) }
 
+    @Test func metadataAndCoordinatedReadsCannotImplicitlyHydrateEvictedFiles() throws {
+        let kind = IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES
+        let scope = IOPOL_SCOPE_THREAD
+        let previous = getiopolicy_np(kind, scope)
+        #expect(throws: AppleFailure.conflict) {
+            try DeviceFileSnapshot.withoutHydration {
+                #expect(getiopolicy_np(kind, scope) == IOPOL_MATERIALIZE_DATALESS_FILES_OFF)
+                try DeviceFileSnapshot.withoutHydration {
+                    #expect(getiopolicy_np(kind, scope) == IOPOL_MATERIALIZE_DATALESS_FILES_OFF)
+                }
+                throw AppleFailure.conflict
+            }
+        }
+        #expect(getiopolicy_np(kind, scope) == previous)
+    }
+
     @Test func localReadAndExclusiveCopyReopenTheActualContents() async throws {
         let file = try setup()
         defer { try? cleanup() }
