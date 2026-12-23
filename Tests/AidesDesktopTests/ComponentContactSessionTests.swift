@@ -11,7 +11,8 @@ struct ComponentContactSessionTests {
     @MainActor
     final class Fixture {
         let area = UUID()
-        let device = JSON.string(UUID().uuidString)
+        let target = PairedDevice(name: "Test Mac")
+        var device: JSON { .string(target.id.uuidString) }
         var enabled = ["search", "get", "duplicates", "create", "update"]
         var connected = true
         var pageReads = 0

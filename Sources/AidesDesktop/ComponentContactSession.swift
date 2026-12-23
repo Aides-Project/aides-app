@@ -12,6 +12,7 @@ final class ComponentContactSession {
     let source: ComponentJSON
     let page: ComponentPage
     let epoch: UUID
+    private let generation: ComponentJSON?
     private let connected: () -> Bool
     private let allowed: Set<Action>
     private(set) var creating = false
@@ -45,6 +46,7 @@ final class ComponentContactSession {
         self.source = source
         self.page = page
         self.epoch = client.epoch
+        self.generation = client.installations.first { $0["id"] == binding["installation"] }?["generation"]
         self.connected = connected
         allowed = Set(Action.allCases.filter { $0.enabled(in: page, binding: binding, client: client) })
         guard allowed.contains(.search) || allowed.contains(.duplicates) else {
@@ -56,6 +58,11 @@ final class ComponentContactSession {
     var current: Bool {
         !closed && connected() && client.epoch == epoch && client.areaEnabled &&
         client.bindings.contains(binding) && client.contactSource(for: binding) == source &&
+        client.catalog?.strings("unavailablePages").contains(binding.fieldID) == false &&
+        client.installations.contains {
+            $0["id"] == binding["installation"] && $0["generation"] == generation &&
+            $0.canJoinArea && client.isMember($0)
+        } &&
         !client.pagePresentation(binding).needsReview
     }
     var locked: Bool { busy || waiting != nil || uncertain || !current }

@@ -59,6 +59,7 @@ extension ComponentNoteSessionTests {
     }
 
     private func mount(_ fixture: Fixture, workspace: Workspace) async throws {
+        workspace.state.devices = [fixture.target]
         let panel = ComponentNotesPanel(workspace: workspace, client: fixture.client,
                                         binding: fixture.binding, alias: fixture.page.title)
         let view = NSHostingView(rootView: ScrollView { panel }.frame(width: 360, height: 420))
@@ -73,12 +74,29 @@ extension ComponentNoteSessionTests {
             view.layoutSubtreeIfNeeded()
         }
         #expect(loaded(view))
-        workspace.isConnected = false
+        switch fixture.client.componentPreferences?.first {
+        case "zh-Hans":
+            // A new device with the old display name must not inherit the editor.
+            workspace.state.devices = [PairedDevice(name: fixture.target.name)]
+        case "fr":
+            fixture.enabled = []
+            await fixture.client.refresh(force: true)
+        default:
+            workspace.isConnected = false
+        }
         for _ in 0..<60 where loaded(view) {
             try await Task.sleep(for: .milliseconds(20))
             view.layoutSubtreeIfNeeded()
         }
         #expect(!loaded(view))
+        workspace.state.devices = [fixture.target]
+        if fixture.enabled.isEmpty {
+            fixture.enabled = Action.allCases.map(\.rawValue)
+            await fixture.client.refresh(force: true)
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        view.layoutSubtreeIfNeeded()
+        #expect(!loaded(view) && fixture.requests.isEmpty)
     }
 
     private func snapshot(_ session: ComponentNoteSession, _ workspace: Workspace, _ fixture: Fixture,
