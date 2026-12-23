@@ -64,13 +64,15 @@ extension HostRequest {
     /// timeout, an individual resource denial or an unknown mutation result.
     func invalidateAccount(_ principal: HostAccount) async throws {
         guard let host, try await account() == principal else { throw ComponentAdapterError.denied }
-        try await store.update { state in
+        let operations = try await store.update { state in
+            try self.checkConnectionLease(in:state)
             guard state.components.connections[principal.id] == (try CJ.encoding(principal)) else {
                 throw ComponentAdapterError.conflict
             }
             try state.editContext(state.contextRevision ?? 0,device:device)
-            state.retireAccount(principal.id)
+            return try state.requireReauthorization(principal.id,retired:true)
         }
+        await ServiceApprovals.shared.invalidate(store,operations:operations)
         try HostAccountVault(host:host).remove(principal.generation)
     }
 }

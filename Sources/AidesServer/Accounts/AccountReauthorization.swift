@@ -17,10 +17,11 @@ extension ServerState {
     /// When the provider refuses the grant, drop the live row and revoke
     /// leases just as on disconnect. An uncertain refresh instead leaves the
     /// claimed credential available solely for a subsequent revocation.
-    mutating func requireReauthorization(_ id: UUID, retired: Bool) throws {
+    mutating func requireReauthorization(_ id: UUID, retired: Bool) throws -> Set<UUID> {
         if accounts.links[id] == nil { reconcileAccounts() }
         guard var link = accounts.links[id], link.status == .active, components.connections[id] != nil
         else { throw ComponentAdapterError.conflict }
+        let operations = try stopConnectionWork([id])
         link.status = .reauthorizationRequired
         link.generation = UUID()
         accounts.links[id] = link
@@ -28,6 +29,7 @@ extension ServerState {
             try captureAccountRecovery(id)
             retireAccount(id)
         }
+        return operations
     }
 }
 
@@ -89,6 +91,7 @@ struct AccountReauthorization: Sendable {
               account.endpoint == prior.endpoint, account.privateNetwork == prior.privateNetwork
         else { throw ComponentAdapterError.denied }
         if live {
+            try state.stopConnectionWork([account.id])
             try state.captureAccountRecovery(account.id)
             state.retireAccount(account.id)
         }
