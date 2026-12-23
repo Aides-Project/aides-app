@@ -99,15 +99,16 @@ struct MailPlan {
         }
         let vote = OperationDecision(id:try row.identifier("operationID"),fingerprint:try row.field("digest"),
             sequence:try #require(details.sequence),approve:allow)
-        await #expect(throws:(any Error).self) { try await service.decide(task,input:vote,device:box.other) }
+        let summary = try await service.operationDetails(task,device:box.other,explicitReview:false)
+        #expect(summary.componentReview == nil && summary.originDevice == box.device)
         let stale = OperationDecision(id:vote.id,fingerprint:"changed",sequence:vote.sequence,approve:true)
         await #expect(throws:(any Error).self) { try await service.decide(task,input:stale,device:box.device) }
         return vote
     }
 
     func decide(_ claim:ClaimedReply, vote:OperationDecision) async throws {
-        _ = try await service.decide(claim.run.id,input:vote,device:box.device)
-        await #expect(throws:(any Error).self) { try await service.decide(claim.run.id,input:vote,device:box.device) }
+        let proposal = try await service.operationDetails(claim.run.id,device:box.device)
+        try await decideFromPeer(service,task:claim.run.id,proposal:proposal,decision:vote,origin:box.device,peer:box.other)
     }
 
     func finish(_ claim:ClaimedReply, turn:inout TurnSession) async throws -> String {

@@ -134,8 +134,26 @@ struct FileSaveGatewayTests {
         #expect(review["review"]?["arguments"]?.text.contains("output/a.txt") == true)
         #expect(review["review"]?["arguments"]?.text.contains(a.text) == false)
         #expect(!FileManager.default.fileExists(atPath:f.output.appending(path:"a.txt").path))
+        // A second device must inspect this page's pending proposal first.
         await #expect(throws:(any Error).self) { try await f.call("approve",id:id,device:f.first) }
-        let committed = try await f.call("approve",id:id)
+        func act(_ device:UUID, _ fields:[String:CJ]) async throws -> CJ {
+            let request:[String:CJ] = ["action":.string("approve"),"approval":.id(id),"binding":.id(f.page.id),
+                "area":.id(f.page.area),"version":.int(f.page.version),"hostCapabilities":HostCapability.advertisement]
+            return try await f.service.invokePage(.object(request.merging(fields) { _,v in v }),device:device)
+        }
+        let details = try await act(f.first,["inspect":.bool(true)])
+        try #require(details["review"] == review["review"])
+        #expect(details["originDevice"]?.uuid == f.second && details["executionDevice"]?.uuid == f.first)
+        let digest = try #require(details["reviewDigest"])
+        let vote:[String:CJ] = ["allow":.bool(true),"reviewDigest":digest]
+        await #expect(throws:(any Error).self) { try await act(f.second,vote) }
+        let result = try await act(f.first,vote)
+        #expect(result["status"] == .string("ok") && result["data"] == nil)
+        await #expect(throws:(any Error).self) { try await f.call("approve",id:id) }
+        let pickup:[String:CJ] = ["pickup":.bool(true)]
+        await #expect(throws:(any Error).self) { try await act(f.first,pickup) }
+        let committed = try await act(f.second,pickup)
+        #expect(try await act(f.second,pickup)["data"] == nil)
         #expect(committed["data"]?["items"]?.list.first?["status"] == .string("ok"))
         let receipt = try await f.call("receipt", .object(["receipt":.id(id)]))
         #expect(receipt["data"] == committed["data"])
