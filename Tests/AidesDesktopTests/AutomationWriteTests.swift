@@ -53,11 +53,15 @@ struct AutomationWriteTests {
         try Data([0x50, 0x4b, 0x03, 0x04, 9]).write(to: copy)
         let output = folder.appendingPathComponent("result.pdf")
         let format = try AEExport.pdf.details(target)
+        var opened = false
         let session = try AutomationSession(target: target, operation: "export", files: [.document(copy), .output(output)],
                                             notes: nil, terms: [format.code, "PxRC", "PxRA", "NxRC", "KxRC", "Kxps", "Kxpw"],
                                             preflight: { _ in }) { command, parameters in
             switch command {
-            case .open: return try D.aeReference(.application.child(.document, .id("d")))
+            case .count: return D(int32: opened ? 1 : 0)
+            case .open:
+                opened = true
+                return try D.aeReference(.application.child(.document, .id("d")))
             case .get:
                 switch parameters["----"]?.forKeyword(automationCode("seld"))?.typeCodeValue {
                 case automationCode("ID  "): return D(string: "d")
