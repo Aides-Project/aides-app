@@ -13,7 +13,7 @@ struct PagesContractTests {
             "savecopy": [:], "page": [:], "section": [:],
             "export": ["name": .string("report.docx"), "format": .string("word")],
             "paragraph": ["index": .number(1), "text": .string("Next")],
-            "replace": ["part": .string("placeholder"), "index": .number(2), "tag": .string("月"), "text": .string("")],
+            "replace": ["part": .string("placeholder"), "index": .number(2), "tag": .string("月"), "whole": .bool(true), "text": .string("")],
             "style": ["part": .string("item"), "index": .number(1), "size": .number(24)],
             "table": ["page": .number(1), "rows": .string("Year\t预算\n2026\t100")],
             "image": ["page": .number(2), "x": .number(10), "y": .number(20), "width": .number(100), "height": .number(80)]
@@ -31,6 +31,20 @@ struct PagesContractTests {
                 }
             }
         }
+    }
+
+    @Test func noEmptyOrMissingMatchMayEscalateToReplacingTheEntireBody() throws {
+        let target = source.merging(["part": .string("body"), "text": .string("January")]) { _, b in b }
+        func plan(_ parameters: Input) throws -> PagesPlan {
+            try PagesPlan(operation: "replace", input: .object(target.merging(parameters) { _, b in b }))
+        }
+        for fields: Input in [[:], ["find": .string("")], ["whole": .bool(false)], ["whole": .string("true")],
+                              ["whole": .bool(true), "find": .string("December")],
+                              ["whole": .bool(true), "find": .string("")]] {
+            #expect(throws: AppleFailure.invalid) { try plan(fields) }
+        }
+        _ = try plan(["find": .string("December")])
+        _ = try plan(["whole": .bool(true)])
     }
 
     @Test func rejectsScopeAndFormatAmbiguity() {
