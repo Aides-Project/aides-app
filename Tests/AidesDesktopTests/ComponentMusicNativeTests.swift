@@ -39,7 +39,7 @@ extension ComponentMusicSessionTests {
             try await capture(session, workspace, language, "songs")
             try await fixture.selectPlaylist(session)
             try await capture(session, workspace, language, "append")
-            #expect(fixture.requests.count == 3)
+            #expect(fixture.requests.count == 6)
             session.append()
             try await fixture.idle(session)
             let pending = try #require(session.waiting)
@@ -114,9 +114,9 @@ extension ComponentMusicSessionTests {
             try await f.idle(s)
             try #require(f.requests.count == count + 1)
             #expect(f.requests.last?["operation"] == entry["operation"] && f.requests.last?["input"] == input)
-            if action.review {
-                s.decide(try #require(s.waiting), allow: true)
-                try await f.idle(s)
+            s.decide(try #require(s.waiting), allow: true)
+            try await f.idle(s)
+            if action.mutation {
                 #expect(action == .open ? s.opened : s.saved != nil)
             }
             #expect(s.message == nil && !s.uncertain)

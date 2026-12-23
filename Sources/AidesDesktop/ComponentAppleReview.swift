@@ -11,7 +11,8 @@ enum ComponentAppleReview {
         guard response.text("status") == "waiting", response["approval"] == request,
               response["executionDevice"] == source["apple"]?["device"],
               let detail = response["review"],
-              let route = AppleRoute.resolve(profile: profile, operation: operation), route.requiresApproval,
+              let route = AppleRoute.resolve(profile: profile, operation: operation), route.callers.contains("view"),
+              route.requiresApproval || route.effects.contains("outbound"),
               detail.strings("effects") == route.effects.sorted(),
               let preview = OperationReview(summary: response.text("summary"), detail: detail),
               preview.operation == operation, preview.resources == [source["apple"]?.text("label") ?? ""]

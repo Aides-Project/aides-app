@@ -28,6 +28,13 @@ final class ComponentMusicSession {
     private var revision = ""
     private(set) var saved: Item?
     private(set) var waiting: ComponentJSON?
+    // All six explicit actions are outbound. Keep only the in-flight
+    // selection and page cursor until local approval or remote pickup.
+    private struct Read {
+        let selection: Item?
+        let offsets: [Int]
+    }
+    private var pendingRead: Read?
     private var preview: ComponentJSON?
     private(set) var message: String?
     private(set) var opened = false
@@ -65,7 +72,7 @@ final class ComponentMusicSession {
         client.selectionConnector(for: binding) == source
     }
     var locked: Bool { revoked || !current || busy || waiting != nil }
-    func permits(_ action: Action) -> Bool { !revoked && actions.contains(action) && !(uncertain && action.review) }
+    func permits(_ action: Action) -> Bool { !revoked && actions.contains(action) && !(uncertain && action.mutation) }
     func label(_ key: String) -> String { page.localize("@l10n:ui.music." + key) }
     var canSearch: Bool { Item.valid(query, max: 128) }
     var canCreate: Bool { Item.valid(name, max: 128) && name.trimmed == name }
@@ -86,6 +93,7 @@ final class ComponentMusicSession {
         query = ""
         name = ""
         waiting = nil
+        pendingRead = nil
         preview = nil
     }
 
@@ -110,7 +118,7 @@ final class ComponentMusicSession {
 
     func expire(now: ContinuousClock.Instant = .now) {
         guard let deadline, deadline <= now else { return }
-        if busy && preview != nil || waiting != nil { uncertain = true }
+        if preview != nil && (busy || waiting != nil) { uncertain = true }
         work?.cancel()
         forget()
         message = label(uncertain ? "unknown" : "expired")
@@ -180,17 +188,7 @@ final class ComponentMusicSession {
         if let selection { fields["id"] = .string(selection.id) }
         else { fields["kind"] = .string(kind.rawValue) }
         if action == .search { fields["query"] = .string(query) }
-        invoke(action, input: .object(fields)) { data in
-            let value = try ComponentMusicPage(data, action: action, kind: self.kind,
-                                               selection: selection, offsets: offsets)
-            if let item = value.item, self.playlist?.id == item.id,
-               value.revision != self.revision || self.playlist != item {
-                self.playlist = nil
-                self.revision = ""
-                self.message = self.label("conflict")
-            }
-            self.result = value
-        }
+        invoke(action, input: .object(fields), read: Read(selection: selection, offsets: offsets))
     }
 
     private func displayed(_ row: Item) -> Bool {
@@ -231,28 +229,28 @@ final class ComponentMusicSession {
         invoke(.append, input: input)
     }
 
-    private func invoke(_ action: Action, input: ComponentJSON,
-                        receive: (@MainActor (ComponentJSON) throws -> Void)? = nil) {
+    private func invoke(_ action: Action, input: ComponentJSON, read: Read? = nil) {
         if let deadline, deadline <= .now { expire(); return }
         guard permits(action), let definition = page.action(action.rawValue),
               (try? ComponentPage.parameters(definition, state: input, row: .null)) == input else { return }
         startExpiry()
         let id = ComponentJSON.string(UUID().uuidString)
-        if action.review { preview = input }
-        run(action, receive: receive) {
+        pendingRead = read
+        if action.mutation { preview = input }
+        run(action) {
             let response = try await self.client.pageRequest("invoke", binding: self.binding, fields: [
                 "operation": .string(action.rawValue), "source": .string(action.rawValue),
                 "requestID": id, "readOnly": .bool(false), "input": input
             ])
             guard self.current, !Task.isCancelled else { throw CancellationError() }
             if response.text("status") == "waiting" {
-                guard action.review, try ComponentAppleReview.accepts(response, request: id,
+                guard try ComponentAppleReview.accepts(response, request: id,
                     source: self.source, input: input, profile: "apple.music", operation: action.rawValue)
                 else { throw ServerError.invalidResponse }
                 self.waiting = response
                 return nil
             }
-            guard !action.review || response.text("status") != "ok" else { throw ServerError.invalidResponse }
+            guard response.text("status") != "ok" else { throw ServerError.invalidResponse }
             return response
         }
     }
@@ -279,7 +277,7 @@ final class ComponentMusicSession {
         run(action) { response }
     }
 
-    private func run(_ action: Action, receive: (@MainActor (ComponentJSON) throws -> Void)? = nil,
+    private func run(_ action: Action,
                      request: @escaping @MainActor () async throws -> ComponentJSON?) {
         busy = true
         opened = false
@@ -293,8 +291,7 @@ final class ComponentMusicSession {
                 try Task.checkCancellation()
                 guard current else { close(); return }
                 guard reply.text("status") == "ok", let data = reply["data"] else { fail(reply, action); return }
-                if let receive { try receive(data) }
-                else { try complete(data, action) }
+                try complete(data, action)
             } catch {
                 guard !Task.isCancelled else { return }
                 guard current else { close(); return }
@@ -304,13 +301,27 @@ final class ComponentMusicSession {
                 } else if case ServerError.response(409, _) = error {
                     fail(.object(["appleFailure": .string("conflict")]), action)
                 } else {
-                    fail(.object(["status": .string(action.review ? "unknown" : "failed")]), action)
+                    fail(.object(["status": .string(action.mutation ? "unknown" : "failed")]), action)
                 }
             }
         }
     }
 
     private func complete(_ data: ComponentJSON, _ action: Action) throws {
+        if !action.mutation {
+            guard let pendingRead else { throw ServerError.invalidResponse }
+            self.pendingRead = nil
+            let value = try ComponentMusicPage(data, action: action, kind: kind,
+                                               selection: pendingRead.selection, offsets: pendingRead.offsets)
+            if let item = value.item, playlist?.id == item.id,
+               value.revision != revision || playlist != item {
+                playlist = nil
+                revision = ""
+                message = label("conflict")
+            }
+            result = value
+            return
+        }
         guard let preview else { throw ServerError.invalidResponse }
         self.preview = nil
         if action == .open {
@@ -338,9 +349,8 @@ final class ComponentMusicSession {
         let reason = reply.text("appleFailure")
         // Keep the recovery notice visible but retire this session's controls.
         // A denial of a single approval does not revoke the underlying grant.
-        revoked = ["revoked", "unauthorized"].contains(reason) ||
-            (reply.text("status") == "denied" && !action.review)
-        uncertain = uncertain || (action.review && (["unknown", "partial", "timeout"].contains(reason) ||
+        revoked = ["revoked", "unauthorized"].contains(reason)
+        uncertain = uncertain || (action.mutation && (["unknown", "partial", "timeout"].contains(reason) ||
             !["denied", "failed", "cancelled"].contains(reply.text("status")) && reason != "conflict"))
         forget()
         if uncertain { message = label("unknown") }
