@@ -76,11 +76,15 @@ struct ComponentEntrySettings: View {
                     Spacer()
                     if client.project == nil {
                         Button(L10n.text("Edit…")) { edit = BindingDraft(existing: binding) }.disabled(!client.areaEnabled)
-                        Button(L10n.text("Remove"), role: .destructive) {
-                            confirmation = ComponentConfirmation(title: L10n.text("Remove binding?"),
-                                summary: [client.entryTitle(binding, localized: false), detail, binding.fieldID, L10n.text("Your data stays in the workspace.")].filter { !$0.isEmpty }.joined(separator: "\n"),
-                                button: L10n.text("Remove"), destructive: true) {
-                                try await client.change("remove", ["binding": .string(binding.fieldID)], at: revision)
+                        if RSSBinding.matches(connector), RSSBinding.source(binding) != nil {
+                            RSSUnsubscribe(client:client,connector:binding,error:$error)
+                        } else {
+                            Button(L10n.text("Remove"), role: .destructive) {
+                                confirmation = ComponentConfirmation(title: L10n.text("Remove binding?"),
+                                    summary: [client.entryTitle(binding, localized: false), detail, binding.fieldID, L10n.text("Your data stays in the workspace.")].filter { !$0.isEmpty }.joined(separator: "\n"),
+                                    button: L10n.text("Remove"), destructive: true) {
+                                    try await client.change("remove", ["binding": .string(binding.fieldID)], at: revision)
+                                }
                             }
                         }
                     }
@@ -261,6 +265,8 @@ private struct ComponentBindingEditor: View {
     }
     private var blockedSelection: Bool {
         if gitAccess { return !draft.canSaveRepository(selected: directory != nil, local: workspace.isLocalMode) }
+        if kind == "connector", RSSBinding.matches(connector), draft.value.flag("enabled"),
+           RSSBinding.source(draft.value) == nil { return true }
         if storage != nil && !fileChoices.pins.isEmpty { return invalidAccountSelection }
         return draft.value.flag("enabled") && (missing || invalidAccountSelection)
     }
@@ -399,6 +405,8 @@ private struct ComponentBindingEditor: View {
                                    draft: $draft, directory: $directory)
             } else if systemAccess {
                 ComponentSystemPicker(workspace: workspace, draft: $draft)
+            } else if RSSBinding.matches(connector) {
+                RSSBindingPicker(draft:$draft)
             } else if storage == nil && !offersFilePicker && connector.items("resources").contains(where: { $0.text("type") != "documents" }) {
                 TextField("", text: Binding(
                     get: { draft.value.strings("resources").joined(separator: "\n") },
@@ -544,6 +552,10 @@ extension ComponentClient {
         guard row.text("kind") == "connector" else {
             let page = pagePresentation(row)
             return page.needsReview ? L10n.text("Review required") : page.sourceSummary
+        }
+        if let package = installations.first(where:{ $0["id"] == row["installation"] }),
+           RSSBinding.matches(package["connectors"]?[row.text("entry")]), let source = RSSBinding.source(row) {
+            return source
         }
         let account = connections.first {
             $0.fieldID == row.text("connection") && $0["installation"] == row["installation"] && $0["entry"] == row["entry"]

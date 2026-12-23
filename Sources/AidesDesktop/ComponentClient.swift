@@ -346,6 +346,8 @@ extension ComponentClient {
             guard connector.strings("resources").contains(resource) else { return display(review: true) }
             details.append(resource)
         }
+        if page["configuration"]?["resource"] == nil, RSSBinding.matches(package?["connectors"]?[connector.text("entry")]),
+           let source = RSSBinding.source(connector) { details.append(source) }
         if let id = connector["dataset"]?.stringValue {
             guard let dataset = datasets.first(where: { $0.fieldID == id }) else { return display(review: true) }
             details.append(dataset.fieldName + " · " + String(id.prefix(8)))

@@ -1,0 +1,144 @@
+import AidesCore
+import SwiftUI
+
+enum RSSBinding {
+    static func matches(_ definition: ComponentJSON?) -> Bool {
+        definition?.items("operations").contains { op in
+            guard op.fieldID == "cached", let execution = op["execution"] else { return false }
+            return execution.text("adapter") == "host" && execution["version"] == .number(1) &&
+                execution.text("capability") == "service" && execution.text("action") == "read" &&
+                execution["profile"]?.fieldID == "rss"
+        } == true
+    }
+
+    // Syntax only. The host independently checks credentials, the endpoint,
+    // DNS answers and the actual peer, including on scheduled refresh.
+    static func source(_ binding: ComponentJSON) -> String? {
+        guard binding.items("resources").count == 1, let raw = binding.strings("resources").first,
+              raw.utf8.count <= 512, ComponentDestination(raw) != nil,
+              let parts = URLComponents(string:raw,encodingInvalidCharacters:false),
+              parts.scheme == "https", parts.fragment == nil else { return nil }
+        let allowed = ["feed","format","category","tag","id","lang","channel_id","playlist_id","type"]
+        let query = parts.queryItems ?? []
+        guard query.count <= 4, Set(query.map(\.name)).count == query.count,
+              query.allSatisfy({ allowed.contains($0.name) &&
+                  $0.value?.wholeMatch(of:/[a-zA-Z0-9_.-]{1,80}/) != nil }) else { return nil }
+        return raw
+    }
+}
+
+extension BindingDraft {
+    mutating func selectRSS(_ raw: String) {
+        let resources = raw.isEmpty ? [] : [ComponentJSON.string(raw)]
+        guard resources != value.items("resources") else { return }
+        value = value.updating("resources",.array(resources)).updating("eligible",.bool(false))
+            .updating("operations",.array([]))
+    }
+}
+
+struct RSSBindingPicker: View {
+    @Binding var draft: BindingDraft
+
+    var body: some View {
+        TextField("",text:Binding(get: { draft.value.strings("resources").joined(separator:" ") },
+            set: { draft.selectRSS($0) }),prompt:Text(verbatim:"https://example.org/feed.xml"))
+            .desktopInput(label:L10n.text("Public RSS or Atom URL"))
+            .accessibilityIdentifier("rss-feed-url")
+        Text(L10n.text("Use one public HTTPS feed per connector. Changing the URL clears operation and cloud permissions."))
+            .desktopUIFont(.callout).foregroundStyle(.secondary)
+        if !draft.value.items("resources").isEmpty && RSSBinding.source(draft.value) == nil {
+            Text(L10n.text("Enter a direct HTTPS URL without credentials, private addresses, tracking parameters or fragments."))
+                .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+        }
+        Text(L10n.text("For reading history, choose a dataset and allow reading and saving marks. Enable background refresh separately in Automations."))
+            .desktopUIFont(.callout).foregroundStyle(.secondary)
+    }
+}
+
+struct RSSRemoval: Identifiable {
+    let id = UUID()
+    let source: String
+    let revision: Int
+    let fields: ComponentClient.Payload
+    let erase: ComponentJSON?
+    let datasetName: String?
+
+    @MainActor init?(client: ComponentClient, connector: ComponentJSON, datasetRevision: Int? = nil) {
+        guard let revision = client.revision, let workspace = client.catalog?["workspaceID"],
+              client.project == nil, client.bindings.contains(connector), connector.text("kind") == "connector",
+              let item = client.installations.first(where: { $0["id"] == connector["installation"] }),
+              RSSBinding.matches(item["connectors"]?[connector.text("entry")]),
+              let generation = item["generation"], let version = connector["version"],
+              let source = RSSBinding.source(connector) else { return nil }
+        self.revision = revision
+        self.source = source
+        fields = ["workspaceID":workspace, "area":.string(connector.text("area")),
+                  "installation":.string(item.fieldID), "generation":generation,
+                  "binding":.string(connector.fieldID), "version":version, "source":.string(source)]
+        if connector.flag("enabled"), connector.items("projects").isEmpty,
+           let slot = connector["slots"]?["reading"], slot.strings("permissions").contains("manage"),
+           let dataset = client.datasets.first(where: { $0["id"] == slot["dataset"] }),
+           dataset["manager"] == item["id"], let current = datasetRevision ?? dataset["revision"]?.intValue,
+           Set(connector.strings("operations")).isSuperset(of:["delete-feed","delete-mark"]),
+           !client.bindings.contains(where: {
+               $0.fieldID != connector.fieldID && $0.text("kind") == "connector" &&
+                   $0.strings("resources").contains(source) && $0["slots"]?["reading"]?["dataset"] == dataset["id"]
+           }) {
+            erase = .object(["dataset":.string(dataset.fieldID),"revision":.number(Double(current)),"confirmed":.bool(true)])
+            datasetName = dataset.fieldName
+        } else { erase = nil; datasetName = nil }
+    }
+
+    @MainActor func commit(_ client: ComponentClient, delete: Bool) async throws {
+        var payload = fields
+        if delete {
+            guard let erase else { throw ServerError.invalidResponse }
+            payload["erase"] = erase
+        }
+        try await client.change("removeRSS",payload,at:revision)
+    }
+}
+
+struct RSSUnsubscribe: View {
+    let client: ComponentClient
+    let connector: ComponentJSON
+    var datasetRevision: Int?
+    @Binding var error: String?
+    @ViewState private var choice: RSSRemoval?
+    @ViewState private var destructive: RSSRemoval?
+
+    var body: some View {
+        Button(L10n.text("Unsubscribe…")) {
+            choice = RSSRemoval(client:client,connector:connector,datasetRevision:datasetRevision)
+            if choice == nil { error = L10n.text("Reload before saving.") }
+        }.accessibilityIdentifier("rss-unsubscribe")
+        .alert(L10n.text("Unsubscribe from this feed?"),isPresented:presenting($choice),presenting:choice) { request in
+            Button(L10n.text("Unsubscribe and keep history")) { perform(request,delete:false) }
+            if request.erase != nil {
+                Button(L10n.text("Delete history too…"),role:.destructive) { destructive = request }
+            }
+            Button(L10n.text("Cancel"),role:.cancel) {}
+        } message: { request in
+            Text(verbatim:request.source + "\n" + L10n.text("This revokes the connector and removes its refresh schedules. Other feeds stay connected.") +
+                (request.erase == nil ? "\n" + L10n.text("History is retained. Deletion needs an active, unshared feed with both delete permissions and managed writes.") : ""))
+        }
+        .alert(L10n.text("Permanently delete this feed’s history?"),
+            isPresented:presenting($destructive),presenting:destructive) { request in
+            Button(L10n.text("Unsubscribe and delete history"),role:.destructive) { perform(request,delete:true) }
+            Button(L10n.text("Cancel"),role:.cancel) {}
+        } message: { request in
+            Text(verbatim:[request.source,request.datasetName ?? "",L10n.text("This removes this feed’s group, reading history and favorites from the selected dataset. You cannot undo this.")].joined(separator:"\n"))
+        }
+    }
+
+    private func presenting(_ item: Binding<RSSRemoval?>) -> Binding<Bool> {
+        Binding(get:{ item.wrappedValue != nil },set:{ if !$0 { item.wrappedValue = nil } })
+    }
+
+    private func perform(_ request: RSSRemoval, delete: Bool) {
+        Task {
+            do { try await request.commit(client,delete:delete) }
+            catch { self.error = L10n.error(error.localizedDescription) }
+        }
+    }
+}

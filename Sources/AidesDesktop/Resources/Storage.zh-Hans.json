@@ -27,5 +27,18 @@
   "Up one level": "上一级",
   "Open folder…": "打开文件夹…",
   "New uploads stop on conflict. Replacing a file requires its current version and approval.": "上传新文件遇到同名冲突时会停止。替换文件需核对当前版本并获得批准。",
-  "Download folder": "下载文件夹"
+  "Download folder": "下载文件夹",
+  "Public RSS or Atom URL": "公开 RSS 或 Atom 地址",
+  "Use one public HTTPS feed per connector. Changing the URL clears operation and cloud permissions.": "每个连接器绑定一个公开 HTTPS 订阅源。更换地址会清除操作权限与云端授权。",
+  "Enter a direct HTTPS URL without credentials, private addresses, tracking parameters or fragments.": "请输入直接可用的 HTTPS 地址，不能包含凭据、私有地址、跟踪参数或片段。",
+  "For reading history, choose a dataset and allow reading and saving marks. Enable background refresh separately in Automations.": "如需保存阅读记录，请选择数据集并允许读取和保存标记。如需后台刷新，请在自动化中单独启用。",
+  "Unsubscribe…": "退订…",
+  "Unsubscribe from this feed?": "退订这个订阅源？",
+  "Unsubscribe and keep history": "退订并保留记录",
+  "Delete history too…": "同时删除阅读记录…",
+  "This revokes the connector and removes its refresh schedules. Other feeds stay connected.": "将撤销此连接器授权并移除其刷新计划，其他订阅源不受影响。",
+  "History is retained. Deletion needs an active, unshared feed with both delete permissions and managed writes.": "将保留记录。删除记录需启用订阅源、允许管理写入并授予两项删除权限，且没有其他绑定共享此来源的记录。",
+  "Permanently delete this feed’s history?": "永久删除此订阅源的阅读记录？",
+  "Unsubscribe and delete history": "退订并删除记录",
+  "This removes this feed’s group, reading history and favorites from the selected dataset. You cannot undo this.": "将从所选数据集删除该订阅源的分组、阅读记录与收藏。此操作无法撤销。"
 }
