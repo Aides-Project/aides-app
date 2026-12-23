@@ -152,17 +152,23 @@ struct AreaDashboard: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func panel(_ item: ComponentJSON, inbox: InboxAccount? = nil, scroll: ScrollViewProxy? = nil) -> some View {
+    @ViewBuilder private func panel(_ item: ComponentJSON, inbox: InboxAccount? = nil, scroll: ScrollViewProxy? = nil) -> some View {
         let title = client.destinations(item.text("kind")).first { $0.id == item.fieldID }?.name ?? item.fieldName
-        return ComponentPanel(workspace: workspace, client: client, binding: item, alias: title,
-                              label: client.pagePresentation(item).label, inbox:inbox, scroll:scroll) { target in
+        let navigate: (String) -> Bool = { target in
             guard let id = ComponentPage.destination(target, from: item, in: client.pages("view")) else { return false }
             show(.component(id))
             return true
         }
-        // InboxGroup already remounts the collection on a new lease.
-        // Changing both identities can launch a second read on revocation.
-        .id(inbox == nil ? client.epoch.uuidString + item.fieldID : item.fieldID)
+        if client.systemConnector(for: item) != nil {
+            ComponentSystemMonitor(workspace: workspace, client: client, binding: item, alias: title, navigate: navigate)
+                .id(client.epoch.uuidString + item.fieldID)
+        } else {
+            ComponentPanel(workspace: workspace, client: client, binding: item, alias: title,
+                           label: client.pagePresentation(item).label, inbox: inbox, scroll: scroll, navigate: navigate)
+                // InboxGroup already remounts the collection on a new lease.
+                // Changing both identities can launch a second read on revocation.
+                .id(inbox == nil ? client.epoch.uuidString + item.fieldID : item.fieldID)
+        }
     }
 }
 
