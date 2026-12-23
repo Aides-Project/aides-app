@@ -76,6 +76,16 @@ struct ShortcutCLITests {
         }
     }
 
+    @Test func noFailureIsReportedAsSafeToRepeatAfterLaunch() throws {
+        let state = ShortcutCLI.RunState()
+        let errors: [AppleFailure] = [.timeout, .cancelled, .offline, .revoked, .tooLarge, .locked, .conflict, .unavailable]
+        for error in errors { #expect(state.failure(error) == error) }
+        #expect(state.failure(CancellationError()) == .cancelled)
+        state.didLaunch()
+        for error in errors { #expect(state.failure(error) == .unknown) }
+        #expect(state.failure(CancellationError()) == .unknown)
+    }
+
     @Test func interactiveWaitStopsAtDeadlineOrCancellation() async throws {
         let (waiting, output) = try fixture("/bin/sleep", ["4"])
         await #expect(throws: AppleFailure.timeout) {

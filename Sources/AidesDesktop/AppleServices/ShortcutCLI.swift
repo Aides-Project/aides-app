@@ -27,6 +27,19 @@ enum ShortcutPayload: Sendable, Equatable {
 }
 
 struct ShortcutCLI: ShortcutProvider {
+    /// One marker per broker invocation. No retry or fallback by name,
+    /// including when the postflight session or result can no longer be verified.
+    final class RunState: Sendable {
+        private let started = Mutex(false)
+
+        func didLaunch() { started.withLock { $0 = true } }
+
+        func failure(_ error: any Error) -> AppleFailure {
+            if started.withLock({ $0 }) { return .unknown }
+            return error as? AppleFailure ?? (error is CancellationError ? .cancelled : .unavailable)
+        }
+    }
+
     func status() async -> AppleServiceStatus { await AppleAutomation.status(.shortcuts) }
 
     func list(expires: Date, check: @escaping ShortcutCheck) async throws -> ShortcutCatalog {
@@ -57,7 +70,7 @@ struct ShortcutCLI: ShortcutProvider {
 
     func run(_ item: ShortcutIdentity, version: String, input: ShortcutPayload, output: ShortcutOutput,
              expires: Date, check: @escaping ShortcutCheck) async throws -> Data {
-        let launched = Mutex(false)
+        let state = RunState()
         do {
             return try await AppleAutomation.withShortcuts { executable in
                 try await check()
@@ -73,7 +86,7 @@ struct ShortcutCLI: ShortcutProvider {
                 try await catalog(executable, expires: expires, check: check).require(item, version)
                 try await check()
                 let bytes = try await invoke(executable, .run(item.id, copy, output), text: text, expires: expires) {
-                    launched.withLock { $0 = true }
+                    state.didLaunch()
                 }
                 try await check()
                 try await catalog(executable, expires: expires, check: check).require(item, version)
@@ -82,8 +95,7 @@ struct ShortcutCLI: ShortcutProvider {
         } catch {
             // Once the tool started, even cancellation or a CLI failure cannot
             // establish whether an external action already took place.
-            if launched.withLock({ $0 }) { throw AppleFailure.unknown }
-            throw error
+            throw state.failure(error)
         }
     }
 
