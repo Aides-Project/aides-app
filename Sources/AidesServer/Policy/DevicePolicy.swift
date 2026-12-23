@@ -6,6 +6,10 @@ extension DeviceBoard {
     mutating func revoke(_ id: UUID) {
         if host == id { host = profiles.first { $0.id != id && $0.verifiedHost == true }?.id }
         profiles.removeAll { $0.id == id }
+        for i in profiles.indices where profiles[i].access?.pending?.requester == id {
+            cancelFolder(at: i)
+        }
+        advanceAccess()
         invalidate(id)
     }
 

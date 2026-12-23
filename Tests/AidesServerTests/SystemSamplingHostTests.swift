@@ -196,7 +196,9 @@ extension SystemSamplingHostTests {
         let probe = try await f.claim()
         try await f.service.store.update { state in state.components.settings[f.connector.id] = nil }
         let sample = await SystemSampler().read(grant:f.grant)
-        _ = try await f.poll(f.peer.id,delivery:SystemDelivery(probe:probe,sample:sample))
+        await #expect {
+            try await f.poll(f.peer.id,delivery:SystemDelivery(probe:probe,sample:sample))
+        } throws: { ($0 as? Abort)?.status == .forbidden }
         await #expect(throws:(any Error).self) { try await active.value }
         #expect(try await f.poll(f.peer.id) == nil)
     }
@@ -271,6 +273,41 @@ extension SystemSamplingHostTests {
         let encoded = String(decoding:try JSONEncoder().encode(data),as:UTF8.self)
         #expect(!encoded.contains("SECRET") && !encoded.contains(f.peer.id.uuidString))
         #expect(!encoded.contains(f.grant.uuidString))
+    }
+}
+#endif
+
+#if DEBUG
+extension SystemSamplingHostTests {
+    @Test func revokedMonitorRejectsInFlightDeliveryAndOldBindingAfterReenable() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let f = try await MonitorFixture(root, remote: true)
+        let workspace = try #require(await f.service.store.snapshot().workspaceID)
+        var register = DeviceCall(.register, workspace: workspace)
+        register.profile = .init(f.peer.id, alias: "Peer", enabled: false)
+        register.profile?.systemGrant = f.grant
+        register.accessVersion = 1
+        let initial = try await f.service.deviceCall(register, device: f.peer.id)
+        let version = try #require(initial.board.profiles.last?.access?.monitorVersion)
+        let read = Task { try await f.call(sender: f.owner.id) }
+        defer { read.cancel() }
+        let probe = try await f.claim()
+        var revoke = DeviceCall(.access, workspace: workspace)
+        revoke.edit = .init(.monitorOff, target: f.peer.id, revision: version)
+        let cleared = try await f.service.deviceCall(revoke, device: f.owner.id)
+        let sample = await SystemSampler().read(grant: f.grant)
+        await #expect {
+            try await f.poll(f.peer.id, delivery: SystemDelivery(probe: probe, sample: sample))
+        } throws: { ($0 as? Abort)?.status == .forbidden }
+        var enable = DeviceCall(.access, workspace: workspace)
+        let updated = try #require(cleared.board.profiles.last?.access?.monitorVersion)
+        enable.edit = .init(.monitorOn, target: f.peer.id, revision: updated)
+        let enabled = try await f.service.deviceCall(enable, device: f.owner.id)
+        #expect(enabled.board.profiles.last?.systemAvailable == true)
+        #expect(enabled.board.profiles.last?.systemGrant != f.grant)
+        await #expect(throws: (any Error).self) { try await f.call(sender: f.owner.id) }
+        #expect(try await f.poll(f.peer.id) == nil)
     }
 }
 #endif
