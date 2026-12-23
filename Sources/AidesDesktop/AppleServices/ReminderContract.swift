@@ -63,6 +63,8 @@ struct SystemReminderRecord: Sendable, Encodable, Equatable {
             "alarm": .string(values.alarm?.ISO8601Format() ?? ""),
             "minutesBefore": .number(Double(values.minutesBefore)),
             "frequency": .string(values.frequency), "interval": .number(Double(values.interval)),
+            "pending": .bool(!completed), "done": .bool(completed),
+            "simple": .bool(!complex && values.title.utf8.count <= 512),
             "complex": .bool(complex || values.title.utf8.count > 512)
         ])
     }
