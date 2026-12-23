@@ -1,0 +1,162 @@
+import AidesCore
+import Foundation
+
+extension OneDrive {
+    static let fields = "id,name,eTag,size,lastModifiedDateTime,folder,file,parentReference,remoteItem,deleted,root,package"
+    static let metadata = [URLQueryItem(name:"$select",value:fields)]
+
+    struct Item: Sendable {
+        let id: String
+        let parent: String
+        let name: String
+        let size: Int
+        let etag: String
+        let modified: Date
+        let directory: Bool
+        let version: String
+
+        func row(_ folder: String) -> CJ {
+            let time = modified.ISO8601Format()
+            return .object(["id":.string(id),"title":.string(name),"type":.string(directory ? "folder":"file"),
+                            "size":.int(size),"modified":.string(time),"detail":.string(time + " · \(size) B"),
+                            "path":.string(folder.isEmpty ? id : folder + "/" + id),"version":.string(version)])
+        }
+    }
+
+    static func validDate(_ row: CJ) throws -> Date {
+        let raw = try row.field("lastModifiedDateTime")
+        guard let value = (try? Date(raw,strategy:.iso8601)) ??
+                (try? Date(raw,strategy:.iso8601.time(includingFractionalSeconds:true)))
+        else { throw ComponentAdapterError.invalid }
+        return value
+    }
+
+    static func leaf(_ value: String) throws -> String {
+        let forbidden = CharacterSet(charactersIn:"/\\:*?\"<>|\u{202a}\u{202b}\u{202c}\u{202d}\u{202e}\u{2066}\u{2067}\u{2068}\u{2069}")
+        guard (1...255).contains(value.utf8.count), !value.hasSuffix("."),
+              value == value.trimmingCharacters(in:.whitespacesAndNewlines),
+              value.rangeOfCharacter(from:forbidden.union(.controlCharacters)) == nil
+        else { throw ComponentAdapterError.invalid }
+        return value
+    }
+
+    func parse(_ row: CJ, parent: String? = nil) throws -> Item {
+        let id = try row.field("id"), tag = try row.field("eTag")
+        let folder = row["folder"]?.objectValue != nil
+        guard row["parentReference"]?["driveId"] == .string(drive),
+              let owner = row["parentReference"]?["id"]?.stringValue, Self.validID(owner), owner != id,
+              parent == nil || parent == owner, Self.validID(id), row["remoteItem"] == nil,
+              row["deleted"] == nil, row["root"] == nil, row["package"] == nil,
+              folder != (row["file"]?.objectValue != nil), let size = row["size"]?.intValue, size >= 0,
+              tag.wholeMatch(of:/"[!#-~]{1,256}"/) != nil else { throw ComponentAdapterError.denied }
+        let name = try Self.leaf(row.field("name"))
+        let version = try TaskBasis.fingerprint([scope,owner,id,tag,name,String(size)])
+        return try Item(id:id,parent:owner,name:name,size:size,etag:tag,modified:Self.validDate(row),
+                        directory:folder,version:version)
+    }
+
+    func item(_ id: String, parent: String? = nil) async throws -> Item {
+        guard Self.validID(id) else { throw ComponentAdapterError.invalid }
+        let result = try parse(checked(await session.send(.get,path:path + [id],query:Self.metadata)),parent:parent)
+        guard result.id == id else { throw ComponentAdapterError.conflict }
+        return result
+    }
+
+    struct Listing {
+        var rows = [Item]()
+        var partial = false
+    }
+
+    /// Follow only exact same-path Graph pages. Never use a caller's opaque
+    /// item ID as an address until proven a member of this directory.
+    func list(_ directory: Item) async throws -> Listing {
+        guard directory.directory else { throw ComponentAdapterError.denied }
+        let route = path + [directory.id,"children"]
+        let query = Self.metadata + [.init(name:"$top",value:"100")]
+        var pages = try ServicePagination(initial:session.endpoint().url(segments:route,query:query),maxPages:4)
+        var response = try await session.send(.get,path:route,query:query)
+        var result = Listing(), found = [String:String]()
+        for index in 0..<4 {
+            let body = try checked(response)
+            guard let rows = body["value"]?.arrayValue, rows.count <= 200 else { throw ComponentAdapterError.limit }
+            for row in rows {
+                guard row["remoteItem"] == nil, row["deleted"] == nil, row["package"] == nil,
+                      row["parentReference"]?["driveId"] == .string(drive),
+                      row["parentReference"]?["id"] == .string(directory.id)
+                else { result.partial = true; continue }
+                let entry = try parse(row,parent:directory.id)
+                if let previous = found[entry.id] {
+                    guard previous == entry.version else { throw ComponentAdapterError.conflict }
+                    continue
+                }
+                found[entry.id] = entry.version
+                result.rows.append(entry)
+            }
+            guard body["@odata.nextLink"] != nil else { break }
+            guard index < 3 else { result.partial = true; break }
+            response = try await session.next(body.field("@odata.nextLink"),pages:&pages) {
+                OutlookMail.validPage($0,query)
+            }
+        }
+        guard try await item(directory.id,parent:directory.parent).version == directory.version else {
+            throw ComponentAdapterError.conflict
+        }
+        return result
+    }
+
+    func resolve(_ relative: String) async throws -> Item {
+        let steps = relative.isEmpty ? [] : relative.components(separatedBy:"/")
+        guard steps.count <= 5, steps.allSatisfy(Self.validID), !steps.contains(root),
+              Set(steps).count == steps.count else { throw ComponentAdapterError.denied }
+        var here = try await item(root)
+        guard here.directory else { throw ComponentAdapterError.denied }
+        for step in steps {
+            guard let child = try await list(here).rows.first(where:{ $0.id == step && $0.directory }) else {
+                throw ComponentAdapterError.denied
+            }
+            here = child
+        }
+        return here
+    }
+
+    func selected() async throws -> Item {
+        let id = try input.field("id"), version = try input.field("version")
+        let directory = try await resolve(folder)
+        guard let row = try await list(directory).rows.first(where:{ $0.id == id }), row.version == version,
+              try await item(id,parent:directory.id).version == version else { throw ComponentAdapterError.conflict }
+        return row
+    }
+
+    func browse() async throws -> CJ {
+        let directory = try await resolve(folder)
+        let list = try await list(directory)
+        let query = input["query"]?.stringValue ?? ""
+        guard query.utf8.count <= 256, input["query"] == nil || input["query"]?.stringValue != nil else {
+            throw ComponentAdapterError.invalid
+        }
+        let matches = list.rows.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }
+        let recent = operation == "recent"
+        let rows = recent ? matches.sorted { $0.modified > $1.modified } : matches
+        let limit = recent ? 10 : 100
+        return result(rows.prefix(limit).map { $0.row(folder) },version:directory.version,
+                      status:list.partial || (!recent && rows.count > limit) ? "partial" : nil)
+    }
+
+    func details() async throws -> CJ {
+        let entry = try await selected()
+        guard operation == "versions" else { return result([entry.row(folder)],version:entry.version) }
+        guard !entry.directory else { throw ComponentAdapterError.denied }
+        let body = try checked(await session.send(.get,path:path + [entry.id,"versions"]))
+        guard let rows = body["value"]?.arrayValue, rows.count <= 512 else { throw ComponentAdapterError.limit }
+        let history = try rows.prefix(50).map { row -> CJ in
+            let id = try row.field("id"), modified = try Self.validDate(row).ISO8601Format()
+            guard id.wholeMatch(of:/[0-9A-Za-z._-]{1,100}/) != nil, let size = row["size"]?.intValue, size >= 0
+            else { throw ComponentAdapterError.invalid }
+            return .object(["id":.string(entry.id),"title":.string(id),"type":.string("version"),
+                            "size":.int(size),"modified":.string(modified),"detail":.string(modified + " · \(size) B"),
+                            "path":entry.row(folder)["path"] ?? .string(""),"version":.string(id)])
+        }
+        _ = try await selected()
+        return result(history,version:entry.version,status:body["@odata.nextLink"] != nil || rows.count > 50 ? "partial" : nil)
+    }
+}
