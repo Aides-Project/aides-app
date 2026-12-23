@@ -8,7 +8,8 @@ import Foundation
 struct GmailAgentReview: Sendable {
     static let installed: Self? = nil
     static let tools: Set<String> = ["search_threads","get_message","update_message_labels",
-                                      "trash_message","untrash_message"]
+                                      "trash_message","untrash_message","create_draft","get_draft",
+                                      "send_message","reply","forward"]
     let clientID: String
     let firstObtained: Date
     let pins: [String:String]
@@ -54,7 +55,9 @@ actor GmailProjectQuota {
 enum GmailAgentOAuth {
     static let origin = "https://gmailmcp.googleapis.com"
     static let scopes: Set<String> = ["mail.agent","mail.list","mail.body","mail.organize",
-                                      "mail.trash","mail.local","mail.cloud"]
+                                      "mail.trash","mail.local","mail.cloud","mail.draft","mail.send",
+                                      "mail.forward","mail.attachment"]
+    private static let email = "https://www.googleapis.com/auth/userinfo.email"
     static func requested(_ selected: Set<String>) throws -> Set<String> {
         guard selected.isSubset(of:scopes), selected.isSuperset(of:["mail.agent","mail.list"]),
               !selected.isDisjoint(with:["mail.local","mail.cloud"]) else { throw ComponentAdapterError.denied }
@@ -63,6 +66,19 @@ enum GmailAgentOAuth {
         if selected.contains("mail.organize") { result.insert(base + "modify") }
         // Restore uses untrash_message. Host authorization for trash remains separate.
         if !selected.isDisjoint(with:["mail.organize","mail.trash"]) { result.insert(base + "delete") }
+        let forward = selected.contains("mail.forward")
+        guard !selected.contains("mail.send") || selected.contains("mail.draft"),
+              selected.contains("mail.attachment") == forward,
+              !forward || selected.isSuperset(of:["mail.send","mail.body"])
+        else { throw ComponentAdapterError.denied }
+        // Only the forward tool requires the broad modify grant. Never
+        // interpret it as a grant of another Aides operation.
+        if forward { return ["openid",email,"https://www.googleapis.com/auth/gmail.modify"] }
+        if selected.contains("mail.draft") {
+            result.insert(email)
+            result.insert("https://www.googleapis.com/auth/gmail.drafts")
+            if selected.contains("mail.send") { result.insert("https://www.googleapis.com/auth/gmail.send") }
+        }
         return result
     }
 
@@ -78,20 +94,31 @@ enum GmailAgentOAuth {
                 try review.validate()
                 return try requested(selected)
             }, granted:{ response,_ in
-                let granted = try response.field("scope").components(separatedBy:" ")
+                let granted = try response.field("scope").components(separatedBy:" ").map { $0 == "email" ? email : $0 }
                 guard Set(granted).count == granted.count else { throw ComponentAdapterError.denied }
                 return Set(granted)
             }, verify:{ proof in
                 try review.validate()
-                let endpoint = try ServiceEndpoint(official:"https://openidconnect.googleapis.com/v1/userinfo")
-                let response = try await proof.transport.send(endpoint,url:endpoint.url(),method:"GET",
-                    headers:["Authorization":"Bearer " + proof.access],limit:16_384)
-                guard response.status == 200,
-                      response.headers["content-type"]?.lowercased().split(separator:";").first == "application/json",
-                      let user = try? ComponentJSONDocument.decode(response.body,path:"userinfo"),
-                      user["error"] == nil, let subject = user["sub"]?.stringValue,
-                      subject.wholeMatch(of:/[A-Za-z0-9_-]{1,255}/) != nil else { throw ComponentAdapterError.denied }
-                return subject
+                let info = try await identity(proof.access,transport:proof.transport)
+                if proof.requested.contains(email) { _ = try address(info) }
+                return try info.field("sub")
             })
+    }
+
+    static func identity(_ token: String, transport: ServiceTransport) async throws -> CJ {
+        let endpoint = try ServiceEndpoint(official:"https://openidconnect.googleapis.com/v1/userinfo")
+        let response = try await transport.send(endpoint,url:endpoint.url(),method:"GET",
+            headers:["Authorization":"Bearer " + token],limit:16_384)
+        guard response.status == 200,
+              response.headers["content-type"]?.lowercased().split(separator:";").first == "application/json",
+              let user = try? ComponentJSONDocument.decode(response.body,path:"userinfo"),
+              user["error"] == nil, let subject = user["sub"]?.stringValue,
+              subject.wholeMatch(of:/[A-Za-z0-9_-]{1,255}/) != nil else { throw ComponentAdapterError.denied }
+        return user
+    }
+
+    static func address(_ info: CJ) throws -> String {
+        guard info["email_verified"] == .bool(true) else { throw ComponentAdapterError.denied }
+        return try MailCompose.address(info.field("email"))
     }
 }
