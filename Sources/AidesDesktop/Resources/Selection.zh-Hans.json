@@ -1,0 +1,14 @@
+{
+  "Look Up": "查词",
+  "Ask Aides": "询问 Aides",
+  "Add to Flashcards": "添加到闪卡",
+  "Flashcard added.": "已添加闪卡。",
+  "Attach only this selection to your draft. Sending requires a local model that accepts attachments.": "只将这段选文附加到草稿。发送时需选择支持附件的本地模型。",
+  "Attach to draft": "附加到草稿",
+  "Look up on a connected Mac": "在已连接的 Mac 上查词",
+  "Choose a destination": "选择目标",
+  "Only the question and answer below will be added.": "闪卡内容只包含下方的问题和答案。",
+  "Question": "问题",
+  "Answer": "答案",
+  "Review flashcard": "复核闪卡"
+}

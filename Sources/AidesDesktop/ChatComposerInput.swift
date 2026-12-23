@@ -37,6 +37,8 @@ struct ChatComposerInput: NSViewRepresentable {
     let send: () -> Void
     var focus: ChatComposerFocus?
     var sources: ChatTurnSources?
+    var presentSelection: ((SelectionRequest) -> Void)?
+    @Environment(\.selectionContext) private var selectionContext
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -73,6 +75,7 @@ struct ChatComposerInput: NSViewRepresentable {
         guard let field = scroll.documentView as? ComposerTextView else { return }
         field.placeholder = placeholder
         field.setAccessibilityLabel(placeholder)
+        field.actions = presentSelection.map { SelectionMenu(context:selectionContext,source:nil,present:$0) }
         if !field.hasMarkedText(), field.string != text {
             field.string = text
         }
@@ -162,6 +165,12 @@ struct ChatComposerInput: NSViewRepresentable {
 }
 
 final class ComposerTextView: NSTextView {
+    var actions: SelectionMenu?
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let native = super.menu(for:event)
+        return actions?.menu(native,in:self) ?? native
+    }
+
     private var inputEnabled = true
     private weak var focus: ChatComposerFocus?
 

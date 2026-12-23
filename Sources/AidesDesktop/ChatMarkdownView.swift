@@ -6,6 +6,7 @@ struct ChatMarkdownView: View {
     let source: String
     var streaming = false
 
+    @Environment(\.selectionContext) private var selection
     @Environment(\.displayScale) private var displayScale
     @Environment(\.desktopTypography) private var typography
     private var bodySize: CGFloat { typography.contentSize }
@@ -55,7 +56,7 @@ struct ChatMarkdownView: View {
                     ForEach(table.rows.indices, id: \.self) { index in
                         GridRow {
                             ForEach(table.columns.indices, id: \.self) { column in
-                                inlineText(table.rows[index].cells[column] ?? AttributedString())
+                                inlineText(table.rows[index].cells[column] ?? AttributedString(),bold:table.rows[index].isHeader)
                                     .fontWeight(table.rows[index].isHeader ? .semibold : .regular)
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 8)
@@ -77,14 +78,19 @@ struct ChatMarkdownView: View {
     private func blockView(_ block: ChatMarkdownDocument.Block) -> some View {
         switch block.kind {
         case .header(level: let level):
-            inlineText(block.text)
-                .font(.system(size: bodySize * max(1.0, 1.62 - Double(level - 1) * 0.14) - 2, weight: .semibold))
+            let size = bodySize * max(1.0, 1.62 - Double(level - 1) * 0.14) - 2
+            inlineText(block.text,headingSize:size)
+                .font(.system(size: size, weight: .semibold))
                 .accessibilityAddTraits(.isHeader)
         case .codeBlock:
             let code = String(block.text.characters)
             HStack(alignment: .top, spacing: 4) {
                 ScrollView(.horizontal) {
-                    Text(verbatim: code.hasSuffix("\n") ? String(code.dropLast()) : code)
+                    let value = code.hasSuffix("\n") ? String(code.dropLast()) : code
+                    Group {
+                        if selection != nil && !streaming { SelectionText(value,style:.code) }
+                        else { Text(verbatim:value) }
+                    }
                         .desktopCodeFont()
                         .lineSpacing(codeSize * 0.24)
                         .fixedSize(horizontal: true, vertical: false)
@@ -114,10 +120,12 @@ struct ChatMarkdownView: View {
         return Text(verbatim: "\u{2002}").font(.system(size: width * 2))
     }
 
-    private func inlineText(_ source: AttributedString) -> some View {
+    private func inlineText(_ source: AttributedString, headingSize: CGFloat? = nil, bold: Bool = false) -> some View {
         let codeRuns = source.runs.filter { $0.inlinePresentationIntent?.contains(.code) == true }
         return Group {
-            if codeRuns.isEmpty {
+            if selection != nil && !streaming {
+                SelectionText(rich:source,headingSize:headingSize,bold:bold)
+            } else if codeRuns.isEmpty {
                 Text(source)
             } else {
                 textWithMarkedCode(source, codeRuns: codeRuns)

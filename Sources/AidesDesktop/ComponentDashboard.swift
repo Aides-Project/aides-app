@@ -173,9 +173,11 @@ struct AreaDashboard: View {
                 .id(client.epoch.uuidString + item.fieldID)
         } else if client.usesTranslation(item) {
             ComponentTranslationPanel(workspace:workspace,client:client,binding:item,alias:title)
+                .environment(\.selectionSource,item)
                 .id(client.epoch.uuidString + item.fieldID)
         } else if client.systemConnector(for: item) != nil {
             ComponentSystemMonitor(workspace: workspace, client: client, binding: item, alias: title, navigate: navigate)
+                .environment(\.selectionSource,item)
                 .id(client.epoch.uuidString + item.fieldID)
         } else {
             ComponentPanel(workspace: workspace, client: client, binding: item, alias: title,
@@ -524,6 +526,7 @@ struct ComponentPanel: View {
                     workspace.isConnected && workspace.connectionError == nil && !workspace.hasPendingTransition
             }
         }
+        .environment(\.selectionSource,binding)
         .onChange(of:visibleMailSources) { updateMailReads() }
         .onChange(of:uncertain) {
             if uncertain && page?.editor != nil { scroll?.scrollTo("component-status-" + binding.fieldID,anchor:.top) }

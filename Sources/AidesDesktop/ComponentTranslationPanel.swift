@@ -8,6 +8,7 @@ struct ComponentTranslationPanel: View {
     let binding: ComponentJSON
     let alias: String
     var selectedText: String? = nil
+    var selectionSource: ComponentJSON? = nil
     @ViewState private var opened = false
     @ViewState private var session: TranslationSession?
     @ViewState private var failure: String?
@@ -59,7 +60,7 @@ struct ComponentTranslationPanel: View {
                     tables:item?["locales"]?.objectValue ?? [:], preferences:client.componentPreferences)
                 guard page.localized, page.sources.isEmpty, page.copy.tables["en"]?["ui.translator.scope"] != nil,
                       client.epoch == epoch, client.usesTranslation(binding) else { throw ComponentPage.Invalid.unsupported }
-                let next = TranslationSession(client:client,binding:binding,page:page,app:{ [workspace] in workspace.state },
+                let next = TranslationSession(client:client,binding:binding,page:page,selectionSource:selectionSource,app:{ [workspace] in workspace.state },
                     connected:{ [workspace] in
                         workspace.workspaceResetRevision == revision && workspace.deviceID == device &&
                         workspace.isConnected && !workspace.hasPendingTransition && workspace.connectionError == nil
@@ -292,8 +293,9 @@ struct ComponentTranslationForm: View {
                 Text(label("pickEngine")).tag(TranslationSession.Engine?.none)
                 ForEach(TranslationSession.Engine.allCases, id: \.self) { engine in
                     Text(label(engine.rawValue)).tag(Optional(engine))
-                        .disabled(engine == .apple ? !session.allowsApple :
-                            !session.permits(document ? "translate-file" : "translate-text"))
+                        .disabled((engine == .cloudAI && !session.permitsCloudSelection) ||
+                            (engine == .apple ? !session.allowsApple :
+                            !session.permits(document ? "translate-file" : "translate-text")))
                 }
             }.desktopSelectionControl().accessibilityIdentifier("translation-engine")
             if !session.allowsApple {
@@ -433,7 +435,7 @@ struct ComponentTranslationForm: View {
             columns {
                 VStack(alignment:.leading,spacing:6) {
                     Text(verbatim:unit.id).desktopCodeFont().foregroundStyle(.secondary)
-                    Text(verbatim:unit.source).desktopContentFont().textSelection(.enabled)
+                    SelectionText(unit.source,style:.content)
                         .fixedSize(horizontal:false,vertical:true)
                 }.frame(maxWidth:.infinity,alignment:.leading)
                 if result.failed.contains(unit.id) {

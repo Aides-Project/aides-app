@@ -22,6 +22,7 @@ extension EnvironmentValues {
 
 struct ComponentRenderer: View {
     @Environment(\.desktopTypography) private var typography
+    @Environment(\.selectionContext) private var selectionContext
     @Environment(\.desktopPalette) private var palette
     let page: ComponentPage
     let data: [String: ComponentJSON]
@@ -270,8 +271,11 @@ struct ComponentRenderer: View {
         case "text":
             // Preserve full instructions in scrolling forms, even when nested
             // groups propose a smaller height. Dashboard cards can compress.
-            return AnyView(Text(text).textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: inForm && binding?.text("kind") != "widget"))
+            let widget = binding?.text("kind") == "widget"
+            if selectionContext == nil || widget || preview {
+                return AnyView(Text(text).textSelection(.enabled).fixedSize(horizontal:false,vertical:inForm && !widget))
+            }
+            return AnyView(SelectionText(text).fixedSize(horizontal:false,vertical:inForm))
         case "icon": return AnyView(Image(systemName:text).accessibilityLabel(page.localize(node.text("accessibility"))))
         case "stat":
             return AnyView(VStack(alignment:.leading,spacing:5) {
@@ -371,13 +375,13 @@ struct ComponentRenderer: View {
             for run in rich.runs where run.inlinePresentationIntent?.contains(.code) == true {
                 rich[run.range].font = Font.system(size: typography.codeSize, design: .monospaced)
             }
-            return AnyView(Text(rich).desktopContentFont().textSelection(.enabled))
+            return AnyView(SelectionText(rich:rich,style:.content))
         case "code", "diff":
             let lines = String(text.prefix(100_000)).components(separatedBy: "\n")
             return AnyView(ScrollView(.horizontal) {
                 LazyVStack(alignment: .leading, spacing: 2) {
                     ForEach(lines.indices, id: \.self) { i in
-                        Text(lines[i]).foregroundStyle(node.text("type") != "diff" ? Color.primary :
+                        SelectionText(lines[i],style:.code,foreground:node.text("type") != "diff" ? Color.primary :
                             lines[i].hasPrefix("-") ? palette.deletion : lines[i].hasPrefix("+") ? palette.addition : .primary)
                     }
                 }.desktopCodeFont().textSelection(.enabled)

@@ -110,11 +110,11 @@ struct ComponentContentSheet: View {
                 ForEach(item.blocks.indices,id:\.self) { index in
                     switch item.blocks[index] {
                     case .text(let text):
-                        Text(verbatim:text).desktopContentFont().textSelection(.enabled)
+                        SelectionText(text,style:.content)
                     case .item(let text):
                         HStack(alignment:.firstTextBaseline) {
                             Text(verbatim:"•")
-                            Text(verbatim:text).textSelection(.enabled)
+                            SelectionText(text,style:.content)
                         }.desktopContentFont()
                     case .link(let target):
                         Button { failed = false; review.select(target) } label: {
