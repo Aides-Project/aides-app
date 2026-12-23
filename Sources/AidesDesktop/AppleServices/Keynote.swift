@@ -24,7 +24,7 @@ final class AppleKeynoteAdapter: AppleServiceAdapter {
               actions.isSubset(of: ["templates", "create"]) || actions.contains("inspect"),
               actions.isDisjoint(with: ["next", "previous", "stop"]) || actions.contains("present")
         else { throw AppleFailure.unauthorized }
-        let authorization = try await AppleAutomation.authorize(.keynote)
+        let authorization = try await AppleAutomation.authorize(.keynote, request: request)
         try await request.check()
         guard authorization.access == .authorized, actions.isSubset(of: authorization.operations)
         else { throw AppleFailure.unsupported }

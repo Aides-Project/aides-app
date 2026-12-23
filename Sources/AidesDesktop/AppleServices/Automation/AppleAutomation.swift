@@ -131,21 +131,29 @@ enum AppleAutomation {
     }
 
     /// Only called from explicit native selection on the execution device.
-    static func authorize(_ target: AutomationTarget) async throws -> AppleServiceStatus {
-        try await lane.run(target) {
-            let guardrail = AutomationGuard(lease: {})
+    static func authorize(_ target: AutomationTarget, request: AppleSourceRequest) async throws -> AppleServiceStatus {
+        let call = request.invocation
+        guard target != .shortcuts, call.profile == target.profile, call.authorization,
+              call.operation == "selectSource", call.caller == "view", !call.mutation, call.resource.isEmpty,
+              !request.actions.isEmpty, Set(request.actions).count == request.actions.count,
+              call.input == .object(["actions": .array(request.actions.map(ComponentJSON.string))]),
+              request.actions.allSatisfy({ AppleRoute.resolve(profile: target.profile, operation: $0) != nil })
+        else { throw AppleFailure.unauthorized }
+        return try await lane.run(target) {
+            // Waiting for another transaction, validating an application or
+            // launching it can all outlive the selection on the initiating Mac.
+            try await request.check()
+            let guardrail = AutomationGuard { try await request.check() }
             return try await withTaskCancellationHandler {
                 try await worker {
                     guard ApplePrivacy.permits(profile: target.profile) else { throw AppleFailure.unavailable }
                     let app = try AutomationApplication.resolve(target, discovery: false)
                     try guardrail.check()
-                    if target == .shortcuts { return app.status(.authorized) }
                     let instance = try app.prepare(guardrail)
-                    try guardrail.check()
                     let wait = AutomationWait<AppleAccess>()
                     DispatchQueue.global(qos: .userInitiated).async {
                         wait.complete(Result {
-                            _ = try guardrail.remaining()
+                            try guardrail.check()
                             return try app.permission(instance, prompt: true)
                         })
                     }

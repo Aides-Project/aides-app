@@ -27,7 +27,7 @@ struct AppleNotesAdapterTests {
     @Test func checksActionDependenciesAndNeverPromptsForInvalidRequests() async throws {
         let f = NotesFixture()
         let picker = Picker()
-        let adapter = AppleNotesAdapter(picker: picker, authorize: { Issue.record("unexpected prompt"); throw AppleFailure.invalid },
+        let adapter = AppleNotesAdapter(picker: picker, authorize: { _ in Issue.record("unexpected prompt"); throw AppleFailure.invalid },
             sources: { _, _ in throw AppleFailure.invalid }, handles: { _ in throw AppleFailure.invalid })
         for actions in [[], ["read"], ["update"], ["get"], ["open"], ["append", "list"], ["list", "list"]] {
             await #expect(throws: AppleFailure.invalid) { try await adapter.selectSource(request(f, actions)) }
@@ -47,7 +47,7 @@ struct AppleNotesAdapterTests {
             picker.cancelOnChoose = variant == "cancel"
             let m = NotesEvents()
             m.siblings = variant == "ambiguous"
-            let adapter = AppleNotesAdapter(picker: picker, authorize: {
+            let adapter = AppleNotesAdapter(picker: picker, authorize: { _ in
                 AppleServiceStatus(profile: "apple.notes", access: variant == "deny" ? .denied : .authorized,
                                     operations: ["list"])
             }, sources: { _, actions in
@@ -68,7 +68,7 @@ struct AppleNotesAdapterTests {
     @Test func selectedFolderAndActorStayPinnedAcrossCalls() async throws {
         let f = NotesFixture(), m = NotesEvents()
         let picker = Picker()
-        let adapter = AppleNotesAdapter(picker: picker, authorize: {
+        let adapter = AppleNotesAdapter(picker: picker, authorize: { _ in
             AppleServiceStatus(profile: "apple.notes", access: .authorized, operations: ["create"])
         }, sources: { _, actions in
             try NotesSource.enumerate(m.session("selection"), actions: actions, project: f.project)

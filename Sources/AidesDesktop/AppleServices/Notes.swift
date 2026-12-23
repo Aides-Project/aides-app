@@ -54,12 +54,12 @@ protocol NotesFolderPicker: AnyObject {
 final class AppleNotesAdapter: AppleServiceAdapter {
     let profile = "apple.notes"
     private let picker: any NotesFolderPicker
-    private let authorize: () async throws -> AppleServiceStatus
+    private let authorize: (AppleSourceRequest) async throws -> AppleServiceStatus
     private let sources: (AppleSourceRequest, Set<String>) async throws -> [NotesSource]
     private let handles: (Bool) async throws -> NotesHandles
 
     convenience init() {
-        self.init(picker: NotesPanel(), authorize: { try await AppleAutomation.authorize(.notes) },
+        self.init(picker: NotesPanel(), authorize: { try await AppleAutomation.authorize(.notes, request: $0) },
             sources: { request, actions in
                 try await AppleAutomation.perform(.notes, operation: "selection", notes: .selection,
                                                   check: { try await request.check() }) { ae in
@@ -68,7 +68,7 @@ final class AppleNotesAdapter: AppleServiceAdapter {
             }, handles: { try await NotesDeviceKey.shared.handles(create: $0) })
     }
 
-    init(picker: any NotesFolderPicker, authorize: @escaping () async throws -> AppleServiceStatus,
+    init(picker: any NotesFolderPicker, authorize: @escaping (AppleSourceRequest) async throws -> AppleServiceStatus,
          sources: @escaping (AppleSourceRequest, Set<String>) async throws -> [NotesSource],
          handles: @escaping (Bool) async throws -> NotesHandles) {
         self.picker = picker
@@ -84,7 +84,7 @@ final class AppleNotesAdapter: AppleServiceAdapter {
     func selectSource(_ request: AppleSourceRequest) async throws -> AppleSourceSelection {
         let actions = try NotesSource.actions(request)
         try await request.check()
-        let status = try await authorize()
+        let status = try await authorize(request)
         try await request.check()
         guard status.access == .authorized, status.profile == profile,
               actions.isSubset(of: status.operations) else { throw AppleFailure.unauthorized }
