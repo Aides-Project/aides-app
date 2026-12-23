@@ -241,7 +241,13 @@ private struct ComponentBindingEditor: View {
         guard kind == "connector" else { return nil }
         return ComponentStorageProfile.connector(entry:entry.fieldID,choices:ComponentAccountDraft.declarations(connector))
     }
+    private var notion: Bool {
+        kind == "connector" && NotionConnection.matches(entry: entry.fieldID, choices: ComponentAccountDraft.declarations(connector))
+    }
     private var accounts: [ComponentJSON] {
+        if notion {
+            return client.connections.filter { $0["installation"] == item["id"] && NotionConnection.matches($0) }
+        }
         if let storage { return storage.accounts(in:client.connections,installation:item.fieldID) }
         if let mail { return mail.accounts(in:client.connections,installation:item.fieldID) }
         return client.connections.filter { $0.text("installation") == item.fieldID && $0.text("entry") == entry.fieldID && (oauthMail?.matches($0) ?? true) }
@@ -251,6 +257,7 @@ private struct ComponentBindingEditor: View {
     }
     private var permitted: Set<String>? {
         let operations = connector?.items("operations") ?? []
+        if notion { return draft.notionOperations(operations, account: selectedAccount) }
         if let oauthMail {
             guard let selectedAccount, oauthMail.matches(selectedAccount) else { return [] }
             return InboxAccount.authorized(Set(operations.map(\.fieldID)),scopes:selectedAccount.strings("scopes"))
@@ -261,6 +268,7 @@ private struct ComponentBindingEditor: View {
         if let storage, !draft.validStorage(storage,account:selectedAccount,files:fileChoices) { return true }
         guard let permitted else { return false }
         let operations = Set(draft.value.strings("operations"))
+        if notion { return operations.isEmpty || !operations.isSubset(of: permitted) }
         return selectedAccount == nil || !operations.isSubset(of:permitted) || !MailWidgetCounter.validBinding(operations)
     }
     private var blockedSelection: Bool {
@@ -271,7 +279,14 @@ private struct ComponentBindingEditor: View {
         return draft.value.flag("enabled") && (missing || invalidAccountSelection)
     }
     private var requiresConnector: Bool { entry.strings("requires").contains { $0.hasPrefix("connector:") } }
-    private var dependencies: [ComponentJSON] { draft.candidates(for: entry, in: client.bindings) }
+    private var dependencies: [ComponentJSON] {
+        draft.candidates(for: entry, in: client.bindings).filter { row in
+            guard kind == "widget", let service = item["connectors"]?[row.text("entry")],
+                  NotionConnection.matches(entry: row.text("entry"), choices: ComponentAccountDraft.declarations(service))
+            else { return true }
+            return NotionTarget(resources: row.strings("resources"))?.kind == .source && row.strings("operations").contains("query")
+        }
+    }
     private var missing: Bool {
         guard requiresConnector || draft.value["connector"] != nil else { return false }
         guard let current = dependencies.first(where: { $0.fieldID == draft.value.text("connector") }) else { return true }
@@ -362,6 +377,9 @@ private struct ComponentBindingEditor: View {
         Section {
             if !connector.items("connections").isEmpty {
                 link("connection", L10n.text("Account"), accounts)
+                if notion, let selectedAccount {
+                    ComponentNotionResources(draft: $draft).id(selectedAccount.fieldID)
+                }
                 if let storage {
                     ComponentStorageResources(profile:storage,account:selectedAccount,draft:$draft,files:$fileChoices)
                 }
@@ -370,7 +388,12 @@ private struct ComponentBindingEditor: View {
                     Text(L10n.text("Changing accounts clears operation, file and cloud approval choices for this binding."))
                         .desktopUIFont(.caption).foregroundStyle(.secondary)
                 }
-                if invalidAccountSelection && (selectedAccount == nil || storage?.acceptsResources(draft.value.strings("resources")) != false) {
+                if notion && selectedAccount != nil && invalidAccountSelection {
+                    if NotionTarget(resources: draft.value.strings("resources")) != nil {
+                        Text(L10n.text("Choose at least one available operation for this Notion resource."))
+                            .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                    }
+                } else if invalidAccountSelection && (selectedAccount == nil || storage?.acceptsResources(draft.value.strings("resources")) != false) {
                     Text(L10n.text("Select the matching account and turn off operations outside its permissions."))
                         .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
                 }
@@ -407,7 +430,7 @@ private struct ComponentBindingEditor: View {
                 ComponentSystemPicker(workspace: workspace, draft: $draft)
             } else if RSSBinding.matches(connector) {
                 RSSBindingPicker(draft:$draft)
-            } else if storage == nil && !offersFilePicker && connector.items("resources").contains(where: { $0.text("type") != "documents" }) {
+            } else if !notion && storage == nil && !offersFilePicker && connector.items("resources").contains(where: { $0.text("type") != "documents" }) {
                 TextField("", text: Binding(
                     get: { draft.value.strings("resources").joined(separator: "\n") },
                     set: { put("resources", .array($0.components(separatedBy: "\n").map(ComponentJSON.string))) }
@@ -442,7 +465,8 @@ private struct ComponentBindingEditor: View {
                     .desktopUIFont(.callout).foregroundStyle(.secondary)
             }
             ForEach(connector.items("operations"), id: \.fieldID) { operation in
-                Toggle(operation.permissionLabel, isOn: includes("operations", operation.fieldID)).toggleStyle(.switch)
+                let label = notion ? NotionTarget.permissionLabel(operation) : operation.permissionLabel
+                Toggle(label, isOn: includes("operations", operation.fieldID)).toggleStyle(.switch)
                     .disabled((gitAccess && (draft.value.flag("revokeDirectory") ||
                               (directory == nil && draft.value.text("directoryName").isEmpty))) ||
                               (allowed?.contains(operation.fieldID) == false && !draft.value.strings("operations").contains(operation.fieldID)))
@@ -480,6 +504,10 @@ private struct ComponentBindingEditor: View {
     }
     private func string(_ key: String, fallback: String = "", optional: Bool = false) -> Binding<String> {
         Binding(get: { draft.value[key]?.stringValue ?? fallback }, set: { value in
+            if key == "connection", notion {
+                draft.selectNotionAccount(value)
+                return
+            }
             if key == "connection", let storage {
                 draft.selectStorage(storage,account:value,files:&fileChoices)
                 return
@@ -564,6 +592,9 @@ extension ComponentClient {
         let ids = Set(slots.values.map { $0.text("dataset") } + [row.text("dataset")])
         let names = datasets.filter { ids.contains($0.fieldID) }.map(\.fieldName).sorted().joined(separator:" · ")
         let accountName = account.map { account in
+            if NotionConnection.matches(account), let target = NotionTarget(resources: row.strings("resources")) {
+                return [target.label, account.fieldName, String(account.fieldID.prefix(8)), target.item].joined(separator: " · ")
+            }
             let title = ComponentMailProfile.account(account)?.title ?? ComponentStorageProfile.account(account)?.title
             guard let title else { return account.fieldName }
             return account.fieldName + " · " + title + " · " + String(account.fieldID.prefix(8))
