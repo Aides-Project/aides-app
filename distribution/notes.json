@@ -32,5 +32,83 @@
         "这个 GitHub 版本使用临时签名，尚不支持新的签名目录和网页安装链接。"
       ]
     }
+  },
+  {
+    "version": "0.6.0",
+    "tag": "0.6.0",
+    "commit": "895342a50dba78e60714be0764a7822ff84efd27",
+    "publishedAt": "2026-12-18T11:12:20Z",
+    "en": {
+      "added": [
+        "Reorder widgets by dragging or using the keyboard, and switch sizes quickly.",
+        "Review which sensitive resources a component can access before installing it. Aides also warns you about unsaved changes when you leave Settings."
+      ],
+      "improved": [
+        "Calendar times are easier to read. When you drag an event, Aides asks you to confirm the move.",
+        "Keyboard navigation and focus indicators are clearer in the chat composer, model picker and project sidebar."
+      ],
+      "fixed": [],
+      "upgrade": [
+        "Requires macOS 15 or later on Apple silicon. From 0.5.0, check for updates in Aides. For a manual install, verify Aides-0.6.0-arm64.dmg against SHA256SUMS.txt.",
+        "This build uses ad hoc signing and has no Apple notarization. macOS may show a warning on first launch. Sparkle verifies the signature of in-app updates."
+      ]
+    },
+    "zh": {
+      "added": [
+        "可拖动小组件或用键盘调整顺序，也可快速切换尺寸。",
+        "安装组件前可查看它能访问的敏感资源。离开设置时，Aides 会提示还有更改未保存。"
+      ],
+      "improved": [
+        "日历中的时间更易读。拖动日程后，Aides 会先请你确认再移动。",
+        "聊天输入栏、模型选择器和项目侧栏的键盘导航更顺手，焦点标识更清晰。"
+      ],
+      "fixed": [],
+      "upgrade": [
+        "需要搭载 Apple 芯片且运行 macOS 15 或更高版本的 Mac。使用 0.5.0 时可在 Aides 内检查更新。手动安装前，请用 SHA256SUMS.txt 核对 Aides-0.6.0-arm64.dmg 的校验和。",
+        "此版本使用临时签名，未经 Apple 公证。首次打开时，macOS 可能显示安全警告。应用内更新由 Sparkle 验证签名。"
+      ]
+    }
+  },
+  {
+    "version": "0.6.1",
+    "tag": "0.6.1",
+    "commit": "c152c226a095278d46318acc1fb3a17d94953e11",
+    "publishedAt": "2026-12-18T12:41:22Z",
+    "en": {
+      "added": [
+        "Browse Area icons by category or search in English or Chinese when creating or editing an Area. You can still pair with older hosts.",
+        "General and Appearance now have separate settings pages. Navigate back and forward, review unsaved changes and adjust text sizes for the interface, code and content independently.",
+        "Usage & Billing shows requests and tokens recorded by your workspace and the billing method for the current connection. Check with your provider for actual charges."
+      ],
+      "improved": [
+        "Skills and references now uses a book and wrench icon in chat. The permissions button shows only the current level, and the model name no longer has an arrow. Approvals and risk confirmations are unchanged.",
+        "Chats have a subtle dot grid. Buttons and your messages use the system accent color in light and dark modes."
+      ],
+      "fixed": [
+        "Included the desktop interface improvements missing from 0.6.0."
+      ],
+      "upgrade": [
+        "Requires macOS 15 or later on Apple silicon. From 0.5.0 or 0.6.0, check for updates in Aides. For a manual install, verify Aides-0.6.1-arm64.dmg against SHA256SUMS.txt.",
+        "This build uses ad hoc signing and has no Apple notarization. macOS may show a warning on first launch. Sparkle verifies the signature of in-app updates."
+      ]
+    },
+    "zh": {
+      "added": [
+        "创建或编辑领域时，可按分类浏览更多图标，也可用中英文搜索。仍可与旧版主机配对。",
+        "设置将「通用」与「外观」分为两页，支持后退、前进和未保存更改提示。界面、代码与内容的字号可分别调整。",
+        "「用量与计费」显示工作区记录的请求数、Token 用量和当前连接的计费方式。实际费用以服务商账单为准。"
+      ],
+      "improved": [
+        "聊天中的「技能与参考资料」改用书本与扳手图标。权限按钮只显示当前权限，模型名旁的箭头已移除。审批和风险确认流程不变。",
+        "对话背景加入淡色静态点阵。浅色和深色模式下，按钮和你的消息气泡都使用系统强调色。"
+      ],
+      "fixed": [
+        "补齐了 0.6.0 未包含的桌面界面改进。"
+      ],
+      "upgrade": [
+        "需要搭载 Apple 芯片且运行 macOS 15 或更高版本的 Mac。使用 0.5.0 或 0.6.0 时可在 Aides 内检查更新。手动安装前，请用 SHA256SUMS.txt 核对 Aides-0.6.1-arm64.dmg 的校验和。",
+        "此版本使用临时签名，未经 Apple 公证。首次打开时，macOS 可能显示安全警告。应用内更新由 Sparkle 验证签名。"
+      ]
+    }
   }
 ]
