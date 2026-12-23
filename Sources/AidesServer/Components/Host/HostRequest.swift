@@ -149,6 +149,7 @@ extension ComponentInvocation {
         if delivery.testHostHandler != nil { return nil }
         #endif
         let request = try hostRequest(op, state: state, grant: grant, reviewing: true)
+        if LogHost.extract(request.execution) { return try await LogHost.review(request) }
         let plan = try await FileSavePlan.make(request)
         return plan.steps.map { $0.review(id: id) }.joined(separator: "\n")
     }

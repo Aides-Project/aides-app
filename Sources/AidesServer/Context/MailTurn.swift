@@ -4,6 +4,9 @@ import Foundation
 /// Never Codable. The durable receipt retains only the original commitments
 /// and effect state. Restart cannot silently re-fetch an approved mail item.
 struct MailTurn: Sendable {
+    // The existing private receipt marker is shared with log excerpts.
+    // This flag is set only by the gateway, never decoded from payloads.
+    let log: Bool
     let binding: UUID
     let stamp: String
     let expires: Date
@@ -12,7 +15,8 @@ struct MailTurn: Sendable {
     var evidence = [UUID:CJ]()
     var reply: String?
 
-    init(_ binding: ComponentBinding, request: ContextRequest, state: ServerState) throws {
+    init(_ binding: ComponentBinding, request: ContextRequest, state: ServerState, log: Bool = false) throws {
+        self.log = log
         self.binding = binding.id
         installationGeneration = state.installed?[binding.component]?.generation
         stamp = try state.actionStamp(request)
@@ -22,9 +26,7 @@ struct MailTurn: Sendable {
     func active(_ task: UUID, in state: ServerState) -> Bool {
         guard expires > Date.now, let pin = state.context.requests[task], let basis = pin.basis,
               let binding = try? state.activeBinding(binding), let package = state.installed?[binding.component],
-              let settings = state.components.settings[binding.id], let connection = settings["connection"]?.uuid,
-              let row = state.components.connections[connection], let account = try? HostAccount.decode(row),
-              !account.expired, (try? account.validateOwner(in:state)) != nil,
+              let settings = state.components.settings[binding.id],
               let run = state.runs.first(where: { $0.id == task }),
               let model = state.app.models.first(where: { $0.id == pin.modelID }),
               (try? state.validateRequest(run,model:model)) != nil,
@@ -33,11 +35,22 @@ struct MailTurn: Sendable {
               basis.bindings[binding.id.uuidString] == (try? TaskBasis.fingerprint(binding)),
               basis.operationGrants?[binding.id.uuidString] == (try? state.agentGrant(binding,settings)),
               stamp == (try? state.actionStamp(pin)) else { return false }
+        if log {
+            return pin.deviceID == state.devices?.host && basis.target.provider.isLocal &&
+                basis.selectedConnectors?.contains(binding.id) == true && settings["connection"] == nil &&
+                settings["operations"]?.strings.contains("extract") == true &&
+                package.definition(binding)?["operations"]?.list.contains {
+                    $0["id"] == .string("extract") && $0["execution"].map(LogHost.extract) == true
+                } == true
+        }
+        guard let connection = settings["connection"]?.uuid,
+              let row = state.components.connections[connection], let account = try? HostAccount.decode(row),
+              !account.expired, (try? account.validateOwner(in:state)) != nil else { return false }
         return true
     }
 
     func permits(_ binding: UUID, operation: String, input: CJ) -> Bool {
-        guard self.binding == binding else { return false }
+        guard !log, self.binding == binding else { return false }
         // A model that saw mail may only refer to exact versions from this
         // approved result. No arbitrary strings to another service or dataset.
         if evidence.isEmpty { return operation == "find" }
@@ -54,10 +67,10 @@ struct MailTurn: Sendable {
 
 extension ServerState {
     mutating func retainMailReview(_ pending: inout [String:CJ], id: UUID, binding: ComponentBinding,
-                                   request: ContextRequest) throws {
+                                   request: ContextRequest, log: Bool = false) throws {
         let task = request.taskID
-        var turn = try context.mail[task] ?? MailTurn(binding,request:request,state:self)
-        guard turn.active(task,in:self), turn.binding == binding.id else { throw ComponentAdapterError.denied }
+        var turn = try context.mail[task] ?? MailTurn(binding,request:request,state:self,log:log)
+        guard turn.log == log, turn.active(task,in:self), turn.binding == binding.id else { throw ComponentAdapterError.denied }
         var privateFields = [String:CJ]()
         for field in ["payload","summary","review"] { privateFields[field] = pending.removeValue(forKey:field) }
         turn.pending[id] = privateFields

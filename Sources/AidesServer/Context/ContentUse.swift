@@ -15,6 +15,12 @@ enum ContentUse {
             || googleMail(execution["url"]?.stringValue)
     }
 
+    /// These adapters expose a one-turn, non-persistent result only after
+    /// human review. Their source-specific authorization stays separate.
+    static func privateTurn(_ execution: CJ) -> Bool {
+        mail(execution) || LogHost.extract(execution)
+    }
+
     private static func googleMail(_ value: String?) -> Bool {
         guard let value, let host = URLComponents(string: value)?.host?.lowercased()
             .trimmingCharacters(in: CharacterSet(charactersIn: ".")) else { return false }
@@ -25,6 +31,12 @@ enum ContentUse {
 
     static func permits(_ op: CJ, account row: CJ?, basis: TaskBasis?, explicit: Bool) -> Bool {
         guard let execution = op["execution"] else { return false }
+        if LogHost.handles(execution) {
+            guard explicit, row == nil, LogHost.extract(execution), op["id"] == .string("extract"),
+                  op["effects"] == .array([.string("read")]) else { return false }
+            guard let basis else { return true }
+            return basis.agentVersion == 1 && basis.target.provider.isLocal
+        }
         guard mail(execution, account: row) else { return true }
         guard explicit, execution["adapter"] == .string("host"), execution["capability"] == .string("service"),
               let profile = execution["profile"]?["id"]?.stringValue, profile != "gmail",

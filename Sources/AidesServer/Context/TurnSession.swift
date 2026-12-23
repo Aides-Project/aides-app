@@ -668,8 +668,8 @@ struct TurnSession: Sendable {
         let bytes = try JSONEncoder.sortedComponent(result)
         // Save a bounded private projection only while this task is live. The
         // checkpoint still contains no query, parameters or response body.
-        if let execution = operation.descriptor["execution"], ContentUse.mail(execution) {
-            throw ComponentAdapterError.denied // Only approved, resumed receipts may supply mail.
+        if let execution = operation.descriptor["execution"], ContentUse.privateTurn(execution) {
+            throw ComponentAdapterError.denied // Only approved, resumed receipts may supply private excerpts.
         }
         if !operation.mutatingAction, projection != nil || input != .object([:]) || operation.effects.contains("outbound") {
             let pin = request
@@ -744,7 +744,8 @@ struct TurnSession: Sendable {
             for (op,target) in zip(batch,targets) where [.invoke_operation,.read_operation].contains(op.op) {
                 guard let target else { throw LookupFailure.invalidResponse }
                 let action = try catalog.operation(target)
-                if action.mutatingAction || (action.effects.contains("outbound") && op.input != .object([:])) {
+                if action.descriptor["execution"].map(LogHost.extract) == true ||
+                    action.mutatingAction || (action.effects.contains("outbound") && op.input != .object([:])) {
                     throw LookupFailure.invalidResponse
                 }
             }
@@ -865,7 +866,7 @@ extension TurnSession {
                        let target = read.target, row["binding"]?.uuid == target.id, let point = read.points.first,
                        let excerpt = row["preview"]?.stringValue {
                         let action = try current.catalog.operation(target)
-                        if let execution = action.descriptor["execution"], ContentUse.mail(execution) { throw CheckpointError() }
+                        if let execution = action.descriptor["execution"], ContentUse.privateTurn(execution) { throw CheckpointError() }
                         let text = excerpt + (read.outcome == .partial ? " [partial result]" : "")
                         guard Point(point.location, text) == point else { throw CheckpointError() }
                         restored.consulted.insert(action.dependency)
@@ -1008,7 +1009,7 @@ extension TurnSession {
                   let evidence = row["evidence"], let digest = row["resultDigest"]?.stringValue else {
                 throw UnconfirmedEffect()
             }
-            if let execution = action.descriptor["execution"], ContentUse.mail(execution) {
+            if let execution = action.descriptor["execution"], ContentUse.privateTurn(execution) {
                 guard row["mail"] == .bool(true), fresh.context.mail[request.taskID]?.evidence[id] == evidence,
                       try TaskBasis.fingerprint(evidence) == digest else { throw CheckpointError() }
                 mailSources.insert(binding)

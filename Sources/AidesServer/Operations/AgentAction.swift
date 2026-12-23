@@ -134,7 +134,13 @@ extension OperationGateway {
         } else if ContentUse.mail(execution) {
             guard operation == "find" else { throw ComponentAdapterError.denied }
         }
-        let review = ContentUse.mail(execution) || (item.mutatingAction && execution["proposes"] == nil) || (outbound && !values.isEmpty)
+        if LogHost.extract(execution) {
+            guard local, request.deviceID == state.devices?.host, let reference = input["reference"]?.stringValue,
+                  !reference.isEmpty, let chat = state.app.chats.first(where: { $0.id == request.scope.chatID }),
+                  chat.messages.contains(where: { $0.id == request.origin && $0.role == .user && $0.text.contains(reference) })
+            else { throw ComponentAdapterError.denied }
+        }
+        let review = ContentUse.privateTurn(execution) || (item.mutatingAction && execution["proposes"] == nil) || (outbound && !values.isEmpty)
         if review {
             guard request.basis?.agentVersion == 1, request.projectWork == nil, requestKey != nil,
                   try JSONEncoder.sortedComponent(input).count <= 8192 else { throw ComponentAdapterError.denied }

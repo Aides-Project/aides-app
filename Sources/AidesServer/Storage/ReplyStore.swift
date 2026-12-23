@@ -140,7 +140,9 @@ extension ServerState {
         var text = result.output.text
         if context.mail[id] != nil {
             context.mail[id]?.reply = text
-            text = "Private mail reply expired. Request it again to review the current message."
+            text = context.mail[id]?.log == true
+                ? "Private log reply expired. Select a log line again."
+                : "Private mail reply expired. Request it again to review the current message."
             saved.restricted = true
             saved.localReplayRevision = nil
         }
