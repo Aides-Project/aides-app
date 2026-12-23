@@ -38,12 +38,21 @@ extension ComponentClient {
     /// Draft-only accounts need not grant listing. Keep such a page separate
     /// from grouped inboxes and do not attempt reads outside its own scopes.
     func standaloneWriter(_ page: ComponentPage, binding: ComponentJSON) -> InboxAccount? {
-        guard page.editor != nil, InboxAccount.accepts(page),
+        let smtp = ComponentMailProfile(rawValue:binding.text("entry"))?.sending == true &&
+            mailOperation("identities",action:"read",view:binding) != nil
+        guard page.editor != nil, InboxAccount.accepts(page) || smtp,
               !pagePresentation(binding).needsReview,
               let connector = bindings.first(where: { $0["id"] == binding["connector"] }),
               let account = connections.first(where: { $0["id"] == connector["connection"] }),
               connector["entry"] == binding["entry"], account["entry"] == connector["entry"] else { return nil }
-        let operations = InboxAccount.authorized(Set(connector.strings("operations")),scopes:account.strings("scopes"))
+        var operations = InboxAccount.authorized(Set(connector.strings("operations")),scopes:account.strings("scopes"))
+        if smtp {
+            guard ComponentMailProfile.account(account)?.sending == true else { return nil }
+            if !operations.contains("draft") { operations.remove("send") }
+            if !connector.strings("resources").contains("attachments") {
+                operations.subtract(["attach","filelist","fileinspect"])
+            }
+        }
         return InboxAccount(binding:binding, account:account.fieldID, label:account.fieldName, operations:operations)
     }
 

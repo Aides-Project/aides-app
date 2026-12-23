@@ -46,6 +46,8 @@ struct ComponentRenderer: View {
     var clearReceipt: (() -> Void)?
     var scroll: ScrollViewProxy?
     var git: GitPage?
+    var mailReplyMenu: MailReplyMenu?
+    var stagedMailRow: ComponentJSON?
     private struct Replacement {
         let action: String?
         let row, fields: ComponentJSON
@@ -234,6 +236,9 @@ struct ComponentRenderer: View {
                     }.id("component-editor-" + (binding?.fieldID ?? ""))
                 } else if !title.isEmpty { Text(title).desktopUIFont(.headline) }
                 controls(children,row:row)
+                if kind == "form", page.editor?.form == key, let mailReplyMenu {
+                    mailReplyMenu
+                }
             }.frame(maxWidth:.infinity,alignment:.leading).padding(12)
              .background(.primary.opacity(0.035),in:RoundedRectangle(cornerRadius:10)))
         case "sheet":
@@ -299,9 +304,10 @@ struct ComponentRenderer: View {
                 return data["filelist"]?.text("directory").utf8.count == 64
             } ?? false
             let review = page.action(action).map { !ComponentActionForm.ready($0,result:nil) } ?? false
+            let previousRow = submittedRow ?? (action == "send" ? stagedMailRow : nil)
             return AnyView(Button(title) { submit(action,row:row) }
                 .buttonStyle(.desktopFlat)
-                .disabled(!ready || !valid(action) || (review && submittedRow != row) || (incoming == nil && row != .null && result != nil && resultAction == action && submittedRow == row))
+                .disabled(!ready || !valid(action) || (review && previousRow != row) || (incoming == nil && row != .null && result != nil && resultAction == action && submittedRow == row))
                 .accessibilityIdentifier("component-action-"+action))
         case "navigation":
             return AnyView(Button { navigate(node.text("target")) } label: {
