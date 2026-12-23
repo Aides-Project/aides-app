@@ -1,0 +1,17 @@
+{
+  "File location on this Mac": "此 Mac 上的位置",
+  "Mounted volume": "已挂载的卷",
+  "Synced folder on this Mac": "此 Mac 上的同步目录",
+  "Choose a file location on this Mac": "在此 Mac 上选择文件位置",
+  "Choose one file or folder. A folder includes its subfolders.": "请选择一个文件或文件夹。文件夹授权包含子文件夹。",
+  "This Mac, mounted volume or iCloud Drive": "此 Mac、已挂载的卷或 iCloud Drive",
+  "OneDrive, Google Drive or another synced folder on this Mac": "此 Mac 上的 OneDrive、Google Drive 或其他同步目录",
+  "Browse this folder": "浏览此文件夹",
+  "File details": "文件详情",
+  "Download selected files": "下载所选文件",
+  "Save new copies": "另存新副本",
+  "Show in Finder": "在访达中显示",
+  "Open selected files": "打开所选文件",
+  "Preview selected files": "预览所选文件",
+  "Open in Grapher": "在 Grapher 中打开"
+}
