@@ -5,7 +5,7 @@ import Testing
 @testable import AidesDesktop
 
 @MainActor
-private final class FakePhotos: PhotosChooser, PhotosLibrary {
+final class FakePhotos: PhotosChooser, PhotosLibrary {
     let sample = PhotosFixture()
     let files = FileDeviceSample()
     let roots: AppleFileRoots
