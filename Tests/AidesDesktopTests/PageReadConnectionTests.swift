@@ -33,4 +33,31 @@ struct PageReadConnectionTests {
         #expect(PageReadBatch.connectionMessage(for: URLError(.serverCertificateUntrusted)) == nil)
         #expect(PageReadBatch.connectionMessage(for: ServerError.response(status: 429, message: "Rate limited")) == nil)
     }
+
+    @Test func localizedUnnamedSourcesKeepInternalIDsOutOfFailures() async throws {
+        let first = ComponentJSON.object(["id": .string("rows"), "operation": .string("read")])
+        let second = first.updating("id", .string("feed"))
+        let page = ComponentJSON.object([
+            "presentationVersion": .number(4), "title": .string("@l10n:page.title"),
+            "layout": .array([.object(["type": .string("text"), "text": .string("@l10n:page.title")])])
+        ])
+        let tables: [String: ComponentJSON] = [
+            "en": .object(["page.title": .string("Reports")]),
+            "zh-Hans": .object(["page.title": .string("报告")])
+        ]
+        for sources in [[first], [first, second]] {
+            let localized = try ComponentPage(page.updating("dataSources", .array(sources)),
+                                              tables: tables, preferences: ["zh-Hans"])
+            let batch = try await PageReadBatch.load(localized, fields: .null, invoke: { source in
+                if source == first { return .object(["status": .string("denied")]) }
+                throw URLError(.notConnectedToInternet)
+            }, accept: { _ in true }, purge: { _ in })
+            try #require(batch.failures.count == sources.count)
+            let name = sources.count == 1 ? "报告" : L10n.text("Source") + " 1"
+            #expect(batch.failures[0] == name + " · " + L10n.text("Permission denied."))
+            if sources.count == 2 {
+                #expect(batch.failures[1].hasPrefix(L10n.text("Source") + " 2 · "))
+            }
+        }
+    }
 }
