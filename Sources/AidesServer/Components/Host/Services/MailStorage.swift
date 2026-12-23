@@ -9,6 +9,7 @@ struct MailStorage: Codable, Sendable {
         let revision: UUID
         let modified: Date
         let fields: [String:String]
+        var original: Owner?
 
         func pin(_ id: UUID) -> [String:CJ] {
             ["local":.id(id), "revision":.id(revision)]
@@ -90,7 +91,7 @@ struct MailStorage: Codable, Sendable {
         return .object(result)
     }
 
-    mutating func save(_ input: CJ, scope: String) throws -> CJ {
+    mutating func save(_ input: CJ, scope: String, original: Owner? = nil) throws -> CJ {
         let id: UUID
         if input["local"] == .string(""), input["revision"] == .string("") {
             guard drafts.count < 1024, drafts.values.filter({ $0.scope == scope }).count < 50 else {
@@ -102,34 +103,73 @@ struct MailStorage: Codable, Sendable {
             id = try input.identifier("local")
         }
         let fields = try MailCompose(input, local: true).fields
-        let record = Local(scope:scope, revision:UUID(), modified:Date(), fields:fields)
+        let record = Local(scope:scope, revision:UUID(), modified:Date(), fields:fields, original:original)
         drafts[id] = record
         var result = record.pin(id)
         result["status"] = .string("verified")
         return .object(result)
     }
 
-    static func offline(_ session: ServiceSession) async throws -> CJ {
+    /// Validate again inside the commit, not only when the provider replied.
+    /// A pause/resume can leave both the account and binding IDs unchanged.
+    static func validateGrant(_ session: ServiceSession, in state: ServerState) throws -> Owner {
+        let request = session.request, account = try session.principal()
+        try request.checkConnectionLease(in:state)
+        guard state.components.connections[account.id] == (try CJ.encoding(account)),
+              state.components.settings[request.binding.id] == request.settings,
+              try state.activeBinding(request.binding.id).generation == request.binding.generation,
+              try state.activeBinding(request.binding.id).version == request.binding.version else {
+            throw ComponentAdapterError.denied
+        }
+        return Owner(account,binding:request.binding)
+    }
+
+    private static func writable(_ session: ServiceSession, in state: ServerState) throws -> Self {
+        guard state.components.receipts[session.request.id]?["status"] == .string("dispatching")
+        else { throw ComponentAdapterError.denied }
+        let owner = try validateGrant(session,in:state)
+        var storage = state.components.mail ?? Self()
+        storage.associate(try scope(session),with:owner)
+        return storage
+    }
+
+    static func remember(_ record: Remote, key: String, session: ServiceSession) async throws {
+        try await session.check()
+        try await session.request.store.update { state in
+            var storage = try writable(session,in:state)
+            guard storage.remote.count < 50000, storage.remote[key] == nil,
+                  record.scope == (try scope(session)) else { throw ComponentAdapterError.conflict }
+            storage.remote[key] = record
+            state.components.mail = storage
+        }
+    }
+
+    static func offline(_ session: ServiceSession, original: ServiceSession? = nil) async throws -> CJ {
         let request = session.request, scope = try scope(session)
         guard request.caller == "view", session.route.scopes.contains("mail.draft") else {
             throw ComponentAdapterError.denied
         }
         try await session.check()
         if session.route.operation != "localdraft" {
-            let storage = await request.store.snapshot().components.mail ?? Self()
+            let current = await request.store.snapshot()
+            _ = try validateGrant(session,in:current)
+            var storage = current.components.mail ?? Self()
+            // A sender's list must not reveal the subject of a reply
+            // withdrawn with a separately authorized receiving connection.
+            storage.drafts = storage.drafts.filter { _, draft in
+                guard draft.scope == scope else { return false }
+                guard let pageID = originalPage(draft.fields["source"]) else { return draft.original == nil }
+                guard let page = try? current.activeBinding(pageID),
+                      let binding = try? current.pageConnector(page),
+                      let id = current.components.settings[binding.id]?["connection"]?.uuid else { return false }
+                return draft.original.map { $0.binding == binding.id && $0.connection == id } ?? true
+            }
             return try storage.read(request.input, scope: scope, list: session.route.operation == "localdrafts")
         }
-        let account = try session.principal()
         return try await request.store.update { state in
-            guard state.components.receipts[request.id]?["status"] == .string("dispatching"),
-                  state.components.connections[account.id] == (try CJ.encoding(account)),
-                  state.components.settings[request.binding.id] == request.settings,
-                  try state.activeBinding(request.binding.id).generation == request.binding.generation,
-                  try state.activeBinding(request.binding.id).version == request.binding.version else {
-                throw ComponentAdapterError.denied
-            }
-            var storage = state.components.mail ?? Self()
-            let result = try storage.save(request.input, scope:scope)
+            var storage = try writable(session,in:state)
+            let source = try original.map { try validateGrant($0,in:state) }
+            let result = try storage.save(request.input, scope:scope, original:source)
             state.components.mail = storage
             return result
         }

@@ -6,8 +6,9 @@ extension ServerState {
     /// must invalidate the ceiling even if the connector did not change.
     func agentGrant(_ binding: ComponentBinding, _ settings: CJ) throws -> String {
         let account = settings["connection"]?.uuid.flatMap { components.connections[$0] }
-        return try TaskBasis.fingerprint([settings, account ?? .null,
-            components.directories[binding.id].map(CJ.string) ?? .null])
+        var pins: [CJ] = [settings, account ?? .null, components.directories[binding.id].map(CJ.string) ?? .null]
+        if let id = settings["connection"]?.uuid { pins.append(.id(try connectionEpoch(id))) }
+        return try TaskBasis.fingerprint(pins)
     }
 }
 
@@ -41,7 +42,8 @@ struct ComponentContextRead: Sendable {
 
     static func available(_ binding: ComponentBinding, package: InstalledComponent,
                           state: ServerState, basis: TaskBasis?, offset: Int) throws -> [Self] {
-        guard let settings = state.components.settings[binding.id], binding.kind == .connector,
+        guard state.connectionEnabled(for: binding.id),
+              let settings = state.components.settings[binding.id], binding.kind == .connector,
               let definition = package.definition(binding) else { return [] }
         let local = basis?.target.provider.isLocal != false
         let explicit = basis == nil || basis?.selectedConnectors?.contains(binding.id) == true

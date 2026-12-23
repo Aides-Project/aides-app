@@ -125,12 +125,7 @@ extension FastmailReader {
         }
         let key = try draftKey(id)
         let record = try MailStorage.Remote(scope:MailStorage.scope(session),origin:origin,digest:TaskBasis.fingerprint(draft))
-        try await session.request.store.update { state in
-            var storage = state.components.mail ?? MailStorage()
-            guard storage.remote.count < 50000, storage.remote[key] == nil else { throw ComponentAdapterError.conflict }
-            storage.remote[key] = record
-            state.components.mail = storage
-        }
+        try await MailStorage.remember(record,key:key,session:session)
         return try output(draft,confirmed,status:"verified")
     }
 
