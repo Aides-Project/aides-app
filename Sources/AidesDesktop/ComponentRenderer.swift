@@ -130,7 +130,9 @@ struct ComponentRenderer: View {
         }
         .environment(\.componentMessages, page.localized ? page.copy : nil)
         .environment(\.layoutDirection, page.copy.direction)
-        .environment(\.locale, page.copy.languages.first.map { Locale(identifier:$0) } ?? L10n.locale)
+        // Component copy controls wording and direction. Native date and numeric
+        // controls use the same host locale as their corresponding table values.
+        .environment(\.locale, L10n.locale)
         .environment(\.openURL, OpenURLAction { _ in .discarded })
         .accessibilityElement(children: .contain)
         .accessibilityLabel(page.content["accessibility"]?.stringValue.map(page.localize) ?? page.title)
