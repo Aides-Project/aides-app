@@ -4,9 +4,9 @@ import NIOHTTP1
 import NIOPosix
 import os
 
-/// A separate ephemeral HTTP listener, never mounted on the paired API. It
-/// records a single response. Only the authenticated initiating device can
-/// redeem it through the management route. No URI or response is logged.
+/// The workspace keeps the PKCE verifier in both modes. Only legacy host
+/// clients need a server-side loopback listener. A paired client supplies a
+/// port and returns the raw HTTP target over its authenticated connection.
 struct OAuthCallback: Sendable {
     enum Response: Equatable { case code(String), denied }
 
@@ -17,7 +17,10 @@ struct OAuthCallback: Sendable {
     }
 
     private let slot: OSAllocatedUnfairLock<Slot>
-    private let listener: Channel
+    private let listener: Channel?
+    private let path: String
+    private let issuer: String?
+    var onClient: Bool { listener == nil }
     let redirect: String
     let expiry: ContinuousClock.Instant
     let verifier = Self.random()
@@ -28,10 +31,23 @@ struct OAuthCallback: Sendable {
         return (0..<64).map { _ in String("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_".randomElement(using:&rng)!) }.joined()
     }
 
+    init(provider: OAuthProvider, port: Int, expiry: ContinuousClock.Instant) throws {
+        guard (1024...65535).contains(port) else { throw ComponentAdapterError.invalid }
+        path = provider.callbackPath
+        issuer = provider.issuer
+        self.expiry = expiry
+        slot = OSAllocatedUnfairLock(initialState:Slot())
+        state = Self.random()
+        listener = nil
+        redirect = "http://127.0.0.1:\(port)" + path
+    }
+
     init(provider: OAuthProvider, expiry: ContinuousClock.Instant) async throws {
         let slot = OSAllocatedUnfairLock(initialState:Slot())
         let state = Self.random()
-        let path = "/oauth/" + provider.id
+        let path = provider.callbackPath
+        self.path = path
+        self.issuer = provider.issuer
         let server = ServerBootstrap(group:MultiThreadedEventLoopGroup.singleton)
             .serverChannelOption(ChannelOptions.backlog,value:8)
             .childChannelInitializer { channel in
@@ -72,12 +88,18 @@ struct OAuthCallback: Sendable {
             $0.response = nil
             $0.listener = nil
         }
-        listener.close(promise:nil)
+        listener?.close(promise:nil)
     }
 
-    func consume() throws -> Response? {
+    func consume(_ target: String? = nil) throws -> Response? {
         try slot.withLock { value in
             guard !value.closed, ContinuousClock.now < expiry else { throw ComponentAdapterError.denied }
+            if let target {
+                guard onClient, let reply = Self.parse(target,path:path,state:state,issuer:issuer) else {
+                    throw ComponentAdapterError.denied
+                }
+                value.response = reply
+            }
             guard let response = value.response else { return nil }
             value.closed = true
             value.response = nil
@@ -86,17 +108,22 @@ struct OAuthCallback: Sendable {
     }
 
     static func response(_ head: HTTPRequestHead, authority: String, path: String, state: String, issuer: String?) -> Response? {
-        guard head.method == .GET, head.headers["host"] == [authority], head.uri.utf8.count <= 12_288,
-              head.headers["transfer-encoding"].isEmpty, head.headers["content-length"].isEmpty,
-              head.uri.hasPrefix(path + "?"), !head.uri.contains("#"),
-              let parts = URLComponents(string:head.uri.replacingOccurrences(of:"+",with:"%20"), encodingInvalidCharacters:false),
+        guard head.method == .GET, head.headers["host"] == [authority],
+              head.headers["transfer-encoding"].isEmpty, head.headers["content-length"].isEmpty else { return nil }
+        return parse(head.uri,path:path,state:state,issuer:issuer)
+    }
+
+    private static func parse(_ target: String, path: String, state: String, issuer: String?) -> Response? {
+        guard target.utf8.count <= 12_288, target.hasPrefix(path + "?"), !target.contains("#"),
+              let parts = URLComponents(string:target.replacingOccurrences(of:"+",with:"%20"), encodingInvalidCharacters:false),
               let pairs = parts.queryItems else { return nil }
         var input = [String:String]()
         for pair in pairs {
             guard input[pair.name] == nil, let value = pair.value else { return nil }
             input[pair.name] = value
         }
-        guard input["state"] == state, input["iss"] == issuer, input["access_token"] == nil, input["id_token"] == nil else {
+        guard input["state"] == state, input["iss"] == issuer, input["access_token"] == nil,
+              input["id_token"] == nil, input["refresh_token"] == nil else {
             return nil
         }
         if input["error"] != nil { return input["code"] == nil ? .denied : nil }
@@ -105,6 +132,10 @@ struct OAuthCallback: Sendable {
         }
         return .code(code)
     }
+}
+
+extension OAuthProvider {
+    var callbackPath: String { "/oauth/" + id }
 }
 
 private final class CallbackHandler: ChannelInboundHandler {
