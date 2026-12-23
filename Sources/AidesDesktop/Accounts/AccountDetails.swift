@@ -14,6 +14,7 @@ struct AccountDetails: View {
     let account: WorkspaceAccountSummary
     let highlighted: UUID?
     let pause: (AccountActionScope, Bool, String) -> Void
+    let recover: (AccountRecoveryTarget) -> Void
     let retire: (AccountRetirementRequest) -> Void
     let reload: () -> Void
     let editingMetadata: (Bool) -> Void
@@ -52,6 +53,13 @@ struct AccountDetails: View {
         Button(account.paused ? L10n.text("Resume account") : L10n.text("Pause account")) {
             pause(scope(nil), !account.paused, account.managementLabel)
         }.accessibilityIdentifier("account-pause")
+        if !account.connections.isEmpty {
+            Button(L10n.text("Reauthorize this account…")) {
+                recover(.init(workspace: directory.workspaceID, account: account.id))
+            }
+            .focusable(true, interactions: .activate)
+            .accessibilityIdentifier("account-reauthorize")
+        }
         if account.connections.contains(where: { $0.status != .disconnected }) {
             Button(L10n.text("Disconnect all…"), role: .destructive) { request(.all) }
                 .accessibilityIdentifier("account-disconnect-all")

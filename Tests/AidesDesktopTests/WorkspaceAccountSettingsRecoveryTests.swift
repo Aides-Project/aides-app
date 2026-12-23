@@ -90,3 +90,96 @@ import Testing
         }
     }
 }
+
+#if DEBUG
+import SwiftUI
+import AppKit
+
+extension WorkspaceAccountSettingsRecoveryTests {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_ACCOUNTS_EVIDENCE"] != nil), arguments: [false, true])
+    func nativeOverviewChecksOneConnectionAndEscapeReturnsToDetails(pending: Bool) async throws {
+        let active = row(), expired = row(.reauthorizationRequired), paused = row(.paused), review = row(pending: true)
+        let selected = pending ? review : expired
+        let data = try directory([identity([selected, paused, active, pending ? expired : review])])
+        var requests = [ComponentClient.Payload]()
+        let client = ComponentClient(area: nil) { fields in
+            requests.append(fields)
+            switch fields["action"] {
+            case .string("revision"): return .object(["revision": .number(1), "accountDirectory": .number(1)])
+            case .string("catalog"): return self.catalog()
+            case .string("accounts"): return data
+            case .string("accountReceipts"): return .object(["receipts": .array([])])
+            case .string("reauthorizationImpact"): throw ServerError.invalidResponse
+            case .string("recoveryPreview"): return .object(["verified": .bool(true), "choices": .array([])])
+            default: Issue.record("No browser or credential transaction expected"); throw ServerError.invalidResponse
+            }
+        }
+        let workspace = Workspace(preview: true)
+        let suite = "aides.tests.recovery." + UUID().uuidString
+        let prefs = try #require(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let local = DesktopLocalization(preferences: prefs)
+        local.language = .english
+        try await DesktopLocalization.$shared.withValue(local) {
+            let type = DesktopTypography(ui: 14)
+            let root = AccountsPane(workspace: workspace, workspaceID: target.workspace, client: client,
+                location: target.id, navigate: { _ in Issue.record("Unexpected navigation") })
+                .frame(width: 598, height: 650).environment(\.desktopTypography, type).font(type.uiFont(.body))
+            let host = NSHostingView(rootView: root)
+            let window = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize),
+                                  styleMask: .titled, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.ignoresMouseEvents = true
+            window.alphaValue = 0
+            window.contentView = host
+            defer { window.close() }
+            window.orderBack(nil)
+            // Only target this process's transparent window and its own sheet.
+            @MainActor func waitFor(_ condition: () -> Bool) async throws {
+                let deadline = ContinuousClock.now.advanced(by: .seconds(8))
+                while !condition() && ContinuousClock.now < deadline {
+                    try await Task.sleep(for: .milliseconds(30))
+                }
+                try #require(condition())
+                try await Task.sleep(for: .milliseconds(280))
+            }
+            @MainActor func click(_ win: NSWindow, _ x: CGFloat, _ y: CGFloat) throws {
+                let view = try #require(win.contentView)
+                for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                    let event = try #require(NSEvent.mouseEvent(with: kind, location: NSPoint(x: x, y: view.bounds.height - y),
+                        modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                        windowNumber: win.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+                    win.sendEvent(event)
+                }
+            }
+            host.layoutSubtreeIfNeeded()
+            try await waitFor { requests.last?["action"] == .string("accountReceipts") }
+            host.layoutSubtreeIfNeeded()
+            try click(window, 228, 230)
+            try await waitFor { window.attachedSheet?.isVisible == true && requests.last?["action"] == .string("accounts") }
+            let sheet = try #require(window.attachedSheet)
+            sheet.contentView?.layoutSubtreeIfNeeded()
+            #expect(requests.allSatisfy { $0["connection"] == nil })
+            try click(sheet, 80, 257)
+            let action = pending ? "recoveryPreview" : "reauthorizationImpact"
+            try await waitFor { requests.last?["action"] == .string(action) }
+            #expect(requests.filter { $0["connection"] != nil }.count == 1)
+            #expect(requests.last?["connection"] == .string(selected.id.uuidString))
+            @MainActor func escape(_ win: NSWindow) throws {
+                let key = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: win.windowNumber, context: nil,
+                    characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53))
+                win.sendEvent(key)
+            }
+            if pending {
+                try escape(try #require(sheet.attachedSheet))
+                try await waitFor { sheet.attachedSheet == nil && requests.last?["action"] == .string("accounts") }
+                #expect(window.attachedSheet === sheet)
+            }
+            try escape(sheet)
+            try await waitFor { window.attachedSheet == nil && requests.last?["action"] == .string("accountReceipts") }
+            #expect(requests.filter { $0["connection"] != nil }.count == 1)
+        }
+    }
+}
+#endif

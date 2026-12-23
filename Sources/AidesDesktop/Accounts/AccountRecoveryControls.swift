@@ -11,6 +11,8 @@ struct AccountRecoveryControls: View {
     let account: WorkspaceAccountSummary
     let connection: AccountConnectionSummary
     let completion: () -> Void
+    var impactInProgress: Binding<Bool> = .constant(false)
+    var flowPresented: (Bool) -> Void = { _ in }
 
     @ViewState private var editing = false
     @ViewState private var reviewing = false
@@ -42,11 +44,12 @@ struct AccountRecoveryControls: View {
     }
 
     private func checkImpact() {
-        guard !checking else { return }
+        guard !checking, !impactInProgress.wrappedValue else { return }
         warning = nil
         checking = true
+        impactInProgress.wrappedValue = true
         Task {
-            defer { checking = false }
+            defer { checking = false; impactInProgress.wrappedValue = false }
             do {
                 let result = try await client.reauthorizationImpact(workspace: workspaceID, revision: revision,
                                                                     account: account, connection: connection)
@@ -60,8 +63,14 @@ struct AccountRecoveryControls: View {
         VStack(alignment:.leading,spacing:8) {
             if connection.pendingRecovery {
                 Button(L10n.text("Review previous access…")) { reviewing = true }
+                    .focusable(true, interactions: .activate)
+                    .accessibilityValue(Text(verbatim: connection.reviewLabel))
+                    .accessibilityIdentifier("account-review-" + connection.id.uuidString)
             } else if connection.canReauthorize {
                 Button(L10n.text("Reauthorize connection…")) { checkImpact() }
+                    .focusable(true, interactions: .activate)
+                    .accessibilityValue(Text(verbatim: connection.reviewLabel))
+                    .accessibilityIdentifier("account-reauthorize-" + connection.id.uuidString)
                 Text(L10n.text("Sign in with the same account. Choose which access to restore after signing in."))
                     .desktopUIFont(.caption).foregroundStyle(.secondary)
             } else if current != nil {
@@ -76,13 +85,15 @@ struct AccountRecoveryControls: View {
             if checking { ProgressView().controlSize(.small) }
             if let warning { Text(warning).desktopUIFont(.caption).foregroundStyle(DesktopWarning()) }
         }
+        .onChange(of: confirming || editing || reviewing) { _, active in flowPresented(active) }
         .alert(L10n.text("Replace access for this connection?"),isPresented:$confirming) {
             Button(L10n.text("Cancel"),role:.cancel) {}
             Button(L10n.text("Continue to sign-in")) { editing = true }
         } message: {
             Text(impactMessage)
         }
-        .disabled(checking || account.paused || connection.paused || connection.status == .paused || client.busy || client.revision != revision || item == nil)
+        .disabled(checking || impactInProgress.wrappedValue || account.paused || connection.paused ||
+                  connection.status == .paused || client.busy || client.revision != revision || item == nil)
         .sheet(isPresented:$editing,onDismiss:completion) {
             if let item {
                 ComponentAccountEditor(workspace:workspace,client:client,revision:revision,item:item,
