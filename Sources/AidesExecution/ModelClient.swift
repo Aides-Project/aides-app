@@ -65,6 +65,7 @@ public struct ModelClient: Sendable {
         case .stub:
             try await beforeDispatch()
             #if DEBUG
+            if request.model == "translation-fixture" { return try translationFixture(request) }
             if request.model == "context-pause-fixture", let onText {
                 await onText("Pending fixture draft")
                 try await pauseFixture()
