@@ -61,10 +61,10 @@ extension ServerState {
             guard !pages.isEmpty else { continue }
             let scope = LocationScope(state: self, workspace: workspace, project: project, package: package,
                                       binding: binding, settings: settings, definition: definition, pages: pages)
-            if let grants = try? HostFileSelection.grants(settings), let grant = grants["source"], grant.metric == nil,
+            if let grants = try? HostFileSelection.grants(settings), let grant = grants["source"] ?? grants["output"], grant.metric == nil,
                grant.installation == binding.component, grant.entry == binding.entry, grant.area == area,
                grant.binding == binding.id, grant.target == devices?.host, grant.target != nil, resources.contains(grant.resource),
-               grant.pin.name != nil || grant.actions.contains("list") {
+               grant.pin.name != nil || grant.actions.contains("list") || (grants["source"] == nil && grant.actions == ["create"]) {
                 let root = grant.pin.name ?? grant.pin.root.lastPathComponent
                 var actions: Set<FileLocationAction> = [.browse]
                 if grant.actions.contains("read") {
