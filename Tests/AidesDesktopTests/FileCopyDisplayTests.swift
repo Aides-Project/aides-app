@@ -24,6 +24,12 @@ struct FileCopyDisplayTests {
         return (workspace,review)
     }
 
+    @Test func nonemptyUploadNotice() {
+        let key = "OneDrive uploads require a nonempty file."
+        #expect(L10n.lookup(key,language:.english) == key)
+        #expect(L10n.lookup(key,language:.simplifiedChinese) == "OneDrive 无法上传空文件。")
+    }
+
     @Test func distinctDeviceAndWriteLocation() {
         let (workspace,review) = sample()
         let from = workspace.copyLabel(review.source)

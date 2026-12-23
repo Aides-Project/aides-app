@@ -29,7 +29,7 @@ extension OneDriveService: FileCopyService {
             fields["directory"] = .string(Host.token())
         case .create(let name, let version, let bytes):
             route = "upload"
-            guard (1...FileCopyPlan.maximumBytes).contains(bytes.count) else { throw ComponentAdapterError.limit }
+            guard FileCopyPlan.accepts(bytes:bytes.count,at:.onedrive) else { throw ComponentAdapterError.limit }
             fields["folder"] = .string(location.directory)
             fields["folderVersion"] = .string(version)
             fields["name"] = .string(try OneDrive.leaf(name))

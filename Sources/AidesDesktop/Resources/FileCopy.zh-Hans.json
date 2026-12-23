@@ -1,6 +1,7 @@
 {
   "Save a copy to…": "将副本存储到…",
   "Copies support files up to 192 KiB.": "仅可复制不超过 192 KiB 的文件。",
+  "OneDrive uploads require a nonempty file.": "OneDrive 无法上传空文件。",
   "File copy requests": "文件复制请求",
   "Check copy status": "检查复制状态",
   "Copy name": "副本名称",
