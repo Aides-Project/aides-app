@@ -46,7 +46,7 @@ struct OAuthProvider: Sendable {
     var standard: OAuthServiceProfile? { service?.profile }
     var profileEpoch: Int? { service?.epoch }
     /// These interactive flows can start without a user-supplied identifier.
-    var verifiesIdentity: Bool { standard != nil || id == "fastmail" }
+    var verifiesIdentity: Bool { standard != nil || identityNamespace != nil }
     private let authorization: ServiceEndpoint
     private let token: ServiceEndpoint
     private let revoke: ServiceEndpoint?
@@ -215,6 +215,13 @@ struct OAuthProvider: Sendable {
     func exchange(_ grant: Grant, account: HostAccount, registration: OAuthRegistration,
                   transport: ServiceTransport,
                   check: @escaping @Sendable () async throws -> Void = {}) async throws -> HostAccountSecret {
+        try await exchange(grant,account:account,registration:registration,transport:transport,
+                           beforeRefreshWrite:nil,check:check)
+    }
+
+    func exchange(_ grant: Grant, account: HostAccount, registration: OAuthRegistration,
+                  transport: ServiceTransport, beforeRefreshWrite: (@Sendable () async throws -> Void)?,
+                  check: @escaping @Sendable () async throws -> Void) async throws -> HostAccountSecret {
         guard try self.registration(registration.client,account:account,preserving:registration) == registration else {
             throw ComponentAdapterError.denied
         }
@@ -235,7 +242,7 @@ struct OAuthProvider: Sendable {
         }
         try await check()
         let start = Int(Date.now.timeIntervalSince1970)
-        let reply = try await post(token,fields:fields,transport:transport,beforeWrite:check)
+        let reply = try await post(token,fields:fields,transport:transport,beforeWrite:beforeRefreshWrite ?? check)
         guard let body = try? ComponentJSONDocument.decode(reply.body,path:"token") else {
             throw ComponentAdapterError.unavailable
         }

@@ -15,6 +15,7 @@ extension OAuthCoordinator {
         try account.validateOwner(in:state)
         guard state.components.connections[account.id] == (try CJ.encoding(account)),
               let provider = profile(for:account,in:state) else { throw ComponentAdapterError.unavailable }
+        let lease = try state.connectionLease(account.id)
         let key = Key(store:ObjectIdentifier(store),generation:account.generation)
         let vault = HostAccountVault(host:host)
         let result: Rotation
@@ -22,14 +23,23 @@ extension OAuthCoordinator {
             result = await flight.value
         } else {
             let current = try vault.read(account)
-            guard provider.accepts(current,for:account), current.refreshPending != true,
-                  let expiry = current.expiresAt else { throw ComponentAdapterError.unavailable }
+            guard provider.accepts(current,for:account), let expiry = current.expiresAt,
+                  current.refreshPending != true, !current.expired || current.refresh != nil else {
+                await invalidate(account,lease:lease,version:current.version,vault:vault,store:store,retired:false)
+                throw ComponentAdapterError.unavailable
+            }
             if expiry > Int(Date.now.timeIntervalSince1970) + 60 || current.refresh == nil {
-                guard !current.expired else { throw ComponentAdapterError.unavailable }
+                try await check()
+                let latest = await store.snapshot()
+                try provider.requireCurrent(for:account,in:latest)
+                guard try latest.connectionLease(account.id) == lease,
+                      latest.components.connections[account.id] == (try CJ.encoding(account)),
+                      try vault.read(account).version == current.version, !current.expired
+                else { throw ComponentAdapterError.unavailable }
                 return current
             }
             let flight = Task {
-                await self.rotate(account,current:current,provider:provider,vault:vault,store:store,check:check)
+                await self.rotate(account,lease:lease,current:current,provider:provider,vault:vault,store:store,check:check)
             }
             refreshing[key] = flight
             result = await flight.value
@@ -38,36 +48,55 @@ extension OAuthCoordinator {
         try await check()
         let latest = await store.snapshot()
         try provider.requireCurrent(for:account,in:latest)
-        guard case .success(let fresh) = result, !fresh.expired, provider.accepts(fresh,for:account),
+        guard try latest.connectionLease(account.id) == lease,
+              case .success(let fresh) = result, !fresh.expired, provider.accepts(fresh,for:account),
               latest.components.connections[account.id] == (try CJ.encoding(account)),
               try vault.read(account).version == fresh.version else { throw ComponentAdapterError.unavailable }
         return fresh
     }
 
-    private func rotate(_ account: HostAccount, current: HostAccountSecret, provider: OAuthProvider,
+    private func invalidate(_ account: HostAccount, lease: UUID, version: UUID, vault: HostAccountVault,
+                            store: StateStore<ServerState>, retired: Bool) async {
+        do {
+            let operations = try await store.update { state in
+                guard try state.connectionLease(account.id) == lease,
+                      state.components.connections[account.id] == (try CJ.encoding(account)),
+                      try vault.read(account).version == version else { throw ComponentAdapterError.conflict }
+                try state.editContext(state.contextRevision ?? 0,device:account.owner)
+                return try state.requireReauthorization(account.id,retired:retired)
+            }
+            await ServiceApprovals.shared.invalidate(store,operations:operations)
+            if retired { try vault.remove(account.generation) }
+        } catch { /* A lost lease cannot change the replacement or disconnected grant. */ }
+    }
+
+    private func rotate(_ account: HostAccount, lease: UUID, current: HostAccountSecret, provider: OAuthProvider,
                         vault: HostAccountVault, store: StateStore<ServerState>,
                         check: @escaping @Sendable () async throws -> Void) async -> Rotation {
         guard let refresh = current.refresh, let registration = current.oauth else { return .failed }
         let validate: @Sendable (ServerState) throws -> Void = { state in
             try provider.requireCurrent(for:account,in:state)
+            guard try state.connectionLease(account.id) == lease else { throw ComponentAdapterError.conflict }
         }
         // Persist a one-use claim *before* sending. After a crash or uncertain
         // delivery, no caller can replay a potentially consumed refresh token.
         let claimed = current.claimingRefresh()
-        do {
+        // Resolve DNS and verify TLS before spending the token. An offline
+        // machine can retry the next safe read if nothing was sent.
+        let claim: @Sendable () async throws -> Void = {
             try await check()
             try await vault.replace(claimed,for:account,expected:current.version,store:store,validate:validate)
-        } catch { return .failed }
+        }
         let fresh: HostAccountSecret
         do {
             // The host owns this shared rotation after the claim. An individual
             // caller losing its lease must not retire other devices' grants.
             fresh = try await provider.exchange(.refresh(refresh),account:account,
-                                                registration:registration,transport:transport) {
+                                                registration:registration,transport:transport,beforeRefreshWrite:claim) {
                 try await store.inspect { state,_ in
                     guard (try? validate(state)) != nil,
                           state.components.connections[account.id] == (try? CJ.encoding(account)),
-                          (try? vault.read(account).version) == claimed.version
+                          let version = try? vault.read(account).version, version == current.version || version == claimed.version
                     else { throw OAuthInterruptedRotation(outcome:nil) }
                 }
             }
@@ -75,19 +104,12 @@ extension OAuthCoordinator {
             if let outcome = interrupted.outcome { return .withdrawn(outcome) }
             return .failed
         } catch ComponentAdapterError.denied {
-            // A refused grant or a changed principal/scope invalidates all Areas.
-            do {
-                try await store.update { state in
-                    guard state.components.connections[account.id] == (try CJ.encoding(account)),
-                          try vault.read(account).version == claimed.version else { throw ComponentAdapterError.conflict }
-                    try state.editContext(state.contextRevision ?? 0,device:account.owner)
-                    state.retireAccount(account.id)
-                }
-                try vault.remove(account.generation)
-            } catch { /* Already retired or failed closed with the claim still in place. */ }
+            await invalidate(account,lease:lease,version:claimed.version,vault:vault,store:store,retired:true)
             return .failed
         } catch {
-            // Unknown result. Require reconnect, but do not claim revocation.
+            // Only quarantine if a write was actually attempted. Keep the
+            // previous grant for a best-effort revoke, never for a replay.
+            await invalidate(account,lease:lease,version:claimed.version,vault:vault,store:store,retired:false)
             return .failed
         }
         do {
