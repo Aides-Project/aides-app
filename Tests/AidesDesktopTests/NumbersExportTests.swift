@@ -46,4 +46,38 @@ struct NumbersExportTests {
         #expect(throws: AppleFailure.invalid) { try samples.verify(excel("1.25", "<!DOCTYPE bad>"), as: .excel) }
         #expect(throws: AppleFailure.unsupported) { try samples.verify(excel("1.25", "预算"), as: .csv) }
     }
+
+    @Test func equalExcelValuesCannotStandInForMultipleSamplesOrLostFormulas() throws {
+        let amount = try NumbersCell(address: NumbersAddress("A1"), value: .number(10), formula: "", display: "10")
+        let total = try NumbersCell(address: NumbersAddress("B2"), value: .number(10), formula: "=SUM(B3:B4)", display: "10")
+        let samples = NumbersExport(samples: [amount, total, amount])
+        let literal = "<c><v>10</v></c>"
+        let computed = "<c><f>SUM(B3:B4)</f><v>10</v></c>"
+        try samples.verify(excel(literal + computed + literal), as: .excel)
+        for lost in [literal + computed, literal + literal + literal,
+                     literal + literal + "<c><f>SUM(B6:B7)</f><v>10</v></c>",
+                     literal + literal + "<c><f>SUM(B3:B4)</f><v>12</v></c>"] {
+            #expect(throws: AppleFailure.conflict) { try samples.verify(excel(lost), as: .excel) }
+        }
+    }
+
+    @Test func excelSerialCannotAccountForBothADateAndANumber() throws {
+        let date = Date(timeIntervalSince1970: 1_700_051_234)
+        let local = date.timeIntervalSince1970 + Double(TimeZone.current.secondsFromGMT(for: date))
+        let serial = 25569 + local / 86400
+        let samples = try NumbersExport(samples: [
+            NumbersCell(address: NumbersAddress("A1"), value: .number(serial), formula: "", display: String(serial)),
+            NumbersCell(address: NumbersAddress("B2"), value: .date(date), formula: "", display: date.ISO8601Format())
+        ])
+        let cell = "<c><v>\(serial)</v></c>"
+        try samples.verify(excel(cell + cell), as: .excel)
+        #expect(throws: AppleFailure.conflict) { try samples.verify(excel(cell), as: .excel) }
+    }
+
+    private func excel(_ cells: String) throws -> Data {
+        try IWorkArchive.store([
+            ("xl/workbook.xml", Data("<workbook><sheets><sheet name='Budget'/></sheets></workbook>".utf8)),
+            ("xl/worksheets/sheet1.xml", Data("<worksheet><sheetData><row>\(cells)</row></sheetData></worksheet>".utf8))
+        ])
+    }
 }
