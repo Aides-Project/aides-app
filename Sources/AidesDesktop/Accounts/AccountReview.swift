@@ -214,7 +214,7 @@ extension AccountActionReceipt.Provider {
         case .accepted: L10n.text("The provider accepted the revocation request.")
         case .unsupported: L10n.text("The provider does not support automatic revocation. Revoke access with the provider.")
         case .unconfirmed: L10n.text("Revocation is unconfirmed. Check access with the provider.")
-        case .notRequested: L10n.text("Already disconnected. No new request sent.")
+        case .notRequested: L10n.text("No revocation request was sent to the provider.")
         case .manual: L10n.text("Revoke manually entered credentials with the provider.")
         }
     }
