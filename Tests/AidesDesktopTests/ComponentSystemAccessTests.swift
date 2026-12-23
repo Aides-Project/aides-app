@@ -74,6 +74,15 @@ struct ComponentSystemAccessTests {
         #expect(!draft.canSaveSystem(profiles: [live]))
     }
 
+    @MainActor @Test func localRevocationPrecedesBoardRefresh() {
+        let workspace = Workspace(preview: true)
+        let local = profile(), peer = profile()
+        workspace.deviceID = local.id
+        workspace.files.board.profiles = [local, peer]
+        #expect(workspace.files.systemGrant == nil)
+        #expect(workspace.systemMonitorProfiles.map(\.id) == [peer.id])
+    }
+
     @Test func nativeSelectionCopyIsBilingual() {
         for (en, zh) in [
             "Device to monitor": "监测设备",

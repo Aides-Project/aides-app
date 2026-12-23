@@ -83,7 +83,7 @@ struct ComponentSystemMonitor: View {
     @ViewState private var fields = ComponentJSON.object([:])
 
     private var session: SystemMonitorSession? {
-        SystemMonitorSession(client: client, binding: binding, profiles: workspace.files.board.profiles,
+        SystemMonitorSession(client: client, binding: binding, profiles: workspace.systemMonitorProfiles,
             visible: onScreen && inViewport, connected: workspace.isConnected && workspace.connectionError == nil &&
                 !workspace.hasPendingTransition && !workspace.isConnectionBusy, restart: restart)
     }
