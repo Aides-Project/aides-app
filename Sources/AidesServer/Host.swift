@@ -75,7 +75,18 @@ struct Host: Sendable {
         return (0..<60).contains(now.timeIntervalSince(created))
     }
 
-    func createInvite() throws -> String {
+    struct Invitation: Codable {
+        struct Issuer: Codable {
+            let workspace: UUID
+            let device: UUID
+        }
+
+        let expiresAt: Date
+        // Only the local CLI can mint a bootstrap invite without a paired issuer.
+        let issuer: Issuer?
+    }
+
+    func createInvite(issuer: Invitation.Issuer? = nil) throws -> String {
         let folder = directory.appending(path: "invites", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let now = Date()
@@ -86,20 +97,21 @@ struct Host: Sendable {
             }
         }
         let value = Self.token()
-        try AppJSON.encoder().encode(now.addingTimeInterval(600)).write(to: invitation(value), options: .withoutOverwriting)
+        let invite = Invitation(expiresAt: now.addingTimeInterval(600), issuer: issuer)
+        try AppJSON.encoder().encode(invite).write(to: invitation(value), options: .withoutOverwriting)
         return value
     }
 
-    func consumeInvite(_ code: String) throws -> Bool {
+    func consumeInvite(_ code: String) -> Invitation? {
         let code = code.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard code.count == 64, code.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
-            return false
+            return nil
         }
         let file = invitation(code)
         guard let data = try? Data(contentsOf: file),
-              let expiresAt = try? AppJSON.decoder().decode(Date.self, from: data) else { return false }
-        do { try FileManager.default.removeItem(at: file) } catch { return false }
-        return expiresAt >= .now
+              let invite = try? AppJSON.decoder().decode(Invitation.self, from: data) else { return nil }
+        do { try FileManager.default.removeItem(at: file) } catch { return nil }
+        return invite.expiresAt >= .now ? invite : nil
     }
 
     func acquireProcessLock() throws -> Int32 {

@@ -50,12 +50,12 @@ func configureRoutes(_ app: Application, service: AidesService) {
         return try json(update)
     }
     api.post("pair", "invites") { request in
-        _ = try await service.authenticatedDevice(request)
-        return try json(InviteResult(code: service.host.createInvite()))
+        let device = try await service.authenticatedDevice(request)
+        return try await json(service.createInvite(deviceID: device))
     }
     api.delete("devices", ":id") { request in
-        _ = try await service.authenticatedDevice(request)
-        return try await json(service.revoke(id(request)))
+        let device = try await service.authenticatedDevice(request)
+        return try await json(service.revoke(id(request), deviceID: device))
     }
     registerChatRoutes(api.grouped("chats"), service: service)
     // Older desktop clients still use the original endpoint names.
