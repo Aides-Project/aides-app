@@ -75,6 +75,18 @@ package struct AppleInvocation: Codable, Sendable, Equatable {
     package let authorization: Bool
     package let caller: String
 
+    /// For a 192 KiB copy the Base64 text can consist entirely of slashes.
+    /// Optional JSON escaping must not double its charge. Bound both the file
+    /// payload and canonical request, without relaxing any other host action.
+    package static func fitsInputBudget(_ input: ComponentJSON, profile: String?, operation: String) throws -> Bool {
+        let encoder = JSONEncoder()
+        if profile == "apple.files", operation == "create" {
+            if let encoded = input["bytes"]?.stringValue, encoded.utf8.count > (192 << 10) * 4 / 3 { return false }
+            encoder.outputFormatting = [.withoutEscapingSlashes]
+        }
+        return try encoder.encode(input).count <= 512 << 10
+    }
+
     package init(id: UUID = UUID(), workspace: UUID, origin: UUID, host: UUID?, approver: UUID?,
                  target: UUID, area: UUID, project: UUID?, component: String, installation: UUID,
                  binding: UUID, generation: UUID, resource: String, profile: String, operation: String,

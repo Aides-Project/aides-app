@@ -8,7 +8,7 @@ import Foundation
 @MainActor
 final class PairedApplePeer {
     private var bridge: AppleDesktopBridge?
-    private var completed = false
+    private var completed = 0
     private var checked = 0
     private var disconnected = false
 
@@ -21,20 +21,31 @@ final class PairedApplePeer {
             return .object(["target": .string(device.uuidString), "origin": .string(request.invocation.origin.uuidString),
                             "operation": .string(request.invocation.operation)])
         }
-        let registry = AppleServiceRegistry([probe], session: { .interactive }, permits: { _, _ in true })
+        let files = AppleAdapterProbe("apple.files")
+        files.operations = ["create","read"]
+        files.behavior = { request in
+            try await request.check()
+            let bytes = ComponentJSON.string(Data(repeating:0xff,count:192 << 10).base64EncodedString())
+            if request.invocation.operation == "create" {
+                guard request.invocation.input["bytes"] == bytes else { throw AppleFailure.invalid }
+                return .object(["copied":.bool(true)])
+            }
+            return .object(["bytes":bytes])
+        }
+        let registry = AppleServiceRegistry([probe,files], session: { .interactive }, permits: { _, _ in true })
         let bridge = AppleDesktopBridge(workspace: workspace, device: device, registry: registry, connected: { true }) {
             [weak self] call in
             let response: AppleBridgeReply = try await client.post(["apple-bridge"], body: call)
             if call.action == .disconnect { self?.disconnected = true }
-            if call.action == .complete { self?.completed = true }
+            if call.action == .complete { self?.completed += 1 }
             if call.action == .check { self?.checked += 1 }
             return response
         }
         self.bridge = bridge
         bridge.start()
         for _ in 0..<170 {
-            if completed {
-                guard probe.calls.count == 1, checked >= 5, let call = probe.calls.first else { throw AppleFailure.invalid }
+            if completed == 2 {
+                guard files.calls.count == 1, probe.calls.count == 1, checked >= 8, let call = probe.calls.first else { throw AppleFailure.invalid }
                 return .string(call.invocation.operation)
             }
             try await Task.sleep(for: .milliseconds(100))
