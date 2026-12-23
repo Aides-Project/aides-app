@@ -398,10 +398,25 @@ struct WebDAVTests {
         let secondState = await service.store.snapshot()
         let secondSource = try secondState.pageConnector(#require(secondPages.first))
         await #expect(throws:ComponentAdapterError.denied) { try await agent(secondSource,cloud:false) }
-        let rotation: [String:CJ] = ["connection":.id(other),"secret":.string("rotated"),"scopes":.array([.string("dav.list")])]
-        await #expect(throws:(any Error).self) { try await manage("rotateAccount",rotation,as:remote.id) }
-        _ = try await manage("rotateAccount",rotation)
+        let original = try HostAccount.decode(#require(secondState.components.connections[other]))
+        let rotation: [String:CJ] = ["connection":.id(other),"workspaceID":.id(original.workspace),
+                                     "secret":.string("rotated"),"scopes":.array([.string("dav.list")])]
+        await #expect(throws:(any Error).self) { try await manage("rotateAccount",rotation,as:UUID()) }
+        let expanded = rotation.merging(["scopes":CJ.array([.string("dav.list"),.string("dav.replace")])]) { _,v in v }
+        await #expect(throws:(any Error).self) { try await manage("rotateAccount",expanded,as:remote.id) }
+        _ = try await manage("rotateAccount",rotation,as:remote.id)
+        let after = await service.store.snapshot()
+        let principal = try HostAccount.decode(#require(after.components.connections[other]))
+        #expect(principal.generation != original.generation && principal.scopes == ["dav.list"])
+        #expect(principal.owner == owner.id && principal.authorizedBy == remote.id)
+        #expect(throws:ComponentAdapterError.self) { try HostAccountVault(host:host).read(original) }
         try Data().write(to:root.appending(path:"rotated"))
+        let probe = CJ.object(["action":.string("probeAccount"),"connection":.id(other),
+            "workspaceID":.id(original.workspace),"revision":.int(after.contextRevision ?? 0),
+            "hostCapabilities":HostCapability.advertisement])
+        let outcome = try await OperationGateway(registry:registry).probeAccount(
+            probe,device:remote.id,service:service,transport:transport)
+        #expect(outcome == .object(["status":.string("verified")]))
         await #expect(throws:(any Error).self) { try await call("browse",group:secondPages) }
         let rotated = try await bindSecond()
         #expect(try await call("browse",group:rotated)["data"]?["status"] == .string("empty"))
