@@ -8,7 +8,8 @@ import Testing
 struct SMTPReplyTests {
     private static let archive = ProcessInfo.processInfo.environment["AIDES_TEST_REPLY_ARCHIVE"]
 
-    @Test(arguments:["reply-service","drop-reply-service","upgrade-reply-service"])
+    @Test(arguments:["reply-service","drop-reply-service","upgrade-reply-service",
+                     "sender-reply-service","inbox-reply-service","receive-reply-service","review-reply-service"])
     func pairedReply(_ scenario:String) async throws {
         try await IMAPTests().loopback { peer in
             try await MailComposeServiceTests().smtpLoopback { root,smtp in
@@ -102,12 +103,14 @@ struct SMTPReplyTests {
         let inbox = try await bind(incoming,address)
         let sender = try await bind(outgoing,address)
         func call(_ page:ComponentBinding,_ op:String,_ input:[String:CJ] = [:],key:UUID = UUID(),
-                  allow:Bool = true, device:UUID? = nil) async throws -> CJ {
-            try await service.invokePage(.object(["action":.string(op == "approve" ? "approve":"invoke"),
+                  allow:Bool = true, device:UUID? = nil, controls:[String:CJ] = [:]) async throws -> CJ {
+            let payload: [String:CJ] = ["action":.string(op == "approve" ? "approve":"invoke"),
                 "hostCapabilities":HostCapability.advertisement,"binding":.id(page.id),"version":.int(page.version),
                 "area":.id(area.id),"operation":.string(op),"approval":.id(key),"allow":.bool(allow),
                 "requestID":.id(key),"presentationVersion":.int(4),"readOnly":.bool(["inbox","identities"].contains(op)),
-                "input":.object(input)]),device:device ?? remote.id,delivery:delivery)
+                "input":.object(input)]
+            return try await service.invokePage(.object(payload.merging(controls) { _,value in value }),
+                                                device:device ?? remote.id,delivery:delivery)
         }
         func run(_ page:ComponentBinding,_ op:String,_ input:[String:CJ] = [:]) async throws -> CJ {
             let key = UUID()
@@ -157,7 +160,20 @@ struct SMTPReplyTests {
         for (key,value) in fields { #expect(reopened[key] == value) }
         let letter = try await stage()
         let key = UUID()
+        let forged: [String:CJ] = ["sendingPageID":.id(inbox.id),"pageGrant":.string("forged"),
+            "hostGrant":.string("forged"),"reviewer":.id(owner.id),"approver":.id(owner.id),
+            "serviceApprovers":.array([.id(owner.id)])]
+        for (name,value) in forged {
+            await #expect(throws:(any Error).self) { try await call(sender,"send",letter,key:key,controls:[name:value]) }
+            let tampered = letter.merging([name:value]) { _,value in value }
+            await #expect(throws:(any Error).self) { try await call(sender,"send",tampered,key:key) }
+        }
+        #expect(await service.store.snapshot().components.receipts[key] == nil)
         let waiting = try await call(sender,"send",letter,key:key)
+        for (name,value) in forged {
+            await #expect(throws:(any Error).self) { try await call(sender,"approve",key:key,controls:[name:value]) }
+        }
+        #expect(await service.store.snapshot().components.receipts[key]?["status"] == .string("waiting"))
         let summary = try waiting.field("summary")
         for marker in ["Original","first@example.test","second@example.test","blind@example.test","UIDVALIDITY 17","正文",
                        "SHA-256","<m@test.invalid>","Recheck IMAP","Same alias",address] {
@@ -183,6 +199,26 @@ struct SMTPReplyTests {
         _ = try await call(sender,"send",letter,key:send)
         if dropped {
             await #expect(throws:(any Error).self) { try await call(sender,"approve",key:send) }
+        } else if scenario == "review-reply-service" {
+            // The reviewer can approve but cannot claim the origin's response.
+            func decision(_ device:UUID, _ fields:[String:CJ]) async throws -> CJ {
+                let common: [String:CJ] = ["action":.string("approve"),"approval":.id(send),
+                    "binding":.id(sender.id),"version":.int(sender.version),"area":.id(area.id),
+                    "hostCapabilities":HostCapability.advertisement,"presentationVersion":.int(4)]
+                return try await service.invokePage(.object(common.merging(fields) { _,value in value }),
+                                                    device:device,delivery:delivery)
+            }
+            await #expect(throws:(any Error).self) { try await decision(owner.id,["allow":.bool(true)]) }
+            let details = try await decision(owner.id,["inspect":.bool(true)])
+            #expect(details["originDevice"] == .id(remote.id) && details["executionDevice"] == .id(owner.id))
+            let vote: [String:CJ] = ["allow":.bool(true),"reviewDigest":try #require(details["reviewDigest"])]
+            let approved = try await decision(owner.id,vote)
+            #expect(approved["status"] == .string("ok") && approved["data"] == nil)
+            await #expect(throws:(any Error).self) { try await decision(owner.id,vote) }
+            let pickup: [String:CJ] = ["pickup":.bool(true)]
+            await #expect(throws:(any Error).self) { try await decision(owner.id,pickup) }
+            #expect(try await decision(remote.id,pickup)["data"]?["status"] == .string("accepted"))
+            #expect(try await decision(remote.id,pickup)["data"] == nil)
         } else {
             let sent = try await call(sender,"approve",key:send)
             #expect(sent["data"]?["status"] == .string("accepted"))
@@ -202,9 +238,20 @@ struct SMTPReplyTests {
         let pending = UUID()
         _ = try await call(sender,"send",another,key:pending)
         try await service.store.update { state in
-            let id = try state.pageConnector(inbox).id
+            // Replacing either page or connector while keeping the same ID
+            // must invalidate the reviewed send before any network activity.
+            let replacement: UUID?
+            switch scenario {
+            case "sender-reply-service": replacement = sender.id
+            case "inbox-reply-service": replacement = inbox.id
+            case "review-reply-service": replacement = try state.pageConnector(sender).id
+            case "receive-reply-service": replacement = try state.pageConnector(inbox).id
+            default: replacement = nil
+            }
+            let id = try replacement ?? state.pageConnector(inbox).id
             let index = try #require(state.bindings?.firstIndex(where:{ $0.id == id }))
-            state.bindings?[index].enabled = false
+            if replacement != nil { state.bindings?[index].generation = UUID() }
+            else { state.bindings?[index].enabled = false }
         }
         let count = peer.calls.count
         await #expect(throws:(any Error).self) { try await call(sender,"approve",key:pending) }

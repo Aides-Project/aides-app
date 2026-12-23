@@ -613,6 +613,10 @@ extension AidesService {
     }
 
     func invokePage(_ p:CJ,device:UUID,delivery:ComponentDelivery = .init()) async throws -> CJ {
+        // These identifiers are derived exclusively from verified host state.
+        guard p["sendingPageID"] == nil, p["pageGrant"] == nil, p["hostGrant"] == nil,
+              p["reviewer"] == nil, p["approver"] == nil, p["serviceApprovers"] == nil
+        else { throw Abort(.badRequest) }
         let state = await store.snapshot()
         guard p["workspaceID"] == nil || (state.workspaceID != nil && p["workspaceID"]?.uuid == state.workspaceID) else {
             throw Abort(.conflict)
