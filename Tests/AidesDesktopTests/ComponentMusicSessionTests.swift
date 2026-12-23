@@ -69,7 +69,8 @@ struct ComponentMusicSessionTests {
             }
             if body["action"] == .string("page") { pageReads += 1; return .object(["page": page.content]) }
             requests.append(body)
-            if let op = body["operation"]?.stringValue, let action = Action(rawValue: op), action.review {
+            if let op = body["operation"]?.stringValue, Action(rawValue: op) != nil {
+                #expect(body["readOnly"] == .bool(false))
                 if spoof == "noApproval" { return response }
                 let encoder = JSONEncoder()
                 encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
@@ -103,6 +104,13 @@ struct ComponentMusicSessionTests {
             for _ in 0..<200 where session.busy { try await Task.sleep(for: .milliseconds(5)) }
             try #require(!session.busy)
         }
+        func approveRead(_ s: Session) async throws {
+            try await idle(s)
+            let pending = try #require(s.waiting)
+            try #require(["list", "search", "get"].contains(pending["review"]?.text("operation")))
+            s.decide(pending, allow: true)
+            try await idle(s)
+        }
         func reply(_ value: JSON) { response = .object(["status": .string("ok"), "data": value]) }
         func rows(_ entries: [JSON], detail: JSON? = nil, revision: String = "", start: Int = 0, more: Bool = false) {
             var value = JSON.object(["items": .array(entries), "next": .number(Double(start + entries.count)), "hasMore": .bool(more)])
@@ -113,7 +121,7 @@ struct ComponentMusicSessionTests {
             rows([song.updating("id", .string("s1")).updating("artist", .string("Artist A")), song])
             s.category(.song)
             s.browse(.list)
-            try await idle(s)
+            try await approveRead(s)
             s.choose(try #require(s.result?.rows.last))
         }
         func selectPlaylist(_ s: Session, revision: String = "revision", editable: Bool = true) async throws {
@@ -122,13 +130,13 @@ struct ComponentMusicSessionTests {
             s.category(.playlist)
             s.changeQuery("周末")
             s.browse(.search)
-            try await idle(s)
+            try await approveRead(s)
             let selected = try #require(s.result?.rows.last)
             s.choose(selected)
             #expect(s.playlist == nil)
             rows([], detail: row, revision: revision)
             s.details(selected)
-            try await idle(s)
+            try await approveRead(s)
             s.choose(try #require(s.result?.item))
         }
     }
@@ -143,7 +151,7 @@ struct ComponentMusicSessionTests {
         s.append()
         try await f.idle(s)
         let approval = try #require(s.waiting)
-        #expect(f.requests.count == 4)
+        #expect(f.requests.count == 7)
         #expect(f.requests.last?["input"] == .object(["id": .string("p2"), "selectedName": .string("Weekend 周末"),
             "revision": .string("revision"), "isPublic": .bool(true), "songID": .string("s2"),
             "songName": .string("Test title"), "artist": .string("Artist B")]))
@@ -157,12 +165,12 @@ struct ComponentMusicSessionTests {
         let saved = try #require(s.saved)
         s.choose(saved)
         s.append()
-        #expect(s.playlist == nil && f.requests.count == 5)
+        #expect(s.playlist == nil && f.requests.count == 8)
         f.rows([f.song], detail: f.playlist, revision: "new")
         s.details(saved)
-        try await f.idle(s)
+        try await f.approveRead(s)
         #expect(s.result?.revision == "new" && s.result?.rows.first?.id == "s2")
-        #expect(f.requests.last?["operation"] == .string("get"))
+        #expect(f.requests.dropLast().last?["operation"] == .string("get"))
     }
 
     @Test func noAppendForReadOnlyLargePlaylistsOrLimitedGrants() async throws {
@@ -183,7 +191,7 @@ struct ComponentMusicSessionTests {
         limited.append()
         limited.locate(try #require(limited.result?.item))
         #expect(limited.playlist == nil && limited.song == nil && !limited.busy)
-        #expect(f.requests.allSatisfy { ["list", "get", "search"].contains($0["operation"]?.stringValue) })
+        #expect(f.requests.compactMap { $0["operation"]?.stringValue }.allSatisfy { ["list", "get", "search"].contains($0) })
     }
 
     @Test func rejectSpoofedApprovalsAndMismatchedReadBack() async throws {
@@ -203,6 +211,39 @@ struct ComponentMusicSessionTests {
             s.create()
             #expect(!s.busy)
         }
+    }
+
+    @Test func outboundReadsRequireMatchingApprovalAndPermitRemotePickup() async throws {
+        let f = try Fixture(), s = try await f.open()
+        f.rows([f.song])
+        s.browse(.list)
+        try await f.idle(s)
+        #expect(s.result == nil && s.locked)
+        s.decide(try #require(s.waiting), allow: false)
+        try await f.idle(s)
+        #expect(!s.locked && s.result == nil && !s.uncertain)
+        s.changeQuery("雪")
+        s.browse(.search)
+        try await f.idle(s)
+        let pending = try #require(s.waiting)
+        #expect(pending["review"]?.text("arguments").contains("雪") == true)
+        await s.pickup(pending, interval: .milliseconds(1))
+        try await f.idle(s)
+        #expect(s.result?.rows.first?.name == "Test title")
+        #expect(f.requests.last?["pickup"] == .bool(true))
+        for bad in ["id", "effects", "arguments", "device", "noApproval"] {
+            f.spoof = bad
+            s.browse(.list)
+            try await f.idle(s)
+            #expect(s.waiting == nil && s.result == nil && !s.uncertain)
+        }
+        f.spoof = nil
+        s.browse(.list)
+        try await f.idle(s)
+        let stale = try #require(s.waiting)
+        s.expire(now: .now.advanced(by: .seconds(601)))
+        s.decide(stale, allow: true)
+        #expect(!s.busy && !s.uncertain && s.result == nil)
     }
 
     @Test func privateCreationCancellationAndOtherDevicePickup() async throws {
@@ -260,22 +301,22 @@ struct ComponentMusicSessionTests {
         f.rows([f.playlist], more: true)
         s.category(.playlist)
         s.browse(.list)
-        try await f.idle(s)
+        try await f.approveRead(s)
         let stale = try #require(s.result?.rows.first)
         f.rows([f.playlist.updating("id", .string("second"))], start: 1)
         s.move(forward: true)
-        try await f.idle(s)
+        try await f.approveRead(s)
         #expect(s.result?.offset == 1)
         s.locate(stale)
         s.details(stale)
         #expect(!s.busy)
         f.rows([f.playlist], more: true)
         s.move(forward: false)
-        try await f.idle(s)
+        try await f.approveRead(s)
         let video = f.song.updating("kind", .string("video")).updating("id", .string("video"))
         f.rows([video, f.song], detail: f.playlist)
         s.details(stale)
-        try await f.idle(s)
+        try await f.approveRead(s)
         let entry = try #require(s.result?.rows.first)
         s.locate(entry)
         s.choose(entry)
@@ -291,7 +332,7 @@ struct ComponentMusicSessionTests {
         #expect(s.result?.rows.first == stale && !s.canGoBack)
         f.rows([f.playlist], detail: f.playlist)
         s.details(stale)
-        try await f.idle(s)
+        try await f.approveRead(s)
         #expect(s.result == nil && s.message != nil)
     }
 
@@ -301,11 +342,11 @@ struct ComponentMusicSessionTests {
         f.generation = UUID()
         await f.client.refresh(force: true)
         s.locate(try #require(s.song))
-        #expect(!s.current && f.requests.count == 1)
+        #expect(!s.current && f.requests.count == 2)
         let other = try await f.open()
         other.browse(.list)
         other.close()
         try await f.idle(other)
-        #expect(other.result == nil && !other.current && f.requests.count == 1)
+        #expect(other.result == nil && !other.current && f.requests.count == 2)
     }
 }

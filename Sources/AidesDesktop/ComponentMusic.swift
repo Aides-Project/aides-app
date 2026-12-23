@@ -14,7 +14,7 @@ extension ComponentClient {
 enum ComponentMusicAction: String, CaseIterable {
     case list, search, get, open, createplaylist, append
 
-    var review: Bool { self == .open || self == .createplaylist || self == .append }
+    var mutation: Bool { self == .open || self == .createplaylist || self == .append }
     var template: ComponentJSON {
         let keys: [String]
         switch self {
@@ -37,7 +37,8 @@ enum ComponentMusicAction: String, CaseIterable {
               let action = page.action(rawValue), action.text("operation") == rawValue, action["input"] == template,
               let op = client.nativeHostOperation(action, page: binding),
               let route = AppleRoute.resolve(op, caller: "view"), route.profile == "apple.music",
-              route.requiresApproval == review, let schema = op["input"]?["properties"]?.objectValue,
+              route.requiresApproval == mutation, route.effects.contains("outbound"),
+              let schema = op["input"]?["properties"]?.objectValue,
               let expected = template.objectValue else { return false }
         return expected.keys.allSatisfy { schema[$0] != nil }
     }
