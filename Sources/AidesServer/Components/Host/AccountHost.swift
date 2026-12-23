@@ -6,7 +6,12 @@ enum AccountHost {
         guard request.action == "status", request.input == .object([:]), let host = request.host
         else { throw ComponentAdapterError.invalid }
         let account = try await request.account()
-        let secret = try? HostAccountVault(host:host).read(account)
+        var secret = try? HostAccountVault(host:host).read(account)
+        if ComponentOAuthService.required(entry:account.entry,declaration:account.declaration,
+                                          origin:account.origin,endpoint:account.endpoint) {
+            let provider = await OAuthCoordinator.current.profile(origin:account.origin,declaration:account.declaration)
+            secret = secret.flatMap { provider?.accepts($0,for:account) == true ? $0 : nil }
+        }
         try await request.check()
         // Local credential availability only. Never ping a provider from a
         // read-only status operation, or return names, endpoints or IDs.
@@ -69,9 +74,23 @@ extension ServerState {
     func checkConnection(_ row: CJ, id: UUID, operation: CJ, definition: CJ) throws {
         guard let declaration = operation["connection"] else { return }
         let host = operation["execution"]?["adapter"] == .string("host")
-        if row["generation"] == nil && !host { return } // Legacy HTTP account
+        if row["generation"] == nil && !host {
+            // Existing legacy HTTP accounts remain removable, but cannot
+            // supply a raw API key to an OAuth-only host.
+            guard !ComponentOAuthService.required(entry:row["entry"]?.text ?? "",declaration:declaration.text,
+                                                   origin:row["origin"]?.text ?? "")
+            else { throw ComponentAdapterError.denied }
+            return
+        }
         let account = try HostAccount.decode(row)
         try account.validateOwner(in:self)
+        // Official routes already enforce their authentication method. A
+        // custom endpoint on an older WebDAV / mail grant must not alias one.
+        if let endpoint = account.endpoint,
+           ComponentOAuthService.required(entry:account.entry,declaration:account.declaration,
+                                          origin:account.origin,endpoint:endpoint) {
+            throw ComponentAdapterError.denied
+        }
         guard host, account.id == id, declaration == .string(account.declaration),
               !account.expired || operation["execution"]?["capability"] == .string("account"),
               definition["connections"]?.list.first(where:{ $0["id"] == declaration })?["origin"] == .string(account.origin)

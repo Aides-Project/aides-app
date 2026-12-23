@@ -9,12 +9,7 @@ enum VercelService: ServiceAdapter {
     static let installed: OAuthProvider? = nil
     static let routes: [ServiceRoute] = installed == nil ? [] : readRoutes
 
-    static func matches(_ declaration: String, origin: String, endpoint: String?) -> Bool {
-        declaration.lowercased() == "vercel" || [origin, endpoint].compactMap { $0 }.contains {
-            URLComponents(string: $0)?.host?.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".")) == "api.vercel.com"
-        }
-    }
-    static let origin = "https://api.vercel.com"
+    static let origin = ComponentOAuthService.vercel.origin
 
     static func route(_ name: String, _ scopes: Set<String> = [], inputs: Set<String> = [],
                       callers: Set<String> = ["view", "agent"]) -> ServiceRoute {

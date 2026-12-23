@@ -87,11 +87,13 @@ struct HostAccount: Codable, Equatable, Sendable {
         try Self.validate(subject,limit:512)
         try Self.validateAddress(origin,origin:true)
         if let endpoint { try Self.validateAddress(endpoint,origin:false) }
-        // Vercel API terms do not permit collection of end-user credentials.
-        // Also applies on rotation and when a connector aliases the API host.
-        if VercelService.matches(declaration, origin: origin, endpoint: endpoint) {
-            guard oauth, VercelService.installed != nil, declaration == "vercel",
-                  origin == VercelService.origin, endpoint == nil else { throw ComponentAdapterError.denied }
+        // Also applies on rotation. The verified browser callback is the
+        // only registration path, even when no provider is currently installed.
+        if ComponentOAuthService.required(entry:entry,declaration:declaration,origin:origin,endpoint:endpoint) {
+            guard oauth, endpoint == nil, !privateNetwork,
+                  declaration != "vercel" || VercelService.installed != nil,
+                  ComponentOAuthService.matches(entry:entry,declaration:declaration,origin:origin)
+            else { throw ComponentAdapterError.denied }
         }
         guard oauth ? method == "oauth" : ["token","appPassword"].contains(method),
               p["privateNetwork"] == nil || p["privateNetwork"]?.boolValue != nil,
@@ -109,11 +111,7 @@ struct HostAccount: Codable, Equatable, Sendable {
         switch declaration {
         case "notion": try NotionService.validateAccount(self)
         case "webdav": _ = try WebDAVService.endpoint(self)
-        case "onedrive":
-            guard oauth, origin == OutlookOAuth.origin, endpoint == nil, !privateNetwork else {
-                throw ComponentAdapterError.denied
-            }
-            _ = try OneDriveOAuth.requested(scopes)
+        case "onedrive": _ = try OneDriveOAuth.requested(scopes)
         case "imap", "icloud": _ = try IMAPClient.endpoint(self)
         case "smtp", "icloudsmtp": _ = try SMTPClient.endpoint(self)
         default: break

@@ -377,6 +377,8 @@ extension OperationGateway {
                 guard current.devices?.host == device else { throw Abort(.forbidden) }
                 let key = try p.identifier("installation"), entry = try p.field("entry"), secret = try p.field("secret")
                 let origin = try p.field("origin")
+                guard !ComponentOAuthService.required(entry:entry,declaration:"",origin:origin)
+                else { throw ComponentAdapterError.denied }
                 guard secret.utf8.count <= 8192, !secret.contains(where: { $0.isNewline }),
                       let package = current.installed?[key.uuidString],
                       let connector = package.manifest.connectors?.first(where:{ $0.id == entry }),
@@ -484,8 +486,11 @@ extension OperationGateway {
             old = nil
         }
         let secret: HostAccountSecret
-        if let oauth { secret = oauth }
-        else {
+        if let oauth {
+            guard let provider = await OAuthCoordinator.current.profile(origin:account.origin,declaration:account.declaration),
+                  provider.accepts(oauth,for:account) else { throw ComponentAdapterError.denied }
+            secret = oauth
+        } else {
             guard p["expiresAt"] == nil || p["expiresAt"]?.intValue != nil else { throw ComponentAdapterError.invalid }
             secret = try HostAccountSecret(access:p.field("secret"),expiresAt:p["expiresAt"]?.intValue)
         }
