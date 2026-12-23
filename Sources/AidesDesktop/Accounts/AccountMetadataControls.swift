@@ -188,7 +188,7 @@ struct AccountMetadataEditor: View {
                     .disabled(!dirty || !draft.valid || !current || client.busy || saving || failed)
             }
         }
-        .padding(20).frame(minWidth: 370, idealWidth: 480, minHeight: 410, idealHeight: 480)
+        .padding(20).frame(minWidth: 370, idealWidth: 480, minHeight: 410, idealHeight: 540)
         .interactiveDismissDisabled(dirty || saving)
         .alert(L10n.text("Discard unsaved changes?"), isPresented: $discard) {
             Button(L10n.text("Keep editing"), role: .cancel) {}
