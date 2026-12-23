@@ -245,8 +245,9 @@ struct OAuthProvider: Sendable {
             // The issuer may have minted a grant even when its principal,
             // scope, or local authorization no longer passes validation.
             if let access = body["access_token"]?.stringValue {
-                _ = await revokeGrant(access:access,refresh:body["refresh_token"]?.stringValue,
-                                      registration:registration,transport:transport)
+                let outcome = await revokeGrant(access:access,refresh:body["refresh_token"]?.stringValue,
+                                                registration:registration,transport:transport)
+                if error is OAuthInterruptedRotation { throw OAuthInterruptedRotation(outcome:outcome) }
             }
             throw error
         }
