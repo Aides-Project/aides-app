@@ -5,7 +5,7 @@ import Testing
 import Synchronization
 @testable import AidesServer
 
-private struct ActionFixture {
+struct ActionFixture {
     let base: OperationFixture
     let model: ModelProfile
     let registry: ComponentRegistry
@@ -125,6 +125,13 @@ private struct ActionFixture {
         return try await TurnSession(pin, latest: { await active.store.snapshot() }, work: work,
             model: model, registry: registry, base: context, recovering: service != nil,
             componentStore: active.store, componentHost: active.host, delivery: delivery)
+    }
+
+    func proposeChange() async throws {
+        var session = try await turn()
+        let prompt = try session.plan(.lookup, model:model).input.reviewableText()
+        let command = try tool(prompt, "o2", #"{"revision":0,"records":[{"id":"new","title":"Study"}]}"#)
+        await #expect(throws:ApprovalWait.self) { try await session.evaluate(command, latest:latest) }
     }
 
     func review(allow: Bool) async throws -> OperationDecision {
