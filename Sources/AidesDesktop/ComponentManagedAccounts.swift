@@ -1,0 +1,192 @@
+import AidesCore
+import SwiftUI
+
+struct ComponentManagedAccounts: View {
+    let workspace: Workspace
+    let client: ComponentClient
+    let revision: Int
+    @Binding var confirmation: ComponentConfirmation?
+    @Binding var receipt: MailDisconnectReceipt?
+    @Binding var error: String?
+
+    enum Access: Equatable {
+        case loading, legacy, workspace(UUID), unavailable
+
+        static func resolve(_ response: ComponentJSON, revision: Int, workspace: UUID?, catalog: ComponentJSON?) -> Self {
+            guard response["revision"]?.intValue == revision else { return .unavailable }
+            guard response["workspaceAccounts"] != nil else { return .legacy }
+            guard response.flag("workspaceAccounts"), let workspace,
+                  catalog?["workspaceID"]?.stringValue.flatMap(UUID.init(uuidString:)) == workspace else {
+                return .unavailable
+            }
+            return .workspace(workspace)
+        }
+    }
+
+    @ViewState private var access = Access.loading
+
+    var body: some View {
+        Section {
+            if workspace.componentAccountChannel == nil {
+                Text(L10n.text("Reconnect in Settings → Server to manage components."))
+            } else {
+                Text(verbatim: workspace.accountDevices)
+                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+                switch access {
+                case .loading:
+                    ProgressView().controlSize(.small)
+                case .unavailable:
+                    Text(L10n.text("Could not check account access. Reload to confirm the workspace and permissions."))
+                        .foregroundStyle(DesktopWarning())
+                case .legacy, .workspace:
+                    if access == .legacy {
+                        Text(L10n.text("Update the App Server to test connections and replace credentials from any paired device."))
+                            .desktopUIFont(.callout).foregroundStyle(.secondary)
+                    }
+                    ForEach(client.connections, id: \.fieldID) { account in
+                        ManagedAccountRow(workspace: workspace, client: client, account: account, revision: revision,
+                                          access: access) { requestDisconnect(account) }
+                    }
+                }
+            }
+        } header: {
+            DesktopSectionHeader(L10n.text("Connected accounts"))
+        }
+        .task(id: client.activityStamp) {
+            access = .loading
+            guard workspace.componentAccountChannel != nil else { return }
+            do {
+                let response = try await client.request("revision")
+                access = Access.resolve(response, revision: revision, workspace: workspace.currentWorkspaceID,
+                                        catalog: client.catalog)
+            } catch {
+                if !Task.isCancelled { access = .unavailable }
+            }
+        }
+    }
+
+    private func requestDisconnect(_ account: ComponentJSON) {
+        let mode = access
+        let summary = [workspace.accountDevices, account.disconnectSummary].joined(separator: "\n")
+        confirmation = ComponentConfirmation(title: L10n.text("Disconnect account?"), summary: summary,
+            button: L10n.text("Disconnect"), destructive: true) {
+            guard workspace.componentAccountChannel != nil, mode == access else { throw CancellationError() }
+            let id: UUID?
+            switch mode {
+            case .workspace(let expected):
+                guard expected == workspace.currentWorkspaceID else { throw CancellationError() }
+                id = expected
+            case .legacy: id = nil
+            default: throw CancellationError()
+            }
+            do {
+                let result = try await client.disconnectAccount(account, at: revision, workspace: id)
+                receipt = MailDisconnectReceipt(account: account, result: result)
+                if receipt == nil, account.text("method") == "oauth", result.text("provider") != "accepted" {
+                    error = L10n.text("The workspace disconnected this account. Revocation was not confirmed. Revoke access with the provider.")
+                }
+            } catch {
+                self.error = L10n.text("Disconnect was not confirmed. Reload to check the account before trying again.")
+            }
+        }
+    }
+}
+
+extension Workspace {
+    var accountDevices: String {
+        let initiator = deviceID.map { deviceLabel($0) } ?? L10n.text("This Mac")
+        let host = files.board.host.map { deviceLabel($0) } ?? L10n.text("Workspace host")
+        return L10n.text("Managing from \(initiator). Credentials stay on \(host).")
+    }
+}
+
+struct ManagedAccountRow: View {
+    let workspace: Workspace
+    let client: ComponentClient
+    let account: ComponentJSON
+    let revision: Int
+    let access: ComponentManagedAccounts.Access
+    let disconnect: () -> Void
+
+    @ViewState var expanded = false
+    @ViewState private var review: ComponentAccountReview?
+    @ViewState private var failed = false
+    @ViewState private var testing = false
+    @ViewState private var testResult: ComponentAccountReview.Result?
+    @ViewState private var editing = false
+
+    private var installation: ComponentJSON? {
+        client.installations.first { $0["id"] == account["installation"] }
+    }
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $expanded) {
+            VStack(alignment: .leading, spacing: 8) {
+                if let installation {
+                    Label(installation.packageLabel, systemImage: installation.componentSymbol).desktopUIFont(.callout)
+                }
+                Text(verbatim: account.accountDetail).desktopUIFont(.callout).foregroundStyle(.secondary)
+                if let review {
+                    Text(review.status.message).desktopUIFont(.callout)
+                    if review.allowsReplacement, review.status == .connected {
+                        Text(L10n.text("The host will contact this service to test the credential without changing your data."))
+                            .desktopUIFont(.caption).foregroundStyle(.secondary)
+                    }
+                    if let testResult {
+                        Text(testResult.message).desktopUIFont(.callout).accessibilityIdentifier("account-test-result")
+                    }
+                } else if failed {
+                    Text(L10n.text("Could not check account access. Reload to confirm the workspace and permissions."))
+                        .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                } else if access != .legacy {
+                    ProgressView().controlSize(.small)
+                }
+                ViewThatFits(in: .horizontal) {
+                    HStack { controls }
+                    VStack(alignment: .leading) { controls }
+                }
+            }
+        } label: {
+            Text(verbatim: account.fieldName + " · " + String(account.fieldID.prefix(8)))
+                .accessibilityIdentifier("component-account-" + account.fieldID)
+        }
+        .task(id: expanded) {
+            review = nil
+            testResult = nil
+            failed = false
+            guard expanded, case .workspace(let workspaceID) = access else { return }
+            do { review = try await client.accountReview(account, workspace: workspaceID, at: revision) }
+            catch { if !Task.isCancelled { failed = true } }
+        }
+        .task(id: testing) {
+            guard testing, let review else { return }
+            defer { testing = false }
+            do { testResult = try await client.testCredential(review) }
+            catch { if !Task.isCancelled { testResult = .failed } }
+        }
+        .onChange(of: expanded) { if !expanded { testing = false } }
+        .sheet(isPresented: $editing) {
+            if let review { ReplaceComponentHTTPToken(workspace: workspace, client: client, review: review) }
+        }
+    }
+
+    @ViewBuilder private var controls: some View {
+        if let review, review.allowsReplacement && review.status == .connected {
+            Button(L10n.text("Test connection")) {
+                testResult = nil
+                testing = true
+            }.disabled(testing).accessibilityIdentifier("test-component-account-" + account.fieldID)
+            if testing { ProgressView().controlSize(.small) }
+        }
+        if let installation, !installation.flag("invalid"), !installation.flag("incompatible") {
+            if let review, review.legacyHTTP, review.allowsReplacement {
+                Button(L10n.text("Replace credential…")) { editing = true }.disabled(testing)
+            } else if account.allowsCredentialReplacement,
+                      review?.allowsReplacement == true || (access == .legacy && workspace.componentAccountChannel == .local) {
+                ReplaceComponentAccount(workspace: workspace, client: client, revision: revision,
+                                        item: installation, account: account).disabled(testing)
+            }
+        }
+        Button(L10n.text("Disconnect"), role: .destructive, action: disconnect)
+    }
+}

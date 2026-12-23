@@ -29,9 +29,10 @@ struct ComponentLogSession: Equatable {
     var widget: Bool { action == nil }
 
     @MainActor
-    init?(client: ComponentClient, binding: ComponentJSON, visible: Bool, localHost: Bool) {
+    init?(client: ComponentClient, binding: ComponentJSON, visible: Bool, localHost: Bool,
+          pairedRead: Bool = false) {
         let kind = binding.text("kind")
-        guard visible, localHost, client.areaEnabled, client.project == nil,
+        guard visible, localHost || pairedRead, client.areaEnabled, client.project == nil,
               ["view", "widget"].contains(kind), client.pages(kind).contains(binding),
               binding["widgetLayout"]?.flag("hidden") != true,
               let link = client.bindings.first(where: { $0["id"] == binding["connector"] }),

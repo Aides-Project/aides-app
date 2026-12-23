@@ -1,4 +1,13 @@
 {
+  "Reconnect to the workspace host to manage model credentials. Remote connections require HTTPS.": "请重新连接工作区主机以管理模型凭据。远程连接需要 HTTPS。",
+  "Sign in using the browser on this Mac.": "请在这台 Mac 的浏览器中登录。",
+  "Sign in using the browser on this Mac. Enable the connection separately to use its models.": "请在这台 Mac 的浏览器中登录。新连接需要单独启用才能使用其模型。",
+  "Update the workspace host to sign in to ChatGPT from this Mac.": "请更新工作区主机上的 Aides，之后即可从这台 Mac 登录 ChatGPT。",
+  "ChatGPT sign-in was declined.": "已拒绝 ChatGPT 登录请求。",
+  "ChatGPT sign-in was cancelled.": "已取消 ChatGPT 登录。",
+  "Could not open the browser on this Mac.": "无法在这台 Mac 上打开浏览器。",
+  "Could not receive sign-in on this Mac. Close other sign-in windows and try again.": "这台 Mac 无法接收登录结果。请关闭其他登录窗口后重试。",
+  "Could not confirm ChatGPT sign-in. Check the connection list before trying again.": "无法确认 ChatGPT 登录结果。请先检查连接列表，再决定是否重试。",
   "This Mac stores the credentials and sends model requests for the workspace.": "这台 Mac 负责保管工作区的凭据并发送模型请求。",
   "You’re connecting from this Mac. The workspace host ([[1]]) stores the credentials and sends model requests.": "你正在这台 Mac 上连接。工作区主机（[[1]]）负责保管凭据并发送模型请求。",
   "The provider rejected this key. Check the key and try again.": "服务商未接受此密钥。请核对密钥后重试。",

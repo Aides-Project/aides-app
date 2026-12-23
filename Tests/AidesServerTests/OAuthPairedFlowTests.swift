@@ -69,6 +69,7 @@ private struct PairedWorkspace {
         let query = Dictionary(uniqueKeysWithValues:(url.queryItems ?? []).map { ($0.name,$0.value ?? "") })
         #expect(query["code_challenge_method"] == "S256")
         #expect(query["code_verifier"] == nil && query["client_secret"] == nil)
+        #expect(result["authorizationURL"] == .string("https://origin.test/authorize"))
         #expect(result["issuer"] == .string("https://origin.test") && result["callbackPath"] == .string("/oauth/demo"))
         let state = try #require(query["state"])
         let redirect = try #require(query["redirect_uri"])
@@ -119,6 +120,7 @@ struct OAuthPairedFlowTests {
         try await fixture { x in
             let profiles = try await x.request("oauthProfiles")
             #expect(profiles["clientCallback"] == .bool(true))
+            #expect(profiles["profiles"]?.list.first?["authorizationURL"] == .string("https://origin.test/authorize"))
             #expect(profiles["profiles"]?.list.first?["callbackPath"] == .string("/oauth/demo"))
             let a = try await x.begin()
             let b = try await x.begin(["name":.string("Another")],device:x.other.id)
@@ -191,7 +193,7 @@ struct OAuthPairedFlowTests {
         }
     }
 
-    @Test(arguments:["cancel","cancelRequest","revoke","replace"])
+    @Test(arguments:["cancel","cancelRequest","revoke","replace","vault"])
     func exchangeRace(_ reason: String) async throws {
         try await fixture { x in
             let a = try await x.begin()
@@ -212,6 +214,11 @@ struct OAuthPairedFlowTests {
                     state.tokenOwners = state.tokenOwners.filter { $0.value != x.client }
                 }
                 await OAuthCoordinator.current.invalidate(store:x.store,device:x.client)
+            case "vault":
+                // Refuse publication into an improperly protected temporary vault.
+                let vault = x.accounts.service.host.directory.appending(path:"credentials/host-accounts")
+                try FileManager.default.createDirectory(at:vault,withIntermediateDirectories:true)
+                try FileManager.default.setAttributes([.posixPermissions:0o755],ofItemAtPath:vault.path)
             default:
                 try await x.store.update { $0.installed?[x.accounts.installation.uuidString]?.generation = UUID() }
             }
@@ -220,6 +227,10 @@ struct OAuthPairedFlowTests {
             #expect(await x.gate.count == 1)
             #expect(await x.store.snapshot().components.connections.isEmpty)
             #expect(try String(contentsOf:x.root.appending(path:"revoke"),encoding:.utf8) == "old")
+            if reason == "vault" {
+                let vault = x.accounts.service.host.directory.appending(path:"credentials/host-accounts")
+                #expect(try FileManager.default.contentsOfDirectory(atPath:vault.path).isEmpty)
+            }
         }
     }
 }

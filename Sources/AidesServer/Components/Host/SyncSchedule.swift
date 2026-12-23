@@ -68,16 +68,47 @@ struct SyncLease: Sendable {
 
 extension ServerState {
     mutating func retireSyncs(binding: UUID? = nil, device: UUID? = nil) {
-        for (key, raw) in components.rules where raw["network"] == .bool(true) &&
-            ((binding != nil && raw["binding"]?.uuid == binding) || (device != nil && raw["device"]?.uuid == device)) {
-            components.sync?[key] = nil
-            guard var rule = try? automation(raw) else { components.rules[key] = nil; continue }
-            rule.clearSync()
-            rule.enabled = false
-            rule.pending.removeAll()
-            rule.current = nil
-            rule.status = .revoked
+        // The device revocation transaction also fences non-network rules
+        // and undelivered notices before the next dispatcher tick.
+        var changed = false
+        for (key, raw) in components.rules {
+            let affected = binding != nil && raw["network"] == .bool(true) && raw["binding"]?.uuid == binding
+            guard affected || device != nil else { continue }
+            guard var rule = try? automation(raw) else {
+                if affected || ["device","executor","recipient","approvedBy"].contains(where: { raw[$0]?.uuid == device }) {
+                    components.sync?[key] = nil
+                    components.rules[key] = nil
+                    changed = true
+                }
+                continue
+            }
+            if !affected, let device, rule.device != device, rule.executor != device,
+               rule.recipient != device, rule.approvedBy != device {
+                // Removing an unrelated administrator only cancels their
+                // own manual events, not the independently scheduled grant.
+                let pending = rule.pending.count
+                rule.pending.removeAll { $0.requestedBy == device }
+                let current = rule.events.first { $0.id == rule.current }?.requestedBy == device
+                guard pending != rule.pending.count || current else { continue }
+                if current {
+                    rule.current = nil
+                    components.sync?[key] = nil
+                    rule.clearSync()
+                }
+                if rule.current == nil { rule.status = rule.pending.isEmpty ? .ready : .queued }
+            } else {
+                components.sync?[key] = nil
+                rule.clearSync()
+                rule.notification?.reset(at:.now)
+                rule.enabled = false
+                rule.pending.removeAll()
+                rule.current = nil
+                rule.status = .revoked
+            }
+            rule.version += 1
             components.rules[key] = try? .encoding(rule)
+            changed = true
         }
+        if changed, device != nil { contextRevision = (contextRevision ?? 0) + 1 }
     }
 }

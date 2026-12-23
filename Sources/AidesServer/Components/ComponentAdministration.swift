@@ -179,7 +179,7 @@ extension ServerState {
         let connections = components.connections.compactMap { id,row -> CJ? in
             guard project == nil || scopedAccounts.contains(id) else { return nil }
             if row["generation"] != nil { return try? HostAccount.decode(row).projection }
-            return row
+            return .object((row.objectValue ?? [:]).filter { ["id","name","entry","origin","installation"].contains($0.key) })
         }
         return .object(["hostCapabilities":HostCapability.advertisement,
                         "workspaceID":workspaceID.map(CJ.id) ?? .null, "memberships":.bool(true),"backgroundUpdates":.bool(true),
@@ -201,6 +201,12 @@ extension ServerState {
         guard bindingInTime(id), let binding = bindings?.first(where:{ $0.id == id && $0.enabled }),
               componentsAllowed(binding), installed?[binding.component]?.definitions != nil else { throw Abort(.forbidden) }
         try requireArea(binding.area)
+        if let settings = components.settings[id] {
+            if let target = settings["directoryTarget"]?.uuid { try requireResourceTarget(target) }
+            for grant in try HostFileSelection.grants(settings).values {
+                if let target = grant.target { try requireResourceTarget(target) }
+            }
+        }
         return binding
     }
 
@@ -229,7 +235,13 @@ extension ServerState {
         }
     }
 
-    mutating func saveBinding(_ raw:CJ, registry:ComponentRegistry) throws {
+    private func requireResourceTarget(_ target: UUID) throws {
+        try requirePairedDevice(target)
+        guard devices?.host == target else { throw Abort(.forbidden) }
+    }
+
+    mutating func saveBinding(_ raw:CJ, registry:ComponentRegistry, device:UUID? = nil) throws {
+        if let device { try requirePairedDevice(device) }
         let installation = try raw.identifier("installation")
         let area = try raw.identifier("area")
         let entry = try raw.field("entry")
@@ -266,15 +278,31 @@ extension ServerState {
                     }
                 }
             }
+            if let previous = components.settings[b.id], previous["connection"]?.uuid != raw["connection"]?.uuid {
+                // Do not inherit a different account's local uploads or save destinations.
+                let replaced = Set(raw["revokeFiles"]?.strings ?? []).union(raw["fileTokens"]?.objectValue?.keys.map { $0 } ?? [])
+                guard try Set(HostFileSelection.grants(previous).keys).isSubset(of: replaced),
+                      previous["directoryID"] == nil || raw["revokeDirectory"] == .bool(true) ||
+                        raw["directoryToken"]?.uuid != nil else { throw Abort(.forbidden) }
+            }
             if raw["fileTokens"] != nil || components.settings[b.id]?["fileGrants"] != nil {
                 guard definition?["operations"]?.list.contains(where: {
                     $0["execution"]?["adapter"] == .string("host") &&
                         ["file","format"].contains($0["execution"]?["capability"]?.text ?? "")
                 }) == true else { throw ComponentAdapterError.denied }
+                var selected: [String: ComponentFileGrant] = [:]
+                for (role, token) in raw["fileTokens"]?.objectValue ?? [:] {
+                    guard let id = token.uuid else { throw Abort(.badRequest) }
+                    if let (choice, pin) = try consumeResource(id, role: role, device: device, binding: b, raw: raw) {
+                        selected[role] = try choice.grant(pin, binding: b, previous: raw["id"]?.uuid)
+                    }
+                }
                 try HostFileSelection.edit(raw, prior: components.settings[b.id] ?? .object([:]), binding: b,
                                            registry: registry, fields: &fields,
-                                           metricResource: ComponentCellMetric.resource(in: definition), target: devices?.host)
+                                           metricResource: ComponentCellMetric.resource(in: definition),
+                                           target: devices?.host, selected: selected)
             }
+            var selection: ResourceChoice?
             if raw["revokeDirectory"] == .bool(true) {
                 guard raw["directoryToken"] == nil else { throw Abort(.badRequest) }
                 components.directories[b.id] = nil
@@ -286,15 +314,27 @@ extension ServerState {
                 }.compactMap { $0["id"]?.text } ?? []
                 fields["operations"] = .array((raw["operations"]?.strings ?? []).filter { !local.contains($0) }.map(CJ.string))
             } else if let token = raw["directoryToken"]?.uuid {
-                let file = registry.data.appending(path:token.uuidString+".directory")
-                let grant = try JSONDecoder().decode(CJ.self,from:LocalImport.read(file,limit:8192))
-                try FileManager.default.removeItem(at:file)
-                let url = URL(fileURLWithPath:try grant.field("path")).standardizedFileURL
-                guard url.resolvingSymlinksInPath().path == url.path, !registry.workspace.path.hasPrefix(url.path+"/"),
-                      !url.path.hasPrefix(registry.workspace.path), url.path != "/" else { throw Abort(.forbidden) }
-                fields["directoryID"] = .string(try ComponentAdapterHost.directoryID(url))
-                components.directories[b.id] = url.path
-            } else { fields["directoryID"] = components.settings[b.id]?["directoryID"] }
+                let pin: ComponentFilePin
+                if let (choice, value) = try consumeResource(token, role: "directory", device: device, binding: b, raw: raw) {
+                    selection = choice
+                    pin = value
+                } else {
+                    let file = registry.data.appending(path:token.uuidString+".directory")
+                    let grant = try JSONDecoder().decode(CJ.self,from:LocalImport.read(file,limit:8192))
+                    guard grant["request"] == nil else { throw Abort(.forbidden) }
+                    try FileManager.default.removeItem(at:file)
+                    let url = URL(fileURLWithPath:try grant.field("path")).standardizedFileURL
+                    guard url.resolvingSymlinksInPath().path == url.path, !registry.workspace.path.hasPrefix(url.path+"/"),
+                          !url.path.hasPrefix(registry.workspace.path), url.path != "/" else { throw Abort(.forbidden) }
+                    pin = try .choose(url, directory: true)
+                }
+                fields["directoryID"] = .string(pin.identity)
+                fields["directoryTarget"] = devices?.host.map(CJ.id)
+                components.directories[b.id] = pin.root.path
+            } else {
+                fields["directoryID"] = components.settings[b.id]?["directoryID"]
+                fields["directoryTarget"] = components.settings[b.id]?["directoryTarget"]
+            }
             // A fresh local folder choice is required to pin any new executable.
             // Unrelated edits cannot silently approve a replacement binary.
             var pins = [String:CJ]()
@@ -312,7 +352,9 @@ extension ServerState {
                         host.resource = .object(["directoryID":identity])
                         let bytes = try host.localMCPProgram(program)
                         item["program"] = .string(program)
-                        item["digest"] = .string(ComponentAdapterHost.digest(bytes))
+                        let digest = ComponentAdapterHost.digest(bytes)
+                        if let selection, selection.programs[program] != digest { throw Abort(.conflict) }
+                        item["digest"] = .string(digest)
                     } else {
                         guard let old = components.settings[b.id]?["mcpPins"]?[name],
                               old["schema"] == item["schema"], old["program"] == .string(program),

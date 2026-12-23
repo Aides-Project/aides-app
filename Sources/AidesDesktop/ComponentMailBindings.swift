@@ -56,9 +56,16 @@ extension ComponentJSON {
 }
 
 extension ComponentClient {
-    func disconnectAccount(_ account: ComponentJSON, at revision: Int) async throws -> ComponentJSON {
+    func disconnectAccount(_ account: ComponentJSON, at revision: Int, workspace: UUID? = nil) async throws -> ComponentJSON {
         guard connections.contains(account) else { throw ServerError.invalidResponse }
-        return try await change("disconnect",["connection":.string(account.fieldID)],at:revision)
+        var fields: Payload = ["connection": .string(account.fieldID)]
+        if let workspace {
+            guard let id = catalog?["workspaceID"]?.stringValue, UUID(uuidString: id) == workspace else {
+                throw ServerError.invalidResponse
+            }
+            fields["workspaceID"] = .string(id)
+        }
+        return try await change("disconnect", fields, at: revision)
     }
 }
 

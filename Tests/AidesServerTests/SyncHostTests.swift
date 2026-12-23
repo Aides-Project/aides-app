@@ -73,6 +73,33 @@ private extension AccountFixture {
 }
 
 struct SyncHostTests {
+    @Test func pairedManagerCanResumeAndRunWithoutBecomingTheExecutorOrSubscriber() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let f = try await AccountFixture(root)
+        let manager = PairedDevice(name:"Administrator")
+        try await f.service.store.update { $0.app.devices.append(manager) }
+        let account = try await f.connect()
+        let (source,_) = try await f.bind(account,in:f.area)
+        let id = try await f.installRule(source)
+        for enabled in [false,true] {
+            _ = try await f.manage("pauseRule",["rule":.id(id),"enabled":.bool(enabled)],as:manager.id)
+        }
+        _ = try await f.manage("runRule",["rule":.id(id),"requestID":.id(UUID())],as:manager.id)
+        try await f.run { session,_ in
+            #expect(session.request.device == f.owner.id && session.request.target == f.owner.id)
+            let principal = try session.principal()
+            #expect(principal == account)
+            return .page([.upsert("one",.string("data"))],next:nil,baseline:"ok")
+        }
+        let rule = try await f.rule(id)
+        #expect(rule.status == .completed && rule.device == f.remote.id && rule.approvedBy == manager.id)
+        let state = await f.service.store.snapshot()
+        let raw = try #require(state.components.rules[id])
+        #expect(state.automationProjection(raw,device:manager.id)?["result"] == nil)
+        #expect(state.automationProjection(raw,device:f.remote.id)?["result"]?["count"] == .int(1))
+    }
+
     @Test func roundTripStaleCacheRetryAndIndependentGrants() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }

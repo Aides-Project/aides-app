@@ -120,6 +120,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             trace("exchange")
             if Path("short").exists():
                 lifetime = 68
+            if Path("expire").exists():
+                lifetime = 5
         else:
             assert grant == "refresh_token" and set(fields) == {"refresh_token"}
             scope = self.server.access.pop(self.server.refresh.pop(fields["refresh_token"]))

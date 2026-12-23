@@ -117,7 +117,9 @@ struct CloudProviderSettings: View {
                 workspace.cloudError = nil
                 dialog = .add
             }
+            .disabled(workspace.cloudSession == nil)
         }
+        .onChange(of: workspace.cloudSession) { removal = nil }
         .confirmationDialog(
             L10n.text("Remove cloud connection?"),
             isPresented: Binding(get: { removal != nil }, set: { if !$0 { removal = nil } }),
@@ -216,7 +218,7 @@ struct CloudProviderSettings: View {
             .accessibilityLabel(L10n.text("Manage \(method.displayLabel)"))
         }
         .fixedSize(horizontal: true, vertical: false)
-        .disabled(workspace.isWorking)
+        .disabled(workspace.isWorking || workspace.cloudSession == nil)
     }
 
     private func openReplacement(for connection: CloudConnection) {
@@ -244,12 +246,12 @@ struct CloudProviderModal: View {
     let workspace: Workspace
     let dialog: CloudProviderDialog
     let dismiss: () -> Void
-    @Environment(\.openURL) private var openURL
     @ViewState private var provider: CloudProvider?
     @ViewState private var method: CloudConnectionMethod?
     @Environment(\.desktopTypography) private var typography
     @ViewState private var key = ""
-    @ViewState private var signInStarted = false
+    @ViewState private var signInTask: Task<Void, Never>?
+    private var signInStarted: Bool { signInTask != nil }
     @ViewState private var departure: Departure?
     private enum Departure { case close, provider(CloudProvider), method(CloudConnectionMethod) }
 
@@ -269,12 +271,12 @@ struct CloudProviderModal: View {
     }
 
     private var connections: [CloudConnection] { workspace.state.cloudConnections ?? [] }
-    private var subscription: CloudConnection? { connections.first { $0.method == .chatGPTSubscription } }
 
     var body: some View {
         ModelsModalCard(preferredHeight: { cardWidth in
-            let initialChooserHeight: CGFloat = cardWidth < 518 || typography.uiSize > 16 ? 450 : 365
-            return dialog.replacing ? 340 : (provider == nil ? initialChooserHeight : 515)
+            let needsRoom = cardWidth < 518 || typography.uiSize > 16
+            if dialog.replacing { return needsRoom ? 535 : 390 }
+            return provider == nil ? (needsRoom ? 450 : 365) : 515
         }, dismiss: close) {
             VStack(spacing: 0) {
                 header
@@ -284,13 +286,13 @@ struct CloudProviderModal: View {
                         if dialog.replacing, let provider {
                             HStack(spacing: 9) {
                                 CloudSeriesLogo(provider: provider)
-                                CloudSeriesTitle(provider: provider, prominence: .headline)
+                                Text(provider.displayLabel).desktopUIFont(.headline, weight: .semibold)
                             }
                         } else {
-                            providerPicker
+                            providerPicker.disabled(signInStarted)
                         }
-                        if let provider {
-                            methodPicker(for: provider)
+                        if let provider, !dialog.replacing || method == .chatGPTSubscription {
+                            methodPicker(for: provider).disabled(signInStarted)
                         }
                         if let method {
                             connectionForm(for: method)
@@ -323,19 +325,14 @@ struct CloudProviderModal: View {
                 }
             }
         }
-        .onDisappear { key = "" }
-        .onChange(of: ChatSession(workspace)) {
+        .onDisappear {
             key = ""
+            signInTask?.cancel()
+        }
+        .onChange(of: workspace.cloudSession) {
+            key = ""
+            signInTask?.cancel()
             dismiss()
-        }
-        .onChange(of: subscription?.id) { _, id in
-            if signInStarted, id != nil, !dialog.replacing { close() }
-        }
-        .onChange(of: subscription?.credentialRevision) { _, revision in
-            if signInStarted, revision != nil { close() }
-        }
-        .onChange(of: workspace.cloudError) { _, error in
-            if error != nil { signInStarted = false }
         }
     }
 
@@ -451,8 +448,9 @@ struct CloudProviderModal: View {
                     Text(L10n.text("Finish signing in in your browser. Aides will return to the provider list when sign-in succeeds."))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
-                } else if !workspace.canConnectChatGPTOnThisMac && !workspace.isPreview {
-                    Text(L10n.text("To sign in, open Aides on the Mac running the server."))
+                } else {
+                    Text(dialog.replacing ? L10n.text("Sign in using the browser on this Mac.") :
+                            L10n.text("Sign in using the browser on this Mac. Enable the connection separately to use its models."))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -462,24 +460,19 @@ struct CloudProviderModal: View {
 
     private var footer: some View {
         HStack(spacing: 9) {
-            if workspace.isWorking { ProgressView().controlSize(.small) }
+            if workspace.isWorking || signInStarted { ProgressView().controlSize(.small) }
             Spacer(minLength: 0)
             Button(L10n.text("Cancel"), action: close)
                 .keyboardShortcut(.cancelAction)
                 .disabled(workspace.isWorking)
             if let method {
                 Button(dialog.replacing && method != .chatGPTSubscription ? L10n.text("Replace key") : method.addLabel) {
-                    guard let session = ChatSession(workspace) else { return }
-                    Task {
-                        guard ChatSession(workspace) == session else { return }
-                        await submit(method)
-                    }
+                    submit(method)
                 }
                 .buttonStyle(.desktopFlatProminent)
                 .keyboardShortcut(.defaultAction)
-                .disabled(workspace.isWorking || ChatSession(workspace) == nil || (!dialog.replacing && isAdded(method)) || (method == .chatGPTSubscription
-                    ? !workspace.canConnectChatGPTOnThisMac && !workspace.isPreview
-                    : key.trimmed.isEmpty))
+                .disabled(workspace.isWorking || signInStarted || workspace.cloudSession == nil ||
+                          (!dialog.replacing && isAdded(method)) || (method != .chatGPTSubscription && key.trimmed.isEmpty))
                 .accessibilityIdentifier("cloud-submit-credential")
             }
         }
@@ -505,26 +498,37 @@ struct CloudProviderModal: View {
         }
         method = item
         key = ""
-        signInStarted = false
         workspace.cloudError = nil
     }
 
     private func close() {
         guard !workspace.isWorking else { return }
-        if key.isEmpty { dismiss() } else { departure = .close }
+        if key.isEmpty {
+            signInTask?.cancel()
+            dismiss()
+        } else { departure = .close }
     }
 
-    private func submit(_ method: CloudConnectionMethod) async {
+    private func submit(_ method: CloudConnectionMethod) {
+        guard !signInStarted, !workspace.isWorking, let session = workspace.cloudSession else { return }
         if method == .chatGPTSubscription {
-            if workspace.isPreview {
-                if await workspace.completePreviewChatGPTSignIn(replacing: dialog.replacing) { close() }
-            } else if let url = await workspace.startChatGPTSignIn(replacing: dialog.replacing) {
-                signInStarted = true
-                openURL(url)
+            signInTask = Task {
+                defer { signInTask = nil }
+                guard !Task.isCancelled, workspace.cloudSession == session else { return }
+                let saved: Bool
+                if workspace.isPreview {
+                    saved = await workspace.completePreviewChatGPTSignIn(replacing: dialog.replacing)
+                } else {
+                    saved = await workspace.signInToChatGPT(replacing: dialog.replacement)
+                }
+                if saved, !Task.isCancelled, workspace.cloudSession == session { dismiss() }
             }
         } else {
             let form = CloudKeyForm(taking: &key, replacing: dialog.replacement)
-            if await workspace.saveCloudKey(method: method, form: form) { dismiss() }
+            Task {
+                guard workspace.cloudSession == session else { return }
+                if await workspace.saveCloudKey(method: method, form: form), workspace.cloudSession == session { dismiss() }
+            }
         }
     }
 }

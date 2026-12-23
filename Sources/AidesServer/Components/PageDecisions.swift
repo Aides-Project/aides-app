@@ -1,0 +1,100 @@
+import AidesCore
+import Foundation
+import Vapor
+
+/// The deciding client receives status only. The original page may collect a
+/// response once from memory. An interruption can lose data but never replays it.
+struct PageDecisionResult: Sendable {
+    let data: CJ
+    let device: UUID
+    let expires: Date
+
+    static func scheduleExpiry(_ id: UUID, in store: StateStore<ServerState>) {
+        Task { [weak store] in
+            try? await Task.sleep(for:.seconds(300))
+            guard let store, let item = await store.snapshot().context.pageResults[id], item.expires <= .now else { return }
+            try? await store.update { state in
+                if let current = state.context.pageResults[id], current.expires <= .now {
+                    state.context.pageResults[id] = nil
+                }
+            }
+        }
+    }
+}
+
+extension ServerState {
+    func pageGrant(_ page: ComponentBinding, _ binding: ComponentBinding) throws -> String {
+        guard let workspaceID, let package = installed?[page.component],
+              let settings = components.settings[binding.id] else { throw Abort(.conflict) }
+        return try TaskBasis.fingerprint([
+            workspaceID.uuidString, devices?.host?.uuidString ?? "",
+            components.areaEpochs?[page.area]?.uuidString ?? "", package.generation?.uuidString ?? "",
+            package.manifest.version, package.digest ?? "", TaskBasis.fingerprint(page),
+            TaskBasis.fingerprint(components.settings[page.id]), TaskBasis.fingerprint(binding),
+            agentGrant(binding, settings)
+        ])
+    }
+
+    func pageReceipt(_ key: UUID, payload: CJ, device: UUID) throws -> CJ {
+        try requirePairedDevice(device)
+        let page = try activeBinding(payload.identifier("binding"))
+        let binding = try pageConnector(page)
+        guard let row = components.receipts[key], let origin = row["device"]?.uuid,
+              row["page"]?.uuid == page.id, row["pageGeneration"]?.uuid == page.generation,
+              row["pageVersion"] == .int(page.version), row["pageVersion"] == payload["version"],
+              row["binding"]?.uuid == binding.id, row["generation"]?.uuid == binding.generation,
+              row["version"] == .int(binding.version), row["source"] == .string(page.kind.rawValue),
+              row["area"] == .id(page.area), row["area"] == payload["area"] else { throw Abort(.conflict) }
+        try requirePairedDevice(origin)
+        if let pin = row["pageGrant"] {
+            guard pin == .string(try pageGrant(page, binding)) else { throw Abort(.conflict) }
+        } else if origin != device { throw Abort(.conflict) }
+        return row
+    }
+
+    func reviewPage(_ key: UUID, payload: CJ, device: UUID) throws -> CJ {
+        let row = try pageReceipt(key, payload:payload, device:device)
+        guard row["status"] == .string("waiting"), let time = row["timestamp"]?.intValue,
+              Date().timeIntervalSince1970 < Double(time)+300,
+              let original = row["payload"] ?? modelApproval(key,device:device),
+              original["binding"] == row["page"], original["requestID"] == .id(key),
+              row["digest"] == .string(try TaskBasis.fingerprint(original)),
+              let summary = row["summary"] ?? context.modelApprovals[key]?.summary,
+              let detail = row["review"] ?? context.modelApprovals[key]?.review else { throw Abort(.conflict) }
+        let digest = try TaskBasis.fingerprint([device.uuidString, key.uuidString, TaskBasis.fingerprint(row)])
+        return .object(["status":.string("waiting"),"summary":summary,"review":detail,
+                        "reviewDigest":.string(digest),"originDevice":row["device"] ?? .null,
+                        "executionDevice":row["executionDevice"] ?? .null])
+    }
+
+    mutating func keepPageResult(_ result: CJ, id: UUID) {
+        guard let row = components.receipts[id], row["status"] == .string("ok"),
+              row["page"] != nil, let origin = row["device"]?.uuid, let actor = row["approver"]?.uuid,
+              actor != origin, let bytes = try? JSONEncoder.sortedComponent(result), bytes.count <= 1 << 20,
+              (try? requirePairedDevice(origin)) != nil, (try? requirePairedDevice(actor)) != nil else { return }
+        context.pageResults = context.pageResults.filter { $0.value.expires > .now }
+        guard context.pageResults.count < 16 else { return }
+        context.pageResults[id] = PageDecisionResult(data:result,device:origin,expires:.now.addingTimeInterval(300))
+    }
+}
+
+extension AidesService {
+    func pickupPageResult(_ key: UUID, payload: CJ, device: UUID) async throws -> CJ {
+        let initial = await store.snapshot()
+        let receipt = try initial.pageReceipt(key,payload:payload,device:device)
+        guard receipt["device"]?.uuid == device, let status = receipt["status"] else { throw Abort(.forbidden) }
+        guard status == .string("ok"), initial.context.pageResults[key] != nil else {
+            return .object(["status":status])
+        }
+        return try await store.update { state in
+            let latest = try state.pageReceipt(key,payload:payload,device:device)
+            guard latest == receipt, let actor = latest["approver"]?.uuid else { throw Abort(.conflict) }
+            try state.requirePairedDevice(actor)
+            guard let result = state.context.pageResults.removeValue(forKey:key),
+                  result.device == device, result.expires > .now,
+                  latest["resultDigest"] == .string(try TaskBasis.fingerprint(result.data))
+            else { return .object(["status":status]) }
+            return .object(["status":status,"data":result.data])
+        }
+    }
+}

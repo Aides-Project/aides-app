@@ -39,10 +39,21 @@ actor ServiceApprovals {
     }
     private var pending = [Key:Pending]()
 
-    func invalidate(_ store: StateStore<ServerState>, device: UUID) {
-        for (key, item) in pending where key.store == ObjectIdentifier(store) && item.origin == device {
-            pending.removeValue(forKey: key)?.channel.finish()
+    func invalidate(_ store: StateStore<ServerState>, device: UUID) async {
+        let state = await store.snapshot()
+        for (key, item) in pending where key.store == ObjectIdentifier(store) {
+            let receipt = state.components.receipts[item.prompt.operationID]
+            if item.origin == device || receipt?["approver"]?.uuid == device ||
+                receipt?["serviceApprovers"]?.list.contains(.id(device)) == true ||
+                receipt?["executionDevice"]?.uuid == device {
+                pending.removeValue(forKey: key)?.channel.finish()
+            }
         }
+    }
+
+    private func expire(_ key: Key, nonce: UUID) {
+        guard pending[key]?.nonce == nonce else { return }
+        pending.removeValue(forKey: key)?.channel.finish()
     }
 
     func ask(_ prompt: ServiceApprovalPrompt, at address: Address,
@@ -55,7 +66,13 @@ actor ServiceApprovals {
         let (answers, channel) = AsyncStream<Decision>.makeStream(bufferingPolicy:.bufferingOldest(1))
         let item = Pending(origin: address.device, prompt: prompt, check: check, channel: channel)
         pending[key] = item
+        let timeout = Task { [weak self, nonce = item.nonce, deadline = prompt.expiresAt] in
+            do { try await Task.sleep(for:.seconds(max(0,deadline.timeIntervalSinceNow))) }
+            catch { return }
+            await self?.expire(key, nonce:nonce)
+        }
         defer {
+            timeout.cancel()
             channel.finish()
             if pending[key]?.nonce == item.nonce { pending[key] = nil }
         }
@@ -109,12 +126,17 @@ func registerServiceApprovals(_ api: RoutesBuilder, service: AidesService) {
         let address = try ServiceApprovals.Address(service.store,task:id(req),device:device)
         let prompt = await ServiceApprovals.shared.prompt(at:address)
         let summary = req.query[String.self, at:"pending"] == "1"
-        var result = ServiceApprovalState(prompt:summary ? nil : prompt)
+        let requested = req.query[UUID.self, at:"promptID"]
+        var result = ServiceApprovalState(prompt:nil)
         if let prompt {
             let state = await service.store.snapshot()
             guard let receipt = state.components.receipts[prompt.operationID],
                   receipt["task"]?.uuid == address.task, receipt["status"] == .string("dispatching")
             else { return try json(ServiceApprovalState(prompt:nil)) }
+            if !summary && (requested == prompt.id || (requested == nil && receipt["device"]?.uuid == device)) {
+                result = ServiceApprovalState(prompt:prompt)
+            }
+            result.promptID = prompt.id
             result.operationID = prompt.operationID
             result.originDevice = receipt["device"]?.uuid
             result.executionDevice = receipt["executionDevice"]?.uuid

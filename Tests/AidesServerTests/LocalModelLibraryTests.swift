@@ -43,10 +43,10 @@ struct LocalModelLibraryTests {
     }
 
     @Test func failedAndCancelledFilesNeverBecomeSelectable() async throws {
-        let fixture = try Fixture()
+        let fixture = try await Fixture()
         defer { fixture.cleanup() }
         let failed = fixture.library { _, _, destination, _ in try Data("wrong file".utf8).write(to: destination) }
-        try await failed.startDownload(fixture.variant)
+        try await failed.startDownload(fixture.variant, deviceID: fixture.actor.id)
         try await waitFor(.failed, in: failed)
         #expect(await fixture.store.snapshot().app.models.isEmpty)
         #expect(!FileManager.default.fileExists(atPath: fixture.weights.path))
@@ -54,17 +54,17 @@ struct LocalModelLibraryTests {
         let retry = fixture.library { _, _, _, _ in try await Task.sleep(for: .seconds(60)) }
         try await retry.restoreProfiles()
         #expect(await retry.inventory().first?.status == .failed)
-        try await retry.startDownload(fixture.variant)
-        try await retry.cancel(fixture.variant)
+        try await retry.startDownload(fixture.variant, deviceID: fixture.actor.id)
+        try await retry.cancel(fixture.variant, deviceID: fixture.actor.id)
         #expect(await retry.inventory().first?.status == .cancelled)
         #expect(await fixture.store.snapshot().app.models.isEmpty)
     }
 
     @Test func verifiedWeightsSurviveWorkspaceReplacementAndOnlyActiveReferencesBlockDeletion() async throws {
-        let fixture = try Fixture()
+        let fixture = try await Fixture()
         defer { fixture.cleanup() }
         let library = fixture.library()
-        try await library.startDownload(fixture.variant)
+        try await library.startDownload(fixture.variant, deviceID: fixture.actor.id)
         try await waitFor(.downloaded, in: library)
         let firstSnapshot = await fixture.store.snapshot()
         let profile = try #require(firstSnapshot.app.models.first)
@@ -91,7 +91,7 @@ struct LocalModelLibraryTests {
         #expect(otherSnapshot.runs.isEmpty)
         #expect(await library.inventory().first?.references == [LocalModelReference(.automation)])
         do {
-            try await library.delete(fixture.variant) { _ in }
+            try await library.delete(fixture.variant, deviceID: fixture.actor.id) { _ in }
             Issue.record("Deleting a model assigned to automation should fail.")
         } catch let abort as Abort {
             #expect(abort.status == .conflict)
@@ -100,7 +100,7 @@ struct LocalModelLibraryTests {
         #expect(FileManager.default.fileExists(atPath: fixture.weights.path))
 
         try await fixture.store.update { $0.app.settings.defaultModelID = nil }
-        try await library.delete(fixture.variant) { _ in }
+        try await library.delete(fixture.variant, deviceID: fixture.actor.id) { _ in }
         let history = await fixture.store.snapshot()
         #expect(history.runs.first?.modelID == profile.id)
         #expect(history.app.models.first?.id == profile.id)
@@ -109,10 +109,10 @@ struct LocalModelLibraryTests {
     }
 
     @Test func activeInferenceLeaseBlocksDeletion() async throws {
-        let fixture = try Fixture()
+        let fixture = try await Fixture()
         defer { fixture.cleanup() }
         let library = fixture.library()
-        try await library.startDownload(fixture.variant)
+        try await library.startDownload(fixture.variant, deviceID: fixture.actor.id)
         try await waitFor(.downloaded, in: library)
         let ready = AsyncStream<Void>.makeStream()
         let running = Task {
@@ -125,14 +125,14 @@ struct LocalModelLibraryTests {
         var iterator = ready.stream.makeAsyncIterator()
         _ = await iterator.next()
         do {
-            try await library.delete(fixture.variant) { _ in }
+            try await library.delete(fixture.variant, deviceID: fixture.actor.id) { _ in }
             Issue.record("Deleting weights used by inference should fail.")
         } catch let abort as Abort {
             #expect(abort.status == .conflict)
         }
         running.cancel()
         _ = await running.result
-        try await library.delete(fixture.variant) { _ in }
+        try await library.delete(fixture.variant, deviceID: fixture.actor.id) { _ in }
         #expect(!FileManager.default.fileExists(atPath: fixture.weights.path))
     }
 
@@ -152,9 +152,12 @@ struct LocalModelLibraryTests {
         var cache: URL { root.appending(path: "model-cache") }
         var weights: URL { cache.appending(path: variant) }
 
-        init() throws {
+        let actor = PairedDevice(name: "Client")
+
+        init() async throws {
             root = FileManager.default.temporaryDirectory.appending(path: "aides-local-model-tests-\(UUID())")
             store = try StateStore(directory: root.appending(path: "workspace"), defaultState: ServerState())
+            try await store.update { [actor] in $0.app.devices.append(actor) }
         }
 
         func cleanup() { try? FileManager.default.removeItem(at: root) }
@@ -179,5 +182,56 @@ struct LocalModelLibraryTests {
             )
             return LocalModelLibrary(directory: cache, store: selectedStore ?? store, artifacts: [variant: artifact], transfer: transfer)
         }
+    }
+}
+
+extension LocalModelLibraryTests {
+    @Test func revocationDuringDownloadCannotPublishAndDuringUnloadPreservesWeights() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.cleanup() }
+        let other = PairedDevice(name: "Second client")
+        try await fixture.store.update { $0.app.devices.append(other) }
+        let removeActor: @Sendable () async throws -> Void = {
+            try await fixture.store.update { $0.app.devices.removeAll { $0.id == fixture.actor.id } }
+        }
+        let blocked = fixture.library { _, _, destination, _ in
+            try fixture.config.write(to: destination)
+            try await removeActor()
+        }
+        try await blocked.startDownload(fixture.variant, deviceID: fixture.actor.id)
+        try await waitFor(.failed, in: blocked)
+        #expect(await fixture.store.snapshot().app.models.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: fixture.weights.path))
+        let library = fixture.library()
+        await #expect(throws: Abort.self) {
+            try await library.startDownload(fixture.variant, deviceID: fixture.actor.id)
+        }
+        try await library.startDownload(fixture.variant, deviceID: other.id)
+        try await waitFor(.downloaded, in: library)
+        try await fixture.store.update { $0.app.devices.append(fixture.actor) }
+        await #expect(throws: Abort.self) {
+            try await library.delete(fixture.variant, deviceID: fixture.actor.id) { _ in try await removeActor() }
+        }
+        #expect(await fixture.store.snapshot().app.models.first?.canRun == true)
+        #expect(FileManager.default.fileExists(atPath: fixture.weights.path))
+        try await library.delete(fixture.variant, deviceID: other.id) { _ in }
+        #expect(!FileManager.default.fileExists(atPath: fixture.weights.path))
+    }
+
+    @Test func onlyPairedClientsCanCancelAndRevocationStopsOwnedDownloads() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.cleanup() }
+        let other = PairedDevice(name: "Second client")
+        try await fixture.store.update { $0.app.devices.append(other) }
+        let library = fixture.library { _, _, _, _ in try await Task.sleep(for: .seconds(60)) }
+        try await library.startDownload(fixture.variant, deviceID: fixture.actor.id)
+        await #expect(throws: Abort.self) { try await library.cancel(fixture.variant, deviceID: UUID()) }
+        await library.cancelDownloads(deviceID: other.id)
+        #expect(await library.inventory().first?.status == .downloading)
+        try await library.cancel(fixture.variant, deviceID: other.id)
+        #expect(await library.inventory().first?.status == .cancelled)
+        try await library.startDownload(fixture.variant, deviceID: other.id)
+        await library.cancelDownloads(deviceID: other.id)
+        try await waitFor(.cancelled, in: library)
     }
 }

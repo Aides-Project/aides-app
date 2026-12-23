@@ -2,13 +2,13 @@ import Foundation
 import Vapor
 
 extension ServerState {
-    /// An Area feed never includes raw request bodies, results, or other devices'
-    /// automation runs. Pending items stay on the original approval path.
+    /// Cross-device status only. Another device must explicitly open a pending
+    /// review, and can never access its result through this feed.
     func projectedActivity(area: UUID, device: UUID) throws -> CJ {
         let pending = try projectedReceipts(area: area, device: device)["items"]?.list ?? []
         let history = components.receipts.compactMap { id, entry -> CJ? in
-            guard entry["device"]?.uuid == device, entry["area"]?.uuid == area,
-                  let status = entry["status"]?.text, ["ok", "failed", "denied"].contains(status),
+            guard let origin = entry["device"]?.uuid, entry["area"]?.uuid == area,
+                  let status = entry["status"]?.text, ["ok", "failed", "denied", "cancelled"].contains(status),
                   let pageID = entry["page"]?.uuid, let page = try? activeBinding(pageID),
                   page.area == area, page.projects.isEmpty, page.generation == entry["pageGeneration"]?.uuid,
                   page.version == entry["pageVersion"]?.intValue,
@@ -17,10 +17,12 @@ extension ServerState {
                   let operation = entry["operation"], let time = entry["timestamp"]?.intValue else { return nil }
             return .object(["id": .id(id), "status": .string(status), "operation": operation,
                             "binding": .id(pageID), "area": .id(area), "version": .int(page.version),
-                            "timestamp": .int(time)])
+                            "originDevice": .id(origin), "approver": entry["approver"] ?? .null,
+                            "executionDevice": entry["executionDevice"] ?? .null,
+                            "cancelledBy": entry["cancelledBy"] ?? .null, "timestamp": .int(time)])
         }.sorted { ($0["timestamp"]?.intValue ?? 0) > ($1["timestamp"]?.intValue ?? 0) }
         let rules = components.rules.values.compactMap { raw -> CJ? in
-            guard let rule = try? automation(raw), rule.device == device, rule.area == area,
+            guard let rule = try? automation(raw), rule.area == area,
                   let binding = try? activeBinding(rule.binding), binding.kind == .connector,
                   binding.area == area, binding.projects.isEmpty, binding.version == rule.bindingVersion,
                   let status = automationProjection(raw)?["status"] else { return nil }

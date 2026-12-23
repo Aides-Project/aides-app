@@ -120,6 +120,9 @@ import Vapor
                 }
                 let start: [String: Any] = ["port": 52341, "replace": false]
                 #expect(try await route("flows", .POST, Host.token(), start).status == .unauthorized)
+                var unsafe = start
+                unsafe["redirect_uri"] = "https://example.invalid/"
+                #expect(try await route("flows", .POST, first.token, unsafe).status == .badRequest)
                 let reply = try await route("flows", .POST, first.token, start)
                 #expect(reply.headers.first(name: .cacheControl) == "no-store")
                 let body = try #require(reply.body.data)
@@ -172,6 +175,163 @@ import Vapor
                 throw error
             }
             try await app.asyncShutdown()
+        }
+    }
+
+    @Test func separateAttemptsAreOwnedSingleUseAndBoundToOneConnectionGeneration() async throws {
+        try await fixture { service, oauth, first, second in
+            let chat = service.chatGPT
+            for port in [0, 443, 65536] {
+                await #expect(throws: Abort.self) { try await chat.begin(deviceID: first.deviceID, port: port, replace: false) }
+            }
+            await #expect(throws: Abort.self) { try await chat.begin(deviceID: UUID(), port: 52001, replace: false) }
+            let firstFlow = try await chat.begin(deviceID: first.deviceID, port: 52001, replace: false)
+            let secondFlow = try await chat.begin(deviceID: second.deviceID, port: 52002, replace: false)
+            let abandoned = try await chat.begin(deviceID: first.deviceID, port: 52003, replace: false)
+            #expect(try await chat.status(abandoned.id, deviceID: first.deviceID, cancel: true) == .cancelled)
+            #expect(try await chat.status(firstFlow.id, deviceID: first.deviceID) == .pending)
+            #expect(try await chat.status(secondFlow.id, deviceID: second.deviceID) == .pending)
+            let reply = try response(firstFlow)
+            await #expect(throws: Abort.self) {
+                try await chat.finish(state: reply.state, code: reply.code, issuedClient: reply.clientID, denied: false)
+            }
+            await #expect(throws: Abort.self) {
+                try await chat.finish(secondFlow.id, deviceID: second.deviceID, response: reply)
+            }
+            let saved = try await chat.finish(firstFlow.id, deviceID: first.deviceID, response: reply)
+            let connection = try #require(saved.cloudConnections?.first)
+            await #expect(throws: Abort.self) {
+                try await chat.finish(secondFlow.id, deviceID: second.deviceID, response: response(secondFlow))
+            }
+            #expect(await oauth.exchanges == 1)
+            let replace = try await chat.begin(deviceID: second.deviceID, port: 52004, replace: true)
+            await #expect(throws: ModelExecutionError.unauthorized) {
+                try await chat.finish(replace.id, deviceID: second.deviceID, response: response(replace, "other"))
+            }
+            #expect(try await chat.accessToken(for: connection.id) == "access-success")
+            #expect(await oauth.revoked == ["refresh-other"])
+            let retry = try await chat.begin(deviceID: second.deviceID, port: 52005, replace: true)
+            let updated = try await chat.finish(retry.id, deviceID: second.deviceID, response: response(retry, "offline"))
+            #expect(updated.cloudConnections?.first?.id == connection.id)
+            #expect(updated.cloudConnections?.first?.credentialRevision == 2)
+            let result = try await chat.disconnect(deviceID: first.deviceID)
+            #expect(!result.revoked)
+            #expect(result.state.cloudConnections?.isEmpty == true)
+            await #expect(throws: (any Error).self) { try await chat.accessToken(for: connection.id) }
+        }
+    }
+
+    @Test func revocationDuringExchangePreventsPublicationAndRevokesTheStagedToken() async throws {
+        try await fixture { service, oauth, first, second in
+            let chat = service.chatGPT
+            let flow = try await chat.begin(deviceID: first.deviceID, port: 52001, replace: false)
+            let other = try await chat.begin(deviceID: second.deviceID, port: 52002, replace: false)
+            let reply = try response(flow, "wait")
+            let exchange = Task { try await chat.finish(flow.id, deviceID: first.deviceID, response: reply) }
+            try await oauth.waitUntilBusy()
+            #expect(try await chat.status(flow.id, deviceID: first.deviceID) == .exchanging)
+            await #expect(throws: Abort.self) { try await chat.finish(flow.id, deviceID: first.deviceID, response: reply) }
+            try await service.store.update { state in
+                state.app.devices.removeAll { $0.id == first.deviceID }
+                state.tokenOwners = state.tokenOwners.filter { $0.value != first.deviceID }
+            }
+            await chat.cancelSignIns(deviceID: first.deviceID)
+            await oauth.release()
+            await #expect(throws: Abort.self) { try await exchange.value }
+            #expect(await oauth.exchanges == 1)
+            #expect(await oauth.revoked == ["refresh-wait"])
+            #expect(await service.store.snapshot().app.cloudConnections?.isEmpty == true)
+            #expect(try await chat.status(other.id, deviceID: second.deviceID) == .pending)
+        }
+    }
+
+    @Test func anotherWorkspaceCannotInheritThePendingAttempt() async throws {
+        try await fixture { service, oauth, first, _ in
+            let chat = service.chatGPT
+            let flow = try await chat.begin(deviceID: first.deviceID, port: 52001, replace: false)
+            try await service.store.update { state in state.workspaceID = UUID() }
+            #expect(try await chat.status(flow.id, deviceID: first.deviceID) == .cancelled)
+            await #expect(throws: Abort.self) {
+                try await chat.finish(flow.id, deviceID: first.deviceID, response: response(flow))
+            }
+            #expect(await oauth.exchanges == 0)
+        }
+    }
+
+    @Test func expiryAndRestartDiscardUnfinishedAttempts() async throws {
+        try await fixture { service, oauth, first, _ in
+            let chat = ChatGPTConnection(host: service.host, store: service.store, provider: oauth.provider, lifetime: 0.02)
+            let flow = try await chat.begin(deviceID: first.deviceID, port: 52001, replace: false)
+            await #expect(throws: Abort.self) { try await service.chatGPT.status(flow.id, deviceID: first.deviceID) }
+            try await Task.sleep(for: .milliseconds(40))
+            #expect(try await chat.status(flow.id, deviceID: first.deviceID) == .expired)
+            await #expect(throws: Abort.self) {
+                try await chat.finish(flow.id, deviceID: first.deviceID, response: response(flow))
+            }
+            #expect(await oauth.exchanges == 0)
+        }
+    }
+
+    @Test(arguments: [false, true]) func coalescedRefreshCannotReviveADisconnectedProfile(disconnect: Bool) async throws {
+        try await fixture { service, oauth, first, second in
+            let chat = service.chatGPT
+            let flow = try await chat.begin(deviceID: first.deviceID, port: 52001, replace: false)
+            let state = try await chat.finish(flow.id, deviceID: first.deviceID, response: response(flow, "short"))
+            let connection = try #require(state.cloudConnections?.first)
+            await oauth.pauseRefresh()
+            let a = Task { try await chat.accessToken(for: connection.id) }
+            let b = Task { try await chat.accessToken(for: connection.id) }
+            try await oauth.waitUntilBusy()
+            if disconnect {
+                _ = try await chat.disconnect(deviceID: second.deviceID)
+                await oauth.release()
+                await #expect(throws: (any Error).self) { try await a.value }
+                await #expect(throws: (any Error).self) { try await b.value }
+                #expect(await oauth.revoked.contains("refresh-rotated"))
+                let restarted = ChatGPTConnection(host: service.host, store: service.store, provider: oauth.provider)
+                await #expect(throws: (any Error).self) { try await restarted.accessToken(for: connection.id) }
+            } else {
+                await oauth.release()
+                #expect(try await a.value == "access-rotated")
+                #expect(try await b.value == "access-rotated")
+            }
+            #expect(await oauth.rotations == 1)
+        }
+    }
+
+    @Test func interruptionKeepsCommittedRevisionAndDiscardsUncommittedTokens() async throws {
+        try await fixture { service, oauth, first, _ in
+            let chat = service.chatGPT
+            let initial = try await chat.begin(deviceID: first.deviceID, port: 52001, replace: false)
+            let saved = try await chat.finish(initial.id, deviceID: first.deviceID, response: response(initial))
+            let connection = try #require(saved.cloudConnections?.first)
+            let folder = service.host.directory.appending(path: "chatgpt")
+            let current = folder.appending(path: "profile.json")
+            let staged = folder.appending(path: "pending-profile.json")
+            let original = try Data(contentsOf: current)
+            var interrupted = try #require(JSONSerialization.jsonObject(with: original) as? [String: Any])
+            interrupted["revision"] = 2
+            try JSONSerialization.data(withJSONObject: interrupted).write(to: staged)
+            #expect(try await chat.accessToken(for: connection.id) == "access-success")
+            #expect(!FileManager.default.fileExists(atPath: staged.path))
+            let retry = try await chat.begin(deviceID: first.deviceID, port: 52002, replace: true)
+            let newer = try await chat.finish(retry.id, deviceID: first.deviceID, response: response(retry, "newer"))
+            #expect(newer.cloudConnections?.first?.credentialRevision == 2)
+            try FileManager.default.moveItem(at: current, to: staged)
+            try original.write(to: current)
+            let restarted = ChatGPTConnection(host: service.host, store: service.store, provider: oauth.provider)
+            #expect(try await restarted.accessToken(for: connection.id) == "access-newer")
+            #expect(!FileManager.default.fileExists(atPath: staged.path))
+
+            let failed = try await restarted.begin(deviceID: first.deviceID, port: 52003, replace: true)
+            try FileManager.default.createDirectory(at: staged, withIntermediateDirectories: false)
+            await #expect(throws: (any Error).self) {
+                try await restarted.finish(failed.id, deviceID: first.deviceID, response: response(failed, "discard"))
+            }
+            #expect(await oauth.revoked == ["refresh-discard"])
+            try FileManager.default.removeItem(at: staged)
+            #expect(try await restarted.accessToken(for: connection.id) == "access-newer")
+            #expect(await service.store.snapshot().app.cloudConnections?.first?.credentialRevision == 2)
         }
     }
 }

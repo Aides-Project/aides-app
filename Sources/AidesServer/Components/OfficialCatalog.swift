@@ -50,15 +50,18 @@ struct OfficialCatalog: Sendable {
     let expiresAt: Date
     let entries: [CJ]
 
-    init(_ document: Data, keys: [String: String], expected: Channel = Self.channel) throws {
+    private static func parse(_ bytes: Data) throws -> CJ {
+        guard bytes.count <= 5_242_880, !bytes.starts(with: [0xef, 0xbb, 0xbf]),
+              String(data: bytes, encoding: .utf8) != nil,
+              let object = try? PackageJSON.decode(bytes, path: "registry", maxDepth: 16, unsignedIntegersOnly: true)
+        else { throw invalid }
+        return object
+    }
+
+    /// All official channels authenticate the exact payload bytes. Callers
+    /// independently enforce their schema, size, validity and revision chain.
+    static func verifiedPayload(_ document: Data, keys: [String:String]) throws -> Data {
         let invalid = Self.invalid
-        func parse(_ bytes: Data) throws -> CJ {
-            guard bytes.count <= 5_242_880, !bytes.starts(with: [0xef, 0xbb, 0xbf]),
-                  String(data: bytes, encoding: .utf8) != nil,
-                  let object = try? PackageJSON.decode(bytes, path: "registry", maxDepth: 16, unsignedIntegersOnly: true)
-            else { throw invalid }
-            return object
-        }
         func base64(_ value: String?) throws -> Data {
             guard let value, let decoded = Data(base64Encoded: value),
                   decoded.base64EncodedString() == value else { throw invalid }
@@ -71,7 +74,13 @@ struct OfficialCatalog: Sendable {
         let bytes = try base64(envelope["payload"]?.stringValue)
         let signature = try base64(envelope["signature"]?.stringValue)
         guard signature.count == 64, key.isValidSignature(signature, for: bytes) else { throw invalid }
-        let payload = try parse(bytes)
+        return bytes
+    }
+
+    init(_ document: Data, keys: [String: String], expected: Channel = Self.channel) throws {
+        let invalid = Self.invalid
+        let bytes = try Self.verifiedPayload(document, keys: keys)
+        let payload = try Self.parse(bytes)
         guard payload.objectValue?.count == 5, payload["schemaVersion"] == .int(expected.rawValue),
               let revision = payload["revision"]?.intValue, Self.positive(revision),
               let items = payload["entries"]?.arrayValue else { throw invalid }
@@ -171,7 +180,7 @@ struct OfficialCatalog: Sendable {
 
 /// Reconstruct the review from the validated ZIP, including internal calls made by scripts.
 enum CatalogDeclarations {
-    static func verify(_ item: CJ, package: LocalImport, advertised: CJ?) throws {
+    static func verify(_ item: CJ, package: LocalImport, advertised: CJ?) throws -> Bool {
         let (manifest, definitions) = try PackageContract(files: package.files).validate()
         guard let bytes = package.files["component.json"] else { throw OfficialCatalog.invalid }
         let fields = try PackageJSON.decode(bytes, path: "component.json")
@@ -213,5 +222,6 @@ enum CatalogDeclarations {
               HostCapability.accepts(requirements, advertised: advertised) else {
             throw StorageError("This page requires a newer Aides client.")
         }
+        return OAuthDelivery.referenced(by: manifest, definitions: definitions)
     }
 }

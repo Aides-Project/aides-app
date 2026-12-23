@@ -1,0 +1,128 @@
+import AidesCore
+import Foundation
+
+/// The UI can request a scoped reference. Only the Mac hosting the resource
+/// can stage a new path, which never appears in a network request.
+struct ResourceScope: Equatable {
+    let target: UUID
+    let fields: ComponentJSON
+
+    var purpose: String { fields.text("purpose") }
+    var folder: Bool { !["source","output"].contains(purpose) || fields.flag("folder") }
+
+    init(target: UUID, project: UUID, area: UUID, previous: UUID?, platform: ProjectPlatform, canReport: Bool) {
+        self.target = target
+        fields = ComponentJSON.object([
+            "purpose": .string("project"), "target": .string(target.uuidString), "area": .string(area.uuidString),
+            "project": .string(project.uuidString), "platform": .string(platform.rawValue), "canReport": .bool(canReport)
+        ]).updating("previous", previous.map { .string($0.uuidString) })
+    }
+
+    init(target: UUID, binding: ComponentJSON, purpose: String = "directory", folder: Bool = true,
+         actions: Set<String> = [], metric: ComponentCellMetric? = nil) {
+        self.target = target
+        var payload: [String: ComponentJSON] = ["target": .string(target.uuidString), "purpose": .string(purpose)]
+        for key in ["area", "installation", "entry", "version", "connection"] { payload[key] = binding[key] }
+        payload["binding"] = binding["id"]
+        if !binding.items("projects").isEmpty { payload["projects"] = binding["projects"] }
+        if ["source","output"].contains(purpose) {
+            payload["resource"] = binding.items("resources").first
+            payload["folder"] = .bool(folder)
+            payload["actions"] = .array(actions.sorted().map(ComponentJSON.string))
+            if let metric {
+                payload["sheet"] = .string(metric.sheet)
+                payload["cell"] = .string(metric.cell)
+            }
+        }
+        fields = .object(payload)
+    }
+
+    func request(_ operation: String, reuse: UUID? = nil) -> ComponentJSON {
+        fields.updating("op", .string(operation)).updating("reuse", reuse.map { .string($0.uuidString) })
+    }
+
+    func check(_ response: ComponentJSON, requester: UUID, expected: UUID? = nil) throws -> UUID {
+        guard let id = UUID(uuidString: response.fieldID), expected == nil || expected == id,
+              UUID(uuidString: response.text("requester")) == requester,
+              response["path"] == nil else { throw ServerError.invalidResponse }
+        for key in ["target","purpose","area","project","previous","platform","canReport",
+                    "installation","entry","binding","version","connection","resource","sheet","cell"] {
+            guard fields[key] == response[key] else { throw ServerError.invalidResponse }
+        }
+        guard (!["source","output"].contains(purpose) || fields["folder"] == response["folder"]),
+              ["actions","projects"].allSatisfy({ fields.strings($0).sorted() == response.strings($0).sorted() })
+        else { throw ServerError.invalidResponse }
+        return id
+    }
+}
+
+struct ReadyResource: Equatable {
+    let id: UUID
+    let requester: UUID
+    let scope: ResourceScope
+    let name: String
+
+    init(_ response: ComponentJSON, scope: ResourceScope, requester: UUID, expected: UUID? = nil) throws {
+        id = try scope.check(response, requester: requester, expected: expected)
+        let metric = scope.fields.strings("actions") == ["metric"]
+        guard response.text("status") == "ready", metric ? response["name"] == nil : FileAction.leaf(response.text("name"))
+        else { throw ServerError.invalidResponse }
+        name = metric ? L10n.text("One cell is authorized.") : response.text("name")
+        self.requester = requester
+        self.scope = scope
+    }
+}
+
+struct ResourceOption: Identifiable {
+    let id: UUID
+    let name: String
+    init?(_ row: ComponentJSON, folder: Bool, metric: Bool = false) {
+        guard let id = UUID(uuidString: row.text("reuse")), row["folder"] == .bool(folder),
+              metric ? row.text("name").isEmpty : FileAction.leaf(row.text("name")) else { return nil }
+        self.id = id
+        name = metric ? L10n.text("One numeric cell") : row.fieldName
+    }
+}
+
+struct ResourcePrompt: Identifiable {
+    let id: UUID
+    let requester: UUID
+    let target: UUID
+    let row: ComponentJSON
+    var folder: Bool { ["project","directory"].contains(row.text("purpose")) || row.flag("folder") }
+    var metric: Bool { row.strings("actions") == ["metric"] }
+
+    init?(_ row: ComponentJSON, host: UUID) {
+        guard let id = UUID(uuidString: row.fieldID), row.text("status") == "pending",
+              let requester = UUID(uuidString: row.text("requester")),
+              UUID(uuidString: row.text("target")) == host, UUID(uuidString: row.text("area")) != nil,
+              ["project","directory","source","output"].contains(row.text("purpose")),
+              row["path"] == nil else { return nil }
+        self.id = id
+        self.requester = requester
+        target = host
+        self.row = row
+    }
+
+    func stage(_ url: URL, ticket: UUID, root: URL) throws -> URL {
+        guard url.isFileURL else { throw ServerError.invalidResponse }
+        try LocalImport.makeDirectory(root)
+        let file = root.appending(path: ticket.uuidString + ".directory")
+        let data = try JSONEncoder().encode(["path": url.path, "request": id.uuidString])
+        try data.write(to: file, options: .withoutOverwriting)
+        return file
+    }
+}
+
+extension Workspace {
+    func resourceChoice(_ request: ComponentJSON, session: ChatSession, target: UUID) async throws -> ComponentJSON {
+        guard session == ChatSession(self), files.board.host == target, !isPreview else { throw CancellationError() }
+        let client = try authenticated()
+        guard client.credential?.deviceID == session.device,
+              isLocalMode ? client.endpoint.isLoopback : client.endpoint.url.scheme == "https" && !client.endpoint.isLoopback
+        else { throw ServerError.insecureAddress }
+        let reply: ComponentJSON = try await client.post(["resource-choices"], body: request)
+        guard session == ChatSession(self), files.board.host == target else { throw CancellationError() }
+        return reply
+    }
+}

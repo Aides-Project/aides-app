@@ -50,6 +50,13 @@ enum SMTPClient {
         }
     }
 
+    static func probe(_ stream: ServiceMailStream, user: String, password: String, greeting: Bool,
+                      check: @escaping () async throws -> Void) async throws {
+        let auth = Data(("\0" + user + "\0" + password).utf8).base64EncodedString()
+        guard auth.utf8.count <= 12288 else { throw ComponentAdapterError.limit }
+        try await SMTPAuthentication(stream:stream, check:check).authenticate(auth, greeting:greeting)
+    }
+
     /// M7 has already verified draft version, identity, references, attachment
     /// grants and the review. Bind the bytes again to this exact dispatch.
     static func submit(_ session: ServiceSession, mail: MailCompose, files: [SMTPAttachment] = [],
@@ -82,7 +89,7 @@ enum SMTPClient {
             try await reply?.reader.session.check()
             try await session.transport.mail(target, timeout:120) { stream in
                 let wire = SMTPWire(stream:stream, session:session, reservation:reserved, evidence:evidence, incoming:reply?.reader.session)
-                try await wire.authenticate(auth, greeting:target.scheme == "smtps")
+                try await SMTPAuthentication(stream:stream, check:wire.check).authenticate(auth, greeting:target.scheme == "smtps")
                 try await session.beginSpecializedMutation()
                 try await wire.send(message)
                 // A failed QUIT or close cannot erase a definitive DATA reply.
@@ -117,7 +124,7 @@ private struct SMTPWire {
 
     let incoming: ServiceSession?
 
-    private func check() async throws {
+    func check() async throws {
         try await session.check()
         try await incoming?.check()
         let state = await session.request.store.snapshot()
@@ -129,6 +136,55 @@ private struct SMTPWire {
     }
 
     private func command(_ line: String) async throws -> Int {
+        try await SMTPAuthentication(stream:stream, check:check).command(line)
+    }
+
+    private func finish(_ status: SMTPStatus, _ code: Int) {
+        evidence.withLock {
+            $0.code = code
+            $0.status = status
+        }
+    }
+
+    func send(_ message: SMTPMessage) async throws {
+        let start = try await command("MAIL FROM:<" + message.sender + ">")
+        if start >= 400 { return finish(.rejected,start) }
+        guard start == 250 else { throw ServiceTransportError.response }
+        var accepted = false
+        for (index, recipient) in message.envelope.enumerated() {
+            let code = try await command("RCPT TO:<" + recipient + ">")
+            evidence.withLock { $0.recipients[index] = code }
+            if code == 421 { return finish(.rejected,code) }
+            if code == 250 || code == 251 { accepted = true }
+            else if code < 400 { throw ServiceTransportError.response }
+        }
+        guard accepted else {
+            evidence.withLock { $0.status = .rejected }
+            return
+        }
+        let ready = try await command("DATA")
+        if ready >= 400 { return finish(.rejected,ready) }
+        guard ready == 354 else { throw ServiceTransportError.response }
+        // Bound how much can be queued between revocation checks. Never
+        // transmit the terminator after losing the lease or draft revision.
+        for offset in stride(from:0, to:message.data.count, by:1 << 20) {
+            try await check()
+            try await stream.write(message.data[offset..<min(offset + (1 << 20), message.data.count)])
+        }
+        let final = try await command(".")
+        if final == 250 { finish(.accepted,final) }
+        else if final >= 400 { finish(.rejected,final) }
+        else { finish(.unknown,final) }
+    }
+}
+
+/// Reuse the TLS-only greeting and AUTH parser without creating a submission
+/// reservation or exposing any envelope or message commands to a probe.
+private struct SMTPAuthentication {
+    let stream: ServiceMailStream
+    let check: () async throws -> Void
+
+    func command(_ line: String) async throws -> Int {
         try await check()
         try await stream.write(Data((line + "\r\n").utf8))
         return try await reply().code
@@ -171,43 +227,5 @@ private struct SMTPWire {
             result = try await command(auth)
         }
         guard result == 235 else { throw ComponentAdapterError.denied }
-    }
-
-    private func finish(_ status: SMTPStatus, _ code: Int) {
-        evidence.withLock {
-            $0.code = code
-            $0.status = status
-        }
-    }
-
-    func send(_ message: SMTPMessage) async throws {
-        let start = try await command("MAIL FROM:<" + message.sender + ">")
-        if start >= 400 { return finish(.rejected,start) }
-        guard start == 250 else { throw ServiceTransportError.response }
-        var accepted = false
-        for (index, recipient) in message.envelope.enumerated() {
-            let code = try await command("RCPT TO:<" + recipient + ">")
-            evidence.withLock { $0.recipients[index] = code }
-            if code == 421 { return finish(.rejected,code) }
-            if code == 250 || code == 251 { accepted = true }
-            else if code < 400 { throw ServiceTransportError.response }
-        }
-        guard accepted else {
-            evidence.withLock { $0.status = .rejected }
-            return
-        }
-        let ready = try await command("DATA")
-        if ready >= 400 { return finish(.rejected,ready) }
-        guard ready == 354 else { throw ServiceTransportError.response }
-        // Bound how much can be queued between revocation checks. Never
-        // transmit the terminator after losing the lease or draft revision.
-        for offset in stride(from:0, to:message.data.count, by:1 << 20) {
-            try await check()
-            try await stream.write(message.data[offset..<min(offset + (1 << 20), message.data.count)])
-        }
-        let final = try await command(".")
-        if final == 250 { finish(.accepted,final) }
-        else if final >= 400 { finish(.rejected,final) }
-        else { finish(.unknown,final) }
     }
 }

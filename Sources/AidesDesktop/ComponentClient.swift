@@ -153,7 +153,7 @@ final class ComponentClient {
         try Task.checkCancellation()
         var payload = fields
         payload["action"] = .string(action)
-        if ["catalog","index","bind","page","invoke","approve","automate","connect","rotateAccount","oauthBegin"].contains(action)
+        if ["catalog","index","bind","page","invoke","approve","automate","connect","rotateAccount","probeAccount","oauthBegin"].contains(action)
             || (action == "install" && payload["delivery"] == .string("registry")) {
             payload["hostCapabilities"] = HostCapability.advertisement
         }
@@ -175,42 +175,100 @@ final class ComponentClient {
         return result
     }
 
-    /// Browser authorization stays with the verified workspace host. Only
-    /// opaque flow IDs travel on the return path, never a code or a token.
-    func signIn(_ fields: Payload, at expected: Int, open: (URL) -> Bool) async throws -> Bool {
+    /// The host holds the verifier and credentials. A new host sends the
+    /// browser to the initiating Mac, which returns the callback exactly once.
+    func signIn(_ fields: Payload, at expected: Int, profile: ComponentJSON? = nil,
+                exchanging: () -> Void = {}, open: (URL) -> Bool) async throws -> Bool {
         guard !busy, revision == expected, let workspace = catalog?["workspaceID"],
               fields["workspaceID"] == workspace, fields["method"] == .string("oauth"),
-              fields["secret"] == nil else { throw ServerError.invalidResponse }
+              fields["secret"] == nil, fields["port"] == nil, fields["response"] == nil
+        else { throw ServerError.invalidResponse }
+        if let profile {
+            guard profile["origin"] == fields["origin"], profile["declaration"] == fields["declaration"],
+                  profile["origin"] != nil, profile["declaration"] != nil else { throw ServerError.invalidResponse }
+        }
         busy = true
         defer { busy = false }
+        let listener = profile == nil ? nil : try await OAuthLoopbackReceiver(.component,timeout:.seconds(300))
+        defer { listener?.close() }
         var input = fields
         input["revision"] = .number(Double(expected))
-        let response = try await request("oauthBegin",input)
+        if let profile, profile.flag("standard") {
+            input["profileEpoch"] = profile["profileEpoch"]
+            input["semanticDigest"] = profile["semanticDigest"]
+        }
+        if let listener { input["port"] = .number(Double(listener.port)) }
+        try Task.checkCancellation()
+        // Keep the receipt of an in-flight begin even if the sheet is dismissed,
+        // so that we can cancel the new flow without opening the browser.
+        let response = try await withTaskCancellationHandler {
+            try await Task { try await request("oauthBegin",input) }.value
+        } onCancel: { listener?.close() }
         guard let flow = response["flow"], UUID(uuidString:flow.stringValue ?? "") != nil else {
             throw ServerError.invalidResponse
         }
         let lookup: Payload = ["workspaceID":workspace,"flow":flow]
         do {
-            guard let url = URL(string:response.text("authorization"),encodingInvalidCharacters:false),
-                  url.scheme == "https", url.host != nil, url.user == nil, url.password == nil,
-                  url.fragment == nil, open(url) else { throw ServerError.invalidResponse }
-            let start = epoch
+            try Task.checkCancellation()
+            let url = try ComponentAccountAccess.verifiedAuthorization(response,profile:profile)
+            try listener?.arm(authorizationURL:url,callbackPath:profile?.text("callbackPath"),
+                              issuer:profile?["issuer"]?.stringValue)
+            guard open(url) else { throw ComponentAccountAccess.Failure.browser }
             let deadline = ContinuousClock.now + .seconds(300)
-            while ContinuousClock.now < deadline && epoch == start {
-                let result = try await request("oauthPoll",lookup)
-                if result.flag("denied") { return false }
-                if result["connection"] != nil {
+            var status: ComponentJSON?
+            if let listener {
+                let target = try await waitForResponse(listener,lookup:lookup)
+                listener.close()
+                try Task.checkCancellation()
+                exchanging()
+                var submission = lookup
+                submission["response"] = .string(target)
+                do {
+                    status = try await request("oauthPoll",submission)
+                } catch ServerError.response(let code,let message) where (400...499).contains(code) {
+                    throw ServerError.response(status:code,message:message)
+                } catch {
+                    // A lost response can follow a successful exchange. Query
+                    // the receipt with just the flow ID. Never replay the code.
+                    try Task.checkCancellation()
+                    do { status = try await request("oauthPoll",lookup) }
+                    catch { throw ComponentAccountAccess.Failure.unknownResult }
+                }
+            }
+            while ContinuousClock.now < deadline {
+                if status == nil { status = try await request("oauthPoll",lookup) }
+                if status?.flag("denied") == true { return false }
+                if let id = status?["connection"]?.stringValue, UUID(uuidString:id) != nil {
                     await refresh(force:true)
                     return true
                 }
-                guard result.flag("pending") else { throw ServerError.invalidResponse }
+                guard status?.flag("pending") == true else { throw ServerError.invalidResponse }
+                status = nil
                 try await Task.sleep(for:.seconds(1))
             }
-            throw ServerError.invalidResponse
+            throw ComponentAccountAccess.Failure.expired
         } catch {
-            // Cleanup must also run if the parent sheet task was cancelled.
+            listener?.close()
             await Task { _ = try? await request("oauthCancel",lookup) }.value
             throw error
+        }
+    }
+
+    /// While the browser is open the workspace can withdraw the grant, revoke
+    /// the device, change providers or restart. Stop listening in each case.
+    private func waitForResponse(_ listener: OAuthLoopbackReceiver, lookup: Payload) async throws -> String {
+        try await withThrowingTaskGroup(of:String.self) { group in
+            group.addTask { try await listener.receive().rawTarget }
+            group.addTask { [self] in
+                while true {
+                    try await Task.sleep(for:.seconds(1))
+                    let result = try await request("oauthPoll",lookup)
+                    guard result.flag("pending") else { throw ComponentAccountAccess.Failure.expired }
+                }
+            }
+            defer { group.cancelAll() }
+            guard let target = try await group.next() else { throw CancellationError() }
+            return target
         }
     }
 
@@ -287,7 +345,8 @@ final class ComponentClient {
         }
         body["presentationVersion"] = .number(Double(required ?? NativePresentation.version))
         let result = try await request(action, body)
-        if action == "approve" || result.text("status") == "waiting" || result.text("status") == "unknown" {
+        if body["inspect"] == nil, body["pickup"] == nil,
+           action == "approve" || result.text("status") == "waiting" || result.text("status") == "unknown" {
             activityChanged()
         }
         if widgetRead { _ = try visibleWidget(matching: original) }

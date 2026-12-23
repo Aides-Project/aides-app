@@ -73,24 +73,24 @@ func configureRoutes(_ app: Application, service: AidesService) {
         return try json(response)
     }
     api.post("settings") { request in
-        _ = try await service.authenticatedDevice(request)
-        return try await json(service.updateSettings(decode(SettingsChange.self, request)))
+        let device = try await service.authenticatedDevice(request)
+        return try await json(service.updateSettings(decode(SettingsChange.self, request), deviceID: device))
     }
     api.post("models") { request in
-        _ = try await service.authenticatedDevice(request)
-        return try await json(service.addModel(decode(NewModel.self, request)))
+        let device = try await service.authenticatedDevice(request)
+        return try await json(service.addModel(decode(NewModel.self, request), deviceID: device))
     }
     registerChatGPTRoutes(app, api: api, service: service)
     registerCloudConnectionRoutes(api, service: service)
     registerOperationReviewerRoutes(api, service: service)
     registerLocalModelRoutes(api, service: service)
     api.post("local-models", "profile") { request in
-        _ = try await service.authenticatedDevice(request)
-        return try await json(service.configureLocalModel(decode(LocalModelProfileChange.self, request)))
+        let device = try await service.authenticatedDevice(request)
+        return try await json(service.configureLocalModel(decode(LocalModelProfileChange.self, request), deviceID: device))
     }
     api.post("tasks", ":id", "cancel") { request in
-        _ = try await service.authenticatedDevice(request)
-        return try await json(service.cancelTask(id(request)))
+        let device = try await service.authenticatedDevice(request)
+        return try await json(service.cancelTask(id(request), deviceID: device))
     }
     api.post("tasks", ":id", "resume") { request in
         let device = try await service.authenticatedDevice(request)
@@ -100,9 +100,9 @@ func configureRoutes(_ app: Application, service: AidesService) {
         return try await json(service.resumeTask(id(request), after: sequence, deviceID: device))
     }
     api.post("tasks", ":id", "model") { request in
-        _ = try await service.authenticatedDevice(request)
+        let device = try await service.authenticatedDevice(request)
         let input = try decode(ChatModelSelection.self, request)
-        return try await json(service.rebindTaskModel(id(request), to: input.modelID))
+        return try await json(service.rebindTaskModel(id(request), to: input.modelID, deviceID: device))
     }
 }
 
@@ -134,8 +134,8 @@ private func registerChatRoutes(_ api: RoutesBuilder, service: AidesService) {
         return try await json(service.message(in: id(request), input: input, deviceID: device))
     }
     api.post(":id", "archive") { request in
-        _ = try await service.authenticatedDevice(request)
-        return try await json(service.archive(id: id(request), report: decode(ArchiveChat.self, request).report))
+        let device = try await service.authenticatedDevice(request)
+        return try await json(service.archive(id: id(request), report: decode(ArchiveChat.self, request).report, deviceID: device))
     }
 }
 

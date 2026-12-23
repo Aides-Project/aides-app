@@ -26,11 +26,23 @@ struct ComponentInvocation: Sendable {
     let areaEpoch: UUID?
     var delivery = ComponentDelivery()
     var modelGateway: ModelGateway?
+    // Set only by the authenticated approval route, never by the page payload.
+    var reviewer: UUID?
+    var reviewDigest: CJ?
     var input: CJ { payload["input"] ?? .object([:]) }
 
     func resolve(_ state:ServerState, name:String, child:Bool = false) throws -> CJ {
         let invalid = ComponentAdapterError.denied
+        if let reviewer { try state.requirePairedDevice(reviewer) }
         let current = try state.activeBinding(binding.id)
+        if let prior = state.components.receipts[id],
+           prior["status"] == .string("waiting") || prior["status"] == .string("dispatching") {
+            if let approver = prior["approver"]?.uuid { try state.requirePairedDevice(approver) }
+            for reviewer in prior["serviceApprovers"]?.list ?? [] {
+                guard let actor = reviewer.uuid else { throw invalid }
+                try state.requirePairedDevice(actor)
+            }
+        }
         guard areaEpoch == state.components.areaEpochs?[binding.area], current.generation == binding.generation, current.version == binding.version,
               binding.kind == .connector, binding.area == payload["area"]?.uuid,
               let package = state.installed?[binding.component],
@@ -219,10 +231,11 @@ struct ComponentInvocation: Sendable {
         client.publicResources = settings["resources"] ?? .array([])
         client.check = { _ in _ = try resolve(await store.snapshot(),name:name,child:child) }
         client.credential = {
-            _ = try resolve(await store.snapshot(),name:name,child:child)
+            let current = await store.snapshot()
+            _ = try resolve(current,name:name,child:child)
             guard op["connection"] != nil else { return nil }
             guard let host, let key = settings["connection"]?.uuid else { throw ComponentAdapterError.denied }
-            return try host.apiKey(for:key)
+            return try HostAccountVault(host:host).httpKey(for:key,in:current)
         }
         if adapter == "javascript" {
             guard !child else { throw ComponentAdapterError.denied }
@@ -299,7 +312,8 @@ struct ComponentInvocation: Sendable {
                     }
                 }
                 current.components.datasets[set.id] = set
-                current.components.receipts[id] = confirmation
+                current.recordOutcome(confirmation, id:id)
+                current.keepPageResult(result,id:id)
                 current.contextRevision = (current.contextRevision ?? 0)+1
                 current.revise()
                 return result
@@ -379,6 +393,7 @@ struct ComponentInvocation: Sendable {
                     guard previous["digest"] == stamp["digest"], previous["device"]?.uuid == device,
                           previous["generation"] == stamp["generation"], previous["hostGrant"] == stamp["hostGrant"] else { throw Abort(.conflict) }
                     guard previous["status"]?.text == "waiting" else {
+                        guard approval == nil else { throw Abort(.conflict) }
                         return .object(["status":previous["status"] == .string("dispatching") ? .string("unknown") : previous["status"] ?? .null])
                     }
                     guard let approval, let time = previous["timestamp"]?.intValue, Date().timeIntervalSince1970 < Double(time)+300 else { throw Abort(.conflict) }
@@ -387,15 +402,24 @@ struct ComponentInvocation: Sendable {
                             throw Abort(.conflict)
                         }
                     }
+                    if case .page = source {
+                        guard let reviewer else { throw Abort(.conflict) }
+                        let review = try state.reviewPage(id,payload:payload,device:reviewer)
+                        guard (reviewer == device && reviewDigest == nil) || reviewDigest == review["reviewDigest"],
+                              var fields = previous.objectValue else { throw Abort(.conflict) }
+                        fields["approver"] = .id(reviewer)
+                        fields["decisionTime"] = .int(Int(Date().timeIntervalSince1970 * 1000))
+                        state.components.receipts[id] = .object(fields)
+                    }
                     if let pin = previous["modelTask"] {
                         guard state.modelApproval(id,device:device) == payload else { throw Abort(.conflict) }
                         state.context.modelApprovals[id] = nil
-                        var next = previous.objectValue ?? [:]
+                        var next = state.components.receipts[id]?.objectValue ?? [:]
                         next["status"] = .string(approval ? "dispatching" : "denied")
                         next["modelTask"] = pin
                         state.components.receipts[id] = .object(next)
                     } else {
-                        state.components.receipts[id] = try receipt(approval ? "dispatching" : "denied",grant:grant)
+                        state.recordOutcome(try receipt(approval ? "dispatching" : "denied",grant:grant), id:id)
                     }
                     return approval ? nil : .object(["status":.string("denied")])
                 }
@@ -454,6 +478,10 @@ struct ComponentInvocation: Sendable {
                     "effects": .array(effects.sorted().map(CJ.string)), "account": .string(account),
                     "resources": .array(resources.map(CJ.string)), "arguments": .string(fields)])
                 var pending = stamp.objectValue ?? [:]
+                if case .page(let page) = source {
+                    pending["pageGrant"] = .string(try state.pageGrant(page,binding))
+                }
+                pending["executionDevice"] = state.devices?.host.map(CJ.id)
                 pending["summary"] = display
                 pending["review"] = review
                 if ModelHost.supports(op) {
@@ -470,10 +498,12 @@ struct ComponentInvocation: Sendable {
                     }
                     pending["attempt"] = .id(attempt)
                     pending["operationID"] = .id(id)
+                    let runIndex = try claim.index(in:state)
+                    state.runs[runIndex].hadComponentReview = true
                     try state.stopReply(claim, status: .waiting, reason: "componentApproval")
                 }
                 state.components.receipts[id] = .object(pending)
-                return .object(["status":.string("waiting"),"approval":.id(id),"summary":display,"review":review])
+                return .object(["status":.string("waiting"),"approval":.id(id),"summary":display,"review":review,"pickup":.bool(true)])
             }
             if let decision {
                 if ModelHost.supports(op), decision["status"] == .string("waiting") {
@@ -493,7 +523,6 @@ struct ComponentInvocation: Sendable {
                         var confirmation = try receipt("ok",result:data,grant:grant,fileJournal:state.components.receipts[id]?["fileJournal"])
                         if case .agent(let request) = source, let execution = op["execution"], ContentUse.privateTurn(execution) {
                             var fields = confirmation.objectValue ?? [:]
-                            fields["serviceApprovals"] = state.components.receipts[id]?["serviceApprovals"]
                             fields["evidence"] = nil
                             fields["mail"] = .bool(true)
                             confirmation = .object(fields)
@@ -502,11 +531,13 @@ struct ComponentInvocation: Sendable {
                                 state.context.mail[request.taskID]?.evidence[id] = data
                             }
                         }
-                        state.components.receipts[id] = ModelHost.completion(confirmation,prior:state.components.receipts[id])
+                        state.recordOutcome(ModelHost.completion(confirmation,prior:state.components.receipts[id]), id:id)
+                        state.keepPageResult(data,id:id)
                     }
                 }
             }
             let latest = await store.snapshot()
+            if latest.context.pageResults[id] != nil { PageDecisionResult.scheduleExpiry(id,in:store) }
             _ = try resolve(latest,name:name)
             if ModelHost.supports(op), latest.components.receipts[id]?["status"] != .string("ok") {
                 throw ComponentAdapterError.denied
@@ -522,13 +553,8 @@ struct ComponentInvocation: Sendable {
                         let local = op["execution"]?["adapter"] == .string("storage")
                         let journal = state.components.receipts[id]?["fileJournal"]
                         let conflict = (error as? ComponentAdapterError) == .conflict && journal == nil
-                        let audit = state.components.receipts[id]?["serviceApprovals"]
-                        var terminal = try receipt(local || conflict ? "failed" : "unknown",grant:grant,fileJournal:journal)
-                        if let audit, var fields = terminal.objectValue {
-                            fields["serviceApprovals"] = audit
-                            terminal = .object(fields)
-                        }
-                        state.components.receipts[id] = ModelHost.completion(terminal,prior:state.components.receipts[id])
+                        let terminal = try receipt(local || conflict ? "failed" : "unknown",grant:grant,fileJournal:journal)
+                        state.recordOutcome(ModelHost.completion(terminal,prior:state.components.receipts[id]), id:id)
                     }
                 }
             }
@@ -544,12 +570,13 @@ extension AidesService {
         return try await invoke(payload,from:.rule(rule),binding:binding,device:device,in:state,delivery:delivery)
     }
 
-    fileprivate func invoke(_ payload:CJ, from source:InvocationSource,binding:ComponentBinding, device:UUID,in state:ServerState,approval:Bool? = nil,delivery:ComponentDelivery = .init()) async throws -> CJ {
+    fileprivate func invoke(_ payload:CJ, from source:InvocationSource,binding:ComponentBinding, device:UUID,in state:ServerState,approval:Bool? = nil,reviewer:UUID? = nil,reviewDigest:CJ? = nil,delivery:ComponentDelivery = .init()) async throws -> CJ {
         guard let settings = state.components.settings[binding.id] else { throw ComponentAdapterError.denied }
         let gateway = OperationGateway(registry:ComponentRegistry(workspace:host.directory))
         let invocation = try ComponentInvocation(device:device,source:source,binding:binding,payload:payload,settings:settings,
             id:payload.identifier("requestID"),store:store,gateway:gateway,host:host,areaEpoch:state.components.areaEpochs?[binding.area],delivery:delivery,
-            modelGateway:ModelGateway(host:host,store:store,chatGPT:chatGPT,localModels:localModels,client:.init()))
+            modelGateway:ModelGateway(host:host,store:store,chatGPT:chatGPT,localModels:localModels,client:.init()),
+            reviewer:reviewer,reviewDigest:reviewDigest)
         guard case .page(let page) = source, page.kind == .widget, payload["action"] == .string("invoke"),
               payload["readOnly"] == .bool(true), approval == nil else {
             return try await invocation.dispatch(approval:approval)
@@ -582,16 +609,27 @@ extension AidesService {
         }
         try state.installed?[page.component]?.requireClient(p)
         if p["action"]?.text == "approve" {
-            if let key = p["approval"]?.uuid, p["allow"] == .bool(false),
-               state.components.receipts[key]?["status"] == .string("dispatching"),
-               state.components.receipts[key]?["modelTask"] != nil {
+            guard let key = p["approval"]?.uuid else { throw Abort(.badRequest) }
+            let receipt = try state.pageReceipt(key,payload:p,device:device)
+            if p["pickup"] == .bool(true) || p["inspect"] == .bool(true) {
+                guard p["allow"] == nil, p["cancel"] == nil, p["reviewDigest"] == nil,
+                      (p["pickup"] == nil) != (p["inspect"] == nil) else { throw Abort(.badRequest) }
+                if p["pickup"] != nil { return try await pickupPageResult(key,payload:p,device:device) }
+                return try state.reviewPage(key,payload:p,device:device)
+            }
+            guard p["inspect"] == nil, p["pickup"] == nil else { throw Abort(.badRequest) }
+            if p["cancel"] != nil || (p["allow"] == .bool(false) && receipt["status"] == .string("dispatching")) {
                 return try await store.update { try $0.cancelModelTask(key,payload:p,page:page,device:device) }
             }
-            guard let key = p["approval"]?.uuid,
-                  let original = state.components.receipts[key]?["payload"] ?? state.modelApproval(key,device:device),
+            guard receipt["status"] == .string("waiting"), let origin = receipt["device"]?.uuid,
+                  let original = receipt["payload"] ?? state.modelApproval(key,device:device),
                   original["binding"]?.uuid == page.id, original["requestID"]?.uuid == key,
-                  original["area"] == p["area"], original["version"] == p["version"], let allow = p["allow"]?.boolValue else { throw Abort(.conflict) }
-            return try await invoke(original,from:.page(page),binding:binding,device:device,in:state,approval:allow,delivery:delivery)
+                  original["area"] == p["area"], original["version"] == p["version"],
+                  let allow = p["allow"]?.boolValue else { throw Abort(.conflict) }
+            let result = try await invoke(original,from:.page(page),binding:binding,device:origin,in:state,
+                approval:allow,reviewer:device,reviewDigest:p["reviewDigest"],delivery:delivery)
+            if origin != device { return .object(["status":result["status"] ?? .null]) }
+            return result
         }
         let result = try await invoke(p,from:.page(page),binding:binding,device:device,in:state,delivery:delivery)
         return try RecordEvidence.shared.issue(result,payload:p,device:device,page:page,connector:binding,state:state)
@@ -599,27 +637,47 @@ extension AidesService {
 }
 
 extension ServerState {
+    /// Never transfer arguments, answers or response data between receipts.
+    mutating func recordOutcome(_ receipt: CJ, id: UUID) {
+        var fields = receipt.objectValue ?? [:]
+        if let previous = components.receipts[id] {
+            for key in ["approver","executionDevice","decisionTime","serviceApprovals","serviceApprovers","pageGrant"] {
+                fields[key] = previous[key]
+            }
+        }
+        components.receipts[id] = .object(fields)
+    }
+
     func projectedReceipts(area:UUID, device:UUID, now:Date = .now) throws -> CJ {
         try requirePairedDevice(device)
         try requireArea(area)
         let items = components.receipts.compactMap { id,row -> CJ? in
-            guard row["device"]?.uuid == device, row["area"]?.uuid == area,
+            guard let origin = row["device"]?.uuid, row["area"]?.uuid == area,
                   let pageID = row["page"]?.uuid, let page = try? activeBinding(pageID),
-                  page.area == area, page.generation == row["pageGeneration"]?.uuid,
+                  page.area == area, page.generation == row["pageGeneration"]?.uuid, page.version == row["pageVersion"]?.intValue,
                   let binding = try? pageConnector(page), binding.id == row["binding"]?.uuid,
-                  binding.generation == row["generation"]?.uuid, let name = row["operation"],
+                  binding.generation == row["generation"]?.uuid, binding.version == row["version"]?.intValue,
+                  let name = row["operation"],
                   let time = row["timestamp"]?.intValue, let status = row["status"]?.text else { return nil }
             let summary: CJ
+            let explicit = origin != device || row["modelTask"] != nil
             switch status {
             case "waiting":
-                guard now.timeIntervalSince1970 < Double(time)+300, let display = row["summary"] else { return nil }
-                summary = display
+                guard now.timeIntervalSince1970 < Double(time)+300, (try? requirePairedDevice(origin)) != nil,
+                      row["pageGrant"] != nil || origin == device,
+                      row["modelTask"] == nil || context.modelApprovals[id]?.active(id,in:self) == true,
+                      let display = row["summary"] ?? context.modelApprovals[id]?.summary else { return nil }
+                summary = explicit ? name : display
             case "unknown","dispatching": summary = .string(name.text+" · "+id.uuidString)
             default: return nil
             }
             return .object(["id":.id(id),"status":.string(status == "waiting" ? "waiting" : "unknown"),
                             "operation":name,"summary":summary,"binding":.id(pageID),
-                            "review":status == "waiting" ? (row["review"] ?? .null) : .null,
+                            "needsReview":.bool(explicit && status == "waiting"),
+                            "modelRunning":.bool(status == "dispatching" && row["modelTask"] != nil),
+                            "originDevice":.id(origin),"executionDevice":row["executionDevice"] ?? .null,
+                            "approver":row["approver"] ?? .null,
+                            "review":status == "waiting" && !explicit ? (row["review"] ?? .null) : .null,
                             "area":.id(area),"version":.int(page.version),"timestamp":.int(time),"expires":status == "waiting" ? .int(time+300) : .null])
         }.sorted { ($0["timestamp"]?.intValue ?? 0) > ($1["timestamp"]?.intValue ?? 0) }
         return .object(["items":.array(items)])

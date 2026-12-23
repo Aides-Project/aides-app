@@ -43,6 +43,7 @@ package struct ServiceApprovalPrompt: Codable, Equatable, Sendable, Identifiable
 
 package struct ServiceApprovalState: Codable, Equatable, Sendable {
     package let prompt: ServiceApprovalPrompt?
+    package var promptID: UUID?
     package var operationID: UUID?
     package var originDevice: UUID?
     package var executionDevice: UUID?

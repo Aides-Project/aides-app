@@ -300,34 +300,9 @@ struct ComponentSources: View {
             }
         }
         if !client.connections.isEmpty {
-            Section {
-                ForEach(client.connections, id: \.fieldID) { connection in
-                    HStack {
-                        VStack(alignment:.leading) {
-                            Text(verbatim: connection.fieldName + " · " + String(connection.fieldID.prefix(8)))
-                            Text(verbatim: connection.accountDetail).desktopUIFont(.caption).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        if workspace.isLocalMode, connection.allowsCredentialReplacement,
-                           let item = client.installations.first(where: { $0["id"] == connection["installation"] }) {
-                            ReplaceComponentAccount(workspace:workspace,client:client,revision:revision,item:item,account:connection)
-                        }
-                        Button(L10n.text("Disconnect"), role: .destructive) {
-                            confirmation = ComponentConfirmation(title: L10n.text("Disconnect account?"),
-                                summary: connection.disconnectSummary,
-                                button: L10n.text("Disconnect"), destructive: true) {
-                                let result = try await client.disconnectAccount(connection, at:revision)
-                                disconnectedMail = MailDisconnectReceipt(account:connection,result:result)
-                                if disconnectedMail == nil, connection.text("method") == "oauth", result.text("provider") != "accepted" {
-                                    error = L10n.text("Disconnected locally. Revocation was not confirmed. Revoke access with the provider.")
-                                }
-                            }
-                        }
-                    }
-                }
-            } header: {
-                DesktopSectionHeader(L10n.text("Connected accounts"))
-            }
+            ComponentManagedAccounts(workspace: workspace, client: client, revision: revision,
+                                     confirmation: $confirmation, receipt: $disconnectedMail, error: $error)
+                .id(client.epoch)
         }
     }
 

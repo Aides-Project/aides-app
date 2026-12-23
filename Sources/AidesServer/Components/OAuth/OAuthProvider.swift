@@ -16,14 +16,24 @@ struct OAuthProof: Sendable {
     let requested: Set<String>
     let response: CJ
     let transport: ServiceTransport
+    let check: @Sendable () async throws -> Void
 }
 
 struct OAuthRegistration: Codable, Equatable, Sendable {
     let client: String
     let profile: String
+    // Absent in the original vault format and still absent for built-ins.
+    struct Standard: Codable, Equatable, Sendable {
+        let revision: Int
+        let epoch: Int
+        let semanticDigest: String
+        let scopes: [String]
+    }
+    let standard: Standard?
+    var verifiedSubject: String?
 }
 
-/// Public desktop clients only. Providers are compiled into AidesServer. Neither
+/// Public desktop clients only, from adapters or a signed workspace snapshot. Neither
 /// a component nor a management request can specify endpoints or a client ID.
 struct OAuthProvider: Sendable {
     let id: String
@@ -31,6 +41,10 @@ struct OAuthProvider: Sendable {
     let declaration: String
     let scopes: Set<String>
     let issuer: String?
+    let authorizationURL: String
+    private let service: OAuthStandardService?
+    var standard: OAuthServiceProfile? { service?.profile }
+    var profileEpoch: Int? { service?.epoch }
     private let authorization: ServiceEndpoint
     private let token: ServiceEndpoint
     private let revoke: ServiceEndpoint?
@@ -44,6 +58,7 @@ struct OAuthProvider: Sendable {
     init(id: String, origin: String, declaration: String, authorize: String, token: String,
          revoke: String? = nil, issuer: String? = nil, client: OAuthClient,
          scopes: Set<String>, rotating: Bool = true, parameters: [String:String] = [:],
+         service: OAuthStandardService? = nil,
          requested: @escaping @Sendable (Set<String>) throws -> Set<String> = { $0 },
          granted: @escaping @Sendable (CJ, Set<String>) throws -> Set<String> = Self.standardScopes,
          verify: @escaping @Sendable (OAuthProof) async throws -> String) throws {
@@ -59,9 +74,11 @@ struct OAuthProvider: Sendable {
         else { throw ComponentAdapterError.invalid }
         if let issuer { _ = try endpoint(issuer) }
         if case .registered(let value) = client { try HostAccount.validate(value,limit:1024) }
+        self.service = service
         self.id = id
         self.origin = origin
         self.declaration = declaration
+        self.authorizationURL = authorize
         self.authorization = try endpoint(authorize)
         self.token = try endpoint(token)
         self.revoke = try revoke.map(endpoint)
@@ -73,6 +90,17 @@ struct OAuthProvider: Sendable {
         self.requested = requested
         self.granted = granted
         self.verify = verify
+    }
+
+    func sameAuthorization(as other: Self) -> Bool {
+        guard id == other.id, origin == other.origin, declaration == other.declaration,
+              authorizationURL == other.authorizationURL, issuer == other.issuer, scopes == other.scopes
+        else { return false }
+        switch (service,other.service) {
+        case (nil,nil): return true // The adapter registry is immutable for this coordinator.
+        case let (.some(lhs),.some(rhs)): return lhs.matches(rhs)
+        default: return false
+        }
     }
 
     private static func valid(_ scopes: Set<String>) -> Bool {
@@ -92,13 +120,15 @@ struct OAuthProvider: Sendable {
         guard account.origin == origin, account.declaration == declaration, account.method == "oauth",
               account.scopes.isSubset(of:scopes), account.endpoint == nil, !account.privateNetwork
         else { throw ComponentAdapterError.denied }
+        try service?.validate(account)
         let result = try requested(account.scopes)
         guard Self.valid(result) else { throw ComponentAdapterError.denied }
         return result
     }
 
     /// Bind the trusted configuration to the vault record across app upgrades.
-    private func registration(_ value: String, account: HostAccount) throws -> OAuthRegistration {
+    private func registration(_ value: String, account: HostAccount,
+                              preserving prior: OAuthRegistration? = nil) throws -> OAuthRegistration {
         try HostAccount.validate(value,limit:1024)
         let kind: String
         switch client {
@@ -107,20 +137,32 @@ struct OAuthProvider: Sendable {
             kind = "registered"
         case .dynamic: kind = "dynamic"
         }
-        let pin = try TaskBasis.fingerprint([id, origin, declaration, kind, value,
+        let remote = try permissions(account).sorted()
+        var fields = try [id, origin, declaration, kind, value,
             authorization.url().absoluteString, token.url().absoluteString, revoke?.url().absoluteString ?? "",
-            issuer ?? "", String(rotating), permissions(account).sorted().joined(separator:" "),
-            TaskBasis.fingerprint(parameters)])
-        return OAuthRegistration(client:value,profile:pin)
+            issuer ?? "", String(rotating), remote.joined(separator:" "), TaskBasis.fingerprint(parameters)]
+        var trusted: OAuthRegistration.Standard?
+        if let service {
+            let revision = prior?.standard?.revision ?? service.profile.revision
+            guard (service.epoch...service.profile.revision).contains(revision) else { throw ComponentAdapterError.denied }
+            trusted = .init(revision:revision,epoch:service.epoch,semanticDigest:service.profile.semanticDigest,scopes:remote)
+            fields += [service.workspace.uuidString,service.installation.uuidString,account.owner.uuidString,
+                       service.profile.semanticDigest,String(service.epoch)]
+        }
+        return try OAuthRegistration(client:value,profile:TaskBasis.fingerprint(fields),standard:trusted,
+                                     verifiedSubject:service == nil ? nil : prior?.verifiedSubject)
     }
 
     func accepts(_ secret: HostAccountSecret, for account: HostAccount) -> Bool {
-        guard let stored = secret.oauth, let actual = try? registration(stored.client,account:account) else { return false }
-        return actual == stored
+        guard let stored = secret.oauth,
+              let actual = try? registration(stored.client,account:account,preserving:stored), actual == stored
+        else { return false }
+        return service == nil || stored.verifiedSubject?.utf8.elementsEqual(account.subject.utf8) == true
     }
 
     func begin(_ account: HostAccount, callback: OAuthCallback,
                transport: ServiceTransport) async throws -> (URL, OAuthRegistration) {
+        guard service == nil || account.subject == "oauth" else { throw ComponentAdapterError.denied }
         let remote = try permissions(account)
         let value: String
         switch client {
@@ -147,14 +189,14 @@ struct OAuthProvider: Sendable {
     }
 
     private func post(_ endpoint: ServiceEndpoint, fields: [String:String],
-                      transport: ServiceTransport) async throws -> ServiceResponse {
+                      transport: ServiceTransport, beforeWrite: (@Sendable () async throws -> Void)? = nil) async throws -> ServiceResponse {
         func encode(_ value: String) -> String {
             value.addingPercentEncoding(withAllowedCharacters:.alphanumerics.union(CharacterSet(charactersIn:"-._~")))!
         }
         let body = fields.map { encode($0.key) + "=" + encode($0.value) }.joined(separator:"&")
         return try await transport.send(endpoint,url:endpoint.url(),method:"POST",
             headers:["Content-Type":"application/x-www-form-urlencoded","Accept":"application/json"],
-            body:Data(body.utf8),limit:131_072,timeout:15)
+            body:Data(body.utf8),limit:131_072,timeout:15,beforeWrite:beforeWrite)
     }
 
     enum Grant {
@@ -163,31 +205,57 @@ struct OAuthProvider: Sendable {
     }
 
     func exchange(_ grant: Grant, account: HostAccount, registration: OAuthRegistration,
-                  transport: ServiceTransport) async throws -> HostAccountSecret {
-        guard try self.registration(registration.client,account:account) == registration else {
+                  transport: ServiceTransport,
+                  check: @escaping @Sendable () async throws -> Void = {}) async throws -> HostAccountSecret {
+        guard try self.registration(registration.client,account:account,preserving:registration) == registration else {
             throw ComponentAdapterError.denied
         }
         let remote = try permissions(account)
         var fields = ["client_id":registration.client]
         switch grant {
         case let .code(code,callback):
+            guard registration.verifiedSubject == nil, service == nil || account.subject == "oauth"
+            else { throw ComponentAdapterError.denied }
             fields["grant_type"] = "authorization_code"
             fields["code"] = code
             fields["code_verifier"] = callback.verifier
             fields["redirect_uri"] = callback.redirect
         case .refresh(let old):
+            guard service == nil || registration.verifiedSubject?.utf8.elementsEqual(account.subject.utf8) == true
+            else { throw ComponentAdapterError.denied }
             fields["grant_type"] = "refresh_token"
             fields["refresh_token"] = old
         }
+        try await check()
         let start = Int(Date.now.timeIntervalSince1970)
-        let reply = try await post(token,fields:fields,transport:transport)
-        guard let body = try? JSONDecoder().decode(CJ.self,from:reply.body) else {
+        let reply = try await post(token,fields:fields,transport:transport,beforeWrite:check)
+        guard let body = try? ComponentJSONDocument.decode(reply.body,path:"token") else {
             throw ComponentAdapterError.unavailable
         }
         if [400,401].contains(reply.status), body["error"] == .string("invalid_grant") {
             throw ComponentAdapterError.denied
         }
         guard reply.status == 200 else { throw ComponentAdapterError.unavailable }
+        do {
+            guard service == nil || OAuthStandardService.isJSON(reply) else { throw ComponentAdapterError.denied }
+            try await check()
+            return try await verified(body,grant:grant,account:account,registration:registration,
+                                      remote:remote,start:start,transport:transport,check:check)
+        } catch {
+            // The issuer may have minted a grant even when its principal,
+            // scope, or local authorization no longer passes validation.
+            if let access = body["access_token"]?.stringValue {
+                let outcome = await revokeGrant(access:access,refresh:body["refresh_token"]?.stringValue,
+                                                registration:registration,transport:transport)
+                if error is OAuthInterruptedRotation { throw OAuthInterruptedRotation(outcome:outcome) }
+            }
+            throw error
+        }
+    }
+
+    private func verified(_ body: CJ, grant: Grant, account: HostAccount, registration: OAuthRegistration,
+                          remote: Set<String>, start: Int, transport: ServiceTransport,
+                          check: @escaping @Sendable () async throws -> Void) async throws -> HostAccountSecret {
         guard body["error"] == nil, body["token_type"]?.text.lowercased() == "bearer",
               let access = body["access_token"]?.stringValue, let duration = body["expires_in"]?.intValue,
               (1...315_360_000).contains(duration), try granted(body,remote) == remote
@@ -198,22 +266,41 @@ struct OAuthProvider: Sendable {
             guard let refresh, !rotating || refresh != old else { throw ComponentAdapterError.denied }
         }
         guard body["refresh_token"] == nil || refresh != nil else { throw ComponentAdapterError.denied }
-        let secret = try HostAccountSecret(access:access,refresh:refresh,expiresAt:start + duration,oauth:registration)
+        try HostAccount.validate(access,limit:32768)
+        if let refresh { try HostAccount.validate(refresh,limit:32768) }
         let proof = OAuthProof(access:access,subject:account.subject,scopes:account.scopes,
-                               requested:remote,response:body,transport:transport)
-        guard try await verify(proof).utf8.elementsEqual(account.subject.utf8), !secret.expired else {
+                               requested:remote,response:body,transport:transport,check:check)
+        let subject = try await verify(proof)
+        var verified = registration
+        if service != nil, case .code = grant {
+            verified.verifiedSubject = subject
+        } else if !subject.utf8.elementsEqual(account.subject.utf8) {
             throw ComponentAdapterError.denied
         }
-        return secret
+        return try HostAccountSecret(access:access,refresh:refresh,expiresAt:start + duration,oauth:verified)
     }
 
     func withdraw(_ secret: HostAccountSecret, for account: HostAccount,
                   transport: ServiceTransport) async -> String {
+        // A login can fail before the verified subject replaces the placeholder.
+        // The exact original registration still pins this cleanup destination.
+        guard let registration = secret.oauth,
+              let expected = try? self.registration(registration.client,account:account,preserving:registration),
+              expected == registration else { return "unconfirmed" }
+        return await revokeGrant(access:secret.access,refresh:secret.refresh,registration:registration,transport:transport)
+    }
+
+    private func revokeGrant(access: String, refresh: String?, registration: OAuthRegistration,
+                             transport: ServiceTransport) async -> String {
         guard let revoke else { return "unsupported" }
-        guard accepts(secret,for:account), let registration = secret.oauth else { return "unconfirmed" }
-        let fields = ["client_id":registration.client,"token":secret.refresh ?? secret.access,
-                      "token_type_hint":secret.refresh == nil ? "access_token" : "refresh_token"]
-        let response = try? await post(revoke,fields:fields,transport:transport)
-        return response?.status == 200 ? "accepted" : "unconfirmed"
+        let token = refresh ?? access
+        guard (try? HostAccount.validate(token,limit:32768)) != nil else { return "unconfirmed" }
+        let fields = ["client_id":registration.client,"token":token,
+                      "token_type_hint":refresh == nil ? "access_token" : "refresh_token"]
+        // Local cancellation must not suppress cleanup of an issued credential.
+        return await Task {
+            let response = try? await post(revoke,fields:fields,transport:transport)
+            return response?.status == 200 ? "accepted" : "unconfirmed"
+        }.value
     }
 }

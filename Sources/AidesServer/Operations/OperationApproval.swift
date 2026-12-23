@@ -28,32 +28,54 @@ extension StateStore where State == ServerState {
 }
 
 extension AidesService {
-    func operationDetails(_ id: UUID, device: UUID) async throws -> OperationDetails {
+    func operationDetails(_ id: UUID, device: UUID, summaryOnly: Bool = false,
+                          explicitReview: Bool = true) async throws -> OperationDetails {
         try await store.inspect { state, tx in
             try state.requirePairedDevice(device)
             guard let run = state.runs.first(where: { $0.id == id }) else { throw Abort(.notFound) }
             let ledger = TaskLedger(tx)
             let sequence = try ledger.summary(id)?.display.sequence
-            if run.error == "componentUnknown" {
-                guard let (key, row) = state.agentReceipts(id).first(where: { $0.1["status"] == .string("unknown") }),
-                      row["device"]?.uuid == device else { throw Abort(.forbidden) }
-                return OperationDetails(entries: [], sequence: sequence,
-                    componentReview: .object(["status":.string("unknown"),"operationID":.id(key)]))
+            func details(_ row: CJ?, review: CJ? = nil) -> OperationDetails {
+                var result = OperationDetails(entries: [], sequence: sequence, componentReview: summaryOnly ? nil : review)
+                result.originDevice = row?["device"]?.uuid ?? state.context.requests[id]?.deviceID
+                result.executionDevice = row?["executionDevice"]?.uuid
+                result.approver = row?["approver"]?.uuid
+                result.serviceApprover = row?["serviceApprovers"]?.list.last?.uuid
+                result.decisionStatus = row?["approved"] == .bool(true) ? "approved" : row?["status"]?.text
+                return result
             }
-            if run.error == "componentApproval" {
+            if run.error == "componentUnknown" && !run.status.isTerminal {
+                guard let (key, row) = state.agentReceipts(id).first(where: { $0.1["status"] == .string("unknown") }),
+                      row["device"]?.uuid != nil else { throw Abort(.forbidden) }
+                return details(row, review: .object(["status":.string("unknown"),"operationID":.id(key)]))
+            }
+            if run.error == "componentApproval" && run.status == .waiting {
                 let (_, row) = try state.componentReview(id, device: device)
+                if !explicitReview && row["device"]?.uuid != device { return details(row) }
                 let review = CJ.object((row.objectValue ?? [:]).filter {
                     ["operationID", "digest", "summary", "review", "timestamp"].contains($0.key)
                 })
-                return OperationDetails(entries: [], sequence: sequence, componentReview: review)
+                return details(row, review: review)
             }
             guard let pin = state.context.requests[id], let plan = pin.projectWork else {
-                return OperationDetails(entries: [], sequence: sequence)
+                let last = state.agentReceipts(id).map(\.1).filter { $0["status"] != .string("excerpt") }.max {
+                    ($0["decisionTime"]?.intValue ?? 0) < ($1["decisionTime"]?.intValue ?? 0)
+                }
+                return details(last)
             }
             let grant: ProjectGrant
             do { grant = try Policy().current(pin, in: state) }
             catch { throw Abort(.forbidden, reason: "Project access changed. Cancel and send a new request.") }
             let book = try ledger.operations(run, in: state)
+            func projectDetails(_ entries: [OperationDetail]) -> OperationDetails {
+                var result = OperationDetails(entries: entries, sequence: sequence)
+                result.originDevice = pin.deviceID
+                result.executionDevice = pin.deviceTurn?.host
+                result.approver = book.entries.last?.approver
+                result.decisionStatus = book.entries.last?.status.rawValue
+                return result
+            }
+            if summaryOnly || (!explicitReview && pin.deviceID != device) { return projectDetails([]) }
             let entries = try book.entries.map { entry -> OperationDetail in
                 let action = entry.operation.action
                 let target = try entry.operation.target(in: plan)
@@ -69,7 +91,7 @@ extension AidesService {
                     deviceName: ProcessInfo.processInfo.hostName, scriptDigest: grant.digest,
                     payloadBytes: entry.payloadBytes, changes: changes)
             }
-            return OperationDetails(entries: entries, sequence: sequence)
+            return projectDetails(entries)
         }
     }
 

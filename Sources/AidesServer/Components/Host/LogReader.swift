@@ -41,7 +41,7 @@ struct LogReader: Sendable {
               grant.binding == nil || grant.binding == scope.binding,
               grant.metric == nil, grant.actions.contains("read"), grant.actions.isSubset(of: ["read","list"]),
               grant.pin.name != nil || grant.actions.contains("list"),
-              scope.device == scope.target, grant.target == nil || grant.target == scope.target else {
+              grant.target == nil || grant.target == scope.target else {
             throw ComponentAdapterError.denied
         }
         self.grant = grant

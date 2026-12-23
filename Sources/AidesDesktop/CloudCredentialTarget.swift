@@ -56,8 +56,25 @@ struct CloudKeyForm: Encodable, Sendable {
     }
 }
 
+extension ServerEndpoint {
+    func permitsModelCredentials(local: Bool) -> Bool {
+        url.scheme == "https" || (local && isLoopback)
+    }
+}
+
 extension Workspace {
+    var cloudSession: ChatSession? {
+        guard let session = ChatSession(self) else { return nil }
+        if isPreview { return session }
+        guard let client = try? authenticated(), client.requests != nil,
+              client.credential?.deviceID == deviceID,
+              client.endpoint.permitsModelCredentials(local: isLocalMode) else { return nil }
+        return session
+    }
+
+
     var cloudCredentialLocation: String {
+        if cloudSession == nil { return L10n.text("Reconnect to the workspace host to manage model credentials. Remote connections require HTTPS.") }
         if isLocalMode { return L10n.text("This Mac stores the credentials and sends model requests for the workspace.") }
         let host = files.board.host.map { deviceLabel($0) } ?? address
         return L10n.text("You’re connecting from this Mac. The workspace host (\(host)) stores the credentials and sends model requests.")

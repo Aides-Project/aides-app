@@ -20,7 +20,10 @@ struct ServerDeviceSettingsView: View {
     var body: some View {
         Form {
             if devicesOnly {
-                if workspace.isConnected { pairedDevices }
+                if workspace.isConnected {
+                    HostResourceRequests(workspace: workspace)
+                    pairedDevices
+                }
                 else { Text(L10n.text("Not connected")) }
             } else {
             Section {

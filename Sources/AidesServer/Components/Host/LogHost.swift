@@ -25,7 +25,7 @@ enum LogHost {
         let grants = try HostFileSelection.grants(request.settings)
         guard grants.count == 1, let source = grants["source"], source.entry == request.binding.entry,
               request.settings["connection"] == nil,
-              request.device == request.target else { throw ComponentAdapterError.denied }
+              request.device == scope.device, request.target == scope.target else { throw ComponentAdapterError.denied }
         return try LogReader(scope: scope, grant: source)
     }
 
