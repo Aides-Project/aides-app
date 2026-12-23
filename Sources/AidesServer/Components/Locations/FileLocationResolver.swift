@@ -90,9 +90,15 @@ extension ServerState {
                 let status: FileLocationStatus
                 if device == nil { status = .offline }
                 else if device?.session == .locked { status = .locked }
-                else if device?.session != .interactive || service == nil || service?.access == .unavailable { status = .unavailable }
-                else if service?.access == .denied || service?.access == .restricted { status = .denied }
-                else { status = .available }
+                else if device?.session != .interactive { status = .unavailable }
+                else {
+                    switch service?.access {
+                    case .limited, .authorized:
+                        status = service?.operations.contains("browse") == true ? .available : .unavailable
+                    case .denied, .restricted, .notDetermined, .writeOnly: status = .denied
+                    case .unknown, .unavailable, nil: status = .unavailable
+                    }
+                }
                 var enabled = Set(apple["actions"]?.strings ?? [])
                 if status == .available { enabled.formIntersection(service?.operations ?? []) }
                 let actions = Set(enabled.compactMap(FileLocationAction.init(rawValue:)))

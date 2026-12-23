@@ -10,6 +10,7 @@ struct LocationSessionTests {
     @MainActor private final class Peer {
         let workspace = UUID(), device = UUID(), area = UUID(), link = UUID(), page = UUID(), account = UUID()
         var connected = true
+        var target: UUID?
         var revision = "1"
         var approval = false
         var wrongPage = false
@@ -22,7 +23,7 @@ struct LocationSessionTests {
                                     actions:[.preview,.details,.download])
         var root: FileLocation {
             .init(reference:.init(workspace:workspace,area:area,page:page,binding:link,revision:revision),
-                  provider:.onedrive,name:"Work",root:"Reports",status:status,
+                  provider:target == nil ? .onedrive : .apple,name:"Work",device:target,root:"Reports",status:status,
                   actions:status == .available ? [.browse,.preview,.details,.download] : [])
         }
         var payload: J { .object(["type":.string("text"),"text":.string("ABC")]) }
@@ -113,6 +114,35 @@ struct LocationSessionTests {
         await task?.value
         #expect(session.directory == nil && session.preview == nil && !session.busy)
         #expect(peer.requests.filter { $0.action == action }.count == 1)
+    }
+
+    @Test(arguments:["retarget", "revoke", "offline", "expired", "locked"])
+    func clearPendingDownloadWithoutOpeningTheOtherMac(_ change: String) async throws {
+        let peer = Peer()
+        peer.target = UUID()
+        peer.delay = .download
+        let session = await peer.session()
+        let original = peer.root
+        session.perform(.download)
+        for _ in 0..<100 where peer.continuation == nil { await Task.yield() }
+        let late = try #require(peer.continuation)
+        let task = session.task
+        switch change {
+        case "retarget": peer.target = UUID()
+        case "revoke": peer.status = .denied
+        case "offline": peer.status = .offline
+        case "locked": peer.status = .locked
+        default: peer.status = .expired
+        }
+        await session.revalidate()
+        late.resume(returning:.init(status:.available))
+        await task?.value
+        #expect(original.root == peer.root.root)
+        #expect(session.locations == [peer.root])
+        #expect(session.directory == nil && session.selected == nil && session.deadline == nil)
+        #expect(session.pending == nil && session.preview == nil && session.task == nil && !session.busy)
+        session.open(original)
+        #expect(peer.requests.compactMap(\.action) == [.browse,.download])
     }
 
     @Test(arguments:["anotherMac","allow","deny","changed","unrelated"])

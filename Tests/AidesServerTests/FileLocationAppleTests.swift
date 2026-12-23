@@ -100,7 +100,33 @@ struct FileLocationAppleTests {
         let row = try #require(listing.items.first)
         #expect(row.name == "Report.txt" && row.actions.isEmpty && row.issue == "download")
         #expect(row.id != "desktop-ticket")
+        let changes: [(AppleAccess?,FileLocationStatus)] = [
+            (.denied,.denied), (.notDetermined,.denied), (.writeOnly,.denied), (.restricted,.denied),
+            (.unknown,.unavailable), (.limited,.unavailable), (nil,.unavailable)
+        ]
+        for (access, expected) in changes {
+            let services: [AppleServiceStatus] = access.map {
+                [.init(profile:"apple.files",access:$0,operations:$0 == .limited ? ["create"] : ["browse"])]
+            } ?? []
+            let caps = AppleCapabilities(os:"test",version:"0.8.1",
+                                         session:.interactive,services:services)
+            _ = try await AppleBroker.shared.receive(.init(.poll,workspace:workspace,session:session,
+                capabilities:caps),from:target.id,in:service.store)
+            let list = try await service.fileLocation(context,device:origin.id)
+            let restricted = try #require(list.locations.first)
+            #expect(restricted.device == target.id && restricted.status == expected)
+            #expect(restricted.actions.isEmpty)
+            await #expect(throws:ComponentAdapterError.denied) {
+                try await service.resolveFileLocation(location.reference,item:row.id,device:origin.id)
+            }
+        }
         _ = try await bridge(.disconnect)
+        let old = AppleCapabilities(os:"test",version:"0.8.0",session:.interactive,services:[])
+        await #expect(throws:(any Error).self) {
+            try await AppleBroker.shared.receive(.init(.register,workspace:workspace,session:UUID(),
+                capabilities:old),from:target.id,in:service.store)
+        }
+        #expect(try await service.fileLocation(context,device:origin.id).locations.first?.status == .offline)
         await #expect(throws:(any Error).self) {
             try await service.resolveFileLocation(location.reference,item:row.id,device:origin.id)
         }
