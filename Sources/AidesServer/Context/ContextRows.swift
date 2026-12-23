@@ -25,6 +25,7 @@ struct ContextRows: Sendable {
     var modelApprovals = [UUID:ModelTaskApproval]()
     var pageResults = [UUID:PageDecisionResult]()
     var appleReviews = [UUID:AppleReview]()
+    var fileLocationTickets = FileLocationTickets()
     var finalCoverage: (task: UUID, verified: Int, missing: Int)?
     var operationChange: (revision: Int, run: UUID, action: ProjectAction)?
     var checkpointFailure: UUID?

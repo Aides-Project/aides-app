@@ -73,17 +73,23 @@ struct FileLocationResolutionTests {
         let value = CJ.object(["name":.string("Folder"),"kind":.string("folder"),"id":.id(UUID()),"version":.string("1")])
         let item = try ResolvedLocationItem(row:value,provider:.apple,folder:"",allowed:[.browse])
         for lifetime in [Duration.seconds(60),.zero] {
-            let cache = FileLocationTickets(lifetime:lifetime)
-            let rows = try await cache.issue([item],reference:ref,device:device)
+            var cache = FileLocationTickets(lifetime:lifetime)
+            let rows = try cache.issue([item],reference:ref,device:device)
             let token = try #require(rows.first?.id)
             #expect(token != value["id"]?.stringValue)
             if lifetime > .zero {
-                #expect(try await cache.resolve(token,reference:ref,device:device) == item)
+                #expect(try cache.resolve(token,reference:ref,device:device) == item)
             } else {
-                await #expect(throws:ComponentAdapterError.denied) { try await cache.resolve(token,reference:ref,device:device) }
+                #expect(throws:ComponentAdapterError.denied) { try cache.resolve(token,reference:ref,device:device) }
             }
-            await #expect(throws:ComponentAdapterError.denied) { try await cache.resolve(token,reference:newRef,device:device) }
-            await #expect(throws:ComponentAdapterError.denied) { try await cache.resolve(token,reference:ref,device:UUID()) }
+            #expect(throws:ComponentAdapterError.denied) { try cache.resolve(token,reference:newRef,device:device) }
+            #expect(throws:ComponentAdapterError.denied) { try cache.resolve(token,reference:ref,device:UUID()) }
+            var copy = cache
+            copy.revoke([ref.binding])
+            #expect(copy.isEmpty)
+            #expect(!cache.isEmpty)
+            cache.revoke([ref.page])
+            #expect(cache.isEmpty)
         }
     }
 }

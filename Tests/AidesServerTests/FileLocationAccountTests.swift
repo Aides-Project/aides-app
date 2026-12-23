@@ -72,6 +72,19 @@ struct FileLocationAccountTests {
         }
         let first = try #require(initial.first { $0.settings["connection"] == .id(clients[0]) })
         try first.check(in:state,device:remote.id)
+        let item = try ResolvedLocationItem(row:.object(["name":.string("Only-in-memory.txt"),
+            "kind":.string("file"),"path":.string("Only-in-memory.txt"),"etag":.string(""),"code":.int(200)]),
+            provider:.webdav, folder:"", allowed:[.browse])
+        let issued = try state.context.fileLocationTickets.issue([item],reference:first.location.reference,device:remote.id)
+        let token = try #require(issued.first?.id)
+        let encoded = String(decoding:try state.workspaceSnapshot(),as:UTF8.self)
+        #expect(!encoded.contains("Only-in-memory.txt") && !encoded.contains(token))
+        var independent = state
+        independent.clearConnectionTickets([clients[1]])
+        #expect(!independent.context.fileLocationTickets.isEmpty)
+        independent.clearConnectionTickets([clients[0]])
+        #expect(independent.context.fileLocationTickets.isEmpty)
+        #expect(!state.context.fileLocationTickets.isEmpty)
         state.accounts.links[clients[0]]?.paused = true
         #expect(throws:(any Error).self) { try first.check(in:state,device:remote.id) }
         let paused = try locations(area)
