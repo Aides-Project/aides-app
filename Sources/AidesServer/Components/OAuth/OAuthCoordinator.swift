@@ -70,7 +70,7 @@ actor OAuthCoordinator {
     }
 
     private var pending: [UUID:Pending] = [:]
-    private var starting: [UUID:Session] = [:]
+    private var starting: [UUID:(session: Session, callback: OAuthCallback?)] = [:]
     private var receipts: [UUID:Receipt] = [:]
     private let providers: [OAuthProvider]
     let transport: ServiceTransport
@@ -93,7 +93,9 @@ actor OAuthCoordinator {
 
     func invalidate(store: StateStore<ServerState>, device: UUID) {
         for (id,flow) in pending where flow.session.revoked(device,in:store) { discard(id) }
-        starting = starting.filter { !$0.value.revoked(device,in:store) }
+        for (id,attempt) in starting where attempt.session.revoked(device,in:store) {
+            starting.removeValue(forKey:id)?.callback?.close()
+        }
         receipts = receipts.filter { !$0.value.session.revoked(device,in:store) }
     }
 
@@ -102,6 +104,11 @@ actor OAuthCoordinator {
         row["issuer"] = provider.issuer.map(CJ.string)
         row["authorizationURL"] = .string(provider.authorizationURL)
         row["verifiesIdentity"] = .bool(provider.verifiesIdentity)
+        if let service = provider.standard {
+            // The UI reviews the exact provider scope, not only the local
+            // permission name. The signed v1 contract has one read mapping.
+            row["externalScopes"] = .array(service.scopes.values.sorted().map(CJ.string))
+        }
         return row
     }
 
@@ -167,7 +174,12 @@ actor OAuthCoordinator {
             guard let flow = pending[id], flow.session.matches(service,device,principal.workspace)
             else { throw ComponentAdapterError.denied }
             if cancel { discard(id); return .object([:]) }
-            do { try flow.check(state) } catch { discard(id); throw error }
+            do { try flow.check(state) }
+            catch is CancellationError {
+                // The client cancels its status poll when its listener wins.
+                // This must not cancel the callback about to be submitted.
+                throw CancellationError()
+            } catch { discard(id); throw error }
             let waiting: CJ = .object(["pending":.bool(true)])
             if flow.exchanging {
                 guard p["response"] == nil else { throw ComponentAdapterError.denied }
@@ -209,12 +221,12 @@ actor OAuthCoordinator {
             throw ComponentAdapterError.denied
         }
         let session = Session(account,device:device,state:state,store:service.store)
-        let sessions = Array(starting.values) + pending.values.map(\.session)
+        let sessions = starting.values.map { $0.session } + pending.values.map(\.session)
         guard sessions.filter({ $0.matches(service,device,account.workspace) }).count < 8,
               sessions.filter({ $0.store === service.store }).count < 64 else { throw ComponentAdapterError.conflict }
         try gateway.registry.verifyContents(package)
         let id = UUID()
-        starting[id] = session
+        starting[id] = (session,nil)
         defer { starting[id] = nil }
         let expiry = ContinuousClock.now + .seconds(300)
         let callback: OAuthCallback
@@ -224,6 +236,10 @@ actor OAuthCoordinator {
             callback = try await OAuthCallback(provider:provider,expiry:expiry)
         }
         do {
+            // Dynamic registration can suspend before a flow ID is issued.
+            // Revocation must close even that still-unadvertised listener.
+            guard starting[id] != nil else { throw ComponentAdapterError.denied }
+            starting[id]?.callback = callback
             let (url,client) = try await provider.begin(account,callback:callback,transport:transport)
             let flow = Pending(session:session,account:account,fields:registration,generation:generation,
                                profile:provider,registration:client,callback:callback)
