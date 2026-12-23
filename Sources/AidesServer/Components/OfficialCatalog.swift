@@ -180,7 +180,7 @@ struct OfficialCatalog: Sendable {
 
 /// Reconstruct the review from the validated ZIP, including internal calls made by scripts.
 enum CatalogDeclarations {
-    static func verify(_ item: CJ, package: LocalImport, advertised: CJ?) throws {
+    static func verify(_ item: CJ, package: LocalImport, advertised: CJ?) throws -> Bool {
         let (manifest, definitions) = try PackageContract(files: package.files).validate()
         guard let bytes = package.files["component.json"] else { throw OfficialCatalog.invalid }
         let fields = try PackageJSON.decode(bytes, path: "component.json")
@@ -222,5 +222,6 @@ enum CatalogDeclarations {
               HostCapability.accepts(requirements, advertised: advertised) else {
             throw StorageError("This page requires a newer Aides client.")
         }
+        return OAuthDelivery.referenced(by: manifest, definitions: definitions)
     }
 }
