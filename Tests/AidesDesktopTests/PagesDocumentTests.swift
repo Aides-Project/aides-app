@@ -39,10 +39,18 @@ final class PagesFixture {
             let ref = args["----"]
             let field = ref?.forKeyword(automationCode("seld"))?.typeCodeValue ?? 0
             let kind = ref?.forKeyword(automationCode("want"))?.typeCodeValue ?? 0
+            func key(_ code: String) -> String {
+                guard code == "NMCv" else { return code }
+                let cell = ref?.forKeyword(automationCode("from"))
+                let row = cell?.forKeyword(automationCode("from"))
+                let r = row?.forKeyword(automationCode("seld"))?.int32Value ?? 0
+                let c = cell?.forKeyword(automationCode("seld"))?.int32Value ?? 0
+                return "\(code).\(r).\(c)"
+            }
             switch command {
             case .get:
                 let code = Self.code(kind == automationCode("prop") ? field : kind)
-                if let value = overridden[code] ?? values[code] { return value }
+                if let value = overridden[code] ?? values[key(code)] { return value }
                 switch code {
                 case "ID  ":
                     let from = ref?.forKeyword(automationCode("from"))?.forKeyword(automationCode("want"))?.typeCodeValue
@@ -80,7 +88,7 @@ final class PagesFixture {
             case .set:
                 let code = Self.code(kind == automationCode("prop") ? field : kind)
                 sets.append(code)
-                values[code] = args["data"]
+                values[key(code)] = args["data"]
                 return .null()
             default: throw AppleFailure.invalid
             }
