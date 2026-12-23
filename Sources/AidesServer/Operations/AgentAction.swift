@@ -98,6 +98,11 @@ extension ComponentInvocation {
             target = operations.filter { execution["reads"]?.strings.contains($0["id"]?.text ?? "") == true }
                 .compactMap { $0["execution"]?["url"]?.stringValue }.joined(separator: "\n")
         }
+        if DriveUse.matches(execution), let basis = request.basis {
+            target += "\nOne-turn Google Drive access → Local · " + basis.target.identifier
+            target += "\n" + (op["id"] == .string("find") ? "Up to five file titles and single-use references" :
+                op["id"] == .string("extract") ? "Selected file excerpt" : "Selected file metadata")
+        }
         if ContentUse.mail(execution), let basis = request.basis {
             let model = basis.target
             let destination = model.provider.isLocal ? "Local" : model.provider.rawValue
@@ -137,6 +142,9 @@ extension OperationGateway {
         if let turn = state.context.mail[request.taskID] {
             guard turn.active(request.taskID,in:state),
                   turn.permits(binding.id,operation:operation,input:input) else { throw ComponentAdapterError.denied }
+        } else if DriveUse.matches(execution) {
+            guard local, binding.entry == DriveUse.agent, DriveTurn().permits(operation,input:input,evidence:[:])
+            else { throw ComponentAdapterError.denied }
         } else if ContentUse.mail(execution) {
             guard operation == "find" || (binding.entry == "gmailagent" &&
                 execution["profile"]?["id"] == .string("gmailagent") && operation == "draft" &&

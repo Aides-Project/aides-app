@@ -117,6 +117,15 @@ struct ComponentInvocation: Sendable {
                   account["installation"]?.text == binding.component, account["entry"]?.text == binding.entry else { throw invalid }
             guard let definition = package.definition(binding) else { throw invalid }
             try state.checkConnection(account,id:connection,operation:op,definition:definition)
+            if DriveUse.matches(execution,account:account) {
+                let expected = source.name == "view" ? DriveUse.view : DriveUse.agent
+                guard !child, ["view","agent"].contains(source.name), binding.entry == expected,
+                      execution["profile"]?["id"] == .string(expected),
+                      execution["capability"] == .string("service"), execution["adapter"] == .string("host"),
+                      account["declaration"] == .string(expected), op["connection"] == .string(expected),
+                      payload["readOnly"] != .bool(true) ||
+                        (source.name == "view" && ["browse","details"].contains(name)) else { throw invalid }
+            }
             if account["declaration"] == .string("gmail") || account["origin"] == .string(GmailOAuth.origin) {
                 guard !child, source.name == "view", GmailService.allows(op,account:account,
                     automatic:payload["readOnly"] == .bool(true)) else { throw invalid }
@@ -146,9 +155,9 @@ struct ComponentInvocation: Sendable {
             // form value was typed by a person rather than copied from mail.
             if execution["adapter"] == .string("host"), execution["capability"] == .string("model") {
                 let account = settings["connection"]?.uuid.flatMap { state.components.connections[$0] }
-                guard !ContentUse.mail(execution,account:account),
+                guard !ContentUse.isolated(execution,account:account),
                       package.definition(binding)?["operations"]?.list.contains(where: {
-                          $0["execution"].map { ContentUse.mail($0) } == true
+                          $0["execution"].map { ContentUse.isolated($0) } == true
                       }) != true else { throw invalid }
             }
             // OCR is an explicit page action, never an automatic data source.
@@ -578,6 +587,7 @@ struct ComponentInvocation: Sendable {
                             fields["mail"] = .bool(true)
                             confirmation = .object(fields)
                             if state.context.mail[request.taskID]?.active(request.taskID,in:state) == true {
+                                state.context.mail[request.taskID]?.driveUse?.accept(name,input:input,result:data)
                                 state.context.mail[request.taskID]?.pending[id] = nil
                                 state.context.mail[request.taskID]?.evidence[id] = data
                             }
