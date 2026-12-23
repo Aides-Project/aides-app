@@ -5,6 +5,18 @@ import Testing
 @testable import AidesServer
 
 struct FileLocationGatewayTests {
+    @Test func strictAttachmentAndPagedFileSources() throws {
+        let attachments: CJ = .object(["properties":.object(["resource":.object([:])]),"additionalProperties":.bool(false)])
+        #expect(try ResolvedFileLocation.hostListing(schema:attachments,resource:"attachments",offset:0)
+            == .object(["resource":.string("attachments")]))
+        #expect(throws:ComponentAdapterError.invalid) {
+            try ResolvedFileLocation.hostListing(schema:attachments,resource:"attachments",offset:100)
+        }
+        let paged: CJ = .object(["properties":.object(["limit":.object(["maximum":.int(40)]),"offset":.object([:])])])
+        #expect(try ResolvedFileLocation.hostListing(schema:paged,resource:"files",offset:80)
+            == .object(["limit":.int(40),"offset":.int(80)]))
+    }
+
     @Test func isolatedPickerAndRevocation() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }
@@ -28,7 +40,7 @@ struct FileLocationGatewayTests {
         let selection = request(.select,item:selected.id,destination:f.page.id.uuidString)
         #expect(try await f.service.fileLocation(selection,device:f.second).selection == privateItem.item?.object)
         await #expect(throws:ComponentAdapterError.denied) { try await f.service.fileLocation(selection,device:f.first) }
-        for invalid in [request(.read,item:selected.id),request(.create),request(.select,item:"../../a.txt"),
+        for invalid in [request(.select,item:selected.id),request(.read,item:selected.id),request(.create),request(.select,item:"../../a.txt"),
                         request(.browse,item:selected.id),request(.select,item:selected.id,destination:UUID().uuidString),
                         request(.browse,offset:-1),request(.browse,offset:10_001),request(.browse,query:"\u{0}")] {
             await #expect(throws:(any Error).self) { try await f.service.fileLocation(invalid,device:f.second) }

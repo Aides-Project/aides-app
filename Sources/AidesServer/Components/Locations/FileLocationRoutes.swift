@@ -45,6 +45,7 @@ extension AidesService {
         guard scope.location.actions.contains(action) else { throw ComponentAdapterError.denied }
         let reply: FileLocationReply
         if action == .select {
+            guard call.destination == reference.page.uuidString else { throw ComponentAdapterError.denied }
             reply = .init(status:.available,selection:try await scope.selection(for:device,page:call.destination))
         } else {
             let input: CJ
