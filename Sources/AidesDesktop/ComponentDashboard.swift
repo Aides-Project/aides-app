@@ -377,7 +377,7 @@ struct ComponentPanel: View {
                                   refresh: { launch { form.result = nil; await refresh() } },
                                   inbox:inbox ?? standaloneWriter, received:received, saveReceipt:saveReceipt,
                                   resetReceived:{ clearReceived() }, selectMessages:selectMessages, highlightedRecord:highlight,
-                                  clearReceipt:{ form.result = nil; fileReceipt = nil }, scroll:scroll)
+                                  clearReceipt:{ form.result = nil; fileReceipt = nil }, scroll:scroll, git:gitPage(page,data:data))
                     .disabled(busy || waiting != nil || uncertain)
                 if let output = form.result, !page.rendersResult {
                     ComponentResult(output: output)
@@ -827,7 +827,7 @@ struct ComponentPanel: View {
                 if !["waiting","ok","success","empty"].contains(response.text("status")) { clearReceived() }
             }
             if response.text("status") == "denied" {
-                if rejected && (review != nil || page?.editor != nil) {
+                if rejected && (review != nil || page?.editor != nil || page.flatMap({ gitPage($0,data:data) }) != nil) {
                     message = L10n.text("Permission denied.")
                     return
                 }
@@ -857,6 +857,9 @@ struct ComponentPanel: View {
                     if let editor = page?.editor, let action {
                         guard form.submittedFields == submitted, let output = response["data"] else { return }
                         form.fields = try editor.applying(action.fieldID,output:output,to:submitted,data:data)
+                    }
+                    if let page, let action, let output = response["data"], let git = gitPage(page,data:data) {
+                        form.fields = git.clearSelections(after:action,output:output,page:page,fields:form.fields)
                     }
                     form.result = response["data"]
                 }

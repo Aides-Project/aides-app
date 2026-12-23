@@ -45,6 +45,7 @@ struct ComponentRenderer: View {
     var highlightedRecord: (source:String, record:String)?
     var clearReceipt: (() -> Void)?
     var scroll: ScrollViewProxy?
+    var git: GitPage?
     private struct Replacement {
         let action: String?
         let row, fields: ComponentJSON
@@ -58,6 +59,7 @@ struct ComponentRenderer: View {
 
     var body: some View {
         VStack(alignment:.leading, spacing:16) {
+            if let git { GitStatusLine(git:git) }
             // A committed file change can remove the selected row. Render the
             // declared receipt once outside that editor after the re-read.
             if let fileReceipt, let resultAction, let node = page.resultNode(for:resultAction) {
@@ -278,7 +280,8 @@ struct ComponentRenderer: View {
                 }
             }.desktopSelectionControl().fixedSize())
         case "button":
-            if let inbox, let entry = page.action(action), !inbox.operations.contains(entry.text("operation")) {
+            if let entry = page.action(action),
+               inbox?.operations.contains(entry.text("operation")) == false || git?.allows(entry) == false {
                 return AnyView(Label(title,systemImage:"lock").foregroundStyle(.secondary)
                     .accessibilityHint(L10n.text("Permission denied.")).help(L10n.text("Permission denied.")))
             }
