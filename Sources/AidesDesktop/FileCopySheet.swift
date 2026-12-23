@@ -1,0 +1,328 @@
+import AidesCore
+import SwiftUI
+
+struct FileCopyButton: View {
+    let workspace: Workspace
+    let source: FileLocation
+    let item: FileLocationItem
+    @ViewState private var session: ChatSession?
+
+    var body: some View {
+        if source.status == .available, source.actions.contains(.read), FileCopyPlan.supports(item) {
+            Button {
+                session = ChatSession(workspace)
+            } label: {
+                Label(L10n.text("Save a copy to…"),systemImage:"doc.on.doc")
+            }
+            .accessibilityIdentifier("file-copy-choose")
+            .sheet(item:$session) { live in
+                FileCopySheet(workspace:workspace,session:live,reference:source.reference,original:item)
+            }
+        } else if item.actions.contains(.read), (item.size ?? 0) > FileCopyPlan.maximumBytes {
+            Text(L10n.text("Copies support files up to 192 KiB.")).desktopUIFont(.caption).foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// A second paired device can review the exact request without receiving the
+/// origin's listing handles. An interrupted client can check a prior outcome.
+struct FileCopyInboxButton: View {
+    let workspace: Workspace
+    let reference: FileLocationReference
+    @ViewState private var session: ChatSession?
+
+    var body: some View {
+        Button { session = ChatSession(workspace) } label: {
+            Label(L10n.text("File copy requests"),systemImage:"checklist")
+        }.help(L10n.text("File copy requests"))
+        .accessibilityIdentifier("file-copy-inbox")
+        .sheet(item:$session) { live in
+            FileCopySheet(workspace:workspace,session:live,reference:reference,original:nil)
+        }
+    }
+}
+
+private struct FileCopySheet: View {
+    let workspace: Workspace
+    let session: ChatSession
+    let reference: FileLocationReference
+    let original: FileLocationItem?
+
+    @Environment(\.dismiss) private var dismiss
+    @ViewState private var locations = [FileLocation]()
+    @ViewState private var target: FileLocation?
+    @ViewState private var path = [FileLocationItem]()
+    @ViewState private var folders = [FileLocationItem]()
+    @ViewState private var next: Int?
+    @ViewState private var name = ""
+    @ViewState private var reply: FileCopyReply?
+    @ViewState private var busy = false
+    @ViewState private var failure: String?
+    @ViewState private var live = true
+    @ViewState private var refresh = UUID()
+
+    private var connected: Bool {
+        live && ChatSession(workspace) == session && workspace.currentWorkspaceID == reference.workspace
+    }
+
+    private func label(_ location: FileLocation, saving: Bool = false) -> String {
+        let folder = saving ? location.outputRoot ?? location.root : location.root
+        return [location.name,location.account,location.device.map { workspace.deviceLabel($0) },
+                folder,String(location.reference.binding.uuidString.prefix(8))]
+            .compactMap { $0 }.joined(separator:" · ")
+    }
+
+    var body: some View {
+        VStack(alignment:.leading,spacing:14) {
+            Text(L10n.text(original == nil ? "File copy requests" : "Save a copy to…")).desktopUIFont(.title2)
+            ScrollView {
+                VStack(alignment:.leading,spacing:12) {
+                    if let failure {
+                        Text(failure).foregroundStyle(DesktopWarning())
+                        if let id = reply?.id {
+                            Button(L10n.text("Check copy status")) { send(.status(workspace:reference.workspace,id:id)) }
+                        } else {
+                            Button(L10n.text("Retry")) { refresh = UUID() }
+                        }
+                    } else if let reply, let id = reply.id {
+                        Text(verbatim:String(id.uuidString.prefix(8))).desktopUIFont(.caption).foregroundStyle(.secondary)
+                        if let review = reply.review { summary(review) }
+                        else { Text(FileCopyMessage.text(reply.status)) }
+                        if reply.status.running { ProgressView().controlSize(.small) }
+                    } else if reply?.status == .conflict {
+                        Text(FileCopyMessage.text(.conflict))
+                    } else if let original {
+                        picker(original)
+                    } else if let reply {
+                        inbox(reply)
+                    }
+                    if busy { ProgressView().controlSize(.small) }
+                }
+                .frame(maxWidth:.infinity,alignment:.leading)
+                .fixedSize(horizontal:false,vertical:true)
+                .disabled(busy)
+            }
+            Divider()
+            actions
+        }
+        .desktopUIFont(.body)
+        .padding(20).frame(minWidth:330,idealWidth:450,maxWidth:520,minHeight:320,idealHeight:440,maxHeight:520)
+        .interactiveDismissDisabled(busy || reply?.status.running == true || reply?.review != nil)
+        .onChange(of:connected) { _, active in if !active { clear(); dismiss() } }
+        .onDisappear { live = false; clear() }
+        .task(id:refresh) { await load() }
+        .task(id:reply?.status) {
+            guard let id = reply?.id else { return }
+            while !Task.isCancelled && connected && (reply?.status.running == true || reply?.review != nil) {
+                do {
+                    try await Task.sleep(for:reply?.status.running == true ? .milliseconds(450) : .seconds(2))
+                    guard !busy, failure == nil else { continue }
+                    let latest = try await request(.status(workspace:reference.workspace,id:id))
+                    guard !Task.isCancelled, reply?.id == id else { return }
+                    guard !busy else { continue }
+                    if reply?.status != .waiting && latest.status == .waiting { continue }
+                    reply = latest
+                } catch {
+                    if !Task.isCancelled { interrupted() }
+                    return
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func picker(_ file: FileLocationItem) -> some View {
+        Text(verbatim:file.name).desktopUIFont(.headline)
+        if let target {
+            Text(verbatim:label(target,saving:true)).desktopUIFont(.callout)
+            TextField("",text:$name).desktopInput(label:L10n.text("Copy name"))
+                .accessibilityIdentifier("file-copy-name")
+            Button(L10n.text("Up one level")) {
+                if path.isEmpty { self.target = nil; folders = []; next = nil }
+                else { path.removeLast(); browse(target) }
+            }.buttonStyle(.desktopFlat)
+            if !path.isEmpty { Text(verbatim:path.map(\.name).joined(separator:" › ")) }
+            ForEach(folders) { item in
+                Button { path.append(item); browse(target) } label: {
+                    Label(item.name,systemImage:"folder").frame(maxWidth:.infinity,alignment:.leading)
+                }.buttonStyle(.desktopFlat)
+            }
+            if let next { Button(L10n.text("More")) { browse(target,offset:next) } }
+        } else if locations.isEmpty && !busy {
+            Text(L10n.text("No writable locations. Check your connections and folder permissions."))
+        } else {
+            ForEach(locations) { location in
+                Button {
+                    target = location
+                    path = []
+                    browse(location)
+                } label: {
+                    Label(label(location,saving:true),systemImage:"folder")
+                        .frame(maxWidth:.infinity,alignment:.leading)
+                }.buttonStyle(.desktopFlat)
+            }
+        }
+    }
+
+    @ViewBuilder private func inbox(_ result: FileCopyReply) -> some View {
+        DesktopSectionHeader(L10n.text("Waiting for review"))
+        if result.pending.isEmpty { Text(L10n.text("No pending file copies.")) }
+        ForEach(result.pending,id:\.self) { id in receiptButton(id) }
+        if !result.recent.isEmpty {
+            DesktopSectionHeader(L10n.text("Recent copy receipts"))
+            ForEach(result.recent,id:\.self) { id in receiptButton(id) }
+        }
+    }
+
+    private func receiptButton(_ id: UUID) -> some View {
+        Button(String(id.uuidString.prefix(8))) {
+            send(.status(workspace:reference.workspace,id:id))
+        }.buttonStyle(.desktopFlat)
+    }
+
+    private func summary(_ review: FileCopyReview) -> some View {
+        VStack(alignment:.leading,spacing:8) {
+            Text(L10n.text("Requested by") + " · " + workspace.deviceLabel(review.origin))
+            Text(L10n.text("Workspace host") + " · " + workspace.deviceLabel(review.host))
+            DesktopSectionHeader(L10n.text("Read and transfer once"))
+            Text(verbatim:label(review.source))
+            Text(verbatim:review.original + " · " + String(review.bytes) + " B")
+            DesktopSectionHeader(L10n.text("Create a new copy"))
+            Text(verbatim:label(review.target,saving:true))
+            Text(verbatim:review.destination + " › " + review.name)
+            Text(L10n.text("The workspace host will transfer this file once. The original stays in place. A name conflict stops the copy."))
+                .desktopUIFont(.callout).foregroundStyle(.secondary)
+        }
+    }
+
+    private var draft: FileCopyPlan? {
+        guard let original, let target else { return nil }
+        return .init(source:reference,item:original.id,target:target.reference,folder:path.last?.id,name:name)
+    }
+
+    private var actions: some View {
+        HStack {
+            if let id = reply?.id, reply?.status.running == true || reply?.review != nil {
+                Button(L10n.text("Cancel"),role:.cancel) {
+                    send(.cancel(workspace:reference.workspace,id:id))
+                }.keyboardShortcut(.cancelAction)
+                Spacer()
+                if let review = reply?.review, failure == nil {
+                    Button(L10n.text("Approve copy")) {
+                        send(.approve(workspace:reference.workspace,id:id,approval:review.approval))
+                    }.buttonStyle(.desktopFlatProminent).accessibilityIdentifier("file-copy-approve")
+                }
+            } else {
+                Button(L10n.text("Close")) { dismiss() }.keyboardShortcut(.cancelAction)
+                Spacer()
+                if let draft, reply == nil, failure == nil {
+                    Button(L10n.text("Review copy")) { send(.prepare(draft)) }
+                        .buttonStyle(.desktopFlatProminent).disabled(!draft.valid)
+                } else if reply?.status == .conflict, original != nil {
+                    Button(L10n.text("Choose another name")) { refresh = UUID() }
+                }
+            }
+        }.disabled(busy)
+    }
+
+    private func clear() {
+        reply = nil; locations = []; target = nil; path = []; folders = []; next = nil; failure = nil
+    }
+
+    private func load() async {
+        clear()
+        busy = true
+        defer { busy = false }
+        do {
+            if let original {
+                name = original.name
+                let result = try await list(FileLocationRequest(workspace:reference.workspace,area:reference.area,
+                                                                project:reference.project))
+                guard result.locations.contains(where:{ $0.id == reference && $0.actions.contains(.read) }) else {
+                    throw ServerError.invalidResponse
+                }
+                locations = result.locations.filter { $0.status == .available && $0.actions.contains(.create) &&
+                    ($0.provider != .apple || $0.actions.contains(.details)) }
+            } else {
+                reply = try await request(.pending(workspace:reference.workspace,area:reference.area,project:reference.project))
+            }
+        } catch { if !Task.isCancelled { interrupted() } }
+    }
+
+    private func browse(_ selected: FileLocation, offset: Int = 0) {
+        if offset == 0 { folders = []; next = nil }
+        guard selected.provider != .host else { return }
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                let response = try await list(.init(workspace:reference.workspace,area:reference.area,
+                    project:reference.project,reference:selected.reference,action:.browse,item:path.last?.id,offset:offset))
+                guard [.available,.empty,.partial].contains(response.status) else { throw ServerError.invalidResponse }
+                folders += response.items.filter { $0.kind == "folder" && $0.actions.isSuperset(of:[.browse,.create]) }
+                next = response.next
+            } catch { interrupted() }
+        }
+    }
+
+    private func interrupted() {
+        if let id = reply?.id {
+            reply = .init(.unknown,id:id)
+            failure = L10n.text("Connection interrupted. Check the receipt before trying another copy.")
+        } else {
+            clear()
+            failure = L10n.text("The selection expired or changed. Review the resource and choose again.")
+        }
+    }
+
+    private func send(_ call: FileCopyRequest) {
+        guard !busy else { return }
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                let result = try await request(call)
+                failure = nil
+                reply = result
+                if result.id == nil, result.status != .conflict { failure = FileCopyMessage.text(result.status) }
+            } catch { interrupted() }
+        }
+    }
+
+    private func request(_ body: FileCopyRequest) async throws -> FileCopyReply {
+        guard connected else { throw CancellationError() }
+        let result: FileCopyReply = try await workspace.authenticated().post(["file-copy"],body:body)
+        guard connected, !Task.isCancelled else { throw CancellationError() }
+        return result
+    }
+
+    private func list(_ body: FileLocationRequest) async throws -> FileLocationReply {
+        guard connected else { throw CancellationError() }
+        let result: FileLocationReply = try await workspace.authenticated().post(["file-locations"],body:body)
+        guard connected, !Task.isCancelled else { throw CancellationError() }
+        return result
+    }
+}
+
+enum FileCopyMessage {
+    static func text(_ status: FileCopyStatus) -> String {
+        switch status {
+        case .waiting: L10n.text("Waiting for review")
+        case .reading: L10n.text("Reading the selected file…")
+        case .writing: L10n.text("Saving and verifying the copy…")
+        case .verified: L10n.text("Copy verified at the destination. Cloud sync is not confirmed.")
+        case .cancelled: L10n.text("File copy cancelled.")
+        case .conflict: L10n.text("A name or version conflict stopped the copy. Refresh both locations or choose another name.")
+        case .expired: L10n.text("The selection expired or changed. Review the resource and choose again.")
+        case .denied: L10n.text("Check read, transfer and write access for both locations.")
+        case .offline: L10n.text("Reconnect the selected device to copy files.")
+        case .locked: L10n.text("Unlock the selected Mac and try again.")
+        case .unavailable: L10n.text("This location cannot copy files right now.")
+        case .limit: L10n.text("Check free space and the 192 KiB copy limit.")
+        case .busy: L10n.text("Too many copy requests. Wait a minute and try again.")
+        case .timeout: L10n.text("The file request timed out before writing.")
+        case .failed: L10n.text("The file could not be read. Refresh the selection.")
+        case .partial: L10n.text("Copy partially completed. Check the destination before continuing.")
+        case .unknown: L10n.text("Copy outcome unknown. Check the destination before trying again.")
+        }
+    }
+}
