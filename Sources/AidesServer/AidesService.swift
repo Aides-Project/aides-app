@@ -143,6 +143,7 @@ struct AidesService: Sendable {
             state.devices?.revoke(id)
             state.revokePendingDecisions(by: id)
             state.revokeResourceChoices(for: id)
+            state.revokeDatasetShares(for: id)
             state.tokenOwners = state.tokenOwners.filter { $0.value != id }
             state.revokeReplies(from: id)
             let running = active.compactMap { state.runs[$0].status == .cancelled ? state.runs[$0].id : nil }
