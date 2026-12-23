@@ -243,7 +243,7 @@ struct SettingsOverlay: View {
         case .accounts:
             SettingsAccounts(workspace: workspace, location: history.accountLocation) { destination in
                 if let destination { leave(.account(destination)) }
-                else { leave(.pane(.accounts)) }
+                else { leave(history.accountsListTarget) }
             }
         case .appearance: AppearanceSettingsView()
         case .archivedChats: ArchivedChatSettings(workspace: workspace)

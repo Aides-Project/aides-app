@@ -54,7 +54,7 @@ struct AccountDetails: View {
 
     @ViewBuilder private func installationSection(_ id: UUID) -> some View {
         let item = client.installations.first { UUID(uuidString: $0.fieldID) == id }
-        let rows = account.connections(in: id)
+        let rows = account.connections(in: id, highlighting: highlighted)
         let name = item?.componentCopy.message("component.name") ?? rows.first?.component ?? L10n.text("Unknown")
         Section {
             ForEach(rows) { connection in

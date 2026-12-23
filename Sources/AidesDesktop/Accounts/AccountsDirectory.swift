@@ -72,8 +72,10 @@ struct AccountsSnapshot {
 
 extension WorkspaceAccountSummary {
     /// Group by installation, never by label, connector name or product ID.
-    func connections(in installation: UUID) -> [AccountConnectionSummary] {
-        connections.filter { $0.installation == installation }
+    func connections(in installation: UUID, highlighting selected: UUID? = nil) -> [AccountConnectionSummary] {
+        let rows = connections.filter { $0.installation == installation }
+        guard let selected, let target = rows.first(where: { $0.id == selected }) else { return rows }
+        return [target] + rows.filter { $0.id != selected }
     }
 
     func selectedConnections(in installation: UUID, ids: Set<UUID>) -> [UUID]? {

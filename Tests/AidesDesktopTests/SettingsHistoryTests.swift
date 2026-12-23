@@ -68,6 +68,18 @@ struct SettingsHistoryTests {
         #expect(!SettingsPane.accounts.isAvailable(connected: true, preview: true, previewHost: false))
     }
 
+    @Test func accountListReturnRetainsForwardVisitAndDoesNotLoop() throws {
+        let detail = AccountLocation(workspace: UUID(), destination: .account(UUID()))
+        var history = SettingsHistory(entry: .accounts)
+        #expect(history.leave(.account(detail), available: available) == true)
+        let list = history.accountsListTarget
+        #expect(history.leave(list, available: available) == true)
+        #expect(history.target(.back, available: available) == nil)
+        let forward = try #require(history.target(.forward, available: available))
+        #expect(history.leave(forward, available: available) == true)
+        #expect(history.accountLocation == detail)
+    }
+
     @Test func startsAtActualEntryAndClearsOnClose() {
         for entry in [SettingsPane.models, .memory, .server, .devices] {
             var history = SettingsHistory(entry: entry)
