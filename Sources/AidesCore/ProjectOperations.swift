@@ -171,6 +171,11 @@ public struct OperationDetails: Codable, Sendable {
     public let entries: [OperationDetail]
     public let sequence: Int?
     public var componentReview: ComponentJSON?
+    public var originDevice: UUID?
+    public var executionDevice: UUID?
+    public var approver: UUID?
+    public var serviceApprover: UUID?
+    public var decisionStatus: String?
     public init(entries: [OperationDetail], sequence: Int? = nil, componentReview: ComponentJSON? = nil) {
         self.componentReview = componentReview
         self.entries = entries

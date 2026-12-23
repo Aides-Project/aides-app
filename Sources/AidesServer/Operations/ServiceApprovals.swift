@@ -109,12 +109,17 @@ func registerServiceApprovals(_ api: RoutesBuilder, service: AidesService) {
         let address = try ServiceApprovals.Address(service.store,task:id(req),device:device)
         let prompt = await ServiceApprovals.shared.prompt(at:address)
         let summary = req.query[String.self, at:"pending"] == "1"
-        var result = ServiceApprovalState(prompt:summary ? nil : prompt)
+        let requested = req.query[UUID.self, at:"promptID"]
+        var result = ServiceApprovalState(prompt:nil)
         if let prompt {
             let state = await service.store.snapshot()
             guard let receipt = state.components.receipts[prompt.operationID],
                   receipt["task"]?.uuid == address.task, receipt["status"] == .string("dispatching")
             else { return try json(ServiceApprovalState(prompt:nil)) }
+            if !summary && (requested == prompt.id || (requested == nil && receipt["device"]?.uuid == device)) {
+                result = ServiceApprovalState(prompt:prompt)
+            }
+            result.promptID = prompt.id
             result.operationID = prompt.operationID
             result.originDevice = receipt["device"]?.uuid
             result.executionDevice = receipt["executionDevice"]?.uuid

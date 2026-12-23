@@ -157,18 +157,59 @@ struct AgentOperationTests {
         await #expect(throws: ApprovalWait.self) { try await turn.evaluate(command, latest: f.latest) }
         #expect(await f.latest().components.datasets[f.data]?.revision == 0)
         let decision = try await f.review(allow: true)
-        await #expect(throws: (any Error).self) { try await f.service.decide(f.request.taskID, input: decision, device: f.base.peer) }
-        _ = try await f.service.decide(f.request.taskID, input: decision, device: f.base.owner)
+        await #expect(throws: (any Error).self) { try await f.service.decide(f.request.taskID, input: decision, device: UUID()) }
+        let summary = try await f.service.operationDetails(f.request.taskID, device: f.base.peer, summaryOnly:true)
+        #expect(summary.componentReview == nil && summary.entries.isEmpty)
+        #expect(summary.originDevice == f.base.owner && summary.decisionStatus == "waiting")
+        let peerReview = try await f.service.operationDetails(f.request.taskID, device: f.base.peer)
+        #expect(peerReview.componentReview?["digest"]?.text == decision.fingerprint)
+        _ = try await f.service.decide(f.request.taskID, input: decision, device: f.base.peer)
         await #expect(throws: (any Error).self) { try await f.service.decide(f.request.taskID, input: decision, device: f.base.owner) }
         _ = try #require(try await f.service.store.claimQueuedReply())
         var resumed = try await f.turn(f.service)
         try await resumed.continueActions(latest: f.latest)
         let state = await f.latest()
         #expect(state.components.datasets[f.data]?.records["rows"]?.count == 2)
+        let outcome = try await f.service.operationDetails(f.request.taskID, device:f.base.owner, summaryOnly:true)
+        #expect(outcome.approver == f.base.peer && outcome.originDevice == f.base.owner && outcome.decisionStatus == "ok")
         let plan = try resumed.plan(.reply, model: f.model)
         try plan.dependencies.validate(resumed.request, state: state, registry: f.registry)
         #expect(try plan.input.reviewableText().contains("changed"))
         #expect(try resumed.plan(.lookup, model: f.model).input.reviewableText().contains("Verified receipt"))
+    }
+
+    @Test func onlyOneDecisionWinsAcrossPeers() async throws {
+        let f = try await ActionFixture(cloud:false)
+        defer { f.base.cleanup() }
+        var turn = try await f.turn()
+        let prompt = try turn.plan(.lookup, model:f.model).input.reviewableText()
+        let command = try tool(prompt,"o2", #"{"revision":0,"records":[{"id":"new"}]}"#)
+        await #expect(throws: ApprovalWait.self) { try await turn.evaluate(command, latest:f.latest) }
+        let yes = try await f.review(allow:true), no = try await f.review(allow:false)
+        let winners = await withTaskGroup(of:UUID?.self) { group in
+            for (actor, vote) in [(f.base.owner,no),(f.base.peer,yes)] {
+                group.addTask {
+                    do { _ = try await f.service.decide(f.request.taskID,input:vote,device:actor); return actor }
+                    catch { return nil }
+                }
+            }
+            var ids = [UUID]()
+            for await result in group { if let result { ids.append(result) } }
+            return ids
+        }
+        let summary = try await f.service.operationDetails(f.request.taskID, device:f.base.peer, summaryOnly:true)
+        let winner = try #require(summary.approver)
+        #expect(winners == [winner])
+        #expect(summary.decisionStatus == (winner == f.base.peer ? "approved" : "denied"))
+        if winner == f.base.peer {
+            try await f.service.store.update { state in
+                state.app.devices.removeAll { $0.id == winner }
+                state.revokePendingDecisions(by:winner)
+                state.revise()
+            }
+        }
+        #expect(await f.latest().runs.first?.status == .cancelled)
+        #expect(await f.latest().components.datasets[f.data]?.revision == 0)
     }
 
     @Test(arguments: [true,false]) func rejectionConflictAndGrantExpiry(_ cloud: Bool) async throws {

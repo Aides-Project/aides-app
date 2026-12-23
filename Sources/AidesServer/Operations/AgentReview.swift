@@ -6,10 +6,10 @@ extension ServerState {
     func componentReview(_ id: UUID, device: UUID) throws -> (UUID, CJ) {
         try requirePairedDevice(device)
         guard let run = runs.first(where: { $0.id == id && $0.status == .waiting && $0.error == "componentApproval" }),
-              let request = context.requests[id], request.deviceID == device, request.projectWork == nil,
+              let request = context.requests[id], request.projectWork == nil,
               let model = app.models.first(where: { $0.id == request.modelID }),
               let (key, row) = agentReceipts(id).first(where: { $0.1["status"] == .string("waiting") }),
-              row["device"]?.uuid == device, row["approved"] == nil, row["attempt"]?.uuid == request.attemptID,
+              row["device"]?.uuid == request.deviceID, row["approved"] == nil, row["attempt"]?.uuid == request.attemptID,
               let payload = row["payload"], row["digest"]?.text == (try TaskBasis.fingerprint(payload)),
               let bindingID = row["binding"]?.uuid else { throw Abort(.conflict) }
         try validateRequest(run, model: model)
@@ -39,13 +39,16 @@ extension AidesService {
         }) { next in
             let (key, row) = try next.componentReview(id, device: device)
             guard input.id == key, row["digest"]?.text == input.fingerprint,
-                  let index = next.runs.firstIndex(where: { $0.id == id }) else { throw Abort(.conflict) }
+                  let index = next.runs.firstIndex(where: { $0.id == id }),
+                  let time = row["timestamp"]?.intValue, Date().timeIntervalSince1970 < Double(time) + 300,
+                  var fields = next.components.receipts[key]?.objectValue else { throw Abort(.conflict) }
+            // Only annotate the durable row, never copy a private mail review into it.
+            fields["approver"] = .id(device)
+            fields["decisionTime"] = .int(Int(Date().timeIntervalSince1970 * 1000))
+            fields["approved"] = .bool(input.approve)
+            next.components.receipts[key] = .object(fields)
             if input.approve {
-                guard ProcessInfo.processInfo.environment["AIDES_DISABLE_AGENT_LOOP"] != "1",
-                      let time = row["timestamp"]?.intValue, Date().timeIntervalSince1970 < Double(time) + 300,
-                      var fields = next.components.receipts[key]?.objectValue else { throw Abort(.conflict) }
-                fields["approved"] = .bool(true)
-                next.components.receipts[key] = .object(fields)
+                guard ProcessInfo.processInfo.environment["AIDES_DISABLE_AGENT_LOOP"] != "1" else { throw Abort(.conflict) }
                 next.transitionRun(at: index, to: .queued)
                 next.runs[index].error = nil
                 next.runs[index].updatedAt = .now

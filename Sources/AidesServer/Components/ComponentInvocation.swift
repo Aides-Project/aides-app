@@ -31,6 +31,14 @@ struct ComponentInvocation: Sendable {
     func resolve(_ state:ServerState, name:String, child:Bool = false) throws -> CJ {
         let invalid = ComponentAdapterError.denied
         let current = try state.activeBinding(binding.id)
+        if let prior = state.components.receipts[id],
+           prior["status"] == .string("waiting") || prior["status"] == .string("dispatching") {
+            if let approver = prior["approver"]?.uuid { try state.requirePairedDevice(approver) }
+            for reviewer in prior["serviceApprovers"]?.list ?? [] {
+                guard let actor = reviewer.uuid else { throw invalid }
+                try state.requirePairedDevice(actor)
+            }
+        }
         guard areaEpoch == state.components.areaEpochs?[binding.area], current.generation == binding.generation, current.version == binding.version,
               binding.kind == .connector, binding.area == payload["area"]?.uuid,
               let package = state.installed?[binding.component],
@@ -299,7 +307,7 @@ struct ComponentInvocation: Sendable {
                     }
                 }
                 current.components.datasets[set.id] = set
-                current.components.receipts[id] = confirmation
+                current.recordOutcome(confirmation, id:id)
                 current.contextRevision = (current.contextRevision ?? 0)+1
                 current.revise()
                 return result
@@ -395,7 +403,7 @@ struct ComponentInvocation: Sendable {
                         next["modelTask"] = pin
                         state.components.receipts[id] = .object(next)
                     } else {
-                        state.components.receipts[id] = try receipt(approval ? "dispatching" : "denied",grant:grant)
+                        state.recordOutcome(try receipt(approval ? "dispatching" : "denied",grant:grant), id:id)
                     }
                     return approval ? nil : .object(["status":.string("denied")])
                 }
@@ -454,6 +462,7 @@ struct ComponentInvocation: Sendable {
                     "effects": .array(effects.sorted().map(CJ.string)), "account": .string(account),
                     "resources": .array(resources.map(CJ.string)), "arguments": .string(fields)])
                 var pending = stamp.objectValue ?? [:]
+                pending["executionDevice"] = state.devices?.host.map(CJ.id)
                 pending["summary"] = display
                 pending["review"] = review
                 if ModelHost.supports(op) {
@@ -470,6 +479,8 @@ struct ComponentInvocation: Sendable {
                     }
                     pending["attempt"] = .id(attempt)
                     pending["operationID"] = .id(id)
+                    let runIndex = try claim.index(in:state)
+                    state.runs[runIndex].hadComponentReview = true
                     try state.stopReply(claim, status: .waiting, reason: "componentApproval")
                 }
                 state.components.receipts[id] = .object(pending)
@@ -493,7 +504,6 @@ struct ComponentInvocation: Sendable {
                         var confirmation = try receipt("ok",result:data,grant:grant,fileJournal:state.components.receipts[id]?["fileJournal"])
                         if case .agent(let request) = source, let execution = op["execution"], ContentUse.privateTurn(execution) {
                             var fields = confirmation.objectValue ?? [:]
-                            fields["serviceApprovals"] = state.components.receipts[id]?["serviceApprovals"]
                             fields["evidence"] = nil
                             fields["mail"] = .bool(true)
                             confirmation = .object(fields)
@@ -502,7 +512,7 @@ struct ComponentInvocation: Sendable {
                                 state.context.mail[request.taskID]?.evidence[id] = data
                             }
                         }
-                        state.components.receipts[id] = ModelHost.completion(confirmation,prior:state.components.receipts[id])
+                        state.recordOutcome(ModelHost.completion(confirmation,prior:state.components.receipts[id]), id:id)
                     }
                 }
             }
@@ -522,13 +532,8 @@ struct ComponentInvocation: Sendable {
                         let local = op["execution"]?["adapter"] == .string("storage")
                         let journal = state.components.receipts[id]?["fileJournal"]
                         let conflict = (error as? ComponentAdapterError) == .conflict && journal == nil
-                        let audit = state.components.receipts[id]?["serviceApprovals"]
-                        var terminal = try receipt(local || conflict ? "failed" : "unknown",grant:grant,fileJournal:journal)
-                        if let audit, var fields = terminal.objectValue {
-                            fields["serviceApprovals"] = audit
-                            terminal = .object(fields)
-                        }
-                        state.components.receipts[id] = ModelHost.completion(terminal,prior:state.components.receipts[id])
+                        let terminal = try receipt(local || conflict ? "failed" : "unknown",grant:grant,fileJournal:journal)
+                        state.recordOutcome(ModelHost.completion(terminal,prior:state.components.receipts[id]), id:id)
                     }
                 }
             }
@@ -599,6 +604,17 @@ extension AidesService {
 }
 
 extension ServerState {
+    /// Never transfer arguments, answers or response data between receipts.
+    mutating func recordOutcome(_ receipt: CJ, id: UUID) {
+        var fields = receipt.objectValue ?? [:]
+        if let previous = components.receipts[id] {
+            for key in ["approver","executionDevice","decisionTime","serviceApprovals","serviceApprovers"] {
+                fields[key] = previous[key]
+            }
+        }
+        components.receipts[id] = .object(fields)
+    }
+
     func projectedReceipts(area:UUID, device:UUID, now:Date = .now) throws -> CJ {
         try requirePairedDevice(device)
         try requireArea(area)
