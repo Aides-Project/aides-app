@@ -124,7 +124,8 @@ struct ComponentSystemMonitor: View {
                 if let failure {
                     Text(failure).foregroundStyle(DesktopWarning()).textSelection(.enabled)
                 } else if let page {
-                    ComponentRenderer(page: page, data: data, state: $fields, result: nil, perform: { _,_ in },
+                    ComponentRenderer(page: page, data: SystemMetricDisplay.values(data, page: page),
+                        state: $fields, result: nil, perform: { _,_ in },
                         navigate: { _ = navigate($0) }, binding: binding, refresh: { restart = UUID() })
                 } else {
                     ProgressView().controlSize(.small).accessibilityLabel(L10n.text("Reading system metrics…"))
