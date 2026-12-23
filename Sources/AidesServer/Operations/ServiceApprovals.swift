@@ -7,65 +7,99 @@ import Vapor
 actor ServiceApprovals {
     static let shared = ServiceApprovals()
 
-    struct Address: Hashable, Sendable {
-        let store: ObjectIdentifier
+    struct Address: Sendable {
+        let store: StateStore<ServerState>
         let task: UUID
         let device: UUID
 
         init(_ store: StateStore<ServerState>, task: UUID, device: UUID) {
-            self.store = ObjectIdentifier(store)
+            self.store = store
             self.task = task
             self.device = device
         }
+        fileprivate var key: Key { Key(store: ObjectIdentifier(store), task: task) }
+    }
+
+    fileprivate struct Key: Hashable {
+        let store: ObjectIdentifier
+        let task: UUID
+    }
+
+    struct Decision: Sendable {
+        let device: UUID
+        let choice: String?
     }
 
     private struct Pending {
+        let origin: UUID
+        let nonce = UUID()
         let prompt: ServiceApprovalPrompt
         let check: @Sendable () async throws -> Void
-        let channel: AsyncStream<String>.Continuation
+        let channel: AsyncStream<Decision>.Continuation
     }
-    private var pending = [Address:Pending]()
+    private var pending = [Key:Pending]()
+
+    func invalidate(_ store: StateStore<ServerState>, device: UUID) {
+        for (key, item) in pending where key.store == ObjectIdentifier(store) && item.origin == device {
+            pending.removeValue(forKey: key)?.channel.finish()
+        }
+    }
 
     func ask(_ prompt: ServiceApprovalPrompt, at address: Address,
-             check: @escaping @Sendable () async throws -> Void) async throws -> String? {
+             check: @escaping @Sendable () async throws -> Void) async throws -> Decision? {
         try await check()
+        try await address.store.snapshot().requirePairedDevice(address.device)
         try Task.checkCancellation()
-        guard pending[address] == nil, prompt.expiresAt > Date.now else { throw ComponentAdapterError.denied }
-        let (answers, channel) = AsyncStream<String>.makeStream(bufferingPolicy:.bufferingOldest(1))
-        pending[address] = Pending(prompt:prompt,check:check,channel:channel)
+        let key = address.key
+        guard pending[key] == nil, prompt.expiresAt > Date.now else { throw ComponentAdapterError.denied }
+        let (answers, channel) = AsyncStream<Decision>.makeStream(bufferingPolicy:.bufferingOldest(1))
+        let item = Pending(origin: address.device, prompt: prompt, check: check, channel: channel)
+        pending[key] = item
         defer {
             channel.finish()
-            if pending[address]?.prompt.id == prompt.id { pending[address] = nil }
+            if pending[key]?.nonce == item.nonce { pending[key] = nil }
         }
         for await answer in answers {
             try Task.checkCancellation()
             try await check()
+            let snapshot = await address.store.snapshot()
+            try snapshot.requirePairedDevice(address.device)
+            try snapshot.requirePairedDevice(answer.device)
             guard prompt.expiresAt > Date.now else { throw ComponentAdapterError.denied }
             return answer
         }
         return nil
     }
 
-    func prompt(at address: Address) async -> ServiceApprovalPrompt? {
-        guard let item = pending[address] else { return nil }
+    private func current(at address: Address) async -> Pending? {
+        let key = address.key
+        guard let item = pending[key] else { return nil }
         let valid = (try? await item.check()) != nil
-        guard pending[address]?.prompt.id == item.prompt.id else { return nil }
-        guard valid, item.prompt.expiresAt > Date.now else {
-            pending.removeValue(forKey:address)?.channel.finish()
+        let state = await address.store.snapshot()
+        guard pending[key]?.nonce == item.nonce, !Task.isCancelled else { return nil }
+        guard valid, item.prompt.expiresAt > Date.now,
+              (try? state.requirePairedDevice(item.origin)) != nil else {
+            pending.removeValue(forKey: key)?.channel.finish()
             return nil
         }
-        return item.prompt
+        // A revoked observer must not be able to consume a valid prompt.
+        guard (try? state.requirePairedDevice(address.device)) != nil else { return nil }
+        return item
+    }
+
+    func prompt(at address: Address) async -> ServiceApprovalPrompt? {
+        await current(at: address)?.prompt
     }
 
     func answer(_ answer: ServiceApprovalAnswer, at address: Address) async throws {
-        guard let prompt = await prompt(at:address), prompt.id == answer.id,
-              prompt.operationID == answer.operationID,
-              answer.choice == nil || prompt.choices.contains(where:{ $0.id == answer.choice }),
-              let item = pending.removeValue(forKey:address) else { throw Abort(.conflict) }
+        guard let item = await current(at:address), item.prompt.id == answer.id,
+              item.prompt.operationID == answer.operationID,
+              answer.choice == nil || item.prompt.choices.contains(where:{ $0.id == answer.choice }),
+              pending[address.key]?.nonce == item.nonce else { throw Abort(.conflict) }
+        pending[address.key] = nil
         defer { item.channel.finish() }
-        if let choice = answer.choice {
-            guard case .enqueued = item.channel.yield(choice) else { throw Abort(.conflict) }
-        }
+        let decision = Decision(device:address.device,choice:answer.choice)
+        guard case .enqueued = item.channel.yield(decision) else { throw Abort(.conflict) }
     }
 }
 
@@ -74,8 +108,20 @@ func registerServiceApprovals(_ api: RoutesBuilder, service: AidesService) {
         let device = try await service.authenticatedDevice(req)
         let address = try ServiceApprovals.Address(service.store,task:id(req),device:device)
         let prompt = await ServiceApprovals.shared.prompt(at:address)
+        let summary = req.query[String.self, at:"pending"] == "1"
+        var result = ServiceApprovalState(prompt:summary ? nil : prompt)
+        if let prompt {
+            let state = await service.store.snapshot()
+            guard let receipt = state.components.receipts[prompt.operationID],
+                  receipt["task"]?.uuid == address.task, receipt["status"] == .string("dispatching")
+            else { return try json(ServiceApprovalState(prompt:nil)) }
+            result.operationID = prompt.operationID
+            result.originDevice = receipt["device"]?.uuid
+            result.executionDevice = receipt["executionDevice"]?.uuid
+            result.approver = receipt["approver"]?.uuid
+        }
         _ = try await service.authenticatedDevice(req)
-        return try json(ServiceApprovalState(prompt:prompt))
+        return try json(result)
     }
     api.on(.POST,"tasks",":id","service-approval",body:.collect(maxSize:"2kb")) { req in
         let device = try await service.authenticatedDevice(req)

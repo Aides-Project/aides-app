@@ -64,8 +64,9 @@ enum GmailAgentService: ServiceAdapter {
                 message:form.message,question:form.question,choices:form.choices.map {
                     .init(id:$0.id,label:$0.label,persistent:$0.id.hasSuffix("_ALWAYS"),denies:$0.id == "DENY_ONCE")
                 },expiresAt:form.expiresAt)
-            let choice = try await ServiceApprovals.shared.ask(prompt,at:address,check:check)
-            // Store only application-side audit counts, never the service
+            guard let decision = try await ServiceApprovals.shared.ask(prompt,at:address,check:check) else { return nil }
+            let choice = decision.choice
+            // Store only responder IDs and audit counts, never the service
             // question, answer, technical material or any message content.
             let accepted = prompt.choices.contains { $0.id == choice && !$0.denies }
             try await check()
@@ -73,6 +74,10 @@ enum GmailAgentService: ServiceAdapter {
                 guard var fields = state.components.receipts[request.id]?.objectValue,
                       fields["status"] == .string("dispatching"), fields["task"]?.uuid == task,
                       state.context.mail[task]?.active(task,in:state) == true else { throw ComponentAdapterError.denied }
+                try state.requirePairedDevice(decision.device)
+                var responders = fields["serviceApprovers"]?.list ?? []
+                if !responders.contains(.id(decision.device)) { responders.append(.id(decision.device)) }
+                fields["serviceApprovers"] = .array(responders)
                 let key = accepted ? "accepted" : "declined"
                 var counts = fields["serviceApprovals"]?.objectValue ?? [:]
                 counts[key] = .int((counts[key]?.intValue ?? 0) + 1)
