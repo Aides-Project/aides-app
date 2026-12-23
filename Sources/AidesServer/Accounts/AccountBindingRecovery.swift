@@ -117,6 +117,19 @@ extension OperationGateway {
         let scope = try policy.page(device,in:state)
         guard p["workspaceID"]?.uuid == scope.workspace, service.host.directory == registry.workspace,
               let revision = p["revision"]?.intValue else { throw ComponentAdapterError.denied }
+        if p["action"] == .string("reauthorizationImpact") {
+            let id = try p.identifier("connection")
+            return try await service.store.inspect { current,_ in
+                guard try policy.page(device,in:current) == scope, revision == current.contextRevision,
+                      let link = current.accounts.links[id], !link.paused,
+                      current.accounts.identities[link.account]?.paused == false else {
+                    throw ComponentAdapterError.conflict
+                }
+                var counts = try current.accountCleanupImpact([id],removing:false).objectValue ?? [:]
+                counts["revision"] = nil
+                return .object(counts)
+            }
+        }
         if p["action"] == .string("recoveryPreview") {
             return try await service.store.inspect { current,_ in
                 guard try policy.page(device,in:current) == scope else { throw ComponentAdapterError.denied }

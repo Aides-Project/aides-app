@@ -314,7 +314,7 @@ extension OperationGateway {
                 guard try policy.page(device,in:current) == principal else { throw Abort(.forbidden) }
                 return try current.notices(p,device:device,now:now)
             }
-        case "recoveryPreview","restoreBindings": return try await recoverBindings(p,device:device,service:service)
+        case "recoveryPreview","restoreBindings","reauthorizationImpact": return try await recoverBindings(p,device:device,service:service)
         case "pauseAccount": return try await pauseAccount(p, device: device, service: service)
         case "runRule","event": return try await service.triggerAutomation(p,device:device)
         case "index":
