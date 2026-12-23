@@ -16,6 +16,7 @@ enum AEField: String, Sendable {
     case bodyText = "pTxt", documentBody = "pDbo", tag = "cplt", objectText = "pDTx", font = "font", size = "ptsz"
     case width = "sitw", height = "sith", position = "sipo", description = "dscr", protectedDocument = "pwpt"
     case rowCount = "NmTr", columnCount = "NmTc", headerRowCount = "NmHr", headerColumnCount = "NmHC"
+    case footerRowCount = "NmFr", filtered = "NMTf"
     case value = "NMCv", formattedValue = "NMfv", formula = "NMCf", format = "NMCT", fontName = "NMfn"
     case fontSize = "NMfs", textWrap = "wrap", address = "NMad", activeSheet = "NmAS"
     case documentTheme = "Kndt", baseLayout = "smas", bodyShowing = "Kbsh", titleShowing = "Ktsh"
@@ -60,7 +61,7 @@ enum AEFormat: String {
 
 enum AEValue {
     case text(String), integer(Int), number(Double), boolean(Bool), reference(AEObject), image(URL)
-    case format(AEFormat), formula(String), point(Int, Int)
+    case format(AEFormat), formula(String), date(Date), point(Int, Int)
 }
 
 enum AEExport: Sendable {
