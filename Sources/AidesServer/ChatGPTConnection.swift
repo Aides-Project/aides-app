@@ -38,6 +38,7 @@ actor ChatGPTConnection {
         let clientID: String?
         let subject: String?
         var exchanging = false
+        var expiryTask: Task<Void, Never>?
 
         func check(_ state: ServerState) throws {
             try state.requirePairedDevice(deviceID)
@@ -76,6 +77,13 @@ actor ChatGPTConnection {
         self.store = store
         self.provider = provider
         self.lifetime = lifetime
+        // Reconcile only after migration has established the authoritative connection list.
+        Task { [weak self] in await self?.recoverProfile() }
+    }
+
+    private func recoverProfile() async {
+        guard let connections = try? await stableSnapshot().app.cloudConnections else { return }
+        _ = try? currentProfile(connections.first { $0.method == .chatGPTSubscription })
     }
 
     // Original local sign-in is kept separate. Its unauthenticated callback cannot redeem a paired flow.
@@ -99,6 +107,7 @@ actor ChatGPTConnection {
             throw Abort(.tooManyRequests)
         }
         let profile = try currentProfile(connection)
+        guard connection == nil || profile?.tokens != nil else { throw Abort(.conflict) }
         let pending = Attempt(deviceID: deviceID, workspace: workspace, expiresAt: .now.addingTimeInterval(lifetime),
                               redirect: "http://127.0.0.1:\(port)/auth/callback", legacy: legacy,
                               connection: connection?.id, revision: connection?.credentialRevision,
@@ -109,8 +118,8 @@ actor ChatGPTConnection {
         )
         if legacy { failures.removeValue(forKey: deviceID) }
         attempts[pending.id] = pending
-        Task { [weak self, lifetime] in
-            try? await Task.sleep(for: .seconds(lifetime))
+        attempts[pending.id]?.expiryTask = Task { [weak self, lifetime] in
+            do { try await Task.sleep(for: .seconds(lifetime)) } catch { return }
             await self?.expire()
         }
         return ChatGPTFlow(id: pending.id, url: address, expiresAt: pending.expiresAt)
@@ -124,7 +133,8 @@ actor ChatGPTConnection {
     }
 
     private func conclude(_ attempt: Attempt, _ status: ChatGPTFlowStatus) {
-        guard attempts.removeValue(forKey: attempt.id) != nil else { return }
+        guard let stored = attempts.removeValue(forKey: attempt.id) else { return }
+        stored.expiryTask?.cancel()
         if attempt.legacy {
             failures[attempt.deviceID] = switch status {
             case .connected: nil
@@ -140,11 +150,12 @@ actor ChatGPTConnection {
     }
 
     func status(_ id: UUID, deviceID: UUID, cancel: Bool = false) async throws -> ChatGPTFlowStatus {
-        try await store.snapshot().requirePairedDevice(deviceID)
+        let snapshot = await store.snapshot()
+        try snapshot.requirePairedDevice(deviceID)
         expire()
         if let receipt = receipts[id], receipt.device == deviceID { return receipt.status }
         guard let attempt = attempts[id], !attempt.legacy, attempt.deviceID == deviceID else { throw Abort(.notFound) }
-        if cancel && publishing != id {
+        if publishing != id && (cancel || (try? attempt.check(snapshot)) == nil) {
             conclude(attempt, .cancelled)
             return .cancelled
         }
@@ -202,9 +213,7 @@ actor ChatGPTConnection {
                 tokens: tokens, expiresAt: .now.addingTimeInterval(TimeInterval(tokens.expiresIn)),
                 revision: (pending.revision ?? 0) + 1
             )
-            let result = try await commit(catalog, profile: profile, pending: pending)
-            conclude(pending, .connected)
-            return result
+            return try await commit(catalog, profile: profile, pending: pending)
         } catch {
             conclude(pending, .failed)
             // Avoid revoking a refresh token reused by a provider for the still-live grant.
@@ -224,11 +233,16 @@ actor ChatGPTConnection {
             try save(profile, at: stagedURL)
             let result = try await publish(catalog, profile: profile, deviceID: pending.deviceID, pending: pending)
             generation = UUID()
+            for stale in attempts.values where stale.id != pending.id && stale.connection == pending.connection &&
+                stale.revision == pending.revision {
+                conclude(stale, .cancelled)
+            }
             // The committed connection ID and revision select the staged profile even after an interrupted rename.
             try? promote()
+            conclude(pending, .connected)
             return result
         } catch {
-            try? FileManager.default.removeItem(at: stagedURL)
+            _ = unlink(stagedURL.path)
             throw error
         }
     }
@@ -337,14 +351,14 @@ actor ChatGPTConnection {
         refreshTask = nil
         for attempt in attempts.values { conclude(attempt, .cancelled) }
         // Keep the host registration, remove usable credentials before any external request.
-        try? FileManager.default.removeItem(at: stagedURL)
+        _ = unlink(stagedURL.path)
         guard var profile = stored, let tokens = profile.tokens else {
-            if connection != nil { try? FileManager.default.removeItem(at: profileURL) }
+            if connection != nil { _ = unlink(profileURL.path) }
             return (state, connection == nil)
         }
         profile.tokens = nil
         profile.expiresAt = .distantPast
-        do { try save(profile) } catch { try? FileManager.default.removeItem(at: profileURL) }
+        do { try save(profile) } catch { _ = unlink(profileURL.path) }
         do {
             try await provider.revoke(tokens.refreshToken, profile.clientID)
             return (state, true)
@@ -435,7 +449,7 @@ actor ChatGPTConnection {
                connection?.id == staged.id, connection?.credentialRevision == staged.revision {
                 try promote()
             } else {
-                try FileManager.default.removeItem(at: stagedURL)
+                guard unlink(stagedURL.path) == 0 else { throw StorageError("The ChatGPT connection could not be saved.") }
             }
         }
         guard var profile = try loadProfile() else { return nil }
