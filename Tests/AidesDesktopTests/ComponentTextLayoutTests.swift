@@ -30,4 +30,17 @@ struct ComponentTextLayoutTests {
         #expect(height(kind: nil, limit: compact) == full)
         #expect(height(kind: "widget", limit: compact) <= compact)
     }
+
+    @Test func standalonePreviewTextCanStillCompressAlongsideOtherControls() throws {
+        let page = try ComponentPage(.object(["title": .string("Widget"), "layout": .array([
+            .object(["type": .string("text"),
+                     "text": .string("First 50 inbox messages at most. A partial count may miss matches.")])
+        ])]))
+        let renderer = ComponentRenderer(page: page, data: [:], state: .constant(.object([:])),
+            perform: { _, _ in }, navigate: { _ in }, preview: true)
+        let host = NSHostingController(rootView: renderer.font(.system(size: 20)))
+        let compact = CGSize(width: 244, height: 48)
+        #expect(host.sizeThatFits(in: CGSize(width: compact.width, height: 500)).height > compact.height)
+        #expect(host.sizeThatFits(in: compact).height <= compact.height)
+    }
 }
