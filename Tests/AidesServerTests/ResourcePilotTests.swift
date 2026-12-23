@@ -113,8 +113,7 @@ private struct PilotWorkspace {
         let row = try #require(detail.componentReview)
         #expect(row["review"]?["operation"] == .string("commit"))
         let decision = OperationDecision(id:try row.identifier("operationID"),fingerprint:try row.field("digest"),sequence:try #require(detail.sequence),approve:true)
-        await #expect(throws:(any Error).self) { try await f.service.decide(claim.run.id,input:decision,device:f.peer) }
-        _ = try await f.service.decide(claim.run.id,input:decision,device:f.owner)
+        try await decideFromPeer(f.service,task:claim.run.id,proposal:detail,decision:decision,origin:f.owner,peer:f.peer)
         _ = try #require(try await store.claimQueuedReply())
         var resumed = try await session(true)
         try await resumed.continueActions(latest:latest)
