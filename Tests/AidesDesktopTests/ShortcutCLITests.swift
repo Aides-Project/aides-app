@@ -50,6 +50,27 @@ struct ShortcutCLITests {
         #expect(throws: AppleFailure.unauthorized) { try ShortcutFileCopy(ShortcutFileCopy.pin(source)) }
     }
 
+    @Test func fileSelectedBeforeLeaseRenewalCannotBeReplacedWhileWaiting() async throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        try manager.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: root) }
+        let url = root.appendingPathComponent("review.txt")
+        try Data("chosen".utf8).write(to: url)
+        let selection = try ShortcutFileCopy.capture(url)
+        #expect(try await ShortcutFileCopy.confirm(selection, check: {}) == selection)
+        await #expect(throws: AppleFailure.revoked) {
+            try await ShortcutFileCopy.confirm(selection) { throw AppleFailure.revoked }
+        }
+        await #expect(throws: AppleFailure.conflict) {
+            try await ShortcutFileCopy.confirm(selection) {
+                try Data("hidden".utf8).write(to: url, options: .atomic)
+            }
+        }
+        #expect(throws: AppleFailure.conflict) { try ShortcutFileCopy(selection) }
+        #expect(try Data(contentsOf: url) == Data("hidden".utf8))
+    }
+
     private func fixture(_ tool: String, _ arguments: [String]) throws -> (Process, Pipe) {
         let process = Process(), pipe = Pipe()
         process.executableURL = URL(fileURLWithPath: tool)

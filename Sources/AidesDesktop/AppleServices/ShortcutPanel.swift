@@ -86,22 +86,19 @@ final class ShortcutPanel: NSObject, ShortcutPicker, NSWindowDelegate {
                     self.finish(id, .failure(AppleFailure.cancelled))
                     return
                 }
-                self.pendingView = Task {
-                    do {
-                        try await check()
-                        let pin = try await Self.pin(selected)
-                        self.finish(id, .success(.file(pin)))
-                    } catch { self.finish(id, .failure(error)) }
-                }
+                do {
+                    let selection = try ShortcutFileCopy.capture(selected)
+                    self.pendingView = Task {
+                        do {
+                            let pin = try await ShortcutFileCopy.confirm(selection, check: check)
+                            self.finish(id, .success(.file(pin)))
+                        } catch { self.finish(id, .failure(error)) }
+                    }
+                } catch { self.finish(id, .failure(error)) }
             }
         }
         guard case .file(let pin) = reply else { throw AppleFailure.invalid }
         return pin
-    }
-
-    @concurrent private static func pin(_ url: URL) async throws -> ComponentFilePin {
-        try Task.checkCancellation()
-        return try ShortcutFileCopy.pin(url)
     }
 
     private func wait(_ expires: Date, open: (UUID) -> Void) async throws -> Reply {
