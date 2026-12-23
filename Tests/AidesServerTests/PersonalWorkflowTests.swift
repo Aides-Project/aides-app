@@ -288,4 +288,95 @@ struct PersonalWorkflowTests {
         }
     }
 }
+
+private extension PersonalWorkspace {
+    func dailyHabit(reminders: Bool = false) async throws -> String {
+        // Keep both sides of the test away from the calendar-day rollover.
+        let clock = Date.now.timeIntervalSince1970
+        let late = Int(clock) % 86400 > 22 * 3600
+        let zone = late ? "Asia/Tokyo" : "UTC"
+        let day = Date(timeIntervalSince1970: clock + (late ? 9 * 3600 : 0) - 86400)
+        let yesterday = String(day.ISO8601Format().prefix(10))
+        let overview = try await agent("habits", "overview", ["section": .string("plans")],
+            question: "Review habits and streaks?")
+        try #require(overview["items"]?.list.isEmpty == true)
+        let create: [String: CJ] = ["revision": try #require(overview["revision"]), "action": .string("create"),
+            "id": .string("read"), "title": .string("Read"), "start": .string(yesterday), "mode": .string("count"),
+            "unit": .string("pages"), "target": .int(3), "zone": .string(zone),
+            "remind": .bool(reminders), "time": .string("12:00")]
+        let receipt = try await agent("habits", "prepare", create,
+            question: "Prepare a habit change to read three pages daily from yesterday?", review: "save")
+        #expect(receipt["changed"] == .int(reminders ? 15 : 1))
+        return yesterday
+    }
+}
+
+extension PersonalWorkflowTests {
+    @Test func offlineBackfillAndMidnightAccounting() async throws {
+        try await PersonalWorkspace.run { f, root, site in
+            stopLoopbackServer(site)
+            try #require(!site.isRunning)
+            try #require(await f.latest().app.models.allSatisfy { $0.kind == .mock })
+            let reader = try await f.binding(.view, "reader")
+            let offline = try await f.page(reader, "timeline", [:], allow: true)
+            #expect(offline["status"] == .string("unavailable") && offline["stale"] == .bool(true))
+            let yesterday = try await f.dailyHabit()
+            let filter: [String: CJ] = ["section": .string("history"), "id": .string("read"), "date": .string(yesterday)]
+            let prior = try await f.agent("habits", "overview", filter, question: "Review habits for yesterday?")
+            #expect(prior["items"]?.list.first?["count"] == .int(0))
+            let receipt = try await f.agent("habits", "prepare",
+                ["revision": try #require(prior["revision"]), "action": .string("check"), "id": .string("read"),
+                 "date": .string(yesterday)], question: "Prepare a habit change to check in for yesterday?", review: "save")
+            #expect(receipt["changed"] == .int(1))
+            let updated = try await f.agent("habits", "overview", filter, question: "Review habits for yesterday?")
+            #expect(updated["items"]?.list.first?["count"] == .int(3))
+            #expect(updated["items"]?.list.first?["dayKey"] == .string("read." + yesterday))
+            let page = try await f.binding(.view, "habits")
+            let visible = try await f.page(page, "overview", ["section": .string("plans")], source: "plans", device: f.peer)
+            #expect(visible["revision"] == updated["revision"])
+            let plan = try #require(visible["items"]?.list.first)
+            #expect(plan["count"] == .int(0) && plan["streak"] == .int(1) && plan["remaining"] == .int(3))
+
+            let current = try await f.agent("tracker", "current", [:], question: "Current timer and elapsed time?")
+            try #require(current["status"] == .string("idle"))
+            let booking: [String: CJ] = ["action": .string("manual"), "revision": try #require(current["revision"]),
+                "operationId": .id(UUID()), "project": .string("Reading"), "timeZone": .string("UTC"),
+                "start": .string("2026-01-01T23:50:00Z"), "end": .string("2026-01-02T00:10:00Z"),
+                "breaks": .string("2026-01-01T23:55:00Z / 2026-01-02T00:05:00Z")]
+            let preflight = try await f.agent("tracker", "check", booking, question: "Check a time entry for overlap?")
+            try #require(preflight["overlap"] == .bool(false) && preflight["seconds"] == .int(600))
+            let committed = try await f.agent("tracker", "prepare", booking,
+                question: "Review timer change for midnight reading?", review: "commit")
+            #expect(committed["changed"] == .int(1))
+            let tracker = try await f.binding(.view, "tracker")
+            let stored = try await f.page(tracker, "lookup", ["ids": .array([try #require(booking["operationId"])])],
+                                          device: f.peer)
+            #expect(stored["items"]?.list.first?["lastOperation"] == booking["operationId"])
+            for period in ["week", "month"] {
+                let args: [String: CJ] = ["period": .string(period), "date": .string("2026-01-01"), "timeZone": .string("UTC")]
+                let report = try await f.agent("tracker", "report", args, question: "Weekly or monthly time report?")
+                #expect(report["seconds"] == .int(600) && report["overlapSeconds"] == .int(0))
+                #expect(report["items"]?.list.map { $0["day"]?.text } == ["2026-01-01", "2026-01-02"])
+                #expect(report["items"]?.list.map { $0["seconds"]?.intValue } == [300, 300])
+                let copy = try await f.page(tracker, "report", args, device: f.peer)
+                #expect(copy["items"] == report["items"])
+            }
+            // A local page can also write with zero configured models.
+            try await f.service.store.update { state in
+                state.app.models = []
+                state.revise()
+            }
+            let journal = try await f.binding(.view, "journal")
+            let note: CJ = .object(["id": .id(UUID()), "date": .string(yesterday), "time": .string("21:00"),
+                "title": .string("Reading"), "status": .string("entry"), "body": .string("Offline note"),
+                "tags": .string(""), "timeZone": .string("UTC")])
+            let added = try await f.page(journal, "add", ["revision": .int(0), "records": .array([note])], allow: true)
+            #expect(added["changed"] == .int(1))
+            let records = try await f.page(journal, "list", ["filter": .object(["status": .string("entry")]),
+                "limit": .int(1)], source: "entries", device: f.peer)
+            #expect(records["items"]?.list.first?["body"] == note["body"])
+            #expect(!FileManager.default.fileExists(atPath: root.appending(path: "calls").path))
+        }
+    }
+}
 #endif
