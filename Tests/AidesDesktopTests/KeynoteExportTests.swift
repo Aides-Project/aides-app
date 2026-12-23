@@ -6,7 +6,8 @@ import Testing
 
 struct KeynoteExportTests {
     private func powerpoint(hidden: Bool = false, reversed: Bool = false, chart: Bool = true,
-                            notes: Bool = false) throws -> Data {
+                            notes: Bool = false, chartTarget: String = "../charts/chart1.xml",
+                            chartBody: String = "<barChart><ser><val><numLit><pt idx='0'><v>3</v></pt></numLit></val></ser></barChart>") throws -> Data {
         let first = reversed ? "b" : "a", second = reversed ? "a" : "b"
         let order = """
             <p:presentation xmlns:p="urn:slides" xmlns:r="urn:rels">
@@ -14,15 +15,23 @@ struct KeynoteExportTests {
             </p:presentation>
             """
         let relationships = """
-            <Relationships><Relationship Target="slides/slide2.xml" Id="a" Type="urn:rels/slide"/>
+            <Relationships><Relationship Target="../ppt/slides/slide2.xml" Id="a" Type="urn:rels/slide"/>
             <Relationship Target="slides/slide1.xml" Id="b" Type="urn:rels/slide"/></Relationships>
             """
-        let firstSlide = "<sld show=\"\(hidden ? 0 : 1)\"><t>测试</t>\(chart ? "<chart/>" : "")</sld>"
+        let firstSlide = """
+            <sld show="\(hidden ? 0 : 1)" xmlns:r="urn:rels"><t>测试</t>\(chart ? "<chart r:id='ch'/>" : "")</sld>
+            """
+        let chartRels = "<Relationships><Relationship Target='\(chartTarget)' Id='ch' Type='urn:rels/chart'/></Relationships>"
+        let chartXML = "<chartSpace><chart><plotArea>\(chartBody)</plotArea></chart></chartSpace>"
         var files: [(String, Data)] = [
             ("[Content_Types].xml", Data("<Types/>".utf8)), ("_rels/.rels", Data("<Relationships/>".utf8)),
             ("ppt/presentation.xml", Data(order.utf8)), ("ppt/_rels/presentation.xml.rels", Data(relationships.utf8)),
             ("ppt/slides/slide2.xml", Data(firstSlide.utf8)), ("ppt/slides/slide1.xml", Data("<sld><t>Second</t></sld>".utf8))
         ]
+        if chart {
+            files.append(("ppt/slides/_rels/slide2.xml.rels", Data(chartRels.utf8)))
+            files.append(("ppt/charts/chart1.xml", Data(chartXML.utf8)))
+        }
         if notes { files.append(("ppt/notesSlides/notesSlide1.xml", Data("<notes><t>Private</t></notes>".utf8))) }
         return try IWorkArchive.store(files)
     }
@@ -36,6 +45,18 @@ struct KeynoteExportTests {
             #expect(throws: AppleFailure.self) { try export.verifyPowerPoint(bad) }
         }
         #expect(throws: AppleFailure.unauthorized) { try IWorkFormat.exported(powerpoint(notes: true), suffix: "pptx") }
+    }
+
+    @Test func chartRequiresAnInternalRelationshipAndPlottedData() throws {
+        let export = KeynoteExport(pages: [.init(title: "测试", charts: 1), .init(title: "Second", charts: 0)])
+        try export.verifyPowerPoint(powerpoint(chartTarget: "/ppt/charts/chart1.xml"))
+        try export.verifyPowerPoint(powerpoint(chartTarget: "../../ppt/charts/chart1.xml"))
+        for target in ["../charts/chart2.xml", "https://example.invalid/chart.xml", "../charts/../charts/chart1.xml"] {
+            #expect(throws: AppleFailure.self) { try export.verifyPowerPoint(powerpoint(chartTarget: target)) }
+        }
+        for body in ["", "<lineChart><ser/></lineChart>", "<pieChart><ser><val><numLit><pt><v>NaN</v></pt></numLit></val></ser></pieChart>"] {
+            #expect(throws: AppleFailure.self) { try export.verifyPowerPoint(powerpoint(chartBody: body)) }
+        }
     }
 
     @Test func pdfChecksActualPageCountAndVisibleTitles() throws {
