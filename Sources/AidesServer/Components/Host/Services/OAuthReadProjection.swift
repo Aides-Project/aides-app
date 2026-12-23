@@ -8,10 +8,10 @@ enum OAuthReadProjection {
 
     static func decode(_ response: ServiceResponse, fields: [String], secret: HostAccountSecret) throws -> CJ {
         try response.requireSuccess()
-        guard response.status == 200, let type = response.headers["content-type"],
-              type.lowercased().wholeMatch(of: #/application/json(?:[ \t]*;[ \t]*charset=(?:utf-8|"utf-8"))?[ \t]*/#) != nil
-        else { throw ComponentAdapterError.invalid }
         guard response.body.count <= maximumResponse else { throw ComponentAdapterError.limit }
+        guard response.status == 200, OAuthStandardService.isJSON(response) else {
+            throw ComponentAdapterError.invalid
+        }
         guard (1...32).contains(fields.count), Set(fields).count == fields.count,
               let object = try? ComponentJSONDocument.decode(response.body, path: "service", maxDepth: 16)
         else { throw ComponentAdapterError.invalid }
