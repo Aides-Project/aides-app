@@ -1,0 +1,50 @@
+{
+  "kind": "aides.oauth",
+  "schemaVersion": 1,
+  "revision": 1,
+  "issuedAt": "2026-12-23T00:00:00Z",
+  "expiresAt": "2026-12-30T00:00:00Z",
+  "profiles": [
+    {
+      "id": "demo",
+      "revision": 1,
+      "status": "active",
+      "name": "Demo",
+      "nameZh": "示例",
+      "minimumCapability": 1,
+      "component": "demo",
+      "repository": "Aides-Project/comp-demo",
+      "repositoryID": 123456,
+      "ownerID": 368857922,
+      "entry": "demo",
+      "declaration": "demo",
+      "origin": "https://api.example.com",
+      "clientType": "public",
+      "clientID": "public-demo",
+      "issuer": "https://auth.example.com",
+      "authorizationURL": "https://auth.example.com/authorize",
+      "tokenURL": "https://auth.example.com/token",
+      "revocationURL": "https://auth.example.com/revoke",
+      "callbackType": "loopback",
+      "callbackPath": "/oauth/demo",
+      "identityPath": "/v1/me",
+      "identityField": "id",
+      "apiRoot": "/v1",
+      "scopes": {
+        "read": "items.read"
+      },
+      "read": {
+        "operation": "items",
+        "method": "GET",
+        "path": "/v1/items",
+        "fields": [
+          "title"
+        ],
+        "scope": "read",
+        "callers": [
+          "view"
+        ]
+      }
+    }
+  ]
+}
