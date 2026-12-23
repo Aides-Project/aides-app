@@ -16,7 +16,8 @@ jobs:
   tests:
     name: Swift tests and server fixtures
     runs-on: macos-26-intel
-    timeout-minutes: 30
+    # A cold Intel build can take 25 minutes before the serial tests begin.
+    timeout-minutes: 60
     env:
       AIDES_ENABLE_MLX: '0'
     steps:
@@ -56,7 +57,7 @@ jobs:
   arm64-tests:
     name: Apple Silicon tests with MLX
     runs-on: macos-26
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       AIDES_ENABLE_SPARKLE: '1'
     steps:
@@ -76,7 +77,7 @@ jobs:
   arm64-dmg:
     name: Apple Silicon build and DMG
     runs-on: macos-26
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       AIDES_ENABLE_SPARKLE: '1'
     steps:
