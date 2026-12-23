@@ -195,6 +195,10 @@ extension OperationGateway {
                                                        host: service.host, providers: candidates)
             return (current.contextRevision ?? 0, revoked)
         }
+        if paused {
+            await AccountConnectionWork.shared.cancelStale(in: service.store)
+            await OAuthCoordinator.current.invalidateSuspended(in: await service.store.snapshot(), store: service.store)
+        }
         await ServiceApprovals.shared.invalidate(service.store, operations: revoked)
         return .object(["revision":.int(next)])
     }
@@ -210,5 +214,52 @@ extension HostRequest {
         }
         let current = try capability == "account" ? state.connectionEpoch(id) : state.connectionLease(id)
         if let accountLease, accountLease != current { throw ComponentAdapterError.denied }
+    }
+}
+
+/// One interruption handle per live connection operation. The store and the
+/// lease identify the owner, not a label or an ID from another workspace.
+/// Cancellation is best effort. The persistent checks still fence operations
+/// that already reached a remote service or ignore cancellation.
+actor AccountConnectionWork {
+    static let shared = AccountConnectionWork()
+
+    private struct Entry {
+        let store: ObjectIdentifier
+        let connection: UUID
+        let epoch: UUID
+        let task: Task<CJ, any Error>
+    }
+    private var active = [UUID:Entry]()
+
+    func run(in store: StateStore<ServerState>, connection: UUID,
+             operation: @escaping @Sendable () async throws -> CJ) async throws -> CJ {
+        try Task.checkCancellation()
+        let epoch = try await store.snapshot().connectionEpoch(connection)
+        let key = UUID()
+        let task = Task {
+            try Task.checkCancellation()
+            guard try await store.snapshot().connectionEpoch(connection) == epoch else { throw ComponentAdapterError.denied }
+            let result = try await operation()
+            try Task.checkCancellation()
+            guard try await store.snapshot().connectionEpoch(connection) == epoch else { throw ComponentAdapterError.denied }
+            return result
+        }
+        active[key] = Entry(store:ObjectIdentifier(store), connection:connection, epoch:epoch, task:task)
+        defer { active[key] = nil }
+        do {
+            return try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+        } catch is CancellationError where !Task.isCancelled {
+            throw ComponentAdapterError.denied
+        }
+    }
+
+    func cancelStale(in store: StateStore<ServerState>) async {
+        let candidates = active.filter { $0.value.store == ObjectIdentifier(store) }
+        guard !candidates.isEmpty else { return }
+        let current = await store.snapshot()
+        for (_, entry) in candidates where (try? current.connectionEpoch(entry.connection)) != entry.epoch {
+            entry.task.cancel()
+        }
     }
 }

@@ -5,6 +5,45 @@ import Testing
 @testable import AidesServer
 
 struct AccountPauseRuntimeTests {
+    @Test func pauseInterruptsOnlyTheMatchingLiveRead() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let f = try await AccountFixture(root)
+        let grant = try await f.connect(), peer = try await f.connect()
+        let (_, page) = try await f.bind(grant, in:f.area)
+        let (_, peerPage) = try await f.bind(peer, in:f.area)
+        let id = try #require(await f.service.store.snapshot().accounts.links[grant.id]?.account)
+        let (events, signal) = AsyncStream<UUID>.makeStream()
+        let (resume, release) = AsyncStream<Void>.makeStream()
+        defer { signal.finish(); release.finish() }
+        let transport = ComponentDelivery(testHostHandler: { request in
+            let current = try await request.account()
+            signal.yield(current.id)
+            if current.id == peer.id {
+                for await _ in resume { break }
+                try Task.checkCancellation()
+            } else {
+                try await Task.sleep(for:.seconds(6))
+                Issue.record("The paused request was never cancelled")
+            }
+            return .object(["ok":.bool(true)])
+        })
+        let inFlight = Task { try await f.call(page, "list", using:transport) }
+        let unaffected = Task { try await f.call(peerPage, "list", using:transport) }
+        let timeout = Task { try await Task.sleep(for:.seconds(8)); signal.finish() }
+        defer { timeout.cancel(); inFlight.cancel(); unaffected.cancel() }
+        var started = Set<UUID>()
+        for await value in events {
+            started.insert(value)
+            if started.count == 2 { break }
+        }
+        try #require(started == [grant.id,peer.id])
+        _ = try await f.manage("pauseAccount",["account":.id(id),"workspaceID":.id(grant.workspace),"paused":.bool(true)])
+        release.finish()
+        await #expect(throws: (any Error).self) { try await inFlight.value }
+        #expect(try await unaffected.value["status"] == .string("ok"))
+    }
+
     @Test func legacyPickerFloorOnlyFencesThePausedConnection() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
