@@ -259,7 +259,11 @@ struct ComponentRenderer: View {
                 }
                 Text(context ?? (preview ? L10n.text("Configured on the host") : L10n.text("Check the binding"))).fontWeight(.medium).textSelection(.enabled)
             })
-        case "text": return AnyView(Text(text).textSelection(.enabled))
+        case "text":
+            // Preserve full instructions in scrolling forms, even when nested
+            // groups propose a smaller height. Dashboard cards can compress.
+            return AnyView(Text(text).textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: binding?.text("kind") != "widget"))
         case "icon": return AnyView(Image(systemName:text).accessibilityLabel(page.localize(node.text("accessibility"))))
         case "stat":
             return AnyView(VStack(alignment:.leading,spacing:5) {
