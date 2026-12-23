@@ -47,7 +47,7 @@ case "$1" in
     echo bootout >>events
     if [[ ! -f stuck ]]; then echo 3 >removing; fi ;;
   enable) echo enable >>events; rm -f disabled ;;
-  bootstrap) [[ ! -f loaded ]]; echo bootstrap >>events; touch loaded ;;
+  bootstrap) [[ ! -f loaded ]] || exit 1; echo bootstrap >>events; touch loaded ;;
   *) echo "unexpected launchctl $1" >&2; exit 2 ;;
 esac
 `)
