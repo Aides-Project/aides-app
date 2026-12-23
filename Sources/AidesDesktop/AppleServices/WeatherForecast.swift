@@ -60,10 +60,10 @@ struct AppleWeatherForecast: Sendable {
         let severity: WeatherSeverity
     }
 
-    init(place: AppleWeatherPlace, now: Date, weather: Weather, attribution: WeatherAttribution) throws {
-        let current = weather.currentWeather
-        let alerts = weather.weatherAlerts ?? []
-        let metadata = [current.metadata, weather.hourlyForecast.metadata, weather.dailyForecast.metadata]
+    init(place: AppleWeatherPlace, now: Date, current: CurrentWeather, hourly: Forecast<HourWeather>,
+         daily: Forecast<DayWeather>, alerts: [WeatherAlert], availability: WeatherAvailability,
+         attribution: WeatherAttribution) throws {
+        let metadata = [current.metadata, hourly.metadata, daily.metadata]
             + alerts.map(\.metadata)
         try self.init(
             place: place, now: now, updated: current.metadata.date,
@@ -74,18 +74,18 @@ struct AppleWeatherForecast: Sendable {
                                  humidity: current.humidity, uv: current.uvIndex.value, speed: current.wind.speed,
                                  direction: current.wind.direction, visibility: current.visibility, condition: current.condition),
             rainRate: current.precipitationIntensity,
-            hours: weather.hourlyForecast.lazy.filter { $0.date.addingTimeInterval(3600) > now }.prefix(24).map {
+            hours: hourly.lazy.filter { $0.date.addingTimeInterval(3600) > now }.prefix(24).map {
                 (Observation(date: $0.date, temperature: $0.temperature, feels: $0.apparentTemperature,
                              humidity: $0.humidity, uv: $0.uvIndex.value, speed: $0.wind.speed,
                              direction: $0.wind.direction, visibility: $0.visibility, condition: $0.condition),
                  $0.precipitationChance)
             },
-            days: weather.dailyForecast.prefix(10).map {
+            days: daily.prefix(10).map {
                 Day(date: $0.date, low: $0.lowTemperature, high: $0.highTemperature, chance: $0.precipitationChance,
                     uv: $0.uvIndex.value, speed: $0.wind.speed, direction: $0.wind.direction, condition: $0.condition,
                     sunrise: $0.sun.sunrise, sunset: $0.sun.sunset)
             },
-            availability: weather.availability.alertAvailability,
+            availability: availability.alertAvailability,
             alerts: alerts.map {
                 Alert(summary: $0.summary, source: $0.source, details: $0.detailsURL, region: $0.region, severity: $0.severity)
             })
