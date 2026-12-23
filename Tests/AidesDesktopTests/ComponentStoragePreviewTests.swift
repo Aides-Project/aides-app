@@ -1,0 +1,103 @@
+import AidesCore
+import Foundation
+import Testing
+@testable import AidesDesktop
+
+@MainActor struct ComponentStoragePreviewTests {
+    let sample = ComponentJSON.object(["name":.string("Report.txt"),"size":.number(4),"kind":.string("staged"),
+        "mediaType":.string("text/plain"),"preview":.object(["type":.string("text"),"text":.string("A123")])])
+    let action = ComponentJSON.object(["id":.string("click"),"operation":.string("preview")])
+
+    private func setup(_ profile: ComponentStorageProfile, granted: Bool = true,
+                       approval: Bool = false) async throws -> (ComponentClient,ComponentJSON) {
+        let drive = profile == .onedrive
+        let permission = drive ? "drive.download" : "dav.read"
+        let scopes = [profile.required] + (granted ? [permission] : [])
+        let execution = ComponentJSON.object(["adapter":.string("host"),"version":.number(1),
+            "capability":.string(drive ? "service" : "file"),"action":.string(drive ? "read" : "preview")])
+            .updating("profile",drive ? .object(["id":.string(profile.rawValue)]) : nil)
+        let op = ComponentJSON.object(["id":.string("preview"),"execution":execution,"availability":.array([.string("view")]),
+            "output":.object(["properties":.object(["preview":.object(["type":.string("object")])])])])
+            .updating("connection",drive ? .string(profile.rawValue) : nil)
+        let account = ComponentJSON.object(["id":.string("account"),"name":.string("Studio"),"installation":.string("I"),
+            "origin":.string(profile.origin),"entry":.string(profile.rawValue),"method":.string(profile.method),
+            "scopes":.array(scopes.map(ComponentJSON.string)),"declaration":.string(profile.rawValue)])
+        let area = UUID()
+        let binding = ComponentJSON.object(["area":.string(area.uuidString),"installation":.string("I"),"version":.number(1),"enabled":.bool(true)])
+        let page = binding.updating("id",.string("view")).updating("kind",.string("view")).updating("connector",.string("connector"))
+            .updating("connectorVersion",.number(1))
+        let connector = binding.updating("id",.string("connector")).updating("kind",.string("connector"))
+            .updating("entry",.string(profile.rawValue)).updating("connection",.string("account"))
+            .updating("resources",.array([.string(drive ? "D/F" : "dav")])).updating("operations",.array([.string("preview")]))
+        let package = ComponentJSON.object(["id":.string("I"),"connectors":.object([profile.rawValue:.object(["operations":.array([op])])])])
+        let catalog = ComponentJSON.object(["revision":.number(1),"installations":.array([package]),
+            "connections":.array([account]),"bindings":.array([page,connector])])
+        let client = ComponentClient(area:area) { payload in
+            switch payload["action"] {
+            case .string("catalog"): return catalog
+            case .string("invoke") where approval:
+                return .object(["status":.string("waiting"),"approval":.string("approval"),"summary":.string("Preview")])
+            case .string("invoke"), .string("approve"):
+                return .object(["status":.string("ok"),"data":sample])
+            default: throw ServerError.invalidResponse
+            }
+        }
+        await client.refresh()
+        return (client,page)
+    }
+
+    @Test func onlyLiveOneDrivePreviewsAreProjectedBeforePublication() async throws {
+        for approval in [false,true] {
+            let (client,page) = try await setup(.onedrive,approval:approval)
+            #expect(client.isDrivePreview(action,page:page))
+            let epoch = client.epoch
+            var response = try await client.pageRequest("invoke",binding:page,fields:["operation":.string("preview"),"readOnly":.bool(false)])
+            if approval {
+                #expect(response.text("status") == "waiting")
+                response = try await client.pageRequest("approve",binding:page,fields:["approval":.string("approval"),"allow":.bool(true)])
+            }
+            var output = try #require(response["data"])
+            let visible = try client.consumeFilePreview(&output,action:action,page:page,submittedEpoch:epoch)
+            guard case .text("A123") = visible.content else { Issue.record(); return }
+            #expect(output["preview"] == nil && !output.prettyJSON.contains("A123"))
+            #expect(output["name"] == sample["name"])
+            for extra in ["handle","file","transfer"] {
+                var invalid = sample.updating(extra,.string("untrusted"))
+                #expect(throws:ServerError.self) {
+                    try client.consumeFilePreview(&invalid,action:action,page:page,submittedEpoch:epoch)
+                }
+            }
+            client.invalidate()
+            #expect(!client.isDrivePreview(action,page:page))
+            #expect(throws:(any Error).self) {
+                try client.consumeFilePreview(&output,action:action,page:page,submittedEpoch:epoch)
+            }
+        }
+    }
+
+    @Test func missingScopeAndUnknownActionCannotOpenAProjection() async throws {
+        let (client,page) = try await setup(.onedrive,granted:false)
+        #expect(!client.storageRead(action,page:page))
+        for input in [action,action.updating("operation",.string("fake"))] {
+            var output = sample
+            #expect(throws:ServerError.self) {
+                try client.consumeFilePreview(&output,action:input,page:page,submittedEpoch:client.epoch)
+            }
+        }
+    }
+
+    @Test func webDAVKeepsOnlyStagedDescriptorForExplicitSave() async throws {
+        let (client,page) = try await setup(.webdav)
+        #expect(!client.isDrivePreview(action,page:page) && client.nativeFileAction(action,page:page) == "preview")
+        let file = sample.updating("preview",nil).updating("handle",.string(String(repeating:"a",count:64)))
+            .updating("digest",.string(String(repeating:"b",count:64)))
+        var output = sample.updating("file",file)
+        _ = try client.consumeFilePreview(&output,action:action,page:page,submittedEpoch:client.epoch)
+        #expect(output["preview"] == nil && output["file"] == file)
+        var form = ComponentActionForm()
+        form.result = output
+        let save = ComponentJSON.object(["id":.string("save"),"input":.object(["handle":.string("$result.file")])])
+        #expect(try form.begin(save,row:.null,data:[:])["handle"] == file)
+        #expect(form.result == nil)
+    }
+}
