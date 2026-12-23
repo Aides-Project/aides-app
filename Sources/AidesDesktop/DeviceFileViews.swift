@@ -2,7 +2,19 @@ import AidesCore
 import SwiftUI
 
 extension Workspace {
-    func deviceLabel(_ id:UUID?) -> String {
+    /// This describes the current workspace. The operation's executor can be a
+    /// different Mac, and the active server mode says nothing about its route.
+    var workspaceHostLabel: String {
+        let mode = isLocalMode ? L10n.text("Local workspace") : L10n.text("Paired workspace")
+        return [L10n.text("Workspace host"), deviceLabel(files.board.host, includeHost: false), mode]
+            .joined(separator: " · ")
+    }
+
+    func deviceLabel(_ id: UUID?) -> String {
+        deviceLabel(id, includeHost: true)
+    }
+
+    func deviceLabel(_ id: UUID?, includeHost: Bool) -> String {
         guard let id else { return L10n.text("Unknown") }
         // Compare the names actually shown, including an alias that matches
         // another Mac's registered name. Only the UUID determines the target.
@@ -18,7 +30,7 @@ extension Workspace {
         let name = names[id] ?? unknown
         var parts = [name]
         if deviceID == id { parts.append(L10n.text("This Mac")) }
-        if files.board.host == id { parts.append(L10n.text("Workspace host")) }
+        if includeHost, files.board.host == id { parts.append(L10n.text("Workspace host")) }
         let peers = names.filter { $0.key != id && $0.value.caseInsensitiveCompare(name) == .orderedSame }
         if !peers.isEmpty {
             let short = String(id.uuidString.prefix(6))
