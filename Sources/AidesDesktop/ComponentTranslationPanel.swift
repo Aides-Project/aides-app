@@ -7,6 +7,8 @@ struct ComponentTranslationPanel: View {
     let client: ComponentClient
     let binding: ComponentJSON
     let alias: String
+    var selectedText: String? = nil
+    @ViewState private var opened = false
     @ViewState private var session: TranslationSession?
     @ViewState private var failure: String?
     @ViewState private var showingSource = false
@@ -32,7 +34,8 @@ struct ComponentTranslationPanel: View {
             if !connected {
                 Text(L10n.text("Offline")).foregroundStyle(.secondary)
             } else if let session, session.current {
-                ComponentTranslationForm(session:session, devices: DecisionDevices.localReview(in: workspace))
+                ComponentTranslationForm(session:session, devices: approvalDevices(session),
+                    target: session.appleDevice.map { workspace.deviceLabel($0) })
             } else if failure != nil || session != nil {
                 Text(failure ?? L10n.text("Permission denied.")).foregroundStyle(DesktopWarning())
                 Button(L10n.text("Reload")) { reload = UUID() }.buttonStyle(.desktopFlat)
@@ -41,6 +44,8 @@ struct ComponentTranslationPanel: View {
             }
         }
         .task(id: connected ? reload : nil) {
+            let selection = opened ? nil : selectedText
+            opened = true
             clear()
             guard connected else { return }
             let epoch = client.epoch
@@ -59,17 +64,30 @@ struct ComponentTranslationPanel: View {
                         workspace.workspaceResetRevision == revision && workspace.deviceID == device &&
                         workspace.isConnected && !workspace.hasPendingTransition && workspace.connectionError == nil
                     })
-                guard next.permits("translate-text") || next.permits("translate-file") else {
+                guard next.current, next.allowsText || next.allowsDocument else {
                     throw ComponentPagePresentation.ReviewRequired()
+                }
+                if let selection {
+                    guard next.allowsText else { throw ComponentPagePresentation.ReviewRequired() }
+                    next.prefill(selection)
                 }
                 session = next
             } catch {
                 if !Task.isCancelled { failure = L10n.error(error.localizedDescription) }
             }
         }
+        .onChange(of:session?.current) { if session?.current == false { session?.close() } }
+        .onChange(of:binding) { clear(); reload = UUID() }
         .onChange(of:workspace.workspaceResetRevision) { clear(); reload = UUID() }
         .onChange(of:workspace.deviceID) { clear(); reload = UUID() }
         .onDisappear { clear() }
+    }
+
+    private func approvalDevices(_ session: TranslationSession) -> [String] {
+        if let review = session.waiting, review["executionDevice"] != nil {
+            return DecisionDevices(review).labels(in: workspace, reviewing: true)
+        }
+        return DecisionDevices.localReview(in: workspace)
     }
 
     private func clear() {
@@ -82,6 +100,7 @@ struct ComponentTranslationPanel: View {
 struct ComponentTranslationForm: View {
     @Bindable var session: TranslationSession
     var devices: [String] = []
+    var target: String? = nil
     @Environment(\.desktopTypography) private var typography
     @ViewState private var document = false
     @ViewState private var discard = false
@@ -117,8 +136,8 @@ struct ComponentTranslationForm: View {
             } else {
                 VStack(alignment:.leading,spacing:12) {
                     Picker(label("input"),selection:mode) {
-                        Text(label("text")).tag(false).disabled(!session.permits("translate-text"))
-                        Text(label("file")).tag(true).disabled(!session.permits("translate-file") || !session.permits("list-files"))
+                        Text(label("text")).tag(false).disabled(!session.allowsText)
+                        Text(label("file")).tag(true).disabled(!session.allowsDocument)
                     }.pickerStyle(.segmented).labelsHidden().frame(maxWidth:360).accessibilityLabel(label("input"))
                     if document { files } else { editor }
                     if !draft.segments.isEmpty { selection }
@@ -147,7 +166,7 @@ struct ComponentTranslationForm: View {
         .onGeometryChange(for:Bool.self) { proxy in
             proxy.size.width < breakpoint
         } action: { narrow = $0 }
-        .onAppear { if !session.permits("translate-text") { document = true } }
+        .onAppear { if !session.allowsText { document = true } }
         .environment(\.layoutDirection,session.page.copy.direction)
         .environment(\.locale,Locale(identifier:session.page.copy.languages.first ?? "en"))
         .environment(\.openURL,OpenURLAction { _ in .discarded })
@@ -227,7 +246,8 @@ struct ComponentTranslationForm: View {
     @ViewBuilder private var selection: some View {
         let rows = draft.segments
         let selected = draft.selection
-        let bytes = selected.reduce(0) { $0 + $1.source.utf8.count }
+        let separators = session.engine == .apple ? max(selected.count - 1, 0) : 0
+        let bytes = selected.reduce(separators) { $0 + $1.source.utf8.count }
         let characters = selected.reduce(0) { $0 + $1.source.count }
         let matches = selected.count == rows.count
         columns {
@@ -266,19 +286,70 @@ struct ComponentTranslationForm: View {
     }
 
     @ViewBuilder private var preferences: some View {
-        columns {
-            field("source",$session.draft.source,prompt:"auto")
-            field("target",$session.draft.target,prompt:"zh-Hans, en, fr…")
+        if session.hasEnginePicker {
+            let selection = Binding(get: { session.engine }, set: { session.choose($0) })
+            Picker(label("engine"), selection: selection) {
+                Text(label("pickEngine")).tag(TranslationSession.Engine?.none)
+                ForEach(TranslationSession.Engine.allCases, id: \.self) { engine in
+                    Text(label(engine.rawValue)).tag(Optional(engine))
+                        .disabled(engine == .apple ? !session.allowsApple :
+                            !session.permits(document ? "translate-file" : "translate-text"))
+                }
+            }.desktopSelectionControl().accessibilityIdentifier("translation-engine")
+            if !session.allowsApple {
+                Text(label("appleUnavailable")).desktopUIFont(.callout).foregroundStyle(.secondary)
+            }
         }
-        columns {
-            Picker(label("tone"),selection:$session.draft.tone) {
-                ForEach(["neutral","formal","casual"],id:\.self) { value in Text(label(value)).tag(value) }
-            }.desktopSelectionControl()
-            Stepper("\(label("limit")) · \(draft.limit)",value:$session.draft.limit,in:128...4096,step:128)
-                .desktopSelectionControl()
+        if session.engine == .apple {
+            appleSource
+            columns {
+                field("appleSource", $session.draft.source, prompt: "en, fr…")
+                field("target", $session.draft.target, prompt: "zh-Hans, en, fr…")
+            }
+            appleControls
+        } else if !session.hasEnginePicker || session.engine != nil {
+            columns {
+                field("source",$session.draft.source,prompt:"auto")
+                field("target",$session.draft.target,prompt:"zh-Hans, en, fr…")
+            }
+            columns {
+                Picker(label("tone"),selection:$session.draft.tone) {
+                    ForEach(["neutral","formal","casual"],id:\.self) { value in Text(label(value)).tag(value) }
+                }.desktopSelectionControl()
+                Stepper("\(label("limit")) · \(draft.limit)",value:$session.draft.limit,in:128...4096,step:128)
+                    .desktopSelectionControl()
+            }
+            glossary
+            modelPicker
         }
-        glossary
-        modelPicker
+    }
+
+    private var appleSource: some View {
+        Text(verbatim: [label("apple"), target].compactMap { $0 }.joined(separator: " · "))
+            .desktopUIFont(.callout, weight: .medium)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder private var appleControls: some View {
+        Button(label("appleCheck")) { session.checkLanguages() }.buttonStyle(.desktopFlat)
+            .disabled(session.languages == nil || !session.allowsApple)
+            .accessibilityIdentifier("translation-availability")
+        switch session.availability {
+        case .installed:
+            Label(label("appleInstalled"), systemImage: "checkmark.circle").desktopUIFont(.callout)
+        case .supported:
+            Text(label("appleMissing")).desktopUIFont(.callout).foregroundStyle(.secondary)
+            if session.permits("download") {
+                Button(label("appleDownload")) { session.checkLanguages(download: true) }
+                    .buttonStyle(.desktopFlatProminent).accessibilityIdentifier("translation-download")
+            } else {
+                Text(L10n.text("Permission denied.")).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+            }
+        case .unsupported:
+            Text(label("appleUnsupported")).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+        case nil:
+            EmptyView()
+        }
     }
 
     private var glossary: some View {
@@ -323,7 +394,14 @@ struct ComponentTranslationForm: View {
             Stepper("\(label("limit")) · \(draft.limit)",value:$session.draft.limit,in:128...4096,step:128)
                 .desktopSelectionControl().disabled(locked)
         }
-        Text(label("scope")).desktopUIFont(.callout).foregroundStyle(.secondary)
+        if session.engine == .apple {
+            Text(label("appleScope")).desktopUIFont(.callout).foregroundStyle(.secondary)
+            if session.languages == nil || (session.availability == .installed && !ready) {
+                Text(label("appleValidation")).desktopUIFont(.callout).foregroundStyle(.secondary)
+            }
+        } else if !session.hasEnginePicker || session.engine != nil {
+            Text(label("scope")).desktopUIFont(.callout).foregroundStyle(.secondary)
+        }
         if !ready && !draft.selected.isEmpty && draft.model != nil && !draft.target.isEmpty {
             Text(label("validation")).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
         }
@@ -338,7 +416,9 @@ struct ComponentTranslationForm: View {
                 .desktopUIFont(.headline).frame(maxWidth:.infinity,alignment:.leading)
             Button(label("reset")) { discard = true }.buttonStyle(.desktopFlat).disabled(locked)
         }
-        if let model = session.models.first(where:{ $0.id == draft.model }) {
+        if session.engine == .apple {
+            appleSource
+        } else if let model = session.models.first(where:{ $0.id == draft.model }) {
             Text(verbatim:"\(model.name) · \(label(model.kind.isLocal ? "local" : "cloud")) · \(model.id.uuidString.prefix(8))")
         } else { Text(label("unavailable")).foregroundStyle(DesktopWarning()) }
         ForEach(result.usage.indices,id:\.self) { i in
@@ -346,7 +426,7 @@ struct ComponentTranslationForm: View {
             Text(verbatim:"\(i+1) · " + (usage.map { label("tokens") + " · \($0.0) / \($0.1)" } ?? label("unknown")))
                 .desktopUIFont(.callout).foregroundStyle(.secondary)
         }
-        if draft.format == "pdf" { Text(label("pdf")).desktopUIFont(.callout) }
+        if draft.format == "pdf" && session.engine != .apple { Text(label("pdf")).desktopUIFont(.callout) }
         if !result.failed.isEmpty, let note = session.page.copy.message("guide.retry") { Text(verbatim:note).desktopUIFont(.callout) }
         ForEach(result.units) { unit in
             Divider()

@@ -16,7 +16,7 @@ extension ComponentTranslationSessionTests {
             fixture.client.componentPreferences = [tag]
             try await checkNativeLoad(fixture)
             #expect(fixture.client.usesTranslation(fixture.binding))
-            #expect(session.page.sources.isEmpty && session.page.content.items("actions").count == 9)
+            #expect(session.page.sources.isEmpty && session.page.content.items("actions").count == (session.hasEnginePicker ? 12 : 9))
             #expect(session.page.content.items("actions").allSatisfy { session.permits($0.fieldID) })
             #expect(session.label("retry") == (tag == "en" ? "Retry failed segments" : "重试失败段落"))
             let keys = try #require(session.page.copy.tables["en"]?.objectValue?.keys)
@@ -62,6 +62,27 @@ extension ComponentTranslationSessionTests {
             try await waitFor { !retry.busy }
             try await capture(retry,tag:tag,state:"retry")
             retry.close()
+            if session.hasEnginePicker {
+                let apple = await fixture.session()
+                apple.choose(.apple)
+                apple.draft.source = "en"
+                fixture.languageStatus = "supported"
+                apple.checkLanguages()
+                try await waitFor { !apple.busy }
+                #expect(apple.availability == .supported)
+                #expect(apple.label("appleCheck") != "—" && apple.label("appleSource") != "—")
+                try await capture(apple, tag: tag, state: "apple-download")
+                apple.checkLanguages(download: true)
+                try await waitFor { apple.waiting != nil }
+                apple.decide(try #require(apple.waiting), allow: true)
+                try await waitFor { !apple.busy }
+                #expect(apple.availability == .installed)
+                apple.translate()
+                try await waitFor { !apple.busy }
+                #expect(apple.result?.plain == "早上好\n晚上好")
+                try await capture(apple, tag: tag, state: "apple-review")
+                apple.close()
+            }
             fixture.client.invalidate()
             #expect(!session.current)
             session.close()
@@ -75,7 +96,7 @@ extension ComponentTranslationSessionTests {
         workspace.deviceID = UUID()
         workspace.state = fixture.app
         let panel = ComponentTranslationPanel(workspace:workspace,client:fixture.client,
-            binding:fixture.binding,alias:fixture.page.title)
+            binding:fixture.binding,alias:fixture.page.title,selectedText:"Selected passage")
         let view = NSHostingView(rootView:ScrollView { panel }.frame(width:620,height:700))
         let window = NSWindow(contentRect:NSRect(origin:.zero,size:view.fittingSize),
             styleMask:[.titled],backing:.buffered,defer:false)
@@ -86,15 +107,22 @@ extension ComponentTranslationSessionTests {
         try await waitFor { fixture.pageReads == 1 }
         try await Task.sleep(for:.milliseconds(120))
         view.layoutSubtreeIfNeeded()
-        func hasEditor(_ node:NSView) -> Bool {
-            node is NSTextView || node.subviews.contains(where:hasEditor)
+        func editor(_ node:NSView) -> NSTextView? {
+            if let text = node as? NSTextView { return text }
+            return node.subviews.lazy.compactMap { editor($0) }.first
         }
-        #expect(hasEditor(view))
+        #expect(editor(view)?.string == "Selected passage")
         #expect(fixture.replies.isEmpty)
         workspace.isConnected = false
         try await Task.sleep(for:.milliseconds(120))
         view.layoutSubtreeIfNeeded()
-        #expect(!hasEditor(view))
+        #expect(editor(view) == nil)
+        workspace.isConnected = true
+        try await waitFor { fixture.pageReads == 2 }
+        try await Task.sleep(for: .milliseconds(120))
+        view.layoutSubtreeIfNeeded()
+        #expect(editor(view)?.string == "")
+        #expect(fixture.replies.isEmpty)
     }
 
     private func capture(_ session:TranslationSession, tag:String, state:String) async throws {
@@ -107,7 +135,7 @@ extension ComponentTranslationSessionTests {
             let width: CGFloat = narrow ? 372 : 800
             let content = VStack(alignment:.leading,spacing:14) {
                 Text(verbatim:session.page.title).desktopUIFont(.title2,weight:.semibold)
-                ComponentTranslationForm(session:session)
+                ComponentTranslationForm(session:session, target: "Studio")
             }.padding(18).frame(width:width,alignment:.leading)
                 .background(Color(nsColor:.windowBackgroundColor))
                 .environment(\.desktopTypography,typography)
