@@ -17,11 +17,13 @@ struct OAuthReadProjectionTests {
         """#
         let result = try project(body, fields: ["title", "n", "open"], type: "Application/JSON; charset=UTF-8")
         #expect(result == .object(["title": .string("项目"), "n": .number(-0.5), "open": .bool(true)]))
+        #expect(try project(body, type: #"application/json; charset="utf-8""#) == .object(["title": .string("项目")]))
         #expect(throws: ComponentAdapterError.invalid) { try project(body, fields: ["title", "missing"]) }
         #expect(throws: ComponentAdapterError.invalid) { try project(body, status: 206) }
         #expect(throws: ComponentAdapterError.denied) { try project(body, status: 403) }
         #expect(throws: ComponentAdapterError.unavailable) { try project(body, status: 429) }
-        for type in ["", "application/jsonp", "text/html", "application/json; charset=iso-8859-1"] {
+        for type in ["", "application/jsonp", "text/html", "application/json; charset=iso-8859-1",
+                     "application/json; charset=utf-8; charset=iso-8859-1", "application/json; boundary=other"] {
             #expect(throws: ComponentAdapterError.invalid) { try project(body, type: type) }
         }
     }
