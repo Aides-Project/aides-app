@@ -148,6 +148,9 @@ struct ResourceChoice: Sendable {
 
 extension ServerState {
     mutating func revokeResourceChoices(for device: UUID) {
+        context.appleChoices = context.appleChoices.filter { _, choice in
+            choice.invocation.origin != device && choice.invocation.target != device && choice.expires > .now
+        }
         context.resourceChoices = context.resourceChoices.filter { _, value in
             value.target != device && value.requester != device && value.expires > .now
         }

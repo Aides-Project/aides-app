@@ -24,6 +24,7 @@ struct ServerState: Codable, Sendable {
             // A previous host can still be paired and even become host again.
             // Its unfinished picker requests must not revive on that switch.
             if let prior = oldValue?.host, prior != devices?.host {
+                context.appleChoices.removeAll()
                 context.resourceChoices.removeAll()
                 context.resourceHandoffFloor = .now
             }

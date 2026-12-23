@@ -132,7 +132,7 @@ struct ComponentRegistry: Sendable {
 }
 
 extension ServerState {
-    mutating func bind(_ proposal: ComponentBinding) throws {
+    mutating func bind(_ proposal: ComponentBinding, reservedGeneration: UUID? = nil) throws {
         try requireArea(proposal.area)
         guard let package = installed?[proposal.component],
               let (_, entry) = package.manifest.entries.first(where: { $0.0 == proposal.kind && $0.1.id == proposal.entry }),
@@ -149,7 +149,7 @@ extension ServerState {
         if existing != nil { retireSyncs(binding: proposal.id) }
         var binding = proposal
         binding.version = (existing?.version ?? 0) + 1
-        binding.generation = UUID()
+        binding.generation = reservedGeneration ?? UUID()
         if binding.kind == .skill && (entry.description ?? "").isEmpty { binding.manual = true }
         all.removeAll { $0.id == binding.id }
         bindings = all + [binding]
