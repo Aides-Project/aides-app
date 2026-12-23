@@ -8,6 +8,8 @@ struct HostAccount: Codable, Equatable, Sendable {
     let generation: UUID
     let workspace: UUID
     let owner: UUID
+    // Audit metadata only. Revoking this pairing does not revoke the host's grant.
+    let authorizedBy: UUID?
     let installation: UUID
     let entry: String
     let declaration: String
@@ -64,12 +66,14 @@ struct HostAccount: Codable, Equatable, Sendable {
     }
 
     init(registration p: CJ, id: UUID, generation: UUID, owner: UUID,
-         state: ServerState, oauth: Bool = false) throws {
+         state: ServerState, oauth: Bool = false, authorizedBy: UUID? = nil) throws {
         guard let workspace = state.workspaceID else { throw ComponentAdapterError.denied }
         self.workspace = workspace
         self.id = id
         self.generation = generation
         self.owner = owner
+        if let authorizedBy { try state.requirePairedDevice(authorizedBy) }
+        self.authorizedBy = authorizedBy
         self.installation = try p.identifier("installation")
         entry = try p.field("entry")
         declaration = try p.field("declaration")
@@ -120,21 +124,28 @@ struct HostAccount: Codable, Equatable, Sendable {
         try validateOwner(in:state)
     }
 
-    func validateOwner(in state: ServerState) throws {
-        try state.requirePairedDevice(owner)
-        guard workspace == state.workspaceID, owner == state.devices?.host,
+    static func custodian(in state: ServerState) throws -> UUID {
+        guard let owner = state.devices?.host,
               state.devices?.profiles.contains(where:{ $0.id == owner && $0.verifiedHost == true }) == true
+        else { throw ComponentAdapterError.denied }
+        try state.requirePairedDevice(owner)
+        return owner
+    }
+
+    func validateOwner(in state: ServerState) throws {
+        guard workspace == state.workspaceID, owner == (try Self.custodian(in:state))
         else { throw ComponentAdapterError.denied }
     }
 
     func rotating(_ p: CJ, device: UUID, generation: UUID, in state: ServerState) throws -> Self {
-        guard device == owner, method != "oauth", Set(try Self.scopes(p)).isSubset(of:scopes)
+        try validateOwner(in:state)
+        guard method != "oauth", Set(try Self.scopes(p)).isSubset(of:scopes)
         else { throw ComponentAdapterError.denied }
         var fields = try CJ.encoding(self).objectValue ?? [:]
         fields["hostCapabilities"] = p["hostCapabilities"]
         fields["scopes"] = p["scopes"]
         fields["expiresAt"] = p["expiresAt"]
-        return try Self(registration:.object(fields),id:id,generation:generation,owner:owner,state:state)
+        return try Self(registration:.object(fields),id:id,generation:generation,owner:owner,state:state,authorizedBy:device)
     }
 }
 

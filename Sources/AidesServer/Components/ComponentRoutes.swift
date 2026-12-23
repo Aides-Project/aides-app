@@ -252,7 +252,7 @@ extension OperationGateway {
         switch action {
         case "oauthProfiles","oauthBegin","oauthPoll","oauthCancel":
             return try await OAuthCoordinator.current.manage(p,gateway:self,device:device,service:service)
-        case "revision": return .object(["backgroundUpdates":.bool(true),"revision":.int(state.contextRevision ?? 0),
+        case "revision": return .object(["remoteNotifications":.bool(true),"backgroundUpdates":.bool(true),"revision":.int(state.contextRevision ?? 0),
                                          "widgetRevision":.int(state.components.widgetRevision ?? 0)])
         case "updates":
             guard p["workspaceID"] == nil || p["workspaceID"]?.uuid == principal.workspace,
@@ -293,11 +293,11 @@ extension OperationGateway {
             }
             return .object(["page":definition,"assets":.object(assets)])
         case "invoke","approve": return try await service.invokePage(p,device:device)
-        case "notices","noticeReceipt","openNotice":
+        case "notices","noticeReceipt","openNotice","noticePermission":
             let now = Int(Date().timeIntervalSince1970)
             var snapshot = state
             if action == "openNotice" || (action == "notices" && !state.components.rules.values.contains(where: {
-                $0["device"]?.uuid == device && $0["notification"]?["items"]?.list.contains(where: { $0["status"]?.text == "offline" }) == true
+                ($0["recipient"]?.uuid ?? $0["device"]?.uuid) == device && $0["notification"]?["items"]?.list.contains(where: { $0["status"]?.text == "offline" }) == true
             })) { return try snapshot.notices(p,device:device,now:now) }
             return try await service.store.update { current in
                 guard try policy.page(device,in:current) == principal else { throw Abort(.forbidden) }
@@ -312,6 +312,8 @@ extension OperationGateway {
         default: break
         }
         guard let revision = p["revision"]?.intValue, revision == state.contextRevision else { throw Abort(.conflict) }
+        if ["connect","rotateAccount","disconnect"].contains(action),
+           let workspace = p["workspaceID"], workspace.uuid != principal.workspace { throw Abort(.conflict) }
         if action == "disconnect", let id = p["connection"]?.uuid,
            let row = state.components.connections[id], row["method"] == .string("oauth") {
             let account = try HostAccount.decode(row)
@@ -391,7 +393,9 @@ extension OperationGateway {
                 return .object(["connection":.id(newKey)])
             case "disconnect":
                 let key = try p.identifier("connection")
-                guard current.components.connections[key] != nil else { throw Abort(.notFound) }
+                guard let row = current.components.connections[key] else { throw Abort(.notFound) }
+                guard row == state.components.connections[key], row["method"] != .string("oauth")
+                else { throw Abort(.conflict) }
                 current.retireAccount(key)
                 return .object(["local":.string("disconnected"),"provider":.string("notRequested")])
             case "automate","pauseRule","removeRule":
@@ -463,10 +467,14 @@ extension OperationGateway {
     /// OAuth registration is only reachable from the verified callback. The
     /// public manage route always calls this method without an OAuth secret.
     func registerHostAccount(_ p: CJ, device: UUID, service: AidesService,
-                             oauth: HostAccountSecret? = nil) async throws -> CJ {
+                             oauth: HostAccountSecret? = nil,
+                             oauthCommit: (@Sendable (ServerState) throws -> Void)? = nil) async throws -> CJ {
         let state = await service.store.snapshot()
         let scope = try policy.page(device,in:state)
-        guard let revision = p["revision"]?.intValue, revision == state.contextRevision,
+        // Only the verified OAuth callback can supply a narrower transaction
+        // check. Manual edits always need the exact revision the user reviewed.
+        guard let revision = p["revision"]?.intValue,
+              oauthCommit == nil ? revision == state.contextRevision : oauth != nil,
               p["workspaceID"] == nil || p["workspaceID"]?.uuid == scope.workspace
         else { throw Abort(.conflict) }
         let account: HostAccount
@@ -482,7 +490,9 @@ extension OperationGateway {
             old = current
         } else {
             try p.fields("action revision workspaceID hostCapabilities installation entry name origin declaration method subject scopes endpoint privateNetwork secret expiresAt","connect")
-            account = try HostAccount(registration:p,id:UUID(),generation:generation,owner:device,state:state,oauth:oauth != nil)
+            account = try HostAccount(registration:p,id:UUID(),generation:generation,
+                                      owner:HostAccount.custodian(in:state),state:state,
+                                      oauth:oauth != nil,authorizedBy:device)
             old = nil
         }
         let secret: HostAccountSecret
@@ -500,8 +510,9 @@ extension OperationGateway {
             try await service.store.update { current in
                 let grant = ComponentAdministration(workspace:registry.workspace,identity:scope.workspace,device:device,expiry:expiry)
                 try grant.check(registry,in:current)
-                try current.editContext(revision,device:device)
                 try account.validateOwner(in:current)
+                try oauthCommit?(current)
+                try current.editContext(oauthCommit == nil ? revision : current.contextRevision ?? 0,device:device)
                 let key = account.installation.uuidString
                 guard let package = current.installed?[key], package.generation == state.installed?[key]?.generation,
                       current.components.connections[account.id] == (try old.map(CJ.encoding))
@@ -515,6 +526,9 @@ extension OperationGateway {
             try? vault.remove(generation)
             throw error
         }
+        // OAuth publication is now durable. A late cancellation or lost
+        // pairing must not be reported to the coordinator as a failed commit.
+        if oauthCommit != nil { return .object(["connection":.id(account.id)]) }
         if let old { try vault.remove(old.generation) }
         let latest = await service.store.snapshot()
         guard try policy.page(device,in:latest) == scope else { throw Abort(.forbidden) }
