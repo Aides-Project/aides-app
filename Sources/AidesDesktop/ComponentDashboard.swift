@@ -370,6 +370,7 @@ struct ComponentPanel: View {
     @ViewState private var showingSource = false
     @ViewState private var work: Task<Void, Never>?
     @ViewState private var fileSources: PageFileSources?
+    @ViewState private var locationPicks = PageLocationPicks()
     @ViewState private var pendingReads = Set<String>()
     @ViewState private var selectionRead: Task<Void, Never>?
     @ViewState private var fileReceipt: ComponentJSON?
@@ -521,7 +522,7 @@ struct ComponentPanel: View {
                                   completedAppleWrite:completedAppleWrite, templates:templateControls, mailReplyMenu:mailReplyMenu,
                                   driveActions:driveActions,
                                   stagedMailRow:ComponentMailProfile(rawValue:binding.text("entry"))?.sending == true
-                                    ? form.stagedMailRow(page) : nil)
+                                    ? form.stagedMailRow(page) : nil, locationContext:locationContext)
                     .disabled(busy || waiting != nil || uncertain)
                 if let output = form.result, !page.rendersResult {
                     ComponentResult(output: output)
@@ -609,14 +610,22 @@ struct ComponentPanel: View {
             fileCopy = nil
             if !online && driveListing != nil { clearDriveAccess() }
         }
+        .onChange(of:ChatSession(workspace)) { clearLocationPicks() }
         .onChange(of:workspace.files.board.host) {
+            clearLocationPicks()
             clearReceived(revoke:true)
             filePreview = nil
             fileCopy = nil
             contentPreview = nil
             if isMetric { clearMetric() }
         }
-        .onChange(of:client.epoch) { clearReceived(revoke:true); filePreview = nil; fileCopy = nil; contentPreview = nil }
+        .onChange(of:client.epoch) {
+            clearLocationPicks()
+            clearReceived(revoke:true)
+            filePreview = nil
+            fileCopy = nil
+            contentPreview = nil
+        }
         .onScrollVisibilityChange(threshold: 0.01) { visible in
             if isWidget { inViewport = visible }
         }
@@ -713,13 +722,62 @@ struct ComponentPanel: View {
 
     private func updateMailReads() {
         guard let page, mailSources != nil else { return }
-        mailReads.update(visibleMailSources,page:page,invoke:{ source in
+        let visible = visibleMailSources
+        if !visible.contains("filelist"), locationPicks.hasRow(source:"filelist") {
+            locationPicks.set(nil,source:"filelist",field:"")
+            if form.actionID == "fileinspect" { form.clearSubmission() }
+        }
+        mailReads.update(visible,page:page,invoke:{ source in
             try await invoke(source,row:.null,readOnly:true)
         },revoke:revoke)
     }
 
-    private var actionData: [String:ComponentJSON] {
+    private var originalData: [String:ComponentJSON] {
         mailSources == nil ? data : data.merging(mailReads.data) { _,new in new }
+    }
+
+    private var actionData: [String:ComponentJSON] {
+        locationPicks.project(originalData,epoch:client.epoch)
+    }
+
+    private func locationGrant(_ source: ComponentJSON) -> PageLocationGrant? {
+        guard let id = workspace.currentWorkspaceID, let host = workspace.files.board.host,
+              let listing = originalData[source.fieldID], page?.sources.contains(source) == true else { return nil }
+        return client.locationGrant(source,view:binding,listing:listing,workspace:id,host:host)
+    }
+
+    private var locationContext: PageLocationContext? {
+        guard !isWidget, client.catalog?["fileLocationPicker"]?.intValue == 1,
+              client.filesPage(binding) == nil else { return nil }
+        return PageLocationContext(workspace:workspace,grant:locationGrant,picks:locationPicks) { grant,field,pick in
+            guard online, !busy, !uncertain, waiting == nil, work == nil,
+                  let source = page?.sources.first(where:{ $0.fieldID == grant.source }),
+                  locationGrant(source) == grant, pick == nil || pick?.grant == grant else { return false }
+            // A fresh selection can never consume a previous attachment or upload review.
+            form.clearSubmission()
+            locationPicks.set(pick,source:grant.source,field:field)
+            return true
+        }
+    }
+
+    private func clearLocationPicks() {
+        guard !locationPicks.isEmpty else { return }
+        locationPicks = PageLocationPicks()
+        form.clearSubmission()
+        selectionRead?.cancel()
+        selectionRead = nil
+        pendingReads = []
+        filePreview = nil
+        fileReceipt = nil
+        contentPreview = nil
+        if let fileSources, let page {
+            let cleared = fileSources.clearingPickers(page.controls,fields:form.fields)
+            for id in fileSources.changed(from:form.fields,to:cleared) {
+                data[id] = nil
+                offers[id] = nil
+            }
+            form.fields = cleared
+        }
     }
 
     private var displayData: [String:ComponentJSON] {
@@ -783,6 +841,8 @@ struct ComponentPanel: View {
     }
 
     private func stopReading() {
+        // Refresh may follow a committed write. Keep its independent receipt.
+        locationPicks = PageLocationPicks()
         mailSources = nil
         mailReads.reset()
         selectionRead?.cancel()
