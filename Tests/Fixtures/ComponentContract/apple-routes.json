@@ -27,7 +27,7 @@
   {"profile":"apple.translation","operation":"availability","action":"read","effects":["read"],"callers":["view","agent"]},
   {"profile":"apple.translation","operation":"translate","action":"read","effects":["read"],"callers":["view","agent"]},
   {"profile":"apple.translation","operation":"download","action":"execute","effects":["execute","outbound"],"callers":["view"]},
-  {"profile":"apple.weather","operation":"forecast","action":"read","effects":["read","outbound"],"callers":["view","agent","widget"]},
+  {"profile":"apple.weather","operation":"forecast","action":"read","effects":["read","outbound"],"callers":["view","widget"]},
   {"profile":"apple.pages","operation":"templates","action":"read","effects":["read","execute"],"callers":["view","agent"]},
   {"profile":"apple.pages","operation":"inspect","action":"read","effects":["read","execute"],"callers":["view","agent"]},
   {"profile":"apple.pages","operation":"create","action":"create","effects":["create","execute"],"callers":["view","agent"]},
