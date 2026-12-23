@@ -11,6 +11,7 @@ struct ComponentPreview: View {
         let data: [String: ComponentJSON]
         let mode: String
         private let systemMetrics: Bool
+        private(set) var webDAVOperations: Set<String> = []
         var displayData: [String: ComponentJSON] {
             systemMetrics ? SystemMetricDisplay.values(data, page: page) : data
         }
@@ -41,6 +42,7 @@ struct ComponentPreview: View {
                 let files = try LocalImport(at: folder).files
                 let entry = URL(fileURLWithPath: path).pathComponents.dropFirst(folder.pathComponents.count).joined(separator: "/")
                 metrics = SystemMetricDisplay.preview(content, entry: entry, files: files)
+                webDAVOperations = WebDAVDisplay.preview(entry:entry,files:files)
                 for (name,bytes) in files where name.hasPrefix("locales/") {
                     guard name.hasSuffix(".json") else { throw ComponentPage.Invalid.unsupported }
                     tables[String(name.dropFirst(8).dropLast(5))] = try ComponentJSONDocument.decode(bytes,path:name)
@@ -81,7 +83,8 @@ struct ComponentPreview: View {
                             Text(fixture.page.emptyMessage ?? L10n.text("No results"))
                         }
                         ComponentRenderer(page: fixture.page, data: fixture.displayData, state: $state,
-                            perform: { id, _ in lastAction = id }, navigate: { lastAction = $0 }, preview:true)
+                            perform: { id, _ in lastAction = id }, navigate: { lastAction = $0 }, preview:true,
+                            webDAVOperations:fixture.webDAVOperations)
                         if !lastAction.isEmpty { Text(lastAction).foregroundStyle(.secondary) }
                     }
                 } else { Text(L10n.text("Unsupported component page.")) }
