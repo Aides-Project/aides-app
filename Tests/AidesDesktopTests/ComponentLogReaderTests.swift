@@ -158,6 +158,27 @@ struct ComponentLogReaderTests {
         #expect(f.requests.count == 2)
     }
 
+    @Test func filePaginationRequiresFreshSelectionAndClearsOnBadOffset() async throws {
+        let f = LogFixture()
+        await f.client.refresh()
+        let reader = ComponentLogReader()
+        let files = (0..<100).map { index in
+            ComponentJSON.object(["name": .string("Test-\(index).log"), "handle": LogFixture.opaque(index)])
+        }
+        f.reply = { _ in LogFixture.ok(.object([
+            "items": .array(files), "more": .bool(true), "offset": .number(100)
+        ])) }
+        reader.reset(f.session)
+        await reader.run(reader.ticket, client: f.client, binding: f.binding, current: { f.session })
+        try #require(reader.files.count == 100 && reader.nextOffset == 100)
+        reader.selected = reader.files[0].id
+        reader.reset(f.session, offset: 100)
+        #expect(reader.selected == nil && reader.files.isEmpty)
+        await reader.run(reader.ticket, client: f.client, binding: f.binding, current: { f.session })
+        #expect(f.requests.last?["input"]?["offset"] == .number(100))
+        #expect(reader.files.isEmpty && reader.failure == .unavailable)
+    }
+
     @Test func widgetUsesOnlyBoundWindowAndDropsOtherFields() async throws {
         for value in [nil, 50, 200, 0, 201] {
             let f = LogFixture()

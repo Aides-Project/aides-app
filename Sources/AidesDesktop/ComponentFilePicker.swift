@@ -148,7 +148,8 @@ struct ComponentFilePicker: View {
         if !choices.removed.contains(role),
            let label = choices.pins[role].map({ $0.name.map($0.root.appendingPathComponent)?.path ?? $0.root.path })
             ?? current[role]?["name"]?.stringValue {
-            Text(verbatim: label).desktopUIFont(.caption).textSelection(.enabled)
+            Text(verbatim: logs && !local ? L10n.text("Configured on the host") : label)
+                .desktopUIFont(.caption).textSelection(.enabled)
             if choices.pins[role] == nil, let granted = current[role]?.strings("actions") {
                 Text(granted.map { L10n.lookup(title($0)) }.joined(separator: " · ")).desktopUIFont(.caption)
             }

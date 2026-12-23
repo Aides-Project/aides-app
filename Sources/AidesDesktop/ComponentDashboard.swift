@@ -159,7 +159,10 @@ struct AreaDashboard: View {
             show(.component(id))
             return true
         }
-        if client.systemConnector(for: item) != nil {
+        if client.usesLogs(item) {
+            ComponentLogPanel(workspace: workspace, client: client, binding: item, alias: title, navigate: navigate)
+                .id(client.epoch.uuidString + item.fieldID)
+        } else if client.systemConnector(for: item) != nil {
             ComponentSystemMonitor(workspace: workspace, client: client, binding: item, alias: title, navigate: navigate)
                 .id(client.epoch.uuidString + item.fieldID)
         } else {
