@@ -49,6 +49,11 @@ final class RecordNotifications: NSObject, UNUserNotificationCenterDelegate {
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         let identifier = response.notification.request.identifier
+        if identifier.hasPrefix(AccountReminderSession.prefix) {
+            await MainActor.run { NSApp.activate(ignoringOtherApps: true) }
+            await openAccountReminder(identifier)
+            return
+        }
         await MainActor.run {
             NSApp.activate(ignoringOtherApps:true)
             NotificationCenter.default.post(name:Self.selected,object:identifier)
@@ -69,22 +74,74 @@ final class RecordNotifications: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
+    func localPermission() async -> String { await permission(center) }
+
+    private weak var activeWorkspace: Workspace?
+
+    private func openAccountReminder(_ identifier: String) async {
+        guard let workspace = activeWorkspace, workspace.isConnected, !workspace.isPreview,
+              let id = workspace.currentWorkspaceID, let device = workspace.deviceID else { return }
+        let session = AccountReminderSession(workspace: id, client: ComponentClient(workspace: workspace, area: nil))
+        guard let account = try? await session.resolve(identifier), !Task.isCancelled, workspace.isConnected,
+              workspace.currentWorkspaceID == id, workspace.deviceID == device else { return }
+        NotificationCenter.default.post(name: Notification.Name("Aides.OpenAccount"), object: nil,
+            userInfo: ["workspaceID": id, "accountID": account])
+    }
+
+    /// Reuse the record notification task and its revision wake-up. Only
+    /// immediate notifications are posted, so an obsolete date cannot fire
+    /// offline or outlive a disconnection as a scheduled system request.
+    private func accountAlerts(_ session: AccountReminderSession, workspace: Workspace, device: UUID,
+                               center: UNUserNotificationCenter, access: String) async throws -> Bool {
+        func current() -> Bool {
+            !Task.isCancelled && workspace.isConnected && workspace.currentWorkspaceID == session.workspace &&
+                workspace.deviceID == device && !workspace.hasPendingTransition && workspace.connectionError == nil
+        }
+        let response = try await session.poll()
+        let active = access == "authorized" ? response.active : []
+        let stale = await center.deliveredNotifications().map(\.request.identifier).filter {
+            $0.hasPrefix(AccountReminderSession.prefix) && !active.contains($0)
+        }
+        guard current() else { throw CancellationError() }
+        center.removeDeliveredNotifications(withIdentifiers: stale)
+        guard access == "authorized" else { return response.subscribed }
+        for item in response.items where !item.claimed {
+            guard current() else { throw CancellationError() }
+            let granted = await permission(center)
+            guard try await session.claim(item, in: response, permission: granted), current() else { continue }
+            let content = UNMutableNotificationContent()
+            content.title = "Aides"
+            content.body = L10n.text("An account is nearing its estimated expiry. Review it in Settings → Accounts.")
+            content.sound = .default
+            try await center.add(UNNotificationRequest(identifier: AccountReminderSession.prefix + item.event,
+                                                       content: content, trigger: nil))
+        }
+        return response.subscribed
+    }
+
     func run(_ workspace:Workspace) async {
+        activeWorkspace = workspace
         guard !workspace.isPreview, workspace.isConnected, let id = workspace.currentWorkspaceID,
               let device = workspace.deviceID else { return }
         let client = ComponentClient(workspace:workspace,area:nil)
         let prefix = "record.\(id).\(device)."
         let center = center
         var session: RecordNotificationSession?
+        var accounts: AccountReminderSession?
         var requested = false
         while !Task.isCancelled && workspace.currentWorkspaceID == id && workspace.deviceID == device {
             do {
                 if session == nil {
-                    let supports = try await client.request("revision").flag("remoteNotifications")
+                    let features = try await client.request("revision")
+                    let supports = features.flag("remoteNotifications")
+                    if features["accountReminders"]?.intValue == 1 {
+                        accounts = AccountReminderSession(workspace: id, client: client)
+                    }
                     session = RecordNotificationSession(workspace:id,client:client,remote:supports)
                 }
                 guard let session else { return }
                 let revision = workspace.state.revision
+                let zone = TimeZone.current
                 let access = await permission(center)
                 let response = try await session.poll(access)
                 try Task.checkCancellation()
@@ -120,11 +177,18 @@ final class RecordNotifications: NSObject, UNUserNotificationCenterDelegate {
                     _ = try await client.request("noticeReceipt",["workspace":.string(id.uuidString),
                         "event":.string(event),"status":.string(status)])
                 }
+                var checkExpiry = false
+                if let accounts, let center {
+                    checkExpiry = try await accountAlerts(accounts, workspace: workspace, device: device,
+                                                         center: center, access: access)
+                }
                 if !response.flag("subscribed") {
                     guard session.remote else { return }
                     // A different device can now subscribe this Mac. Reuse the
                     // workspace revision stream instead of polling an idle server.
-                    while !Task.isCancelled && workspace.state.revision == revision &&
+                    let nextCheck = Date.now.addingTimeInterval(60)
+                    while (!checkExpiry || Date.now < nextCheck) && !Task.isCancelled && zone == TimeZone.current &&
+                          workspace.state.revision == revision &&
                           workspace.currentWorkspaceID == id && workspace.deviceID == device && workspace.isConnected {
                         try await Task.sleep(for:.seconds(3))
                     }

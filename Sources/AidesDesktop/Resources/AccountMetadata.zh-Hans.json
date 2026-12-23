@@ -1,0 +1,19 @@
+{
+  "Edit account details…": "编辑账户信息…",
+  "Edit account details": "编辑账户信息",
+  "Use a single line with 1 to 120 characters.": "请使用 1 到 120 个字符，且不要换行。",
+  "Estimated expiry": "预计到期日",
+  "Estimated expiry · [[1]]": "预计到期日 · [[1]]",
+  "Set estimated expiry…": "设置预计到期日…",
+  "Clear estimated date": "清除预计到期日",
+  "Remind me 7 days in advance": "提前 7 天提醒我",
+  "The date is for reminders only. It won’t change your credentials or disconnect this account.": "日期仅用于提醒，不会更改凭据或断开账户。",
+  "Reminder set for 7 days before expiry.": "将在预计到期日前 7 天提醒。",
+  "The estimated expiry date is within a week.": "距预计到期日还有一周或更短时间。",
+  "Today is the estimated expiry date.": "今天是预计到期日。",
+  "The estimated date has passed. Check your access with the provider.": "预计到期日已过，请向服务商确认账户是否仍可使用。",
+  "Expiry reminders are off.": "已关闭到期提醒。",
+  "Allow notifications on this Mac…": "允许在这台 Mac 上接收通知…",
+  "To receive alerts on this Mac, allow Aides in System Settings → Notifications.": "若要在此 Mac 上接收提醒，请在「系统设置 → 通知」中允许 Aides 发送通知。",
+  "An account is nearing its estimated expiry. Review it in Settings → Accounts.": "有账户即将到达预计到期日，请前往「设置 → 账户」查看。"
+}
