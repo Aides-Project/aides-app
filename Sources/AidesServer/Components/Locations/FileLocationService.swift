@@ -5,7 +5,6 @@ import Vapor
 extension AidesService {
     func resolveFileLocation(_ reference: FileLocationReference, item: String?, device: UUID) async throws -> ResolvedFileLocation {
         try Task.checkCancellation()
-        let value = try await FileLocationTickets.shared.item(item, reference:reference, device:device)
         let desktops = await AppleBroker.shared.devices(in:store)
         let state = await store.snapshot()
         let locations = try state.fileLocations(workspace:reference.workspace, area:reference.area, project:reference.project,
@@ -13,7 +12,7 @@ extension AidesService {
         guard var current = locations.first(where: { $0.location.reference == reference }),
               current.location.status == .available else { throw ComponentAdapterError.denied }
         try current.check(in:state,device:device)
-        current.item = value
+        current.item = try state.context.fileLocationTickets.item(item,reference:reference,device:device)
         return current
     }
 

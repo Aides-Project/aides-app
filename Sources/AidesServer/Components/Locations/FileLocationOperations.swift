@@ -99,7 +99,7 @@ enum FileLocationProjection {
     }
 
     static func page(_ output: CJ, resolved: ResolvedFileLocation, request: FileLocationRequest,
-                     device: UUID) async throws -> FileLocationReply {
+                     device: UUID, store: StateStore<ServerState>) async throws -> FileLocationReply {
         let status = status(output)
         guard [.available,.partial,.empty].contains(status) else { return .init(status:status) }
         guard let rows = output["items"]?.arrayValue, rows.count <= 200 else { throw ComponentAdapterError.invalid }
@@ -131,7 +131,18 @@ enum FileLocationProjection {
             guard seen.insert(value.object).inserted else { throw ComponentAdapterError.conflict }
             if request.query.isEmpty || value.name.range(of:request.query,options:[.caseInsensitive,.diacriticInsensitive]) != nil { values.append(value) }
         }
-        let items = try await FileLocationTickets.shared.issue(values,reference:resolved.location.reference,device:device)
+        let items: [FileLocationItem]
+        if values.isEmpty { items = [] }
+        else {
+            let (rows, first) = try await store.update { [values] state in
+                try resolved.check(in:state,device:device)
+                let first = state.context.fileLocationTickets.isEmpty
+                let rows = try state.context.fileLocationTickets.issue(values,reference:resolved.location.reference,device:device)
+                return (rows,first)
+            }
+            if first { FileLocationTickets.scheduleExpiry(in:store) }
+            items = rows
+        }
         return .init(status:partial ? .partial : items.isEmpty && next == nil ? .empty : .available,
                      items:items, next:next)
     }
