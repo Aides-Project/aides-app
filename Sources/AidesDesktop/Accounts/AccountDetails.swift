@@ -1,0 +1,145 @@
+import AidesCore
+import SwiftUI
+
+struct AccountDetails: View {
+    let workspace: Workspace
+    let client: ComponentClient
+    let directory: WorkspaceAccountDirectory
+    let account: WorkspaceAccountSummary
+    let highlighted: UUID?
+    let pause: (AccountActionScope, Bool, String) -> Void
+    let retire: (AccountRetirementRequest) -> Void
+    let reload: () -> Void
+
+    var body: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(verbatim: account.name).desktopUIFont(.body, weight: .semibold)
+                Text(verbatim: [account.provider, account.id.accountTag, account.category?.localizedTitle ?? L10n.text("Uncategorized")]
+                    .joined(separator: " · ")).desktopUIFont(.callout).foregroundStyle(.secondary)
+                Text(verbatim: account.connectionSummary).desktopUIFont(.callout)
+            }
+            SettingsActions { accountActions }
+        }
+        ForEach(installations, id: \.self) { installation in
+            installationSection(installation)
+        }
+        Section {
+            Button(L10n.text("Permanently remove account…"), role: .destructive) {
+                request(.all, remove: true)
+            }
+            .accessibilityIdentifier("account-remove")
+        }
+    }
+
+    private var installations: [UUID] {
+        var seen = Set<UUID>()
+        let ids = account.connections.map(\.installation).filter { seen.insert($0).inserted }
+        guard let id = account.connections.first(where: { $0.id == highlighted })?.installation else { return ids }
+        return [id] + ids.filter { $0 != id }
+    }
+
+    @ViewBuilder private var accountActions: some View {
+        Button(account.paused ? L10n.text("Resume account") : L10n.text("Pause account")) {
+            pause(scope(nil), !account.paused, account.managementLabel)
+        }.accessibilityIdentifier("account-pause")
+        if account.connections.contains(where: { $0.status != .disconnected }) {
+            Button(L10n.text("Disconnect all…"), role: .destructive) { request(.all) }
+                .accessibilityIdentifier("account-disconnect-all")
+        }
+    }
+
+    @ViewBuilder private func installationSection(_ id: UUID) -> some View {
+        let item = client.installations.first { UUID(uuidString: $0.fieldID) == id }
+        let rows = account.connections(in: id)
+        let name = item?.componentCopy.message("component.name") ?? rows.first?.component ?? L10n.text("Unknown")
+        Section {
+            ForEach(rows) { connection in
+                connectionDetail(connection)
+            }
+            if rows.contains(where: { $0.status != .disconnected }) {
+                Button(L10n.text("Disconnect only this component…"), role: .destructive) {
+                    request(.installation(id))
+                }
+                .accessibilityIdentifier("account-disconnect-installation-" + id.uuidString)
+            }
+        } header: {
+            Label {
+                DesktopSectionHeader(name + " · " + id.accountTag)
+            } icon: {
+                Image(systemName: item?.componentSymbol ?? ComponentSymbol.fallback)
+            }
+        }
+    }
+
+    private func connectionDetail(_ connection: AccountConnectionSummary) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label {
+                Text(verbatim: connection.name + " · " + connection.id.accountTag).desktopUIFont(.body, weight: .medium)
+            } icon: {
+                Image(systemName: connection.id == highlighted ? "arrow.right.circle" : "link")
+            }
+            Text(verbatim: [connection.entry, connection.declaration == connection.entry ? "" : connection.declaration,
+                            connection.status.managementLabel].filter { !$0.isEmpty }.joined(separator: " · "))
+                .desktopUIFont(.callout)
+            if account.paused && connection.status == .paused {
+                Text(connection.paused ? L10n.text("Also paused individually.") : L10n.text("Paused by the account."))
+                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+            }
+            if let owner = connection.owner ?? workspace.files.board.host {
+                Text(L10n.text("Managed on \(workspace.deviceLabel(owner))")).desktopUIFont(.callout).foregroundStyle(.secondary)
+            }
+            if !connection.scopes.isEmpty {
+                Text(L10n.text("Granted scopes · \(connection.scopes.joined(separator: ", "))"))
+                    .desktopUIFont(.callout).textSelection(.enabled)
+            }
+            if connection.bindings.isEmpty {
+                Text(L10n.text("No Area bindings.")).desktopUIFont(.callout).foregroundStyle(.secondary)
+            } else {
+                ForEach(connection.bindings) { binding in bindingSummary(binding) }
+            }
+            SettingsActions { connectionActions(connection) }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("account-connection-" + connection.id.uuidString)
+    }
+
+    private func bindingSummary(_ binding: AccountBindingSummary) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Label([binding.areaName, binding.name, binding.id.accountTag,
+                   binding.enabled ? L10n.text("Enabled") : L10n.text("Disabled")]
+                .filter { !$0.isEmpty }.joined(separator: " · "), systemImage: "folder")
+            if !binding.operations.isEmpty {
+                Text(L10n.text("Operations · \(binding.operations.joined(separator: ", "))"))
+            }
+            if !binding.rules.isEmpty {
+                let names = binding.rules.enumerated().map { index, id in
+                    binding.ruleNames.indices.contains(index) && !binding.ruleNames[index].isEmpty
+                        ? binding.ruleNames[index] : id.accountTag
+                }
+                Text(L10n.text("Automations (\(binding.rules.count)) · \(names.joined(separator: ", "))"))
+            }
+        }
+        .desktopUIFont(.callout)
+        .foregroundStyle(.secondary)
+    }
+
+    @ViewBuilder private func connectionActions(_ row: AccountConnectionSummary) -> some View {
+        if row.status != .disconnected {
+            Button(row.paused ? L10n.text("Resume connection") : L10n.text("Pause connection")) {
+                pause(scope([row.id]), !row.paused, row.reviewLabel)
+            }.disabled(account.paused)
+            Button(L10n.text("Disconnect…"), role: .destructive) { request(.connection(row.id)) }
+        }
+        Button(L10n.text("Remove connection…"), role: .destructive) { request(.connection(row.id), remove: true) }
+    }
+
+    private func scope(_ ids: [UUID]?) -> AccountActionScope {
+        .init(workspace: directory.workspaceID, revision: directory.revision, account: account.id, connections: ids)
+    }
+
+    private func request(_ target: AccountRetirementRequest.Target, remove: Bool = false) {
+        retire(.init(directory: directory, account: account, target: target, remove: remove))
+    }
+}

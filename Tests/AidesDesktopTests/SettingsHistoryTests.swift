@@ -8,7 +8,7 @@ struct SettingsHistoryTests {
     @Test func everyPaneAppearsOnceInItsGroup() {
         #expect(SettingsGroup.app.panes == [.general, .appearance])
         #expect(SettingsGroup.ai.panes == [.models, .usage, .memory, .permissions])
-        #expect(SettingsGroup.workspace.panes == [.server, .devices, .archivedChats])
+        #expect(SettingsGroup.workspace.panes == [.server, .devices, .accounts, .archivedChats])
         #expect(SettingsGroup.about.panes == [.application])
         let panes = SettingsGroup.allCases.flatMap(\.panes)
         #expect(panes == SettingsPane.allCases)
@@ -46,6 +46,26 @@ struct SettingsHistoryTests {
         #expect(SettingsPane.usage.isAvailable(connected: true, preview: true, previewHost: false))
         #expect(SettingsPane.usage.isAvailable(connected: true, preview: false, previewHost: true))
         #expect(!SettingsPane.models.isAvailable(connected: true, preview: false, previewHost: true))
+    }
+
+    @Test func accountDetailsKeepWorkspaceAndRespectPendingDraft() throws {
+        let detail = AccountLocation(workspace: UUID(), destination: .connection(UUID()))
+        var history = SettingsHistory(entry: .memory)
+        history.dirty = true
+        #expect(history.leave(.account(detail), available: available) == false)
+        #expect(history.pending == .account(detail))
+        #expect(history.leave(.account(detail), discarding: true, available: available) == true)
+        #expect(history.pane == .accounts && history.accountLocation == detail)
+        #expect(history.leave(.account(detail), available: available) == false)
+        #expect(history.leave(.pane(.accounts), available: available) == true)
+        #expect(history.accountLocation == nil)
+        let back = try #require(history.target(.back, available: available))
+        #expect(history.leave(back, available: available) == true)
+        #expect(history.accountLocation == detail)
+        #expect(history.leave(.close, available: available) == true)
+        #expect(history.accountLocation == nil)
+        #expect(!SettingsPane.accounts.isAvailable(connected: false, preview: false, previewHost: false))
+        #expect(!SettingsPane.accounts.isAvailable(connected: true, preview: true, previewHost: false))
     }
 
     @Test func startsAtActualEntryAndClearsOnClose() {

@@ -81,6 +81,22 @@ struct WorkspaceView: View {
         }
     }
 
+    private func openAccounts(_ id: UUID, destination: AccountDestination?) {
+        guard workspace.currentWorkspaceID == id, workspace.componentAccountChannel != nil,
+              !showsModelDialog, creationSheet == nil, readyForInstall else { return }
+        showsComponents = false
+        showsChatSearch = false
+        if !showsSettings {
+            settingsPane = .accounts
+            showsSettings = true
+        }
+        if let destination {
+            setupDeparture = .account(.init(workspace: id, destination: destination))
+        } else {
+            setupDeparture = .pane(.accounts)
+        }
+    }
+
     private func openSetupPage(_ area: UUID, _ page: WorkspacePage) {
         guard readyForInstall, workspace.state.areas.contains(where: { $0.id == area }) else { return }
         showsChatSearch = false
@@ -170,6 +186,15 @@ struct WorkspaceView: View {
             .sheet(item: $creationSheet, onDismiss: {
                 if workspace.error != Workspace.areaAppearanceWarning { workspace.error = nil }
             }, content: creationForm)
+            .environment(\.accountNavigation, AccountNavigation { id, connection in
+                openAccounts(id, destination: connection.map(AccountDestination.connection))
+            })
+            .onReceive(NotificationCenter.default.publisher(for: Notification.Name("Aides.OpenAccount"))) { note in
+                guard let id = note.userInfo?["workspaceID"] as? UUID,
+                      let account = note.userInfo?["accountID"] as? UUID,
+                      NSApp.keyWindow?.attachedSheet == nil, NSApp.keyWindow?.sheetParent == nil else { return }
+                openAccounts(id, destination: .account(account))
+            }
             .environment(\.componentSetupNavigation, ComponentSetupNavigation { area, page in
                 requestSetupPage(area, page)
             })

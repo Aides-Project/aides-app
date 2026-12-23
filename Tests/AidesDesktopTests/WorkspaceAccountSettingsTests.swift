@@ -52,24 +52,23 @@ import Testing
     @Test func freshDirectoryRejectsStaleForeignAndLegacyHosts() async throws {
         let reply = try payload([identity(account)])
         var action = [String]()
-        var directory = reply
-        var feature = ComponentJSON.object(["revision": .number(7)])
+        let feature = ComponentJSON.object(["revision": .number(7)])
+        var directories = [reply, reply.updating("revision", .number(6)), reply.updating("workspaceID", .string(UUID().uuidString))]
         let client = ComponentClient(area: nil) { fields in
             let name = try #require(fields["action"]?.stringValue)
             action.append(name)
-            if name == "revision" { return feature }
+            if name == "revision" {
+                return action.count == 1 ? feature : feature.updating("accountDirectory", .number(1))
+            }
             if name == "catalog" { return self.catalog }
             #expect(fields["workspaceID"] == .string(self.workspace.uuidString))
-            return directory
+            return try #require(directories.isEmpty ? nil : directories.removeFirst())
         }
         await #expect(throws: ComponentClient.DirectoryError.self) { try await client.loadAccounts(workspace: workspace) }
         #expect(action == ["revision"])
-        feature = feature.updating("accountDirectory", .number(1))
         _ = try await client.loadAccounts(workspace: workspace)
         #expect(action == ["revision", "revision", "catalog", "accounts"])
-        directory = reply.updating("revision", .number(6))
         await #expect(throws: ServerError.self) { try await client.loadAccounts(workspace: workspace) }
-        directory = reply.updating("workspaceID", .string(UUID().uuidString))
         await #expect(throws: ServerError.self) { try await client.loadAccounts(workspace: workspace) }
         await #expect(throws: ServerError.self) { try await client.loadAccounts(workspace: UUID()) }
     }

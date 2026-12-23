@@ -28,11 +28,12 @@ struct AccountImpact: Decodable {
     let preview: UUID
     let connections: Int
     let components, areas: [String]
+    let resourceSelections: Int?
     let bindings, plans, drafts, remoteReferences, submissions, checkpoints, reviews, oauth, manual: Int
 
     func validate(_ scope: AccountActionScope) throws {
         guard connections >= 0, scope.connections.map({ $0.count == connections }) ?? true,
-              [bindings, plans, drafts, remoteReferences, submissions, checkpoints, reviews, oauth, manual]
+              [bindings, plans, drafts, remoteReferences, submissions, checkpoints, reviews, oauth, manual, resourceSelections ?? 0]
                 .allSatisfy({ $0 >= 0 }) else { throw ServerError.invalidResponse }
     }
 }

@@ -33,6 +33,10 @@ struct SettingsOverlay: View {
     }
 
     private func leave(_ target: SettingsHistory.Departure, discarding: Bool = false) {
+        if case .account(let location) = target, location.workspace != workspace.currentWorkspaceID {
+            history.pending = nil
+            return
+        }
         if case .openArea(let area, _) = target {
             guard connectionIsReady, !workspace.hasPendingTransition, workspace.deviceID != nil,
                   workspace.state.areas.contains(where: { $0.id == area }) else {
@@ -47,7 +51,7 @@ struct SettingsOverlay: View {
     private func perform(_ target: SettingsHistory.Departure) {
         switch target {
         case .close, .openArea: onBack(target)
-        case .pane, .revisit: pane = history.pane
+        case .pane, .account, .revisit: pane = history.pane
         }
     }
 
@@ -89,7 +93,7 @@ struct SettingsOverlay: View {
                 .onChange(of: workspace.workspaceResetRevision) {
                     history = SettingsHistory(entry: pane)
                 }
-                .onChange(of: setupDeparture) {
+                .onChange(of: setupDeparture, initial: true) {
                     guard let target = setupDeparture else { return }
                     setupDeparture = nil
                     leave(target)
@@ -189,7 +193,7 @@ struct SettingsOverlay: View {
     private func sidebarButton(_ category: SettingsPane) -> some View {
         let selected = pane == category
         return Button {
-            if !selected { leave(.pane(category)) }
+            if !selected || history.accountLocation != nil { leave(.pane(category)) }
         } label: {
             HStack(spacing: 7) {
                 Image(systemName: category.icon)
@@ -236,6 +240,11 @@ struct SettingsOverlay: View {
         case .memory: MemorySettingsView(workspace: workspace)
         case .server: ServerDeviceSettingsView(workspace: workspace)
         case .devices: ServerDeviceSettingsView(workspace: workspace, devicesOnly:true)
+        case .accounts:
+            SettingsAccounts(workspace: workspace, location: history.accountLocation) { destination in
+                if let destination { leave(.account(destination)) }
+                else { leave(.pane(.accounts)) }
+            }
         case .appearance: AppearanceSettingsView()
         case .archivedChats: ArchivedChatSettings(workspace: workspace)
         case .application: ApplicationSettingsView(workspace: workspace, updates: updates)
@@ -259,14 +268,14 @@ enum SettingsGroup: CaseIterable {
         switch self {
         case .app: [.general, .appearance]
         case .ai: [.models, .usage, .memory, .permissions]
-        case .workspace: [.server, .devices, .archivedChats]
+        case .workspace: [.server, .devices, .accounts, .archivedChats]
         case .about: [.application]
         }
     }
 }
 
 enum SettingsPane: String, CaseIterable {
-    case general, appearance, models, usage, memory, permissions, server, devices, archivedChats, application
+    case general, appearance, models, usage, memory, permissions, server, devices, accounts, archivedChats, application
 
     var title: String {
         switch self {
@@ -278,6 +287,7 @@ enum SettingsPane: String, CaseIterable {
         case .permissions: L10n.text("Permissions")
         case .server: L10n.text("Server")
         case .devices: L10n.text("Devices")
+        case .accounts: L10n.text("Accounts")
         case .archivedChats: L10n.text("Archived Chats")
         case .application: L10n.text("About Aides")
         }
@@ -292,14 +302,15 @@ enum SettingsPane: String, CaseIterable {
         case .memory: "brain"
         case .server: "server.rack"
         case .devices: "desktopcomputer"
+        case .accounts: "person.crop.circle"
         case .appearance: "paintbrush"
         case .archivedChats: "archivebox"
         case .application: "info.circle"
         }
     }
 
-    var supportsPreview: Bool { self != .server && self != .devices && self != .permissions && self != .memory }
-    var requiresConnection: Bool { self == .models || self == .permissions || self == .archivedChats || self == .memory }
+    var supportsPreview: Bool { self != .server && self != .devices && self != .accounts && self != .permissions && self != .memory }
+    var requiresConnection: Bool { self == .models || self == .permissions || self == .archivedChats || self == .memory || self == .accounts }
 
     func isAvailable(connected: Bool, preview: Bool, previewHost: Bool) -> Bool {
         if previewHost && (self == .server || self == .devices || self == .models || self == .permissions) { return false }
