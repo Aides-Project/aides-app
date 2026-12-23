@@ -56,6 +56,24 @@ struct AppleServiceRegistryTests {
         await adapter.invoke(call, workspace: workspace, device: device, expires: .now.addingTimeInterval(30)) {}
     }
 
+    /// Exercise the actual WindowServer session without requesting TCC or
+    /// opening any user resource. Set the expected state before the run.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_APPLE_EXPECT_SESSION"] != nil))
+    func nativeWindowServerStateGatesTheSyntheticService() async throws {
+        let expected = try #require(AppleSession(rawValue:
+            ProcessInfo.processInfo.environment["AIDES_APPLE_EXPECT_SESSION"] ?? ""))
+        let native = AppleServiceRegistry([probe], permits: { _, _ in true })
+        #expect(try await native.capabilities().session == expected)
+        let result = await run(native, make())
+        switch expected {
+        case .interactive: #expect(result.value == .object([:]))
+        case .locked: #expect(result.failure == .locked)
+        case .headless: #expect(result.failure == .headless)
+        }
+        #expect(probe.calls.count == (expected == .interactive ? 1 : 0))
+        #expect(probe.selections.isEmpty)
+    }
+
     @Test func reportsOnlySupportedAndSignedOperationsWithoutPromptingOrReading() async throws {
         probe.operations = ["list", "create", "create", "forged"]
         let services = AppleServiceRegistry([probe, AppleAdapterProbe("apple.forged")],
