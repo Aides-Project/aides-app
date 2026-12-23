@@ -7,6 +7,7 @@ import Testing
 struct ComponentOAuthGateTests {
     @Test func policyCoversAllBrowserOnlyRoutesWithoutBlockingMixedServices() {
         let origins: [ComponentOAuthService:String] = [
+            .googledrive:GoogleDriveOAuth.origin, .googledriveagent:GoogleDriveAgentOAuth.origin,
             .gmail:GmailOAuth.origin, .gmailagent:GmailAgentOAuth.origin, .fastmail:JMAPSession.origin,
             .outlook:OutlookOAuth.origin, .onedrive:OutlookOAuth.origin, .vercel:VercelService.origin
         ]
@@ -99,7 +100,7 @@ struct ComponentOAuthGateTests {
         let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }
         let f = try await AccountFixture(root)
-        for origin in [GmailOAuth.origin,GmailAgentOAuth.origin,OutlookOAuth.origin] {
+        for origin in [GmailOAuth.origin,GmailAgentOAuth.origin,OutlookOAuth.origin,GoogleDriveOAuth.origin,GoogleDriveAgentOAuth.origin] {
             await #expect(throws:ComponentAdapterError.denied) {
                 try await f.connect(["endpoint":.string(origin + ":443/api")])
             }

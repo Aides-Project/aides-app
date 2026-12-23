@@ -257,8 +257,8 @@ struct ComponentContactsForm: View {
                         }
                     }
                     if let selection = session.address {
-                        // P09.handoff: insert the authorized destination picker here.
-                        Text(verbatim: selection.expected).textSelection(.enabled)
+                        ContactAddressHandoff(workspace: workspace, client: session.client,
+                                              binding: session.binding, selection: selection)
                     }
                 }
             }

@@ -3,7 +3,16 @@ import SwiftUI
 
 extension ComponentStorageProfile {
     func label(_ scope: String) -> String {
-        switch scope {
+        if self == .googledrive {
+            switch scope {
+            case "drive.list": return L10n.text("Browse authorized Google Drive items")
+            case "drive.read": return L10n.text("Download and preview files")
+            case "drive.export": return L10n.text("Export supported Google documents")
+            case "drive.write": return L10n.text("Upload new files")
+            default: return scope
+            }
+        }
+        return switch scope {
         case "drive.read", "dav.list": L10n.text("Browse the selected folder")
         case "drive.download", "dav.read": L10n.text("Download and preview files")
         case "drive.write": L10n.text("Create folders, rename and move items")

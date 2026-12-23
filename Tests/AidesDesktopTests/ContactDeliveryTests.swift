@@ -1,6 +1,8 @@
 import AidesCore
 import Foundation
 import Testing
+import SwiftUI
+import AppKit
 @testable import AidesDesktop
 
 @MainActor
@@ -250,3 +252,55 @@ struct ContactDeliveryTests {
         }
     }
 }
+
+#if DEBUG
+extension ContactDeliveryTests {
+    nonisolated static let images = ProcessInfo.processInfo.environment["AIDES_HANDOFF_CAPTURE"]
+    @Test(.enabled(if: Self.images != nil)) func offscreenReview() async throws {
+        let folder = URL(fileURLWithPath: try #require(Self.images))
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let suite = "handoff-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let locale = DesktopLocalization(preferences: defaults)
+        let workspace = Workspace()
+        try await DesktopLocalization.$shared.withValue(locale) {
+            for narrow in [false,true] {
+                locale.language = narrow ? .simplifiedChinese : .english
+                for calendar in [true,false] {
+                    let f = Fixture()
+                    try await f.setup(root: Self.root)
+                    let delivery = try f.delivery(calendar: calendar)
+                    let title = calendar ? L10n.text("Calendar invitation preview") : L10n.text("Email draft")
+                    let width: CGFloat = narrow ? 390 : 540
+                    let typography = DesktopTypography(ui: narrow ? 18 : 14, content: narrow ? 20 : 16)
+                    let content = ContactDeliverySheet(workspace: workspace, delivery: delivery, title: title,
+                        destination: calendar ? "Lab Calendar · Mac A · AB12CD34" : "Example · imap · Mac B · AB12CD34")
+                        .frame(width: width, height: 520)
+                        .background(Color(nsColor: .windowBackgroundColor))
+                        .environment(\.desktopTypography, typography)
+                        .environment(\.desktopAccent, DesktopAccent(narrow ? .orange : .blue))
+                        .environment(\.colorScheme, narrow ? .dark : .light).font(typography.uiFont(.body))
+                    let view = NSHostingView(rootView: content)
+                    let window = NSWindow(contentRect: NSRect(origin:.zero,size:view.fittingSize),
+                                          styleMask:[.titled],backing:.buffered,defer:false)
+                    window.appearance = NSAppearance(named: narrow ? .darkAqua : .aqua)
+                    window.isReleasedWhenClosed = false
+                    defer { window.close() }
+                    window.contentView = view
+                    view.layoutSubtreeIfNeeded()
+                    try await Task.sleep(for:.milliseconds(160))
+                    view.layoutSubtreeIfNeeded()
+                    #expect(abs(view.bounds.width - width) < 1)
+                    let image = try #require(view.bitmapImageRepForCachingDisplay(in:view.bounds))
+                    view.cacheDisplay(in:view.bounds,to:image)
+                    let data = try #require(image.representation(using:.png,properties:[:]))
+                    let name = (calendar ? "calendar" : "email") + (narrow ? "-zh.png" : "-en.png")
+                    try data.write(to:folder.appending(path:name))
+                    #expect(!f.calls.contains { $0.text("action") != "catalog" })
+                }
+            }
+        }
+    }
+}
+#endif
