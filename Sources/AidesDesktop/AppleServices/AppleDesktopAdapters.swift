@@ -10,6 +10,11 @@ enum AppleDesktopAdapters {
             AppleDictionaryAdapter(),
             AppleTranslationAdapter(),
             AppleWeatherAdapter(),
+            ApplePagesAdapter(),
+            AppleNumbersAdapter(),
+            AppleKeynoteAdapter(),
+            AppleNotesAdapter(),
+            AppleShortcutsAdapter(),
             AppleFilesAdapter()
         ]
     }
