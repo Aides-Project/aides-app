@@ -54,6 +54,7 @@ struct ComponentRenderer: View {
     var templates: IWorkTemplateControls?
     var mailReplyMenu: MailReplyMenu?
     var driveActions: ComponentDriveActions?
+    var storage: ComponentStorageContext?
     var stagedMailRow: ComponentJSON?
     var locationContext: PageLocationContext?
     private struct Replacement {
@@ -349,6 +350,8 @@ struct ComponentRenderer: View {
                 }
             }.desktopSelectionControl().fixedSize())
         case "button":
+            if let storage, storage.profile == .webdav, page.action(action)?.text("operation") == "previewfile",
+               !storage.canPreviewWebDAV(row,listing:data["browse"],fields:state) { return AnyView(EmptyView()) }
             if let entry = page.action(action),
                 templates?.permits(action) == false ||
                 inbox?.operations.contains(entry.text("operation")) == false || git?.allows(entry) == false {

@@ -493,7 +493,8 @@ struct ComponentPanel: View {
                     data.values.allSatisfy({ ComponentPage.rows($0).isEmpty }) {
                     Text(page.emptyMessage ?? L10n.text("No results")).foregroundStyle(.secondary)
                 }
-                if let storage = client.storageContext(binding) {
+                let storage = client.storageContext(binding)
+                if let storage {
                     let folders = client.storageFolders(storage,page:page,binding:binding,fields:form.fields,data:data)
                     ComponentStorageToolbar(storage:storage,folders:folders) { path in
                         guard let folders, !busy, waiting == nil, !uncertain, work == nil,
@@ -529,7 +530,7 @@ struct ComponentPanel: View {
                                   openDay:dayAction,
                                   clearReceipt:clearReceipt, scroll:scroll, git:gitPage(page,data:data),
                                   completedAppleWrite:completedAppleWrite, templates:templateControls, mailReplyMenu:mailReplyMenu,
-                                  driveActions:driveActions,
+                                  driveActions:driveActions, storage:storage,
                                   stagedMailRow:ComponentMailProfile(rawValue:binding.text("entry"))?.sending == true
                                     ? form.stagedMailRow(page) : nil, locationContext:locationContext)
                     .disabled(busy || waiting != nil || uncertain)
@@ -1251,6 +1252,12 @@ struct ComponentPanel: View {
                 guard response.text("status") == "ok", let directory = response["data"]?["directory"]?.stringValue,
                       directory.utf8.count == 64 else { throw ComponentPage.Invalid.missingValue }
                 values["filelist"] = .object(["directory":.string(directory)])
+            }
+        }
+        if action.text("operation") == "previewfile", client.isDrivePreview(action,page:binding) {
+            guard let storage = client.storageContext(binding),
+                  storage.canPreviewWebDAV(row,listing:values["browse"],fields:form.fields) else {
+                throw ComponentPage.Invalid.missingValue
             }
         }
         var input: ComponentJSON
