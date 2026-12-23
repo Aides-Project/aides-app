@@ -251,6 +251,9 @@ struct ComponentPanel: View {
     @ViewState private var saveReceipt: ComponentJSON?
     @ViewState private var filePreview: ComponentFilePreview?
     @ViewState private var contentPreview: ComponentContentPreview?
+    @ViewState private var rss: RSSSnapshot?
+    private var isRSS: Bool { client.rssConnector(for:binding) != nil }
+    private var online: Bool { workspace.isConnected && workspace.connectionError == nil && !workspace.hasPendingTransition }
 
     @ViewState private var inViewport = false
     let client: ComponentClient
@@ -286,6 +289,7 @@ struct ComponentPanel: View {
     private var isWidget: Bool { binding.text("kind") == "widget" }
     private var isMetric: Bool { isWidget && client.usesCellMetric(binding) }
     private var canRead: Bool {
+        if isRSS { return online && (!isWidget || inViewport) }
         guard isMetric else { return !isWidget || inViewport }
         return inViewport && phase == .active && workspace.isConnected &&
             workspace.connectionError == nil && !workspace.hasPendingTransition && workspace.files.board.host != nil
@@ -355,7 +359,18 @@ struct ComponentPanel: View {
                 Text(message).foregroundStyle(DesktopWarning()).textSelection(.enabled)
                     .id("component-status-" + binding.fieldID)
             }
-            if let page, let batch = Binding($review) {
+            if isRSS {
+                if !online { Text(L10n.text("Offline")).foregroundStyle(.secondary) }
+                else if let page, let rss {
+                    RSSContent(page:page,snapshot:rss,result:form.result,perform:perform)
+                        .disabled(busy || waiting != nil || uncertain)
+                    if !isWidget {
+                        RSSUnsubscribe(client:client,connector:rss.reader.connector,datasetRevision:rss.revision,
+                                       retainHistory:rss.feed?["retain"]?.boolValue,error:$message)
+                            .disabled(busy || waiting != nil || uncertain)
+                    }
+                }
+            } else if let page, let batch = Binding($review) {
                 InboxReviewView(review:batch,page:page,folders:data["folders"]?.items("items") ?? [],
                     pending:busy || waiting != nil,submit:submitReviewed,close:closeReview)
                     .disabled(busy || waiting != nil)
@@ -435,6 +450,7 @@ struct ComponentPanel: View {
         }
         .onChange(of:canRead) {
             if isMetric && !canRead { work?.cancel(); clearMetric() }
+            if isRSS && !canRead { work?.cancel(); rss = nil; contentPreview = nil; waiting = nil }
         }
         .task(id: metricLease) {
             guard let lease = metricLease else { return }
@@ -596,7 +612,7 @@ struct ComponentPanel: View {
     }
 
     private func refresh() async {
-        guard !busy, !isMetric || canRead else { return }
+        guard !busy, !(isMetric || isRSS) || canRead else { return }
         if isMetric { clearMetric() }
         if client.mailWidget(binding) != nil { data = [:] }
         clearReceived()
@@ -632,6 +648,21 @@ struct ComponentPanel: View {
             }
             page = loaded
             if !uncertain { message = nil }
+            if isRSS {
+                let reader = try RSSReader(client:client,binding:binding,page:loaded)
+                let snapshot = try await reader.load { name, input in
+                    guard let source = loaded.sources.first(where:{ $0.fieldID == name }) else { throw ComponentPage.Invalid.unsupported }
+                    let result = try await invoke(source,row:.null,readOnly:true,readInput:input)
+                    guard result.text("status") != "denied" else {
+                        throw ServerError.response(status:403,message:L10n.text("Permission denied."))
+                    }
+                    guard result.text("status") == "ok", let data = result["data"] else { throw ServerError.invalidResponse }
+                    return data
+                }
+                guard canRead, client.rssConnector(for:binding) == reader.connector else { throw CancellationError() }
+                rss = snapshot
+                return
+            }
             let target = notice.flatMap { selection in
                 loaded.sources.first { $0.text("operation") == selection.operation }?.fieldID
             }
@@ -696,6 +727,7 @@ struct ComponentPanel: View {
             guard !Task.isCancelled else { return }
             if case let ServerError.response(status,_) = error, [401,403,404].contains(status) { await revoke(); return }
             if error is CancellationError { return }
+            if isRSS { rss = nil; contentPreview = nil }
             if inbox != nil {
                 data = [:]
                 form.result = nil
@@ -717,6 +749,7 @@ struct ComponentPanel: View {
         offers = [:]
         form = ComponentActionForm()
         standaloneWriter = nil
+        rss = nil
         page = nil
         waiting = nil
         message = L10n.text("Permission denied.")
@@ -725,8 +758,18 @@ struct ComponentPanel: View {
 
     private func invoke(_ action: ComponentJSON, row: ComponentJSON, readOnly: Bool,
                         readInput: ComponentJSON? = nil) async throws -> ComponentJSON {
-        var input = try readOnly ? readInput ?? ComponentPage.parameters(action, state: form.fields, row: row)
-            : form.begin(action, row: row, data: data, page:page)
+        var input: ComponentJSON
+        if readOnly {
+            input = try readInput ?? ComponentPage.parameters(action,state:form.fields,row:row)
+        } else if isRSS {
+            guard let rss, canRead, rss.reader.connector == client.rssConnector(for:binding) else { throw CancellationError() }
+            input = try rss.input(action.fieldID,selection:row)
+            // Keep the standard pending approval and H4 flow. Never evaluate
+            // external text or record values as declarative input expressions.
+            _ = try form.begin(action.updating("input",nil),row:row,data:[:])
+        } else {
+            input = try form.begin(action,row:row,data:data,page:page)
+        }
         if let route = InboxAttachmentAction(rawValue:action.text("operation")),
            inbox != nil || client.nativeHostOperation(action,page:binding)?["execution"]?["capability"] == .string("service") {
             guard !readOnly, route.matches(action), let inbox, inbox.operations.contains(route.rawValue),
@@ -849,6 +892,12 @@ struct ComponentPanel: View {
                 if var output = response["data"], output["contentPreview"] != nil {
                     guard submitted == form.fields, epoch == client.epoch,
                           let action, client.nativeContentAction(action,page:binding) else { throw CancellationError() }
+                    if isRSS {
+                        guard let rss, output.text("source") == rss.reader.source, output.items("items").count == 1,
+                              output.items("items").first?["id"] == form.submittedRow?["id"],
+                              output.items("items").first?["version"] == form.submittedRow?["version"]
+                        else { throw ServerError.invalidResponse }
+                    }
                     contentPreview = try ComponentContentPreview(output:&output,epoch:epoch)
                     form.result = output
                     return
@@ -886,7 +935,8 @@ struct ComponentPanel: View {
                 return
             }
             if case ServerError.response(409,_) = error {
-                message = L10n.text("Reload before saving.")
+                let conflict = isRSS ? page?.copy.message("ui.status.conflict") : nil
+                message = conflict ?? L10n.text("Reload before saving.")
                 return
             }
             if let approval {
