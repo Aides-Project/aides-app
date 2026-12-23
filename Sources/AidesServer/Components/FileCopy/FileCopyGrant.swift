@@ -26,6 +26,7 @@ struct FileCopyScope: Sendable {
     let source, target: ResolvedFileLocation
     let origin: UUID
     let host: UUID?
+    let handoff: Date
     let file: ResolvedLocationItem
     let size: Int
 
@@ -44,13 +45,15 @@ struct FileCopyScope: Sendable {
         self.target = target
         self.origin = origin
         host = state.devices?.host
+        handoff = state.context.resourceHandoffFloor
         self.file = file
         self.size = size
         try check(state)
     }
 
     func check(_ state: ServerState) throws {
-        guard state.devices?.host == host, try Policy().page(origin,in:state).workspace == plan.source.workspace else {
+        guard state.context.resourceHandoffFloor == handoff, state.devices?.host == host,
+              try Policy().page(origin,in:state).workspace == plan.source.workspace else {
             throw ComponentAdapterError.denied
         }
         try source.check(in:state,device:origin)
