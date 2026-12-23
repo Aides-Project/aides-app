@@ -645,7 +645,7 @@ struct ComponentPanel: View {
             standaloneWriter = inbox == nil ? client.standaloneWriter(loaded,binding:binding) : nil
             let account = inbox ?? standaloneWriter
             let batch = try await PageReadBatch.load(loaded, fields: form.fields, files:files,
-                only:account?.allowedSources(loaded), invoke: { source in
+                only:account?.allowedSources(loaded) ?? client.storageSources(loaded,binding:binding), invoke: { source in
                 let first = try await invoke(source,row:.null,readOnly:true)
                 if account != nil, source.fieldID == "inbox", first["data"]?.text("status") == "restricted" {
                     form.purge(source.fieldID,on:loaded,inbox:true)

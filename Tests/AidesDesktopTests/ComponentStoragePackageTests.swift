@@ -46,3 +46,39 @@ import Testing
         #expect(tested > 0)
     }
 }
+
+extension ComponentStoragePackageTests {
+    @Test func noLocalGrantDoesNotRequestAnOptionalHostFileList() async throws {
+        let op = ComponentJSON.object(["id":.string("filelist"),"availability":.array([.string("view")]),
+            "execution":.object(["adapter":.string("host"),"capability":.string("file"),
+                "version":.number(1),"action":.string("list")])])
+        let connector = ComponentJSON.object(["operations":.array([op])])
+        let page = try ComponentPage(.object(["title":.string("Files"),
+            "dataSources":.array([.object(["id":.string("cloud"),"operation":.string("browse")]),
+                                   .object(["id":.string("host"),"operation":.string("filelist")])]),
+            "layout":.array([.object(["type":.string("text"),"text":.string("Select")])])]))
+        for profile in ComponentStorageProfile.allCases {
+            let root = profile == .onedrive ? "D/F" : "dav"
+            let account = ComponentJSON.object(["declaration":.string(profile.rawValue),"entry":.string(profile.rawValue),
+                "origin":.string(profile.origin),"method":.string(profile.method),
+                "scopes":.array(profile.permissions.map(ComponentJSON.string))])
+            let binding = ComponentJSON.object(["operations":.array([.string("filelist"),.string("browse")]),
+                "resources":.array([.string(root)])])
+            let grant = ComponentJSON.object(["actions":.array([.string("create")]),"resource":.string(root)])
+            func allowed(_ value: ComponentJSON) -> Set<String> {
+                ComponentStorageContext(profile:profile,account:account,binding:value).allowedSources(page,connector:connector)
+            }
+            var invoked = [String]()
+            let result = try await PageReadBatch.load(page,fields:.object([:]),only:allowed(binding),
+                invoke:{ source in
+                    invoked.append(source.fieldID)
+                    return .object(["status":.string("ok"),"data":.object(["items":.array([])])])
+                },accept:{ _ in true },purge:{ _ in Issue.record("A remote-only binding must not touch local files") })
+            #expect(invoked == ["cloud"] && result.failures.isEmpty && result.data["host"] == nil)
+            let selected = binding.updating("fileSelections",.object(["output":grant]))
+            #expect(allowed(selected) == ["cloud","host"])
+            #expect(allowed(selected.updating("operations",.array([.string("browse")]))) == ["cloud"])
+            #expect(allowed(selected.updating("resources",.array([.string("OTHER")]))) == ["cloud"])
+        }
+    }
+}
