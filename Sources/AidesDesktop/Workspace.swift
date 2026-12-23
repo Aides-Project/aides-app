@@ -378,7 +378,12 @@ final class Workspace {
         guard let credential = try CredentialStore.read(account:connection.account,endpoint:endpoint) else {
             throw ConnectionChangeError.enterPairingCode
         }
-        try await connect(endpoint, credential: credential)
+        do {
+            try await connect(endpoint, credential: credential)
+        } catch let failure as ServerError where failure.isUnauthorized {
+            // Keep the authorization status so automatic reconnect stays off.
+            throw ServerError.response(status: 401, message: ConnectionChangeError.authorizationRevoked(local: false).localizedDescription)
+        }
     }
 
     private func scheduleRemoteReconnect() {
@@ -556,7 +561,7 @@ final class Workspace {
             connectionError = "Connection interrupted. Reconnecting to the server…"
         case .revoked:
             disconnect()
-            error = "This device is no longer authorized. Pair it again from your server Mac."
+            connectionError = ConnectionChangeError.authorizationRevoked(local: isLocalMode).localizedDescription
         }
     }
 

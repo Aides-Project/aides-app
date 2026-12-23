@@ -1,0 +1,190 @@
+#if DEBUG
+import AidesCore
+import AppKit
+import SwiftUI
+import Testing
+@testable import AidesDesktop
+
+/// Only operate our own offscreen window, never the workspace or OS event queue.
+@MainActor
+struct AuthorizationWindowTests {
+    @MainActor @Observable fileprivate final class Mail {
+        var account = ComponentAccountDraft(method: "appPassword")
+        var input = ""
+    }
+
+    private func children<T: NSView>(_ type: T.Type, in parent: NSView) -> [T] {
+        parent.subviews.flatMap { view in
+            if let child = view as? T { return [child] }
+            return children(type, in: view)
+        }
+    }
+
+    private func settle(_ view: NSView) async throws {
+        view.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(160))
+        view.layoutSubtreeIfNeeded()
+    }
+
+    private func capture(_ name: String, _ view: NSView) throws {
+        let directory = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["AIDES_AUTHORIZATION_WINDOWS"]))
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let image = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: image)
+        let png = try #require(image.representation(using: .png, properties: [:]))
+        try png.write(to: directory.appending(path: name + ".png"))
+    }
+
+    private func mount(_ body: some View, size: CGSize, language: AppLanguage, dark: Bool) async throws -> NSWindow {
+        let type = DesktopTypography(ui: 20)
+        let root = body.frame(width: size.width, height: size.height)
+            .background(Color(nsColor: .windowBackgroundColor))
+            .font(type.uiFont(.body))
+            .environment(\.desktopTypography, type)
+            .environment(\.colorScheme, dark ? .dark : .light)
+            .environment(\.locale, Locale(identifier: language.rawValue))
+        let view = NSHostingView(rootView: root)
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
+                              styleMask: .titled, backing: .buffered, defer: false)
+        window.ignoresMouseEvents = true
+        window.alphaValue = 0
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        window.contentView = view
+        try await settle(view)
+        #expect(!window.isVisible && view.bounds.size == size)
+        return window
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_AUTHORIZATION_WINDOWS"] != nil))
+    func mailKeyboardAndPermissionSwitches() async throws {
+        let suite = "authorization-mail-window-" + UUID().uuidString
+        let prefs = try #require(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let settings = DesktopLocalization(preferences: prefs)
+        try await DesktopLocalization.$shared.withValue(settings) {
+            for language in [AppLanguage.english, .simplifiedChinese] {
+                settings.language = language
+                let mail = Mail()
+                let form = Form {
+                    ComponentMailForm(profile: .icloudsmtp, replacing: nil,
+                        draft: Binding(get: { mail.account }, set: { mail.account = $0 }),
+                        secret: Binding(get: { mail.input }, set: { mail.input = $0 }), offered: [])
+                }.formStyle(.grouped)
+                let window = try await mount(form, size: CGSize(width: 410, height: 925),
+                                             language: language, dark: language == .english)
+                defer { window.close() }
+                let view = try #require(window.contentView)
+                let fields = children(NSTextField.self, in: view).filter(\.isEditable)
+                    .sorted { $0.convert($0.bounds, to: nil).midY > $1.convert($1.bounds, to: nil).midY }
+                try #require(fields.count == 3)
+                let secure = try #require(fields.last as? NSSecureTextField)
+                #expect(secure.isEnabled && secure.acceptsFirstResponder)
+                try capture("mail-" + language.rawValue, view)
+                let switches = children(NSSwitch.self, in: view)
+                try #require(switches.count == 3)
+                for toggle in switches {
+                    try #require(toggle.isAccessibilityElement() && toggle.accessibilitySubrole() == .switch && toggle.state == .off)
+                    _ = toggle.accessibilityPerformPress()
+                    try await settle(view)
+                }
+                #expect(Set(mail.account.scopes) == Set(ComponentMailProfile.icloudsmtp.permissions))
+                #expect(switches.allSatisfy { $0.state == .on })
+
+                try #require(window.makeFirstResponder(fields[0]))
+                let editor = try #require(fields[0].currentEditor() as? NSTextView)
+                let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                    timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                    characters: "x", charactersIgnoringModifiers: "x", isARepeat: false, keyCode: 7))
+                editor.keyDown(with: event)
+                try await settle(view)
+                #expect(mail.account.name == "x")
+                editor.insertTab(nil)
+                try await settle(view)
+                let second = try #require(fields[1].currentEditor() as? NSTextView)
+                second.insertBacktab(nil)
+                try await settle(view)
+                let previous = try #require(fields[0].currentEditor() as? NSTextView)
+                previous.insertTab(nil)
+                try await settle(view)
+                let sender = try #require(fields[1].currentEditor() as? NSTextView)
+                // Let SwiftUI bind a synthetic value. Focusing NSSecureTextField
+                // itself can ask AppKit to order even a hidden window onscreen.
+                mail.input = "x"
+                try await settle(view)
+                #expect(secure.stringValue.count == 1)
+                let masksInput = secure.accessibilityValue() != mail.input
+                #expect(masksInput)
+                sender.keyDown(with: event)
+                try await settle(view)
+                #expect(mail.account.subject == "x" && mail.input.isEmpty)
+                #expect(secure.stringValue.isEmpty)
+                #expect(!window.isVisible)
+            }
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_AUTHORIZATION_WINDOWS"] != nil))
+    func pairedModelErrorsRemainReachable() async throws {
+        let suite = "authorization-model-window-" + UUID().uuidString
+        let prefs = try #require(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let settings = DesktopLocalization(preferences: prefs)
+        let workspace = Workspace(preview: true)
+        workspace.previewConnection(WorkspaceConnection(mode: .remote("https://studio.example.test")))
+        let studio = PairedDevice(name: "Studio"), device = PairedDevice(name: "Laptop")
+        workspace.state.devices = [studio, device]
+        workspace.deviceID = device.id
+        workspace.files.board.host = studio.id
+        let account = try #require(workspace.state.cloudConnections?.first { $0.method == .chatGPTSubscription })
+        try await DesktopLocalization.$shared.withValue(settings) {
+            for language in [AppLanguage.english, .simplifiedChinese] {
+                settings.language = language
+                for failure in [ChatGPTBrowserSignIn.Failure.unsupported, .denied, .expired, .offline] {
+                    workspace.cloudError = failure.rawValue
+                    let form = CloudProviderModal(workspace: workspace, dialog: .replace(account)) {
+                        Issue.record("Error presentation unexpectedly dismissed the modal")
+                    }
+                    let window = try await mount(form, size: CGSize(width: 410, height: 565),
+                                                 language: language, dark: language == .english)
+                    defer { window.close() }
+                    let view = try #require(window.contentView)
+                    #expect(children(NSSecureTextField.self, in: view).isEmpty)
+                    let scroll = try #require(children(NSScrollView.self, in: view).first)
+                    let document = try #require(scroll.documentView)
+                    let end = max(0, document.bounds.height - scroll.contentView.bounds.height)
+                    scroll.contentView.scroll(to: NSPoint(x: 0, y: end))
+                    scroll.reflectScrolledClipView(scroll.contentView)
+                    try await settle(view)
+                    #expect(document.visibleRect.maxY >= document.bounds.maxY - 2)
+                    try capture("chat-\(failure)-" + language.rawValue, view)
+                }
+            }
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_AUTHORIZATION_WINDOWS"] != nil))
+    func revokedDeviceCanFindPairingInstructions() async throws {
+        let suite = "authorization-pair-window-" + UUID().uuidString
+        let prefs = try #require(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let settings = DesktopLocalization(preferences: prefs)
+        let workspace = Workspace(preview: true)
+        workspace.previewConnection(WorkspaceConnection(mode: .remote("https://studio.example.test")))
+        workspace.isConnected = false
+        workspace.connectionError = ConnectionChangeError.authorizationRevoked(local: false).localizedDescription
+        try await DesktopLocalization.$shared.withValue(settings) {
+            for language in [AppLanguage.english, .simplifiedChinese] {
+                settings.language = language
+                let form = ServerDeviceSettingsView(workspace: workspace)
+                let window = try await mount(form, size: CGSize(width: 410, height: 710),
+                                             language: language, dark: language == .english)
+                defer { window.close() }
+                let view = try #require(window.contentView)
+                #expect(children(NSSecureTextField.self, in: view).isEmpty && workspace.newInvite == nil)
+                try capture("revoked-" + language.rawValue, view)
+            }
+        }
+    }
+}
+#endif

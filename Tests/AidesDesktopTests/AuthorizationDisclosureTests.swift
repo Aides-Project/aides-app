@@ -6,6 +6,23 @@ import Testing
 
 @MainActor
 struct AuthorizationDisclosureTests {
+    @Test func recoveryExplainsWhereTheNewCodeComesFrom() {
+        let missing = ConnectionChangeError.enterPairingCode.localizedDescription
+        let revoked = ConnectionChangeError.authorizationRevoked(local: false).localizedDescription
+        let local = ConnectionChangeError.authorizationRevoked(local: true).localizedDescription
+        for language in [AppLanguage.english, .simplifiedChinese] {
+            let chinese = language == .simplifiedChinese
+            let code = L10n.error(missing, language: language)
+            let reconnect = L10n.error(revoked, language: language)
+            let retry = L10n.error(local, language: language)
+            #expect(code.contains(chinese ? "已连接" : "already connected"))
+            #expect(reconnect.contains(chinese ? "设置 → 设备" : "Settings → Devices"))
+            #expect(reconnect.contains(chinese ? "设置 → 服务器" : "Settings → Server"))
+            #expect(retry.contains(chinese ? "重试" : "Retry"))
+            #expect(!retry.contains(chinese ? "配对码" : "pairing code"))
+        }
+    }
+
     @Test func credentialErrorsAndDeviceRolesStayDistinctInBothLanguages() throws {
         let suite = "authorization-disclosure-" + UUID().uuidString
         let prefs = try #require(UserDefaults(suiteName: suite))
@@ -23,6 +40,14 @@ struct AuthorizationDisclosureTests {
                 workspace.files.board.host = host.id
                 let disclosure = workspace.accountDevices
                 #expect(disclosure.contains(origin.name) && disclosure.contains(host.name))
+                let role = L10n.text("Workspace host")
+                for registered in [true, false] {
+                    workspace.files.board.host = registered ? host.id : nil
+                    let details = workspace.cloudCredentialLocation
+                    #expect(details.components(separatedBy: role).count == 2)
+                    #expect(details.contains(workspace.deviceLabel(origin.id)))
+                    #expect(details.contains(registered ? host.name : workspace.address))
+                }
                 let draft = ComponentMailProfile.permissionLabel("mail.draft", sending: true)
                 #expect(draft.contains(chinese ? "工作区主机" : "workspace host"))
                 #expect(!draft.contains(chinese ? "本机" : "this host"))
