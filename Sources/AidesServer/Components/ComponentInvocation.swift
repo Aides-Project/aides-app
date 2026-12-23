@@ -398,6 +398,13 @@ struct ComponentInvocation: Sendable {
     }
 
     func dispatch(approval:Bool? = nil) async throws -> CJ {
+        guard let connection = settings["connection"]?.uuid else { return try await dispatchCurrent(approval) }
+        return try await AccountConnectionWork.shared.run(in: store, connection: connection) {
+            try await dispatchCurrent(approval)
+        }
+    }
+
+    private func dispatchCurrent(_ approval: Bool?) async throws -> CJ {
         let name = try payload.field("operation")
         let initial = await store.snapshot()
         let op = try resolve(initial,name:name)
