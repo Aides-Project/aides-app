@@ -7,6 +7,7 @@ struct PageColumn {
     let label: String
     let unit: String?
     let unitOne: String?
+    var emptyText: String?
     private let choices: [String:String]
     private let messages: ComponentCopy?
     var detailOnly: Bool { spec.flag("detail") }
@@ -34,6 +35,7 @@ struct PageColumn {
     func display(_ value: ComponentJSON?, locale: Locale = L10n.locale) -> String {
         guard let value, value != .null else { return "—" }
         let text = value.printable
+        if text.isEmpty, let emptyText { return emptyText }
         if let label = choices[text] { return label }
         if numeric {
             guard text.utf8.count <= 40, text.wholeMatch(of: /-?[0-9]{1,28}(?:\.[0-9]{1,8})?/) != nil,

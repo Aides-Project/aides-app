@@ -663,6 +663,9 @@ struct ComponentPanel: View {
                 guard canRead else { return }
                 if !batch.data.isEmpty { metricLease = UUID() }
             }
+            if let git = gitPage(loaded,data:batch.data) {
+                form.fields = git.refreshed(from:gitPage(loaded,data:data),page:loaded,fields:form.fields)
+            }
             data = batch.data
             if account != nil {
                 for id in ["folders","inbox"] {
