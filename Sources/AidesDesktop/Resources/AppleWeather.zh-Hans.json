@@ -1,0 +1,10 @@
+{
+  "Apple Weather location": "Apple 天气地点",
+  "Forecasts send only this location to Apple Weather. Choose the time zone at this location.": "查询预报时仅向 Apple 天气发送这个地点的坐标。请选择该地点所在的时区。",
+  "Weather latitude": "纬度",
+  "Weather longitude": "经度",
+  "Forecast time zone": "预报地点时区",
+  "Choose a time zone": "选择时区",
+  "Temperature unit": "温度单位",
+  "Use this location": "使用此地点"
+}
