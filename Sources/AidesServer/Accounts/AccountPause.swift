@@ -146,7 +146,11 @@ extension ServerState {
             affected = Set(accounts.links.compactMap { $0.value.account == account ? $0.key : nil })
         }
         var resumed = Set<UUID>()
+        // Legacy picker files expire after two minutes. Fence only the
+        // affected grants, even if a client still holds a pre-pause file.
+        context.connectionHandoffFloors = context.connectionHandoffFloors.filter { now.timeIntervalSince($0.value) < 120 }
         for id in affected {
+            context.connectionHandoffFloors[id] = now
             accounts.links[id]?.generation = UUID()
             guard !paused, !identity.paused, accounts.links[id]?.paused == false,
                   accounts.links[id]?.status == .active else { continue }

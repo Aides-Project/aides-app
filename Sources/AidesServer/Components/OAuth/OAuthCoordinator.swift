@@ -75,7 +75,14 @@ actor OAuthCoordinator {
     }
 
     private var pending: [UUID:Pending] = [:]
-    private var starting: [UUID:(session: Session, callback: OAuthCallback?, recovery: UUID?)] = [:]
+    private struct Starting {
+        let session: Session
+        let revision: Int
+        let login: OAuthIdentityChoice
+        let recovery: AccountReauthorization?
+        var callback: OAuthCallback?
+    }
+    private var starting: [UUID:Starting] = [:]
     private var receipts: [UUID:Receipt] = [:]
     private let providers: [OAuthProvider]
     let transport: ServiceTransport
@@ -102,6 +109,25 @@ actor OAuthCoordinator {
             starting.removeValue(forKey:id)?.callback?.close()
         }
         receipts = receipts.filter { !$0.value.session.revoked(device,in:store) }
+    }
+
+    /// Close the listener immediately after a pause. A delayed event from
+    /// another task must not cancel a sign-in begun after a later resume.
+    func invalidateSuspended(in state: ServerState, store: StateStore<ServerState>) {
+        guard let revision = state.contextRevision else { return }
+        for (id,flow) in pending where flow.session.store === store &&
+            (flow.fields["revision"]?.intValue ?? Int.max) <= revision {
+            do {
+                try flow.login.check(state)
+                try flow.recovery?.check(state)
+            } catch { discard(id) }
+        }
+        for (id,attempt) in starting where attempt.session.store === store && attempt.revision <= revision {
+            do {
+                try attempt.login.check(state)
+                try attempt.recovery?.check(state)
+            } catch { starting.removeValue(forKey:id)?.callback?.close() }
+        }
     }
 
     private func presentation(_ provider: OAuthProvider) -> [String:CJ] {
@@ -257,11 +283,11 @@ actor OAuthCoordinator {
             for (key,flow) in pending where flow.session.store === service.store && flow.recovery?.prior.id == prior {
                 discard(key)
             }
-            for (key,attempt) in starting where attempt.session.store === service.store && attempt.recovery == prior {
+            for (key,attempt) in starting where attempt.session.store === service.store && attempt.recovery?.prior.id == prior {
                 starting.removeValue(forKey:key)?.callback?.close()
             }
         }
-        starting[id] = (session,nil,recovery?.prior.id)
+        starting[id] = Starting(session:session,revision:revision,login:login,recovery:recovery)
         defer { starting[id] = nil }
         let expiry = ContinuousClock.now + .seconds(300)
         let callback: OAuthCallback
