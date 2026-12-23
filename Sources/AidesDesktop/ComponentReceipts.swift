@@ -218,7 +218,7 @@ struct ComponentApprovalSheet: View {
         VStack(alignment: .leading, spacing: 16) {
             PageHeading(L10n.text("Aides · Review operation"))
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 9) {
                     DecisionLabels(lines: devices)
                     Text(source).desktopUIFont(.callout).foregroundStyle(.secondary)
                     Divider()
@@ -243,14 +243,15 @@ struct ComponentApprovalSheet: View {
                 }.frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
             }
             HStack {
-                Button(L10n.text("Cancel")) { decide(nil) }.keyboardShortcut(.cancelAction)
+                Button(L10n.text("Cancel")) { decide(nil) }.keyboardShortcut(.cancelAction).buttonStyle(.desktopFlat)
                 Spacer()
-                Button(L10n.text("Deny"), role: .destructive) { decide(false) }
+                Button(L10n.text("Deny"), role: .destructive) { decide(false) }.buttonStyle(.desktopFlat)
                 Button(L10n.text("Allow once")) { decide(true) }.buttonStyle(.desktopFlatProminent)
             }
         }
+        .desktopUIFont(.body)
         .padding(24)
-        .frame(width: 540, height: 480)
+        .frame(width: 540, height: devices.isEmpty ? 440 : 540)
         .privacySensitive()
         .environment(\.openURL, OpenURLAction { _ in .discarded })
     }
@@ -359,6 +360,7 @@ struct ComponentReceipts: View {
                 }.padding(4)
             }
         }
+        .desktopUIFont(.body)
         .sheet(item: Binding(get: { inbox?.reviewing }, set: { if $0 == nil { inbox?.dismiss() } })) { review in
             ComponentApprovalSheet(source: review.item.source, summary: review.summary, detail: review.detail,
                 devices: review.item.devices.labels(in: workspace, reviewing: true)) { choice in
