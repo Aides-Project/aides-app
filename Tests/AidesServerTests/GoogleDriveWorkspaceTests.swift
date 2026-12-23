@@ -63,6 +63,10 @@ struct GoogleDriveWorkspaceTests {
         }
         let request: [String:CJ] = ["workspaceID":.id(workspace),"installation":.id(installation),
             "connection":.id(connection),"area":.id(area),"offset":.int(0)]
+        var legacy = request
+        legacy["hostCapabilities"] = HostCapability.capabilities(for:"0.8.0")
+        legacy["revision"] = .int(await service.store.snapshot().contextRevision ?? 0)
+        await #expect(throws:(any Error).self) { try await client.call("googleDriveChoices",legacy) }
         let choices = try await f.manage("googleDriveChoices",request,as:remote)
         #expect(choices["items"]?.list.map { $0["id"]?.text ?? "" } == ["Folder","Blob"])
         var selected = request
@@ -150,10 +154,36 @@ struct GoogleDriveWorkspaceTests {
         try peer.scenario("drive-private")
         #expect(try await call("browse")["data"]?["status"] == .string("restricted"))
         try peer.scenario("drive")
-        try await copy(client)
+        let old = try await copy(client)
+        // A second root exposes the same remote object. Its selection,
+        // ticket, allowed actions and scoped revision must remain distinct.
+        _ = try await f.manage("googleDriveChoices",single,as:remote)
+        wrong["operations"] = .array([.string("browse"),.string("details")])
+        _ = try await f.manage("bind",["binding":.object(wrong)],as:remote)
+        let second = try #require(await service.store.snapshot().bindings?.last)
+        let singlePage = CJ.object(["installation":.id(installation),"area":.id(area),"kind":.string("view"),
+                                    "entry":.string("files"),"connector":.id(second.id)])
+        _ = try await f.manage("bind",["binding":singlePage],as:owner)
+        let all = try await service.fileLocation(.init(workspace:workspace,area:area),device:remote)
+        let roots = all.locations.filter { $0.provider == .googledrive }
+        #expect(roots.count == 2 && Set(roots.map(\.root)).count == 2)
+        let other = try #require(roots.first { $0.reference.binding == second.id })
+        #expect(other.actions == [.browse,.details])
+        let one = try await service.fileLocation(.init(workspace:workspace,area:area,reference:other.reference,action:.browse),device:remote)
+        #expect(one.items.map(\.name) == ["file.txt"] && one.items.first?.actions == [.details])
+        #expect(one.items.first?.version != blob["version"]?.stringValue)
+        await #expect(throws:ComponentAdapterError.denied) {
+            try await service.fileLocation(.init(workspace:workspace,area:area,reference:other.reference,
+                                                 action:.details,item:old.item),device:remote)
+        }
+        let isolated = try await service.fileLocation(.init(workspace:workspace,area:f.second.id),device:remote)
+        #expect(isolated.locations.isEmpty)
         _ = try await f.manage("disconnect",["workspaceID":.id(workspace),"connection":.id(connection)],as:owner)
         await #expect(throws:(any Error).self) { try await call("browse") }
         await #expect(throws:(any Error).self) { try await f.manage("googleDriveChoices",request,as:remote) }
+        let after = try await service.fileLocation(.init(workspace:workspace,area:area),device:remote)
+        #expect(!after.locations.contains { $0.provider == .googledrive })
+        await #expect(throws:(any Error).self) { try await service.fileLocation(old,device:remote) }
         #expect(try Data(contentsOf:output.appending(path:"file.txt")) == Data("hello".utf8))
         let state = await service.store.snapshot()
         #expect(!state.context.driveChoices.values.contains { $0.connection == connection })
@@ -161,7 +191,7 @@ struct GoogleDriveWorkspaceTests {
         #expect(!receipts.contains("Minutes.pdf") && !receipts.contains("new.txt") && !receipts.contains("file.txt"))
     }
 
-    private func copy(_ client: Client) async throws {
+    private func copy(_ client: Client) async throws -> FileLocationRequest {
         let service = client.f.service, area = client.f.area.id, device = client.f.remote.id
         let workspace = client.workspace
         let locations = try await service.fileLocation(.init(workspace:workspace,area:area),device:device)
@@ -169,6 +199,20 @@ struct GoogleDriveWorkspaceTests {
         let listing = try await service.fileLocation(.init(workspace:workspace,area:area,reference:root,action:.browse),device:device)
         let file = try #require(listing.items.first { $0.name == "file.txt" })
         #expect(FileCopyPlan.supports(file))
+        let details = FileLocationRequest(workspace:workspace,area:area,reference:root,action:.details,item:file.id)
+        // A paired owner still needs an independently issued file ticket.
+        await #expect(throws:ComponentAdapterError.denied) {
+            try await service.fileLocation(details,device:client.f.owner.id)
+        }
+        try await GoogleDriveOAuth.$reviewed.withValue(nil) {
+            let denied = try await service.fileLocation(.init(workspace:workspace,area:area),device:device)
+            #expect(denied.locations.allSatisfy { $0.status == .unavailable && $0.actions.isEmpty })
+            await #expect(throws:ComponentAdapterError.denied) { try await service.fileLocation(details,device:device) }
+        }
+        let search = try await service.fileLocation(.init(workspace:workspace,area:area,reference:root,
+                                                       action:.browse,query:"FiLe.tXt"),device:device)
+        #expect(search.items.map(\.name) == ["file.txt"])
+        #expect(search.items.first?.id != file.id)
         let doc = try #require(listing.items.first { $0.name == "Minutes" })
         #expect(!FileCopyPlan.supports(doc) && !doc.actions.contains(.preview))
         let plan = FileCopyPlan(source:root,item:file.id,target:root,name:"clone.txt")
@@ -183,6 +227,7 @@ struct GoogleDriveWorkspaceTests {
         }
         #expect(reply.status == .verified)
         await #expect(throws:(any Error).self) { try await service.fileCopy(vote,device:device) }
+        return details
     }
 }
 #endif

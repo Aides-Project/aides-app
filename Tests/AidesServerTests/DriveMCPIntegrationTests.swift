@@ -31,7 +31,7 @@ struct DriveMCPIntegrationTests {
         let owner = fixture.owner, remote = fixture.remote, area = fixture.area
         let registry = ComponentRegistry(workspace:service.host.directory)
         let gateway = OperationGateway(registry:registry)
-        let installation = try await GoogleDriveContractTests.install(fixture)
+        let installation = try await GoogleDriveContractTests.install(fixture,override:GoogleDriveWorkspaceTests.archive())
         try await store.update { state in
             state.components.areaMembers = [area.id:[installation.uuidString]]
         }
@@ -90,6 +90,9 @@ struct DriveMCPIntegrationTests {
             state.revise()
             return try #require(state.bindings?.last)
         }
+        // An authorized Agent connection never supplies a Files location.
+        let locations = try await service.fileLocation(.init(workspace:workspace,area:area.id),device:remote.id)
+        #expect(locations.locations.isEmpty)
         let delivery = ComponentDelivery(testHostHandler:{ request in
             let state = await store.snapshot()
             let task = try #require(state.components.receipts[request.id]?["task"]?.uuid)
