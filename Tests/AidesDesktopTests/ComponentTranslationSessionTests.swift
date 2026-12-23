@@ -22,6 +22,7 @@ struct ComponentTranslationSessionTests {
         var appleFailure: String?
         var appleActions = ["availability", "translate", "download"]
         var wrongTarget = false
+        var dispatchedRemotely = false
         var spoof = false
         var mismatch = false
         var modelInput = JSON.null
@@ -160,6 +161,7 @@ struct ComponentTranslationSessionTests {
                 return .object(["status": .string(operation == "download" ? "unknown" : "cancelled")])
             }
             if body["allow"] == .bool(false) {
+                if dispatchedRemotely { throw ServerError.response(status: 409, message: "Already dispatched") }
                 paused?.resume()
                 paused = nil
                 return .object(["status":.string(hold ? "cancelled" : "denied")])
@@ -430,5 +432,47 @@ extension ComponentTranslationSessionTests {
         #expect(session.result == nil && session.availability == nil)
         if operation == "translate" { #expect(session.draft.text.isEmpty) }
         if operation == "download" { #expect(session.message != nil) }
+    }
+}
+
+extension ComponentTranslationSessionTests {
+    @Test func dismissDuringPeerApprovalStopsOnlyOriginalDownload() async throws {
+        let fixture = try Fixture(apple: true)
+        fixture.dispatchedRemotely = true
+        fixture.languageStatus = "supported"
+        let session = await fixture.session()
+        session.choose(.apple)
+        session.draft.source = "en"
+        session.checkLanguages()
+        try await waitFor { !session.busy }
+        session.checkLanguages(download: true)
+        try await waitFor { session.waiting != nil }
+        let review = try #require(session.waiting)
+        session.close()
+        try await waitFor { !session.busy }
+        let requests = fixture.replies.suffix(2)
+        #expect(requests.first?["allow"] == .bool(false))
+        #expect(requests.last?["appleOperation"] == .string("download") && requests.last?["cancel"] == .bool(true))
+        #expect(requests.allSatisfy { $0["approval"] == review["approval"] })
+        #expect(session.message == nil && session.draft.text.isEmpty && session.result == nil)
+    }
+
+    @Test func appleOnlyGrantDoesNotRequireAModelOrFollowANewGrant() async throws {
+        let fixture = try Fixture(apple: true)
+        let appleOnly = fixture.connector.items("operations").filter { $0["execution"]?.text("capability") == "apple" }
+        fixture.connector = fixture.connector.updating("operations", .array(appleOnly))
+        let session = await fixture.session()
+        fixture.app.models = []
+        #expect(fixture.client.usesTranslation(fixture.binding) && session.allowsText && !session.allowsDocument)
+        session.choose(.apple)
+        session.draft.source = "en"
+        session.checkLanguages()
+        try await waitFor { !session.busy }
+        #expect(session.input != nil)
+        fixture.appleActions = []
+        await fixture.client.refresh(force: true)
+        #expect(!session.current)
+        session.translate()
+        #expect(!session.busy && fixture.replies.count == 1)
     }
 }
