@@ -49,10 +49,35 @@ actor ComponentUpdateCoordinator {
     private var retry: ContinuousClock.Instant?
     private var failures = 0
 
+    private var oauthFlight: Task<OAuthDelivery.Refresh,Never>?
+    private var oauthRetry: ContinuousClock.Instant?
+    private var oauthFailures = 0
+
     func stop() async {
         let task = flight
+        let oauth = oauthFlight
         task?.cancel()
+        oauth?.cancel()
         _ = await task?.result
+        _ = await oauth?.result
+    }
+
+    /// Trust maintenance is independent of archive replacement and its
+    /// backoff. A manual installation must still learn about withdrawals.
+    private func checkOAuth(_ trigger: Trigger, service: AidesService, scope: OperationScope,
+                            distribution: ComponentDistribution, now: ContinuousClock.Instant) async {
+        if trigger == .cached { return }
+        if let oauthFlight { _ = await oauthFlight.value; return }
+        if trigger == .periodic, let oauthRetry, oauthRetry > now { return }
+        let task = Task { await distribution.refreshOAuth(service, scope: scope) }
+        oauthFlight = task
+        defer { oauthFlight = nil }
+        let result = await task.value
+        oauthFailures = result == .accepted ? 0 : min(oauthFailures + 1, 6)
+        let backoff = oauthFailures == 0 ? 21_600 : min(21_600, 900 << (oauthFailures - 1))
+        let lifetime = await service.store.snapshot().oauthLifetime
+        let seconds = lifetime > 0 ? min(backoff, max(60, Int(lifetime) - 300)) : backoff
+        oauthRetry = now.advanced(by: .seconds(seconds))
     }
 
     func scan(_ trigger: Trigger, service: AidesService, gateway: OperationGateway,
@@ -61,6 +86,10 @@ actor ComponentUpdateCoordinator {
         let scope = try gateway.policy.componentMaintenance(in: state)
         let items = (state.installed ?? [:]).values.filter { $0.github?.official == true }
             .sorted { $0.storageKey < $1.storageKey }
+        if items.contains(where: { OAuthDelivery.referenced(by: $0.manifest, definitions: $0.definitions) }) {
+            await checkOAuth(trigger, service: service, scope: scope, distribution: distribution, now: now)
+            try Task.checkCancellation()
+        }
         let requested = items.filter { trigger == .explicit || $0.effectiveUpdatePolicy != "manual" }
         guard !requested.isEmpty else { return [] }
         let current = latest?.expires.map { $0 > Date() } ?? true
@@ -147,6 +176,7 @@ extension OperationGateway {
         let latest = await service.store.snapshot()
         guard try policy.page(device, in: latest) == principal else { throw Denied() }
         return .object(["backgroundUpdates":.bool(true), "updates": .array(updates), "revision": .int(latest.contextRevision ?? 0),
+                        "oauthStatus": .string(latest.oauthProfileStatus), "oauthRefresh": .string(latest.oauthRefreshStatus),
                         "workspaceID": .id(principal.workspace)])
     }
 }

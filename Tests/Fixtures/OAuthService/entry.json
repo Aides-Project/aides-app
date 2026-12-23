@@ -1,0 +1,44 @@
+{
+  "id": "demo",
+  "name": "Demo",
+  "description": "",
+  "category": "demo",
+  "repository": "Aides-Project/comp-demo",
+  "ownerID": 368857922,
+  "repositoryID": 123456,
+  "version": "1.0.0",
+  "minAidesVersion": "0.8.0",
+  "filename": "demo-1.0.0.zip",
+  "digest": "87b7f503fae9de9f86e22b4d1caab34f9f856a0db1d8bbc8eb6907dac6cc8463",
+  "commit": "87b7f503fae9de9f86e22b4d1caab34f9f856a0db1d8bbc8eb6907dac6cc8463",
+  "size": 1490,
+  "entries": [
+    {
+      "kind": "connector",
+      "id": "demo"
+    },
+    {
+      "kind": "view",
+      "id": "panel"
+    }
+  ],
+  "capabilities": [
+    {
+      "connector": "demo",
+      "operation": "items",
+      "effects": [
+        "read",
+        "outbound"
+      ],
+      "availability": [
+        "view"
+      ],
+      "adapter": "host",
+      "resources": [
+        "resource"
+      ],
+      "connection": "demo",
+      "destination": "https://api.example.com"
+    }
+  ]
+}

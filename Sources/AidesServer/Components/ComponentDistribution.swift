@@ -43,7 +43,8 @@ struct ComponentDistribution: Sendable {
     }
 
     /// All path components derive from the verified catalog. No caller-supplied URL.
-    func download(_ item: CJ, advertised: CJ?) async throws -> (LocalImport, ComponentOrigin) {
+    func download(_ item: CJ, advertised: CJ?,
+                  onOAuth: (@Sendable () async throws -> Void)? = nil) async throws -> (LocalImport, ComponentOrigin) {
         let id = try item.field("id")
         let version = try item.field("version")
         let filename = try item.field("filename")
@@ -54,8 +55,34 @@ struct ComponentDistribution: Sendable {
         let digest = try item.field("digest")
         guard bytes.count == size, LocalImport.digest(bytes) == digest else { throw OfficialCatalog.invalid }
         let package = try ComponentArchive.unpack(bytes)
-        try CatalogDeclarations.verify(item, package: package, advertised: advertised)
+        if try CatalogDeclarations.verify(item, package: package, advertised: advertised) {
+            try await onOAuth?()
+        }
         return (package, ComponentOrigin(repository: try item.field("repository"), ownerID: OfficialCatalog.ownerID,
                                          repositoryID: repositoryID, version: version, digest: digest))
+    }
+}
+
+extension ComponentDistribution {
+    static let oauthURL = "https://registry.aides.dev/oauth/v1/index.json"
+
+    func refreshOAuth(_ service: AidesService, scope: OperationScope) async -> OAuthDelivery.Refresh {
+        let state = await service.store.snapshot()
+        guard !Task.isCancelled, state.workspaceID == scope.workspace else { return .rejected }
+        let bytes: Data
+        do {
+            if let device = scope.device { try state.requirePairedDevice(device) }
+            bytes = try await fetch(Self.oauthURL)
+        } catch {
+            state.oauthDelivery.failed(.offline)
+            return .offline
+        }
+        do {
+            try await service.store.acceptOAuthSnapshot(bytes, keys: keys, workspace: scope.workspace, device: scope.device)
+            return .accepted
+        } catch {
+            state.oauthDelivery.failed(.rejected)
+            return .rejected
+        }
     }
 }
