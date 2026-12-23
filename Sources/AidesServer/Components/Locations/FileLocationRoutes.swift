@@ -25,7 +25,8 @@ func registerFileLocationRoutes(_ api: RoutesBuilder, service: AidesService) {
 }
 
 extension AidesService {
-    func fileLocation(_ call: FileLocationRequest, device: UUID) async throws -> FileLocationReply {
+    func fileLocation(_ call: FileLocationRequest, device: UUID,
+                      delivery: ComponentDelivery = .init()) async throws -> FileLocationReply {
         guard call.query.utf8.count <= 256, call.query.rangeOfCharacter(from:.controlCharacters) == nil,
               (0...10_000).contains(call.offset), call.name == nil || [.mkdir,.rename].contains(call.action),
               call.destination == nil || [.move,.select].contains(call.action),
@@ -57,14 +58,14 @@ extension AidesService {
                 target = try await store.snapshot().context.fileLocationTickets.item(call.destination,reference:reference,device:device)
                 var version: String?
                 if action == .mkdir && scope.item == nil && [.onedrive,.googledrive].contains(scope.provider) {
-                    let root = try await invokeLocation(scope,action:.browse,input:scope.browseInput(call),id:UUID(),device:device)
+                    let root = try await invokeLocation(scope,action:.browse,input:scope.browseInput(call),id:UUID(),device:device,delivery:delivery)
                     guard root["status"] == .string("ok"), root["data"]?["resource"] == .string(scope.resource),
                           root["data"]?["folder"] == .string("") else { throw ComponentAdapterError.conflict }
                     version = root["data"]?["version"]?.stringValue
                 }
                 input = try scope.itemInput(call,action:action,target:target,rootVersion:version)
             }
-            let result = try await invokeLocation(scope,action:action,input:input,id:call.requestID,device:device)
+            let result = try await invokeLocation(scope,action:action,input:input,id:call.requestID,device:device,delivery:delivery)
             if result["status"] == .string("waiting"), let approval = result["approval"]?.uuid {
                 let key: FileLocationAction = scope.provider == .webdav && action == .rename ? .move : action
                 let summary = [scope.location.name, scope.location.root, scope.location.account, scope.item?.name,
