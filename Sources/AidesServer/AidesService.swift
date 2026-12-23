@@ -143,6 +143,7 @@ struct AidesService: Sendable {
             state.revise()
             return (id == deviceID ? AppState() : state.chatState, running, accounts)
         }
+        await localModels.cancelDownloads(deviceID: id)
         for taskID in running { await jobs.cancel(taskID) }
         try host.deleteComponentSecrets(retired)
         if deviceID != id { try await store.snapshot().requirePairedDevice(deviceID) }
