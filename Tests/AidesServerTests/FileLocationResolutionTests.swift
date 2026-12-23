@@ -52,7 +52,7 @@ struct FileLocationResolutionTests {
             }
         }
         let cloud = CJ.object(["name":.string("Report"),"kind":.string("file"),"id":.id(UUID()),
-                               "version":.string("etag"),"status":.string("cloudOnly")])
+                               "version":.string("etag"),"status":.string("cloudOnly"),"size":.int(1)])
         let metadata = try ResolvedLocationItem(row:cloud,provider:.apple,folder:"",allowed:allowed)
         #expect(metadata.actions.contains(.download))
         #expect(metadata.actions.isDisjoint(with:[.read,.open,.preview,.create,.browse]))
@@ -63,6 +63,41 @@ struct FileLocationResolutionTests {
         }
         for name in [".","..","/etc","nested/child","a\\b","\u{202e}txt","\n",""] {
             #expect(!ResolvedLocationItem.leaf(name))
+        }
+    }
+
+    @Test func selectedMacActionsRequireSupportedSizesAndFreshCloudState() throws {
+        let allowed: Set<FileLocationAction> = [.details, .preview, .read, .download]
+        func row(_ state: String, size: Int?, kind: String = "file") -> CJ {
+            var fields: [String:CJ] = ["name":.string("Report.txt"),"kind":.string(kind),"id":.string("handle"),
+                                       "version":.string("same-version"),"status":.string(state)]
+            fields["size"] = size.map(CJ.int)
+            return .object(fields)
+        }
+        func resolve(_ state: String, _ size: Int?, _ kind: String = "file") throws -> ResolvedLocationItem {
+            try .init(row:row(state,size:size,kind:kind),provider:.apple,folder:"",allowed:allowed)
+        }
+        for state in ["cloudOnly", "downloading"] {
+            #expect(try resolve(state, 512 << 20).actions == [.details,.download])
+            #expect(try resolve(state, (512 << 20) + 1).actions == [.details])
+            #expect(try resolve(state, nil).actions == [.details])
+            #expect(try resolve(state, nil, "package").actions == [.details])
+        }
+        for state in ["local", "synced", "pendingUpload"] {
+            #expect(try resolve(state, FileCopyPlan.maximumBytes).actions == [.details,.preview,.read])
+            #expect(try resolve(state, FileCopyPlan.maximumBytes + 1).actions == [.details,.preview])
+            #expect(try resolve(state, nil).actions == [.details])
+        }
+        for state in ["unknown", "conflict", "error", "newState"] {
+            #expect(try resolve(state, 10).actions == [.details])
+        }
+        let selected = try resolve("synced", 10)
+        let same = try FileLocationProjection.detail(row("synced",size:10),provider:.apple,item:selected,action:.details,ticket:"ticket")
+        #expect(same.items == [selected.visible(id:"ticket")])
+        for change in [row("conflict",size:10), row("cloudOnly",size:10), row("synced",size:11)] {
+            #expect(throws:ComponentAdapterError.conflict) {
+                try FileLocationProjection.detail(change,provider:.apple,item:selected,action:.details,ticket:"ticket")
+            }
         }
     }
 

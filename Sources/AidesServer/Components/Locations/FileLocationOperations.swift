@@ -166,7 +166,7 @@ enum FileLocationProjection {
                      items:items, next:next)
     }
 
-    static func detail(_ output:CJ, item:ResolvedLocationItem?, action:FileLocationAction, ticket:String?) throws -> FileLocationReply {
+    static func detail(_ output:CJ, provider:FileLocationProvider, item:ResolvedLocationItem?, action:FileLocationAction, ticket:String?) throws -> FileLocationReply {
         let status: FileLocationStatus = action == .details && output["kind"] != nil ? .available : Self.status(output)
         guard status == .available || status == .partial else { return .init(status:status) }
         if action == .preview {
@@ -188,7 +188,13 @@ enum FileLocationProjection {
             let row = output["items"]?.list.first ?? output
             guard row["id"]?.stringValue == item.object || row["path"]?.stringValue?.utf8.elementsEqual(item.directory.utf8) == true,
                   (row["version"] ?? row["etag"]) == .string(item.version) else { throw ComponentAdapterError.conflict }
-            return .init(status:status,items:[item.visible(id:ticket)])
+            let visible = item.visible(id:ticket)
+            if provider == .apple {
+                guard row["id"] == .string(item.object), visible.matchesDeviceDetails(row) else {
+                    throw ComponentAdapterError.conflict
+                }
+            }
+            return .init(status:status,items:[visible])
         }
         return .init(status:status)
     }

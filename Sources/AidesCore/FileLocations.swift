@@ -7,6 +7,8 @@ package enum FileLocationProvider: String, Codable, Sendable, CaseIterable {
 }
 
 package enum FileLocationAction: String, Codable, Sendable, CaseIterable {
+    package static let maximumDeviceDownloadBytes = 512 << 20
+
     case browse, details, preview, versions, download, reveal, open, grapher, read, create, mkdir, rename, move, select
 }
 
@@ -94,6 +96,14 @@ package struct FileLocationItem: Codable, Identifiable, Equatable, Sendable {
     package let status: String?
     package let issue: String?
     package let actions: Set<FileLocationAction>
+
+    /// Cloud status may change without a new filesystem revision. Never
+    /// acknowledge stale details or reuse the old set of available actions.
+    package func matchesDeviceDetails(_ row: ComponentJSON) -> Bool {
+        row["name"] == .string(name) && row["kind"] == .string(kind) &&
+            row["version"] == .string(version) && row["size"] == size.map { .number(Double($0)) } &&
+            row["status"] == status.map(ComponentJSON.string) && row["issue"] == issue.map(ComponentJSON.string)
+    }
 
     package init(id: String, name: String, kind: String, version: String, size: Int? = nil,
                  status: String? = nil, actions: Set<FileLocationAction>, issue: String? = nil) {

@@ -13,7 +13,7 @@ struct AppleFilesAdapter: AppleServiceAdapter {
     private let present: AppleFilePresentation?
     private let dismiss: @MainActor @Sendable () -> Void
     private let operations: [String]
-    private static let transferLimit = 192 << 10
+    private static let transferLimit = FileCopyPlan.maximumBytes
 
     init(roots: AppleFileRoots = .shared, presenter: DevicePresentation = DevicePresentation()) {
         self.init(roots: roots, presentation: { request, item, metadata in
@@ -86,7 +86,8 @@ struct AppleFilesAdapter: AppleServiceAdapter {
                     return .object(describe(item, metadata, id: id))
                 case "download":
                     let actual = try await coordinator.prepareContent(item.url, revision: version,
-                                                                     allowDownload: true, maxBytes: 512 << 20)
+                                                                     allowDownload: true,
+                                                                     maxBytes: FileLocationAction.maximumDeviceDownloadBytes)
                     return .object(describe(item, actual, id: id))
                 case "read":
                     guard item.kind == .file else { throw AppleFailure.unsupported }
