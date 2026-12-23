@@ -14,6 +14,7 @@ extension DataTable {
                 values.removeAll(keepingCapacity: true)
             }
         }
+        guard source.utf8.count(where: { $0 == 10 || $0 == 13 }) <= 120_000 else { throw FormatFailure.limit }
         for raw in source.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
             line += 1
             guard line <= 60_000, raw.utf8.count <= 400_000 else { throw FormatFailure.limit }

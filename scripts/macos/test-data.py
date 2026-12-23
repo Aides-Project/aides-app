@@ -1,5 +1,8 @@
 """Offline framed-protocol checks against a locally built AidesFormatRunner."""
+import csv
+import io
 import json
+import xml.etree.ElementTree as xml
 import pathlib
 import struct
 import subprocess
@@ -71,6 +74,75 @@ class Parsers(unittest.TestCase):
             self.assertEqual(call(source)[0], {"error": "limit"})
         self.assertEqual(call(b"a\n1", text="x\n2")[0], {"error": "invalid"})
         self.assertEqual(call(text="x\n2", path="/")[0], {"error": "invalid"})
+
+
+class Queries(unittest.TestCase):
+    def test_precision(self):
+        result, _ = call(text="x\n99999999999999999999999999.01\n-99999999999999999999999999.03\n0.000000000000000000000456\n1e-25")
+        field = result["fields"][0]
+        self.assertEqual(field["sum"], "-0.0199999999999999999995439")
+        self.assertEqual(field["min"], "-99999999999999999999999999.03")
+        self.assertEqual(field["max"], "99999999999999999999999999.01")
+        self.assertEqual(field["distinct"], 4)
+
+    def test_sort_filter_and_project(self):
+        result, output = call(text="id,x,y\n1,13,a\n2,012,b\n3,12.0,c\n4,10,d",
+                              name="a.json", filterField="x", filterValue="10.5", filterOp="gt",
+                              compare="numeric", sortField="x", direction="asc",
+                              renameFrom="x", renameTo="price", columns="price,id")
+        self.assertEqual(json.loads(output), [{"price": "012", "id": "2"}, {"price": "12.0", "id": "3"},
+                                              {"price": "13", "id": "1"}])
+        self.assertEqual(result["fields"][0]["sum"], "37")
+        self.assertEqual(result["warning"], "csvText,emptyString,filtered,omittedColumns")
+        self.assertEqual((result["sourceCount"], result["count"]), (4, 3))
+
+    def test_reject_unsafe_actions(self):
+        for params in [dict(renameFrom="x", renameTo="y"), dict(columns="z"), dict(columns="x,x"),
+                       dict(sortField="y", compare="numeric"), dict(filterField="y", filterOp="exec"),
+                       dict(filterField="x", filterValue="missing")]:
+            with self.subTest(params=params):
+                self.assertEqual(call(text='x,y\n1,s', name="a.csv", **params), ({"error": "invalid"}, b""))
+
+    def test_four_outputs(self):
+        source = '\ufeffid,name,amount,blank\r\n0001,"刘""同\r\n学",123.00000000000000000000000002,\r\n'.encode()
+        record = {"id": "0001", "name": '刘"同\r\n学', "amount": "123.00000000000000000000000002", "blank": ""}
+        for ext in ("json", "xml", "yaml", "yml", "csv"):
+            with self.subTest(ext=ext):
+                result, data = call(source, name="a." + ext)
+                self.assertTrue(result.get("valid"), result)
+                read, _ = call(data)
+                self.assertEqual([r["value"] for r in read["rows"]], list(record.values()))
+                if ext == "json":
+                    self.assertEqual(json.loads(data), [record])
+                if ext == "xml":
+                    self.assertEqual({c.get("name"): c.text or "" for c in xml.fromstring(data)[0]}, record)
+                if ext == "csv":
+                    self.assertEqual(list(csv.DictReader(io.StringIO(data.decode(), newline=""))), [record])
+
+    def test_types_and_unicode(self):
+        text = '{"n":1.23450000000000000002,"e":1e+1000,"b":false,"id":"00","other":null,"<>":"=1&2"}'
+        for ext in ("json", "xml", "yaml"):
+            with self.subTest(ext=ext):
+                result, data = call(text=text, name="a." + ext)
+                self.assertTrue(result.get("valid"), result)
+                read, _ = call(data)
+                self.assertEqual(read["rows"], call(text=text)[0]["rows"])
+        self.assertEqual(call(text=text, name="a.csv"), ({"error": "invalid"}, b""))
+
+    def test_formula_protection(self):
+        values = {"=cmd": "=1+1", "b": "  -4", "c": "\t@a", "d": "＠1", "e": "+20", "f": "\ufeff=1"}
+        result, data = call(text=json.dumps(values), name="a.csv")
+        self.assertIn("apostrophePrefix", result["warning"])
+        header, row = list(csv.reader(io.StringIO(data.decode())))
+        self.assertEqual(header[0], "'=cmd")
+        self.assertEqual(row, ["'" + x for x in values.values()])
+
+    def test_preview_limits(self):
+        result, _ = call(text="x\n" + "a" * 3000 + "\n0" * 150)
+        self.assertEqual(result["count"], 151)
+        self.assertEqual(len(result["rows"]), 100)
+        self.assertIn("previewTruncated", result["warning"])
+        self.assertLess(len(result["rows"][0]["value"]), 600)
 
 
 if __name__ == "__main__":
