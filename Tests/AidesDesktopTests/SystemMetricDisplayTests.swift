@@ -56,6 +56,11 @@ struct SystemMetricDisplayTests {
         let root = URL(fileURLWithPath: try #require(env["AIDES_MONITOR_FIXTURE"]))
         let folder = URL(fileURLWithPath: try #require(env["AIDES_MONITOR_EVIDENCE"]))
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let alternate = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.copyItem(at: root.appending(path: "packet"), to: alternate)
+        defer { try? FileManager.default.removeItem(at: alternate) }
+        let titles = ["view.overview.name": "Ressources", "widget.summary.name": "Système"]
+        try JSONEncoder().encode(titles).write(to: alternate.appending(path: "locales/fr.json"), options: .withoutOverwriting)
         let suite = "aides.monitor." + UUID().uuidString
         let prefs = try #require(UserDefaults(suiteName: suite))
         defer { prefs.removePersistentDomain(forName: suite) }
@@ -63,16 +68,28 @@ struct SystemMetricDisplayTests {
         try DesktopLocalization.$shared.withValue(language) {
             for (kind, name) in [("views","overview"), ("widgets","summary")] {
                 let widget = kind == "widgets"
-                let source = root.appending(path: "packet/\(kind)/\(name).json")
-                for dark in [false, true] {
+                let states = ["normal", "empty", "error", "denied"]
+                let previews = states.flatMap { [("en", $0), ("zh-Hans", $0)] } + [("fr", "normal")]
+                for (tag, mode) in previews {
+                    let dark = tag == "zh-Hans"
                     language.language = dark ? .simplifiedChinese : .english
-                    let tag = language.language.rawValue
-                    let args = ["--component-preview", source.path, "--component-language", tag,
+                    let packet = tag == "fr" ? alternate : root.appending(path: "packet")
+                    let source = packet.appending(path: "\(kind)/\(name).json")
+                    let args = ["--component-preview", source.path, "--component-language", tag, "--state", mode,
                                 "--fixture", root.appending(path: name + ".json").path]
                     let preview = try ComponentPreview.Fixture(arguments: args)
-                    let row = try #require(preview.displayData["samples"]?.items("items").first)
-                    #expect(row.text("cpuPercent") == (widget ? preview.page.copy.message("ui.system.collecting") : "33%"))
-                    #expect(row.text("timestamp").hasSuffix(":03"))
+                    if mode == "normal" {
+                        let row = try #require(preview.displayData["samples"]?.items("items").first)
+                        #expect(row.text("cpuPercent") == (widget ? preview.page.copy.message("ui.system.collecting") : "33%"))
+                        #expect(row.text("timestamp").hasSuffix(":03"))
+                        if tag == "fr" {
+                            #expect(preview.page.title == (widget ? "Système" : "Ressources"))
+                            #expect(row.text("pressure") == "Normal")
+                            #expect(row.text("device") == (widget ? "Workspace host" : "Paired Mac"))
+                        }
+                    } else {
+                        #expect(preview.displayData.isEmpty && preview.data.isEmpty)
+                    }
                     let typography = DesktopTypography(ui: dark ? 18 : 14)
                     let view = NSHostingView(rootView: ComponentPreview(arguments: args).previewContent
                         .frame(width: widget ? 344 : (dark ? 460 : 780))
@@ -89,7 +106,8 @@ struct SystemMetricDisplayTests {
                     let image = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
                     view.cacheDisplay(in: view.bounds, to: image)
                     let bytes = try #require(image.representation(using: .png, properties: [:]))
-                    try bytes.write(to: folder.appending(path: name + "-" + tag + ".png"))
+                    let suffix = mode == "normal" ? "" : "-" + mode
+                    try bytes.write(to: folder.appending(path: name + "-" + tag + suffix + ".png"))
                 }
             }
         }
