@@ -310,7 +310,8 @@ final class AutomationSession {
     }
 
     @discardableResult
-    func make(_ type: AEKind, in parent: AEObject = .application, properties: [AEField: AEValue] = [:]) throws -> AEObject {
+    func make(_ type: AEKind, in parent: AEObject = .application, properties: [AEField: AEValue] = [:],
+              validateNotesSource: (() throws -> Void)? = nil) throws -> AEObject {
         var fields = ["kocl": D(typeCode: automationCode(type.rawValue))]
         let allowed: Set<AEField>
         switch type {
@@ -352,7 +353,10 @@ final class AutomationSession {
         let image: AutomationFile?
         if case let .image(url) = properties[.file] { image = .image(url) } else { image = nil }
         let reply = try send(.make, fields, pin: image) {
-            if type == .note { try self.writableNotesFolder(parent) }
+            if type == .note {
+                try self.writableNotesFolder(parent)
+                try validateNotesSource?()
+            }
         }
         let object = try parent.child(type, reply.selector(type))
         if type == .document {
@@ -483,11 +487,12 @@ final class AutomationSession {
                  pin: .output(output))
     }
 
-    func show(_ note: AEObject) throws {
+    func show(_ note: AEObject, validate: (() throws -> Void)? = nil) throws {
         guard target == .notes, operation == "open" else { throw AppleFailure.unauthorized }
         try requireScope(note)
         try checkedNote(note, writing: false)
         let shown = try send(.show, ["----": D.aeReference(note)]) {
+            try validate?()
             try self.checkedNote(note, writing: false)
         }
         guard try shown.selector(.note) == .id(note.id ?? "") else { throw AppleFailure.unknown }
@@ -495,11 +500,13 @@ final class AutomationSession {
 
     /// Compare again after the last potentially slow network lease check.
     /// The public Notes dictionary offers no atomic conditional write.
-    func replaceNote(_ note: AEObject, html: String, expectedHTML: String, modified: Date) throws {
+    func replaceNote(_ note: AEObject, html: String, expectedHTML: String, modified: Date,
+                     validate: (() throws -> Void)? = nil) throws {
         guard target == .notes, ["append", "update"].contains(operation) else { throw AppleFailure.unauthorized }
         try requireScope(note)
         try send(.set, ["----": D.aeReference(note.property(.body)), "data": D.aeText(html)]) {
             try self.writableNotesFolder(note.parent)
+            try validate?()
             try self.checkedNote(note, writing: true)
             guard try !self.metadata(.passwordProtected, note).bool(),
                   try self.metadata(.body, note).text().utf8.elementsEqual(expectedHTML.utf8),
