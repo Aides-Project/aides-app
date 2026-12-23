@@ -79,6 +79,9 @@ struct ComponentContextRead: Sendable {
                !url.hasPrefix(origin + "/") { return false }
             switch adapter {
             case "host":
+                if AppleHost.matches(exec),
+                   (try? AppleHost.selection(op,caller:"agent",binding:binding,settings:settings,
+                                             state:state,cloud:!local)) == nil { return false }
                 if SystemSamplingHost.matches(exec),
                    (try? SystemSamplingHost.selection(settings, state:state, cloud:!local)) == nil { return false }
                 guard current, !child, local || (explicit && binding.eligible && !FilePlanning.supports(exec)),
