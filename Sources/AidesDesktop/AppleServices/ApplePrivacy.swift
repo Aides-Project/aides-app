@@ -19,7 +19,8 @@ enum ApplePrivacy {
             return operation == "pick" || desktop.allows("personal-information.photos-library",
                                                         "NSPhotoLibraryUsageDescription", "NSPhotoLibraryAddUsageDescription")
         case "apple.maps":
-            return operation != "locate" || desktop.allows("personal-information.location", "NSLocationUsageDescription")
+            return operation != "locate" || desktop.allows("personal-information.location",
+                                                           "NSLocationUsageDescription", "NSLocationWhenInUseUsageDescription")
         case "apple.notes", "apple.pages", "apple.numbers", "apple.keynote":
             return desktop.allows("automation.apple-events", "NSAppleEventsUsageDescription")
         case "apple.weather":

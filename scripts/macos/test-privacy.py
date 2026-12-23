@@ -21,6 +21,8 @@ for profile in ["calendar", "reminders", "contacts", "photos", "pages", "numbers
     if ApplePrivacy.permits(profile: "apple." + profile) { print(profile) }
 }
 if ApplePrivacy.permits(profile: "apple.maps", operation: "locate") { print("locate") }
+precondition(ApplePrivacy.permits(profile: "apple.maps", operation: "search"))
+precondition(ApplePrivacy.permits(profile: "apple.maps", operation: "route"))
 if CommandLine.arguments.contains("--location-descriptions") {
     for key in ["NSLocationUsageDescription", "NSLocationWhenInUseUsageDescription"] {
         print(Bundle.main.object(forInfoDictionaryKey: key) as? String ?? "absent")
@@ -148,6 +150,17 @@ class DesktopSignature(unittest.TestCase):
                 privacy["verify"](app)
 
             metadata = plistlib.loads(info.read_bytes())
+            for key in ("NSLocationUsageDescription", "NSLocationWhenInUseUsageDescription"):
+                with self.subTest(missing=key):
+                    incomplete = metadata.copy()
+                    del incomplete[key]
+                    info.write_bytes(plistlib.dumps(incomplete))
+                    sign(app, True)
+                    # Localized strings alone must never satisfy the signed runtime check.
+                    self.assertEqual(probe(exe, "zh-Hans")[:-1], [name for name in results[:-1] if name != "locate"])
+                    with self.assertRaisesRegex(ValueError, "location"):
+                        privacy["verify"](app)
+
             metadata["AidesMusicKitEnabled"] = True
             info.write_bytes(plistlib.dumps(metadata))
             sign(app, True)
