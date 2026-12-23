@@ -106,7 +106,7 @@ enum L10n {
     }
 
     private static let placeholder = try! NSRegularExpression(pattern: #"\[\[([1-9][0-9]*)\]\]"#)
-    static let interfaceFiles = ["zh-Hans", "Models.zh-Hans", "Chat.zh-Hans", "AreaNavigation.zh-Hans", "Renderer.zh-Hans", "Storage.zh-Hans", "Notion.zh-Hans", "ManualAccounts.zh-Hans"]
+    static let interfaceFiles = ["zh-Hans", "Models.zh-Hans", "Chat.zh-Hans", "AreaNavigation.zh-Hans", "Renderer.zh-Hans", "Storage.zh-Hans", "Notion.zh-Hans", "ManualAccounts.zh-Hans", "Decisions.zh-Hans", "ResourceChoices.zh-Hans"]
     private static let interface = interfaceFiles.reduce(into: [String: String]()) { result, file in
         result.merge(load(file)) { first, _ in first }
     }
