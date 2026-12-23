@@ -99,11 +99,23 @@ export function downloads(env,request=fetch,pause=delay) {
       }
       throw new Error('Public read-back failed for '+path)
     },
-    async notes(url) {
-      requireValid(/^https:\/\/aides\.dev\/changelog\/\d+\.\d+\.\d+$/.test(url),'Unexpected notes path')
-      const r=await request(url,{redirect:'error',signal:AbortSignal.timeout(30000)})
-      requireValid(r.status===200 && r.headers.get('Content-Type')?.split(';')[0]==='text/html'
-        && (await read(r,2*1024*1024)).includes(url.split('/').at(-1)),'Publish matching release notes before the DMG')
-    }
+    notes: url => checkNotes(url,request)
+  }
+}
+
+// No credentials or redirects. A generic success page can link to the new
+// version in its footer while still showing the previous release's content.
+export async function checkNotes(url,request=fetch) {
+  requireValid(/^https:\/\/aides\.dev\/changelog\/\d+\.\d+\.\d+$/.test(url),'Unexpected notes path')
+  const version=url.split('/').at(-1)
+  for (const [language,link] of [['en',url],['zh-Hans',url.replace('/changelog/','/zh/changelog/')]]) {
+    const r=await request(link,{redirect:'error',signal:AbortSignal.timeout(30000)})
+    const reason='Publish matching '+language+' release notes before the DMG'
+    requireValid(r.status===200 && r.headers.get('Content-Type')?.split(';')[0]==='text/html',reason)
+    const html=(await read(r,2*1024*1024)).toString('utf8')
+    const title=html.match(/<title>([^<]+)<\/title>/)?.[1]??''
+    requireValid(html.includes('<html lang="'+language+'"') &&
+      html.includes('<link rel="canonical" href="'+link+'"') &&
+      title.split(/[^\d.]+/).includes(version),reason)
   }
 }

@@ -84,7 +84,13 @@ function environment(t,githubOnly=false,old=githubOnly?fixture(t,'0.7.4',16,true
       }
       return new Response(obj.bytes,{headers:{'Content-Type':obj.type,'Content-Length':String(obj.bytes.length)}})
     }
-    if (url.startsWith('https://aides.dev/changelog/')) return new Response(url,{headers:{'Content-Type':'text/html'}})
+    if (url.startsWith('https://aides.dev/changelog/')||url.startsWith('https://aides.dev/zh/changelog/')) {
+      assert.equal(options.redirect,'error')
+      assert.equal(headers.Authorization,undefined)
+      const language=url.includes('/zh/')?'zh-Hans':'en'
+      const body=`<html lang="${language}"><title>Aides ${url.split('/').at(-1)}</title><link rel="canonical" href="${url}"></html>`
+      return new Response(state.notes?.(body,language)??body,{headers:{'Content-Type':'text/html'}})
+    }
     if (url.startsWith(api+'/commits/')) return json({sha:state.tagMoved?'b'.repeat(40):commit})
     if (url===api+'/releases/latest') {
       assert.equal(headers.Authorization,'Bearer example')
@@ -347,5 +353,22 @@ test('0.8.1 requires the signed 0.8.0 (17) predecessor in planning and at promot
     assert.deepEqual(env.saved.at(-1).map(x=>x.bytes),[input.xml,input.record])
     assert.equal(env.writes.filter(x=>x==='GitHub latest').length,1)
     await assert.rejects(env.run(input),/increase/)
+  }
+})
+
+test('both matching localized changelogs must be public before production writes',async t=>{
+  const {input}=fixture(t,'0.8.1',18)
+  for (const patch of [
+    (html,lang)=>lang==='zh-Hans'?'unavailable':html,
+    html=>html.replace('lang="en"','lang="zh-Hans"'),
+    html=>html.replace('Aides 0.8.1','Aides 0.8.10'),
+    html=>html.replace('Aides 0.8.1','Aides 0.8.0'),
+    html=>html.replace('changelog/0.8.1','changelog/0.8.0')
+  ]) {
+    const env=environment(t,false,fixture(t,'0.8.0',17,true))
+    env.notes=patch
+    await assert.rejects(env.run(input),/release notes/)
+    assert.deepEqual(env.writes,[])
+    assert.equal(env.draft,null)
   }
 })
