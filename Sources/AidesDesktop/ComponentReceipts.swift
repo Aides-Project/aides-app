@@ -109,7 +109,7 @@ final class ComponentReceiptInbox {
                 let devices = DecisionDevices(row)
                 guard !info.needsReview, row["needsReview"] == nil || row["needsReview"]?.boolValue != nil,
                       !row.flag("needsReview") || devices.origin != nil else { return nil }
-                return Item(id: id, status: status, operation: row.text("operation"), summary: row.text("summary"),
+                return Item(id: id, status: status, operation: row.text("operation"), summary: row.appleGatewayNotice ?? row.text("summary"),
                             detail: row.flag("needsReview") ? nil : row["review"], binding: page, source: info.label,
                             timestamp: row["timestamp"]?.intValue.map { Date(timeIntervalSince1970: Double($0)) },
                             expires: row["expires"]?.intValue.map { Date(timeIntervalSince1970: Double($0)) },
@@ -199,6 +199,7 @@ final class ComponentReceiptInbox {
             case "unknown": message = L10n.text("Check the destination before taking further action. Aides will not send this again.")
             default: throw ServerError.invalidResponse
             }
+            if let notice = response.appleGatewayNotice { message = notice }
         } catch {
             if !Task.isCancelled { message = Self.failure(error) }
         }
@@ -351,7 +352,7 @@ struct ComponentReceipts: View {
                                         Text(Date(timeIntervalSince1970: Double(time)), format: .dateTime.month().day().hour().minute())
                                             .desktopUIFont(.callout).foregroundStyle(.secondary)
                                     }
-                                    Text(row.text("status") == "ok" ? L10n.text("Completed") : L10n.lookup(row.text("status").capitalized))
+                                    Text(row.appleGatewayNotice ?? (row.text("status") == "ok" ? L10n.text("Completed") : L10n.lookup(row.text("status").capitalized)))
                                 }
                                 DecisionLabels(lines: DecisionDevices(row).labels(in: workspace))
                             }

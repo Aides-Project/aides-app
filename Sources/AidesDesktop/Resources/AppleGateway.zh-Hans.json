@@ -1,0 +1,10 @@
+{
+  "Partially completed. Check the destination before taking further action.": "部分操作已完成。请先在目标位置核对结果。",
+  "The operation timed out on the selected Mac.": "在所选 Mac 上执行操作超时。",
+  "Unlock the selected Mac to continue.": "请解锁所选 Mac 后继续。",
+  "Sign in and open Aides on the selected Mac.": "请在所选 Mac 上登录并打开 Aides。",
+  "This service is unavailable on the selected Mac.": "所选 Mac 上无法使用此服务。",
+  "Check access on the selected Mac and select the source again.": "请在所选 Mac 上检查权限，随后重新选择来源。",
+  "The selected Mac is busy. Try again later.": "所选 Mac 正忙，请稍后重试。",
+  "This request exceeds the size limit.": "请求超过大小限制。"
+}
