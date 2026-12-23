@@ -21,7 +21,8 @@ enum HostFileSelection {
     }
 
     static func edit(_ raw: CJ, prior: CJ, binding: ComponentBinding, registry: ComponentRegistry,
-                     fields: inout [String:CJ], metricResource: String? = nil, target: UUID? = nil) throws {
+                     fields: inout [String:CJ], metricResource: String? = nil, target: UUID? = nil,
+                     selected: [String:ComponentFileGrant] = [:]) throws {
         var values = try grants(prior)
         let tokens = raw["fileTokens"]?.objectValue ?? [:]
         let removed = Set(raw["revokeFiles"]?.strings ?? [])
@@ -30,10 +31,15 @@ enum HostFileSelection {
         for role in removed { values[role] = nil }
         for (role, token) in tokens {
             guard let key = token.uuid else { throw ComponentAdapterError.invalid }
-            let url = registry.data.appending(path: key.uuidString + ".file-grant")
-            let data = try LocalImport.read(url, limit: 16384)
-            try FileManager.default.removeItem(at: url)
-            let grant = try JSONDecoder().decode(ComponentFileGrant.self, from: data)
+            let grant: ComponentFileGrant
+            if let resolved = selected[role] {
+                grant = resolved
+            } else {
+                let url = registry.data.appending(path: key.uuidString + ".file-grant")
+                let data = try LocalImport.read(url, limit: 16384)
+                try FileManager.default.removeItem(at: url)
+                grant = try JSONDecoder().decode(ComponentFileGrant.self, from: data)
+            }
             let pin = grant.pin
             let selected = pin.name.map { pin.root.appending(path: $0) } ?? pin.root
             let workspace = registry.workspace.resolvingSymlinksInPath().standardizedFileURL.path.lowercased() + "/"
@@ -49,18 +55,17 @@ enum HostFileSelection {
                   try ComponentFilePin.choose(selected, directory: pin.name == nil) == pin
             else { throw ComponentAdapterError.denied }
             if let metric = grant.metric {
-                guard let target, metricResource == grant.resource, metric.isValid,
+                guard target != nil, metricResource == grant.resource, metric.isValid,
                       role == "source", grant.actions == ["metric"], pin.version != nil,
                       pin.name?.lowercased().hasSuffix(".xlsx") == true,
                       (1...FormatRegistration.maxBytes).contains(pin.size) else { throw ComponentAdapterError.denied }
-                // Seal even a new binding (no ID at picker time) to the final host and connector.
-                values[role] = ComponentFileGrant(pin: pin, actions: grant.actions, resource: grant.resource,
-                    installation: grant.installation, area: grant.area, entry: grant.entry, binding: binding.id,
-                    issued: grant.issued, metric: metric, target: target)
             } else {
                 guard metricResource == nil, grant.actions.isSubset(of: actions) else { throw ComponentAdapterError.denied }
-                values[role] = grant
             }
+            // Seal even a new binding (no ID at picker time) to the final host and connector.
+            values[role] = ComponentFileGrant(pin: pin, actions: grant.actions, resource: grant.resource,
+                installation: grant.installation, area: grant.area, entry: grant.entry, binding: binding.id,
+                issued: grant.issued, metric: grant.metric, target: target)
         }
         if !values.isEmpty {
             if let metricResource {
