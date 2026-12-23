@@ -93,9 +93,16 @@ struct TranslationSpec: Sendable {
         func lines(_ prefix: String, _ body: String?) {
             guard let body else { return }
             let normalized = body.replacingOccurrences(of:"\r\n",with:"\n").replacingOccurrences(of:"\r",with:"\n")
+            var fence: String?
             for (i,line) in normalized.split(separator:"\n",omittingEmptySubsequences:false).enumerated() {
                 let key = prefix + String(i)
-                if wanted.contains(key) { found[key] = String(line) }
+                let start = line.drop(while: { $0 == " " || $0 == "\t" })
+                let marker = ["```","~~~"].first(where: { start.hasPrefix($0) })
+                // A single-line translation must never include part of a code block.
+                if let marker {
+                    if fence == nil { fence = marker }
+                    else if marker == fence { fence = nil }
+                } else if fence == nil && wanted.contains(key) { found[key] = String(line) }
             }
         }
         switch format {
@@ -138,7 +145,8 @@ struct TranslationUnit: Sendable {
         pattern: #"(?i)`[^`]*`|(?:[a-z][a-z0-9+.\-]{0,24}://|www\.)[^\s<>]+|[\w.+\-]{1,128}@[\w.\-]+|\$?\{\{?[^{}]*\}\}?|<[^<>]+>|%(?:\d+\$)?[-+0-9.]*[a-z@%]|\d+(?:[.,:/-]\d+)*|[*_~#\[\]\t]+|^ +|(?<! ) +$"#)
 
     init(id: String, index: Int, source: String) throws {
-        guard !source.contains("⟦"), !source.contains("⟧"), !source.contains("```") else {
+        guard !source.contains("⟦"), !source.contains("⟧"), !source.contains("```"),
+              source.filter({ $0 == "`" }).count.isMultiple(of:2) else {
             throw ComponentAdapterError.invalid
         }
         _ = try ContentUse.screen(source)
@@ -203,9 +211,13 @@ struct TranslationPlan: Sendable {
         Use relevant glossary terms. Preserve each ⟦n.m⟧ token exactly once, in order.
         Return only JSON {"items":[{"id":0,"text":"…"}]} with exactly the original IDs, in order.
         """
+        let terms = spec.glossary.filter { pair in
+            guard let from = pair["source"]?.stringValue else { return false }
+            return selected.contains { $0.masked.range(of:from,options:.caseInsensitive) != nil }
+        }
         let body = CJ.object(["items":.array(selected.map {
             .object(["id":.int($0.index),"text":.string($0.masked)])
-        }),"glossary":.array(spec.glossary)])
+        }),"glossary":.array(terms)])
         let message = String(decoding:try JSONEncoder.sortedComponent(body),as:UTF8.self)
         context = ModelContext(applicationInstructions:instruction,currentMessage:.init(role:.user,text:message,localOnly:local))
         guard try context.inputBytes() <= 32 << 10 else { throw ComponentAdapterError.limit }
@@ -215,6 +227,7 @@ struct TranslationPlan: Sendable {
     func result(_ output: ModelOutput) throws -> CJ {
         guard output.text.utf8.count <= 64 << 10, (0...spec.limit).contains(output.outputTokens ?? 0),
               (0...131072).contains(output.inputTokens ?? 0) else { throw ComponentAdapterError.limit }
+        if output.outputTokens == nil, output.text.utf8.count > spec.limit * 4 { throw ComponentAdapterError.limit }
         let document = try? ComponentJSONDocument.decode(Data(output.text.utf8),path:"translation",maxDepth:4)
         let rows = document?["items"]?.arrayValue ?? []
         let ids = rows.compactMap { $0["id"]?.intValue }

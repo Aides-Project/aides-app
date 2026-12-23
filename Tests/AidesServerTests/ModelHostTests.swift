@@ -2,7 +2,6 @@
 import AidesCore
 @testable import AidesExecution
 import Foundation
-import Synchronization
 import Testing
 @testable import AidesServer
 
@@ -130,6 +129,25 @@ struct ModelHostTests {
         let bytes = try state.workspaceSnapshot()
         #expect(!String(decoding:bytes,as:UTF8.self).contains("Welcome"))
         #expect(!String(decoding:bytes,as:UTF8.self).contains("欢迎"))
+    }
+
+    @Test func debugGlossaryThroughLiveGateway() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let f = try await Fixture(root)
+        let fixture = ModelProfile(name:"Fixture",kind:.mock,endpoint:"",model:"translation-fixture")
+        try await f.service.store.update { $0.app.models.append(fixture) }
+        let id = UUID()
+        let pending = try await f.call(id,changes:[
+            "model":.id(fixture.id),"destination":.string("local"),
+            "glossary":.array([.object(["source":.string("Welcome"),"target":.string("欢迎")])])])
+        #expect(pending["status"] == .string("waiting"))
+        let result = try await f.service.invokePage(.object([
+            "action":.string("approve"),"binding":.id(f.page.id),"version":.int(f.page.version),
+            "area":.id(f.page.area),"approval":.id(id),"allow":.bool(true),"hostCapabilities":HostCapability.advertisement
+        ]),device:f.device.id)
+        #expect(result["data"]?["items"]?.list.first?["text"] == .string("欢迎 {{person}}"))
+        #expect(result["data"]?["reported"] == .bool(false))
     }
 
     @Test func deniedUnavailableReplacedAndLocalOnly() async throws {

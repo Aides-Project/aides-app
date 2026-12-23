@@ -29,6 +29,20 @@ struct TranslationTests {
         #expect(result["reported"] == .bool(true))
     }
 
+    @Test func onlyRelevantGlossaryAndNoFencedCode() throws {
+        let test = try plan(["glossary":.array([
+            .object(["source":.string("Welcome"),"target":.string("欢迎")]),
+            .object(["source":.string("UNSELECTED"),"target":.string("hidden")])])])
+        let wire = test.context.currentMessage.text
+        #expect(wire.contains("欢迎") && !wire.contains("hidden"))
+        #expect(throws:ComponentAdapterError.invalid) {
+            try plan(["text":.string("```swift\nlet secret = 1\n```"),"selection":.array([.string("t1")])])
+        }
+        #expect(throws:ComponentAdapterError.limit) {
+            try test.result(.init(text:String(repeating:"a",count:513),inputTokens:nil,outputTokens:nil))
+        }
+    }
+
     @Test func partialUntrustedResponses() throws {
         let test = try plan(["selection":.array([.string("t0"),.string("t1")]),"text":.string("Hello\nGoodbye")])
         func statuses(_ raw: String) throws -> [String] {
