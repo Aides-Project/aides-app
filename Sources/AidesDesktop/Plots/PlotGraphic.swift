@@ -49,9 +49,8 @@ struct PlotGraphic: View {
 
     private func render(_ context: inout GraphicsContext, size: CGSize) {
         func ticks(_ axis: ClosedRange<Double>) -> [GraphicsContext.ResolvedText] {
-            (0...4).map { i in
-                let n = axis.lowerBound + (axis.upperBound-axis.lowerBound) * Double(i)/4
-                let text = Text(verbatim:String(format:"%.5g",n))
+            PlotViewport.ticks(axis).map { label in
+                let text = Text(verbatim:label)
                     .font(typography.uiFont(.caption).monospacedDigit()).foregroundColor(palette.text.color)
                 return context.resolve(text)
             }
@@ -160,9 +159,12 @@ struct PlotGraphic: View {
                 }
             }
             if !data.intersections.isEmpty {
-                Label(markerLabel + " · " + String(data.intersections.count),systemImage:"circle.circle")
-                if data.intersections.count <= 4 {
-                    Text(verbatim:data.intersections.map { String(format:"(%.6g, %.6g)", $0.x, $0.y) }.joined(separator:"   "))
+                let visible = data.intersections.filter(viewport.contains)
+                Label(markerLabel + " · " + viewport.markerCount(data),systemImage:"circle.circle")
+                if (1...4).contains(visible.count) {
+                    let xs = PlotViewport.labels(visible.map(\.x),minimum:6)
+                    let ys = PlotViewport.labels(visible.map(\.y),minimum:6)
+                    Text(verbatim:visible.indices.map { "(\(xs[$0]), \(ys[$0]))" }.joined(separator:"   "))
                         .fixedSize(horizontal:false,vertical:true)
                 }
             }

@@ -105,7 +105,7 @@ struct PresentationPlot: View {
                         selection:point,height:max(210,typography.uiSize * 17))
                 .padding(10).background(palette.surface.color,in:RoundedRectangle(cornerRadius:10))
                 .accessibilityElement(children:.ignore).accessibilityLabel(title)
-                .accessibilityValue(data.series.map(\.name).joined(separator:", ") + ". " + markers + ": " + String(data.intersections.count))
+                .accessibilityValue(data.series.map(\.name).joined(separator:", ") + ". " + markers + ": " + viewport.markerCount(data))
                 .accessibilityHint(L10n.text("Expand the data table to inspect all coordinates."))
             DisclosureGroup(L10n.text("Axis ranges")) {
                 PlotRangeForm(viewport:viewport) { custom = $0 }.id(viewport.values)
