@@ -5,6 +5,34 @@ import Testing
 @testable import AidesServer
 
 struct AccountPauseRuntimeTests {
+    @Test func legacyPickerFloorOnlyFencesThePausedConnection() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let f = try await AccountFixture(root)
+        let primary = try await f.connect(), other = try await f.connect()
+        let (a, _) = try await f.bind(primary, in:f.area)
+        let (b, _) = try await f.bind(other, in:f.area)
+        let registry = ComponentRegistry(workspace: f.service.host.directory)
+        try LocalImport.makeDirectory(registry.data)
+        let key = UUID()
+        try Data("synthetic".utf8).write(to:registry.data.appending(path:key.uuidString + ".directory"))
+        func validate(_ state:ServerState, _ binding:ComponentBinding) throws {
+            var snapshot = state
+            let raw = try #require(snapshot.components.settings[binding.id])
+            _ = try snapshot.consumeResource(key,role:"directory",device:f.owner.id,binding:binding,raw:raw,registry:registry)
+        }
+        let before = await f.service.store.snapshot()
+        try validate(before,a)
+        let owner = try #require(before.accounts.links[primary.id]?.account)
+        for paused in [true,false] {
+            _ = try await f.manage("pauseAccount",["account":.id(owner),"connection":.id(primary.id),
+                                                   "workspaceID":.id(primary.workspace),"paused":.bool(paused)])
+            let latest = await f.service.store.snapshot()
+            #expect(throws: (any Error).self) { try validate(latest,a) }
+            try validate(latest,b)
+        }
+    }
+
     @Test func pauseDuringAnAuthorizedReadDropsLateResponsesEvenAfterImmediateResume() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

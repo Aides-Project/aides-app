@@ -138,9 +138,14 @@ extension ServerState {
         try ResourceChoice.host(device, in: self)
         let suffix = role == "directory" ? ".directory" : ".file-grant"
         let handoff = registry.data.appending(path: key.uuidString + suffix)
+        var floor = context.resourceHandoffFloor
+        for id in [components.settings[binding.id]?["connection"]?.uuid, raw["connection"]?.uuid].compactMap({ $0 }) {
+            try requireActiveConnection(id)
+            if let changed = context.connectionHandoffFloors[id] { floor = max(floor, changed) }
+        }
         guard let paired = app.devices.first(where: { $0.id == device }),
               let created = try? handoff.resourceValues(forKeys: [.creationDateKey]).creationDate,
-              created >= max(paired.createdAt, context.resourceHandoffFloor),
+              created >= max(paired.createdAt, floor),
               (0..<120).contains(-created.timeIntervalSinceNow)
         else { throw Abort(.forbidden) }
         return nil
