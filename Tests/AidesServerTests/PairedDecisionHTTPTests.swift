@@ -26,8 +26,7 @@ private actor DecisionPeer {
 
     func stop() {
         try? input.fileHandleForWriting.close()
-        if child.isRunning { child.terminate() }
-        child.waitUntilExit()
+        stopLoopbackServer(child)
     }
 
     func send(_ path:String, _ body:CJ? = nil, method:String? = nil) throws -> CJ {
