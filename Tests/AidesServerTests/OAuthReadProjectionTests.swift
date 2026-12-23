@@ -38,6 +38,15 @@ struct OAuthReadProjectionTests {
         }
     }
 
+    @Test func signedFieldsMatchExactDecodedNames() throws {
+        let expected = CJ.object(["Key": .string("allowed")])
+        #expect(try project(#"{"\u004Bey":"allowed"}"#, fields: ["Key"]) == expected)
+        // The Kelvin sign is canonically equivalent to ASCII K in Swift.
+        #expect(throws: ComponentAdapterError.invalid) {
+            try project(#"{"\u212Aey":"other"}"#, fields: ["Key"])
+        }
+    }
+
     @Test func independentBudgets() throws {
         func fields(_ names: [String], length: Int) throws -> String {
             let values = Dictionary(uniqueKeysWithValues: names.map { ($0, String(repeating: "x", count: length)) })

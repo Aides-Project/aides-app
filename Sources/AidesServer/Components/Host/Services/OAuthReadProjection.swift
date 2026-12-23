@@ -13,12 +13,17 @@ enum OAuthReadProjection {
             throw ComponentAdapterError.invalid
         }
         guard (1...32).contains(fields.count), Set(fields).count == fields.count,
-              let object = try? ComponentJSONDocument.decode(response.body, path: "service", maxDepth: 16)
+              let object = try? ComponentJSONDocument.decode(response.body, path: "service", maxDepth: 16).objectValue
         else { throw ComponentAdapterError.invalid }
         let credentials = [secret.access, secret.refresh].compactMap { $0 }
         var allowed = [String: CJ]()
         for field in fields {
-            guard let value = object[field] else { throw ComponentAdapterError.invalid }
+            // Swift dictionary lookup accepts canonically equivalent names.
+            // Only the exact signed field is authorized for disclosure.
+            guard let index = object.index(forKey: field), object[index].key.utf8.elementsEqual(field.utf8) else {
+                throw ComponentAdapterError.invalid
+            }
+            let value = object[index].value
             switch value {
             case .string(let text):
                 guard text.utf8.count <= 8 << 10 else { throw ComponentAdapterError.limit }
