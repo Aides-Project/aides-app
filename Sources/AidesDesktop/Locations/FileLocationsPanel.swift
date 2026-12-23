@@ -34,8 +34,8 @@ struct FileLocationsPanel<Organizer: View>: View {
                     FileLocationSession(scope:scope,client:client,device:device,connected:{
                         ChatSession(workspace) == session && workspace.currentWorkspaceID == id &&
                             client.filesPage(binding) == page
-                    },send:{ call in
-                        try await workspace.authenticated().post(["file-locations"],body:call)
+                    },send:{ call, waitingForApple in
+                        try await workspace.authenticated().post(["file-locations"], body:call, waitingForApple:waitingForApple)
                     })
                 }.id(session).id(binding.fieldID)
             } else {

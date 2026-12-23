@@ -2,6 +2,15 @@ import AidesCore
 import Foundation
 import Observation
 
+extension FileLocationRequest {
+    /// Other device actions return a review first. Only the later approval
+    /// waits for execution, through the normal component page transport.
+    func waitsForApple(at location: FileLocation?) -> Bool {
+        guard let location, location.id == reference, location.provider == .apple else { return false }
+        return action == .browse || action == .details
+    }
+}
+
 struct LocationReview: Identifiable {
     let request: FileLocationRequest
     let page: ComponentJSON
@@ -14,7 +23,7 @@ struct LocationReview: Identifiable {
 /// data lives on this lease, apart from declarative results and chat history.
 @MainActor @Observable
 final class FileLocationSession {
-    typealias Send = @MainActor (FileLocationRequest) async throws -> FileLocationReply
+    typealias Send = @MainActor (FileLocationRequest, Bool) async throws -> FileLocationReply
     private let scope: LocationScope
     private let client: ComponentClient
     private let device: UUID
@@ -57,6 +66,14 @@ final class FileLocationSession {
         guard current, let location, [.onedrive,.webdav,.googledrive].contains(location.provider),
               let page = try? scope.reviewPage(location.id.page,location:location,client:client) else { return nil }
         return page.fieldID
+    }
+
+    convenience init(scope: LocationScope, client: ComponentClient, device: UUID,
+                     connected: @escaping @MainActor () -> Bool,
+                     send: @escaping @MainActor (FileLocationRequest) async throws -> FileLocationReply) {
+        self.init(scope: scope, client: client, device: device, connected: connected) { call, _ in
+            try await send(call)
+        }
     }
 
     init(scope: LocationScope, client: ComponentClient, device: UUID,
@@ -124,7 +141,7 @@ final class FileLocationSession {
         let start = sequence
         do {
             try check()
-            let rows = try scope.authorized(await send(scope.list()))
+            let rows = try scope.authorized(await send(scope.list(), false))
             guard start == sequence, !Task.isCancelled else { return }
             try check()
             if let location, !rows.contains(location) {
@@ -194,7 +211,7 @@ final class FileLocationSession {
 
     private func dispatch(_ call: FileLocationRequest) {
         launch(call.action) {
-            let result = try await self.send(call)
+            let result = try await self.send(call, call.waitsForApple(at: self.location))
             try self.check()
             if result.status == .waiting {
                 try await self.inspect(result,call:call)

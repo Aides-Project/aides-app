@@ -58,13 +58,41 @@ struct AppleRequestTimeoutTests {
         await client.refresh()
         _ = try await client.pageRequest("invoke", binding: page, fields: ["operation": .string("translate")])
         _ = try await client.pageRequest("invoke", binding: page, fields: ["operation": .string("translate-text")])
+        _ = try await client.pageRequest("invoke", binding: page, fields: ["operation": .string("download")])
         _ = try await client.pageRequest("approve", binding: page,
             fields: ["approval": approval, "allow": .bool(true), "reviewDigest": .string(String(repeating: "d", count: 64))])
         for action in ["pickup", "inspect", "cancel"] {
             _ = try await client.pageRequest("approve", binding: page, fields: ["approval": approval, action: .bool(true)])
         }
         _ = try await client.pageRequest("approve", binding: page, fields: ["approval": approval, "allow": .bool(false)])
-        #expect(budgets == [false, apple, false, apple, false, false, false, false])
+        #expect(budgets == [false, apple, false, false, apple, false, false, false, false])
+    }
+
+    @Test func pairedLocationReadsAndCopyInspectionUseTheExactAppleTarget() {
+        func root(_ provider: FileLocationProvider) -> FileLocation {
+            .init(reference: .init(workspace: workspace, area: area, page: UUID(), binding: UUID(), revision: "v"),
+                  provider: provider, name: "Work", device: UUID(), root: "Work", status: .available,
+                  actions: [.browse, .details, .preview, .create])
+        }
+        let selected = root(.apple), other = root(.apple), drive = root(.onedrive)
+        for action in FileLocationAction.allCases {
+            let request = FileLocationRequest(workspace: workspace, area: area, reference: selected.id, action: action)
+            #expect(request.waitsForApple(at: selected) == (action == .browse || action == .details))
+            #expect(!request.waitsForApple(at: other))
+            #expect(!FileLocationRequest(workspace: workspace, area: area, reference: drive.id, action: action)
+                .waitsForApple(at: drive))
+        }
+        let copy = FileCopyRequest.prepare(.init(source: other.id, item: "ticket", target: selected.id, name: "Report"))
+        #expect(copy.waitsForApple(at: selected))
+        #expect(!copy.waitsForApple(at: other))
+        #expect(!FileCopyRequest.prepare(.init(source: selected.id, item: "ticket", target: drive.id, name: "Report"))
+            .waitsForApple(at: drive))
+        let id = UUID()
+        for action in [FileCopyRequest.approve(workspace: workspace, id: id, approval: "approved"),
+                       .cancel(workspace: workspace, id: id), .status(workspace: workspace, id: id),
+                       .pending(workspace: workspace, area: area, project: nil)] {
+            #expect(!action.waitsForApple(at: selected))
+        }
     }
 
     @Test func legacyHostCannotDispatchOrFallBack() async {

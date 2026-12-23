@@ -382,9 +382,14 @@ final class ComponentClient {
         var waitingForApple = false
         if item?["hostRequirements"]?["apple"] != nil, let connector = binding["connector"],
            let apple = bindings.first(where: { $0["id"] == connector })?["apple"],
-           apple["profile"]?.stringValue != nil {
-            if action == "invoke", let operation = body["operation"]?.stringValue {
-                waitingForApple = apple.strings("actions").contains(operation)
+           let profile = apple["profile"]?.stringValue {
+            if action == "invoke", let operation = body["operation"]?.stringValue,
+               apple.strings("actions").contains(operation),
+               let route = AppleRoute.resolve(profile: profile, operation: operation) {
+                // A request for review returns immediately. Only direct reads
+                // and approved operations wait for the broker.
+                waitingForApple = !route.requiresApproval &&
+                    (!route.effects.contains("outbound") || body["readOnly"] == .bool(true))
             } else if action == "approve", body["allow"] == .bool(true),
                       body["inspect"] == nil, body["pickup"] == nil, body["cancel"] == nil {
                 waitingForApple = true

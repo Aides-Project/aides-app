@@ -43,6 +43,15 @@ struct FileCopyInboxButton: View {
     }
 }
 
+extension FileCopyRequest {
+    /// Only destination inspection is synchronous. After approval the host
+    /// runs the copy in the background and both devices poll for its receipt.
+    func waitsForApple(at location: FileLocation?) -> Bool {
+        guard case .prepare(let plan) = self, let location else { return false }
+        return location.id == plan.target && location.provider == .apple
+    }
+}
+
 private struct FileCopySheet: View {
     let workspace: Workspace
     let session: ChatSession
@@ -298,14 +307,16 @@ private struct FileCopySheet: View {
 
     private func request(_ body: FileCopyRequest) async throws -> FileCopyReply {
         guard connected else { throw CancellationError() }
-        let result: FileCopyReply = try await workspace.authenticated().post(["file-copy"],body:body)
+        let result: FileCopyReply = try await workspace.authenticated().post(
+            ["file-copy"], body:body, waitingForApple:body.waitsForApple(at:target))
         guard connected, !Task.isCancelled else { throw CancellationError() }
         return result
     }
 
     private func list(_ body: FileLocationRequest) async throws -> FileLocationReply {
         guard connected else { throw CancellationError() }
-        let result: FileLocationReply = try await workspace.authenticated().post(["file-locations"],body:body)
+        let result: FileLocationReply = try await workspace.authenticated().post(
+            ["file-locations"], body:body, waitingForApple:body.waitsForApple(at:target))
         guard connected, !Task.isCancelled else { throw CancellationError() }
         return result
     }

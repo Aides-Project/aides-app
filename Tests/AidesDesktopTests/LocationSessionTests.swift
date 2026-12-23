@@ -58,7 +58,8 @@ struct LocationSessionTests {
         func session() async -> FileLocationSession {
             await client.refresh()
             let scope = LocationScope(workspace:workspace,area:area,project:nil)
-            let session = FileLocationSession(scope:scope,client:client,device:device,connected:{ self.connected }) { [self] call in
+            let session = FileLocationSession(scope:scope,client:client,device:device,connected:{ self.connected }) { [self] call, waitingForApple in
+                #expect(waitingForApple == (target != nil && (call.action == .browse || call.action == .details)))
                 requests.append(call)
                 guard let action = call.action else { return .init(status:.available,locations:[root]) }
                 if delay == action { return await withCheckedContinuation { continuation = $0 } }
