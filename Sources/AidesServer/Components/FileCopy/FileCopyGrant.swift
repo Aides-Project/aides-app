@@ -111,59 +111,91 @@ struct FileCopyGrant: Sendable {
         try scope.check(state)
         if let approver { try state.requirePairedDevice(approver) }
         let step = status == .reading ? readID : status == .writing ? writeID : nil
-        guard .now < deadline, let row = state.components.fileCopies?[id], row.workspace == scope.plan.source.workspace,
+        guard .now < deadline, state.context.copyApprovals[id]?.seal == seal,
+              let row = state.components.fileCopies?[id], row.workspace == scope.plan.source.workspace,
               row.origin == scope.origin, row.status == status, row.seal == seal, row.approver == approver,
               row.step == step, (approver != nil) == status.running else { throw ComponentAdapterError.denied }
     }
+
+    func involves(_ bindings: Set<UUID>) -> Bool {
+        [scope.plan.source,scope.plan.target].contains {
+            bindings.contains($0.binding) || bindings.contains($0.page)
+        }
+    }
+
+    /// Never retain a resolved location (or the grant) in a sleeping task.
+    static func scheduleExpiry(id: UUID, deadline: ContinuousClock.Instant, store: StateStore<ServerState>) {
+        Task { [weak store] in
+            do { try await Task.sleep(until:deadline,clock:.continuous) } catch { return }
+            while await store?.snapshot().context.copyApprovals[id]?.deadline == deadline {
+                do {
+                    try await store?.update { state in
+                        if state.context.copyApprovals[id]?.deadline == deadline { state.context.copyApprovals[id] = nil }
+                    }
+                    return
+                } catch {
+                    // The deadline already blocks use, including after a failed commit.
+                    do { try await Task.sleep(for:.seconds(30)) } catch { return }
+                }
+            }
+        }
+    }
 }
 
-/// The queue belongs to one App Server instance. Even a second server for
-/// the same workspace cannot resume a lease left by a previous process.
+/// Per-process rate limiter. Sensitive proposals belong exclusively to
+/// the volatile workspace context, so revocation can erase them atomically.
 actor FileCopyQueue {
-    private var grants = [UUID: FileCopyGrant]()
     private var attempts = [ContinuousClock.Instant]()
     private var preparing = 0
 
     func begin() throws {
         attempts.removeAll { $0 <= .now - .seconds(60) }
-        guard attempts.count < 12, preparing < 4, grants.count < 24 else { throw AppleFailure.busy }
+        guard attempts.count < 12, preparing < 4 else { throw AppleFailure.busy }
         attempts.append(.now)
         preparing += 1
     }
 
-    func finish(_ grant: FileCopyGrant?) {
-        preparing -= 1
-        if let grant {
-            grants[grant.id] = grant
-            let id = grant.id, expiry = grant.deadline
-            Task { [weak self] in
-                try? await Task.sleep(until:expiry,clock:.continuous)
-                await self?.remove(id)
-            }
-        }
-    }
-
-    func remove(_ id: UUID) { grants[id] = nil }
-    func lookup(_ id: UUID) -> FileCopyGrant? {
-        guard let grant = grants[id], .now < grant.deadline else { return nil }
-        return grant
-    }
-
-    func pending(area: UUID, project: UUID?, state: ServerState) -> [UUID] {
-        grants.values.compactMap { grant in
-            let scope = grant.scope.plan.source
-            guard scope.area == area, scope.project == project,
-                  (try? grant.check(state,status:.waiting,approver:nil)) != nil else { return nil }
-            return grant.id
-        }
-    }
+    func finish() { preparing -= 1 }
 }
 
 extension ServerState {
+    func lookupCopy(_ id: UUID) -> FileCopyGrant? {
+        guard let grant = context.copyApprovals[id], .now < grant.deadline else { return nil }
+        return grant
+    }
+
+    func pendingCopies(area: UUID, project: UUID?) -> [UUID] {
+        context.copyApprovals.values.compactMap { grant in
+            let scope = grant.scope.plan.source
+            guard scope.area == area, scope.project == project,
+                  (try? grant.check(self,status:.waiting,approver:nil)) != nil else { return nil }
+            return grant.id
+        }
+    }
+
+    mutating func revokeCopyApprovals(_ bindings: Set<UUID>) {
+        guard !bindings.isEmpty else { return }
+        for (id, grant) in context.copyApprovals where grant.involves(bindings) {
+            context.copyApprovals[id] = nil
+            guard let row = components.fileCopies?[id], row.seal == grant.seal else { continue }
+            // Once the destination has been dispatched, never promise that it did not write.
+            switch row.status {
+            case .waiting: components.fileCopies?[id]?.status = .expired
+            case .reading: components.fileCopies?[id]?.status = .denied
+            case .writing: components.fileCopies?[id]?.status = .unknown
+            default: continue
+            }
+            components.fileCopies?[id]?.step = nil
+        }
+    }
+
     mutating func registerCopy(_ grant: FileCopyGrant) throws {
         try grant.scope.check(self)
         var rows = components.fileCopies ?? [:]
-        guard rows[grant.id] == nil else { throw ComponentAdapterError.denied }
+        guard rows[grant.id] == nil, .now < grant.deadline else { throw ComponentAdapterError.denied }
+        context.copyApprovals = context.copyApprovals.filter { $0.value.deadline > .now }
+        guard context.copyApprovals.count < 24 else { throw AppleFailure.busy }
+        context.copyApprovals[grant.id] = grant
         rows = rows.filter { $0.value.created > Date.now.addingTimeInterval(-86400) }
         if rows.count >= 256, let oldest = rows.min(by: { $0.value.created < $1.value.created }) {
             rows.removeValue(forKey:oldest.key)
