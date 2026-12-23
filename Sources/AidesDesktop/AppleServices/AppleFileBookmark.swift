@@ -107,7 +107,7 @@ struct AppleFileBookmark: AppleBookmarkRecord {
 /// The local index contains only random handles, binding generation and expiry
 /// for pending choices. There are no names, URLs or bookmarks in defaults.
 actor AppleFileVault {
-    static let profiles = ["apple.files", "apple.pages", "apple.numbers", "apple.keynote"]
+    static let profiles = ["apple.files", "apple.pages", "apple.numbers", "apple.keynote", "apple.photos"]
 
     struct Item: Codable, Sendable {
         let grant: AppleFileGrant

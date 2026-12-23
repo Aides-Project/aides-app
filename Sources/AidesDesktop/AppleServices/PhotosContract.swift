@@ -117,6 +117,7 @@ enum PhotosOperation: Sendable {
         func text(_ key: String) throws -> String {
             guard let value = input[key]?.stringValue, (1...96).contains(value.utf8.count),
                   value.rangeOfCharacter(from: .controlCharacters) == nil,
+                  !value.unicodeScalars.contains(where: { $0.properties.isBidiControl }),
                   value == value.trimmingCharacters(in: .whitespacesAndNewlines)
             else { throw AppleFailure.invalid }
             return value
@@ -146,7 +147,7 @@ enum PhotosOperation: Sendable {
             let name = try text("name")
             guard FileAction.leaf(name), !name.hasPrefix("."), name.lowercased().hasSuffix(".jpg")
             else { throw AppleFailure.invalid }
-            try ComponentFilePin.validate(name)
+            guard (try? ComponentFilePin.validate(name)) != nil else { throw AppleFailure.invalid }
             self = .export(try reference(), name)
         case "import", "addtoalbum", "removefromalbum":
             try keys("id", "version")

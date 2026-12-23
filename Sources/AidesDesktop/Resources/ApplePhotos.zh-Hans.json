@@ -1,0 +1,13 @@
+{
+  "Single photo selection": "单张选取",
+  "Select one photo": "选择一张照片",
+  "Choose the receiving album": "选择要加入的相册",
+  "Choose the source album": "选择来源相册",
+  "Only regular albums are supported. Changes may sync through iCloud.": "仅支持普通相册。更改可能会通过 iCloud 同步。",
+  "Photo previews and classification": "照片预览与分类",
+  "Previews go to the requesting device. Classification runs on this Mac only when requested.": "预览图会发给请求设备。仅在你发起分类时，才会在这台 Mac 上进行分析。",
+  "Allow Apple Vision classification": "允许 Apple Vision 分类",
+  "Choose a folder for new JPEG copies. Synced folders may upload copies.": "选择保存 JPEG 副本的文件夹。同步文件夹可能上传这些副本。",
+  "Choose one downloaded image. Only a JPEG rendition will be retained temporarily.": "选择一张已下载的图片。仅临时保留转换后的 JPEG 图像。",
+  "The system may download the selected photo from iCloud. Location metadata will be removed.": "系统可能会从 iCloud 下载所选照片。将移除位置等元数据。"
+}
