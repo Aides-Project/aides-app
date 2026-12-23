@@ -22,8 +22,9 @@ extension LocalModelLibrary {
 }
 
 extension AidesService {
-    func configureLocalModel(_ input: LocalModelProfileChange) async throws -> AppState {
+    func configureLocalModel(_ input: LocalModelProfileChange, deviceID: UUID) async throws -> AppState {
         let snapshot = await store.snapshot()
+        try snapshot.requirePairedDevice(deviceID)
         guard let profile = snapshot.app.models.first(where: { $0.id == input.id && $0.supportsLocalFiles }),
               let variant = await localModels.variant(for: profile.model) else {
             throw Abort(.notFound, reason: "The MLX model is unavailable.")
@@ -41,8 +42,13 @@ extension AidesService {
             }
         }
         let result = try await change { state in
+            try state.requirePairedDevice(deviceID)
             guard let index = state.app.models.firstIndex(where: { $0.id == input.id && $0.supportsLocalFiles }) else {
                 throw Abort(.notFound, reason: "The MLX model is unavailable.")
+            }
+            guard state.app.models[index].model == profile.model,
+                  state.app.models[index].contextLength == profile.contextLength else {
+                throw Abort(.conflict, reason: "The model changed. Refresh before saving.")
             }
             if input.useDefaultContext == true { state.app.models[index].contextLength = nil }
             else if let limit = input.contextLength { state.app.models[index].contextLength = limit }

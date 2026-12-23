@@ -220,7 +220,13 @@ struct ModelHostTests {
             let client = ModelClient(exchange:{ _ in
                 if cancel {
                     await #expect(throws:(any Error).self) { try await f.call(id,approval:false,from:f.other.id) }
-                    #expect(try await f.call(id,approval:false)["status"] == .string("cancelled"))
+                    let cancel = CJ.object(["action":.string("approve"),"binding":.id(f.page.id),"area":.id(f.page.area),
+                        "version":.int(f.page.version),"approval":.id(id),"allow":.bool(false),"cancel":.bool(true),
+                        "hostCapabilities":HostCapability.advertisement])
+                    let running = try await f.service.store.snapshot().projectedActivity(area:f.page.area,device:f.other.id)
+                    #expect(running["items"]?.list.first?["modelRunning"] == .bool(true))
+                    let response = try await f.service.invokePage(cancel,device:f.other.id)
+                    #expect(response["status"] == .string("cancelled"))
                 } else {
                     try await f.service.store.update { state in
                         state.app.cloudConnections?[0].isEnabled = false

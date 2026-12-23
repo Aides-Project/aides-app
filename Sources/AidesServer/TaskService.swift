@@ -3,9 +3,9 @@ import Foundation
 import Vapor
 
 extension AidesService {
-    func cancelTask(_ id: UUID) async throws -> AppState {
+    func cancelTask(_ id: UUID, deviceID: UUID) async throws -> AppState {
         let gateway = OperationGateway(registry: ComponentRegistry(workspace: host.directory))
-        let (app, wasRunning) = try await store.cancelWithReceipt(id, gateway: gateway)
+        let (app, wasRunning) = try await store.cancelWithReceipt(id, gateway: gateway, deviceID: deviceID)
         if wasRunning { await jobs.cancel(id) }
         return app
     }
@@ -88,8 +88,9 @@ extension AidesService {
         }
     }
 
-    func rebindTaskModel(_ id: UUID, to modelID: UUID) async throws -> AppState {
+    func rebindTaskModel(_ id: UUID, to modelID: UUID, deviceID: UUID) async throws -> AppState {
         try await change { state in
+            try state.requirePairedDevice(deviceID)
             guard let index = state.runs.firstIndex(where: { $0.id == id }) else {
                 throw Abort(.notFound)
             }
@@ -111,7 +112,8 @@ private extension StateStore where State == ServerState {
     /// An actor turn with no suspension point fences cancellation against native
     /// creates. Probe a possible effect outside SQLite, then save any matching
     /// receipt in the same transaction as cancellation. Never reissue a create.
-    func cancelWithReceipt(_ id: UUID, gateway: OperationGateway) throws -> (AppState, Bool) {
+    func cancelWithReceipt(_ id: UUID, gateway: OperationGateway, deviceID: UUID) throws -> (AppState, Bool) {
+        try snapshot().requirePairedDevice(deviceID)
         func observedCreate() throws -> OperationEntry? {
             let state = snapshot()
             guard let run = state.runs.first(where: { $0.id == id }),
@@ -133,6 +135,7 @@ private extension StateStore where State == ServerState {
             try book.set(recovered, in: plan)
             try ledger.saveOperations(book)
         }) { state in
+            try state.requirePairedDevice(deviceID)
             let wasRunning = try state.cancelReply(id)
             return (state.chatState, wasRunning)
         }

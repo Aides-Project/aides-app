@@ -5,6 +5,8 @@ import Foundation
 /// absent from the durable receipt and all replayable context rows.
 struct ModelTaskApproval: Sendable {
     let payload: CJ
+    let summary: CJ
+    let review: CJ
     let device: UUID
     let grant: String
     let binding: UUID
@@ -42,14 +44,14 @@ extension ServerState {
                                     device: UUID, grant: String, details: String) throws {
         pruneModelReviews()
         guard context.modelApprovals.count < 16,
+              let summary = pending.removeValue(forKey:"summary"),
+              let review = pending.removeValue(forKey:"review"),
               let payload = pending.removeValue(forKey:"payload"), let input = payload["input"] else {
             throw ComponentAdapterError.limit
         }
         let pin = try ModelTaskDestination(input,state:self).pin
-        context.modelApprovals[id] = ModelTaskApproval(payload:payload,device:device,grant:grant,binding:binding.id,
+        context.modelApprovals[id] = ModelTaskApproval(payload:payload,summary:summary,review:review,device:device,grant:grant,binding:binding.id,
                                                       destination:pin,expires:.now.addingTimeInterval(300))
-        pending["summary"] = nil
-        pending["review"] = nil
         pending["modelTask"] = .string(try TaskBasis.fingerprint(details))
     }
 
@@ -60,20 +62,19 @@ extension ServerState {
     }
 
     func modelApproval(_ id: UUID, device: UUID) -> CJ? {
-        guard let approval = context.modelApprovals[id], approval.device == device,
+        guard let approval = context.modelApprovals[id], (try? requirePairedDevice(device)) != nil,
               approval.active(id,in:self) else { return nil }
         return approval.payload
     }
 
     mutating func cancelModelTask(_ id: UUID, payload: CJ, page: ComponentBinding, device: UUID) throws -> CJ {
-        try requirePairedDevice(device)
-        let binding = try pageConnector(activeBinding(page.id))
-        guard var row = components.receipts[id]?.objectValue, row["modelTask"] != nil,
-              row["status"] == .string("dispatching"), row["device"]?.uuid == device,
-              row["binding"]?.uuid == binding.id, row["generation"]?.uuid == binding.generation,
-              row["page"]?.uuid == page.id, row["pageGeneration"]?.uuid == page.generation,
-              row["area"] == payload["area"], row["pageVersion"] == payload["version"]
-        else { throw ComponentAdapterError.denied }
+        let receipt = try pageReceipt(id,payload:payload,device:device)
+        let legacy = receipt["device"]?.uuid == device && receipt["approver"]?.uuid == device &&
+            payload["cancel"] == nil && payload["reviewDigest"] == nil
+        guard var row = receipt.objectValue, row["modelTask"] != nil, row["page"]?.uuid == page.id,
+              row["status"] == .string("dispatching"), payload["allow"] == .bool(false),
+              payload["cancel"] == .bool(true) || legacy else { throw ComponentAdapterError.denied }
+        row["cancelledBy"] = .id(device)
         row["status"] = .string("cancelled")
         components.receipts[id] = .object(row)
         return .object(["status":.string("cancelled")])

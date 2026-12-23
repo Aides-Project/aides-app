@@ -1,0 +1,151 @@
+import AidesCore
+import Foundation
+import Vapor
+
+/// A pending native selection belongs to the requesting device. It is never
+/// serialized, included in normal synchronization or interpreted as a path.
+struct ResourceChoice: Sendable {
+    let id = UUID()
+    let requester: UUID
+    let workspace: UUID
+    let target: UUID
+    let area: UUID
+    let purpose: String
+    let request: CJ
+    let stamp: String
+    let expires = ContinuousClock.now + .seconds(600)
+    var status = "pending"
+    var pin: ComponentFilePin?
+    var projectGrant: ProjectGrant?
+    var sourceGeneration: UUID?
+    var programs = [String:String]()
+
+    init(_ input: CJ, device: UUID, state: ServerState) throws {
+        guard let workspace = state.workspaceID, try JSONEncoder().encode(input).count <= 8192 else {
+            throw Abort(.badRequest)
+        }
+        requester = device
+        self.workspace = workspace
+        target = try input.identifier("target")
+        area = try input.identifier("area")
+        purpose = try input.field("purpose")
+        request = input
+        stamp = try Self.validate(input, state: state)
+        try check(state)
+    }
+
+    var response: CJ {
+        var fields = request.objectValue ?? [:]
+        fields["op"] = nil
+        fields["id"] = .id(id)
+        fields["requester"] = .id(requester)
+        fields["status"] = .string(status)
+        if let pin, status == "ready", request["sheet"] == nil {
+            fields["name"] = .string(pin.name ?? pin.root.lastPathComponent)
+        }
+        return .object(fields)
+    }
+
+    static func host(_ id: UUID, in state: ServerState) throws {
+        try state.requirePairedDevice(id)
+        guard state.devices?.host == id,
+              state.devices?.profiles.contains(where: { $0.id == id && $0.verifiedHost == true }) == true
+        else { throw Abort(.forbidden) }
+    }
+
+    func check(_ state: ServerState) throws {
+        try state.requirePairedDevice(requester)
+        try Self.host(target, in: state)
+        guard state.workspaceID == workspace, ContinuousClock.now < expires,
+              try Self.validate(request, state: state) == stamp else { throw Abort(.conflict) }
+    }
+
+    private static func validate(_ input: CJ, state: ServerState) throws -> String {
+        let common = "op target purpose area reuse"
+        let area = try input.identifier("area")
+        let purpose = try input.field("purpose")
+        try state.requireArea(area)
+        if input["reuse"] != nil { _ = try input.identifier("reuse") }
+        if purpose == "project" {
+            try input.fields(common + " project previous platform canReport", "project")
+            let project = try input.identifier("project")
+            guard state.app.projects.contains(where: { $0.id == project && $0.areaID == area }),
+                  input["previous"] == nil || input["previous"]?.uuid != nil,
+                  state.checkFolders?[project]?.binding.id == input["previous"]?.uuid,
+                  let platform = ProjectPlatform(rawValue: try input.field("platform")),
+                  let reports = input["canReport"]?.boolValue, !reports || platform != .untrustedMac
+            else { throw Abort(.conflict) }
+            return try TaskBasis.fingerprint(state.checkFolders?[project])
+        }
+        let connector = common + " installation entry binding version projects connection"
+        let installation = try input.identifier("installation").uuidString
+        let entry = try input.field("entry")
+        try state.requireMember(installation, in: area)
+        guard let package = state.installed?[installation], let generation = package.generation,
+              let connectorEntry = package.manifest.connectors?.first(where: { $0.id == entry }),
+              let definition = package.definitions?[connectorEntry.entry],
+              let operations = definition["operations"]?.arrayValue else { throw Abort(.forbidden) }
+        var proof = [generation.uuidString, state.components.areaEpochs?[area]?.uuidString ?? ""]
+        if input["binding"] != nil || input["version"] != nil {
+            let id = try input.identifier("binding")
+            guard let binding = state.bindings?.first(where: { $0.id == id }), binding.kind == .connector,
+                  binding.component == installation, binding.entry == entry, binding.area == area,
+                  binding.version == input["version"]?.intValue else { throw Abort(.conflict) }
+            proof.append(try TaskBasis.fingerprint(binding))
+        }
+        if input["connection"] != nil {
+            let key = try input.identifier("connection")
+            guard let row = state.components.connections[key], row["installation"]?.uuid == package.installation,
+                  row["entry"]?.text == entry else { throw Abort(.forbidden) }
+            proof.append(try TaskBasis.fingerprint(row))
+        }
+        if let projects = input["projects"] {
+            guard let array = projects.arrayValue, array.allSatisfy({ item in
+                state.app.projects.contains { $0.id == item.uuid && $0.areaID == area }
+            }) else { throw Abort(.forbidden) }
+        }
+        if purpose == "directory" {
+            try input.fields(connector, "directory")
+            guard operations.contains(where: { op in
+                let execution = op["execution"]
+                return ["files","cli"].contains(execution?["adapter"]?.text ?? "") ||
+                    (execution?["adapter"] == .string("mcp") && execution?["program"] != nil) ||
+                    (execution?["adapter"] == .string("host") && execution?["capability"] == .string("command"))
+            }) else { throw Abort(.forbidden) }
+        } else {
+            try input.fields(connector + " resource folder actions sheet cell", "file")
+            guard HostFileSelection.roles.contains(purpose), let folder = input["folder"]?.boolValue,
+                  let resource = input["resource"]?.stringValue, !resource.isEmpty, resource.utf8.count <= 512,
+                  let raw = input["actions"]?.arrayValue, let strings = input["actions"]?.strings,
+                  raw.count == strings.count, !strings.isEmpty, Set(strings).count == strings.count,
+                  operations.contains(where: {
+                      $0["execution"]?["adapter"] == .string("host") &&
+                      ["file","format"].contains($0["execution"]?["capability"]?.text ?? "")
+                  }) else { throw Abort(.badRequest) }
+            let actions = Set(strings)
+            if let expected = ComponentCellMetric.resource(in: definition) {
+                guard purpose == "source", !folder, resource == expected, actions == ["metric"],
+                      try ComponentCellMetric(sheet: input.field("sheet"), cell: input.field("cell")).isValid
+                else { throw Abort(.forbidden) }
+            } else {
+                guard input["sheet"] == nil, input["cell"] == nil,
+                      purpose == "output" ? folder && actions == ["create"] :
+                        actions.isSubset(of: ["list","read","move","update","delete","transfer"]),
+                      !actions.contains("transfer") || actions.contains("read") else { throw Abort(.forbidden) }
+                if operations.contains(where: { $0["execution"].map(LogHost.handles) == true }) {
+                    guard purpose == "source", actions == (folder ? ["read","list"] : ["read"])
+                    else { throw Abort(.forbidden) }
+                }
+            }
+        }
+        return try TaskBasis.fingerprint(proof)
+    }
+}
+
+extension ServerState {
+    mutating func revokeResourceChoices(for device: UUID) {
+        context.resourceChoices = context.resourceChoices.filter { _, value in
+            value.target != device && value.requester != device && value.expires > .now
+        }
+    }
+}

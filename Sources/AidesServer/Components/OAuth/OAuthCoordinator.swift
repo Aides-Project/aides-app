@@ -8,18 +8,69 @@ actor OAuthCoordinator {
     static let current = OAuthCoordinator()
     #endif
 
-    private struct Pending {
+    /// Pairing changes invalidate the browser attempt, never a published
+    /// workspace account. A new pairing normally gets a new UUID as well.
+    private struct Session: Sendable {
         let store: StateStore<ServerState>
+        let workspace: UUID
         let initiator: UUID
+        let owner: UUID
+        let credentials: [String:UUID]
+
+        init(_ account: HostAccount, device: UUID, state: ServerState, store: StateStore<ServerState>) {
+            self.store = store
+            workspace = account.workspace
+            initiator = device
+            owner = account.owner
+            credentials = state.tokenOwners.filter { $0.value == device || $0.value == account.owner }
+        }
+
+        func check(_ state: ServerState) throws {
+            try Task.checkCancellation()
+            try state.requirePairedDevice(initiator)
+            guard workspace == state.workspaceID, owner == (try HostAccount.custodian(in:state)),
+                  credentials == state.tokenOwners.filter({ $0.value == initiator || $0.value == owner })
+            else { throw ComponentAdapterError.denied }
+        }
+
+        func matches(_ service: AidesService, _ device: UUID, _ workspaceID: UUID) -> Bool {
+            store === service.store && device == initiator && workspaceID == workspace
+        }
+
+        func revoked(_ device: UUID, in store: StateStore<ServerState>) -> Bool {
+            self.store === store && (initiator == device || owner == device)
+        }
+    }
+
+    private struct Pending: Sendable {
+        let session: Session
         let account: HostAccount
         let fields: CJ
+        let generation: UUID
         let profile: OAuthProvider
         let registration: OAuthRegistration
         let callback: OAuthCallback
+        var exchanging = false
+
+        /// This operation always creates a new, unbound account. Edits to
+        /// unrelated accounts, Areas or chats must not supersede the flow.
+        func check(_ state: ServerState) throws {
+            try session.check(state)
+            try callback.checkActive()
+            guard let installed = state.installed?[account.installation.uuidString],
+                  installed.generation == generation else { throw ComponentAdapterError.conflict }
+        }
+    }
+
+    private struct Receipt {
+        let session: Session
+        let connection: UUID
+        let expiry: ContinuousClock.Instant
     }
 
     private var pending: [UUID:Pending] = [:]
-    private var starting: Set<ObjectIdentifier> = []
+    private var starting: [UUID:Session] = [:]
+    private var receipts: [UUID:Receipt] = [:]
     private let providers: [OAuthProvider]
     let transport: ServiceTransport
 
@@ -40,90 +91,166 @@ actor OAuthCoordinator {
     }
 
     func invalidate(store: StateStore<ServerState>, device: UUID) {
-        for (id,flow) in pending where flow.store === store &&
-                (flow.initiator == device || flow.account.owner == device) {
-            discard(id)
+        for (id,flow) in pending where flow.session.revoked(device,in:store) { discard(id) }
+        starting = starting.filter { !$0.value.revoked(device,in:store) }
+        receipts = receipts.filter { !$0.value.session.revoked(device,in:store) }
+    }
+
+    private func presentation(_ provider: OAuthProvider) -> [String:CJ] {
+        var row: [String:CJ] = ["id":.string(provider.id),"callbackPath":.string(provider.callbackPath)]
+        row["issuer"] = provider.issuer.map(CJ.string)
+        row["authorizationURL"] = .string(provider.authorizationURL)
+        return row
+    }
+
+    private func discover(_ p: CJ, state: ServerState) throws -> CJ {
+        try p.fields("action workspaceID installation entry","oauthProfiles")
+        let available = providers.filter { profile(origin:$0.origin,declaration:$0.declaration) != nil }
+        if p["installation"] != nil || p["entry"] != nil {
+            let id = try p.identifier("installation")
+            let entry = try p.field("entry")
+            guard let package = state.installed?[id.uuidString],
+                  package.manifest.connectors?.contains(where:{ $0.id == entry }) == true
+            else { throw ComponentAdapterError.denied }
         }
+        let rows: [CJ] = available.map { provider in
+            var row = presentation(provider)
+            row["origin"] = .string(provider.origin)
+            row["declaration"] = .string(provider.declaration)
+            row["scopes"] = .array(provider.scopes.sorted().map(CJ.string))
+            return .object(row)
+        }
+        return .object(["profiles":.array(rows),"clientCallback":.bool(true)])
     }
 
     func manage(_ p: CJ, gateway: OperationGateway, device: UUID, service: AidesService) async throws -> CJ {
         let state = await service.store.snapshot()
         let principal = try gateway.policy.page(device,in:state)
-        guard state.devices?.host == device, p["workspaceID"]?.uuid == principal.workspace,
-              state.devices?.profiles.contains(where:{ $0.id == device && $0.verifiedHost == true }) == true else {
-            throw ComponentAdapterError.denied
-        }
+        guard p["workspaceID"]?.uuid == principal.workspace else { throw ComponentAdapterError.denied }
         switch p["action"] {
         case .string("oauthProfiles"):
-            try p.fields("action workspaceID","oauthProfiles")
-            return .object(["profiles":.array(providers.compactMap { provider in
-                guard profile(origin:provider.origin,declaration:provider.declaration) != nil else { return nil }
-                return .object(["origin":.string(provider.origin),"declaration":.string(provider.declaration),
-                                "scopes":.array(provider.scopes.sorted().map(CJ.string))])
-            })])
+            return try discover(p,state:state)
         case .string("oauthBegin"):
-            try p.fields("action revision workspaceID hostCapabilities installation entry name origin declaration method subject scopes","oauthBegin")
-            let account = try HostAccount(registration:p,id:UUID(),generation:UUID(),owner:device,state:state,oauth:true)
-            let key = ObjectIdentifier(service.store)
-            guard let provider = profile(origin:account.origin,declaration:account.declaration),
-                  p["revision"]?.intValue == state.contextRevision,
-                  let package = state.installed?[account.installation.uuidString] else { throw ComponentAdapterError.denied }
-            try gateway.registry.verifyContents(package)
-            guard starting.insert(key).inserted else { throw ComponentAdapterError.conflict }
-            defer { starting.remove(key) }
-            // Starting again supersedes a browser the user has left open.
-            for (id,prior) in pending where prior.store === service.store { discard(id) }
-            let id = UUID()
-            let expiry = ContinuousClock.now + .seconds(300)
-            let callback = try await OAuthCallback(provider:provider,expiry:expiry)
-            do {
-                let (url,registration) = try await provider.begin(account,callback:callback,transport:transport)
-                let current = await service.store.snapshot()
-                try account.validateOwner(in:current)
-                try Task.checkCancellation()
-                guard current.contextRevision == state.contextRevision, ContinuousClock.now < expiry else {
-                    throw ComponentAdapterError.conflict
-                }
-                pending[id] = Pending(store:service.store,initiator:device,account:account,fields:p,profile:provider,
-                                      registration:registration,callback:callback)
-                Task {
-                    try? await Task.sleep(until:expiry,clock:.continuous)
-                    discard(id)
-                }
-                return .object(["flow":.id(id),"authorization":.string(url.absoluteString)])
-            } catch {
-                callback.close()
-                throw ComponentAdapterError.unavailable
-            }
+            return try await begin(p,gateway:gateway,device:device,service:service,state:state)
         case .string("oauthPoll"), .string("oauthCancel"):
-            try p.fields("action workspaceID flow","oauthPoll")
+            let cancel = p["action"] == .string("oauthCancel")
+            try p.fields(cancel ? "action workspaceID flow" : "action workspaceID flow response","oauthPoll")
             let id = try p.identifier("flow")
-            guard let flow = pending[id], flow.store === service.store, flow.initiator == device,
-                  flow.account.workspace == principal.workspace else { throw ComponentAdapterError.denied }
-            if p["action"] == .string("oauthCancel") { discard(id); return .object([:]) }
-            guard flow.fields["revision"]?.intValue == state.contextRevision else {
-                discard(id)
-                throw ComponentAdapterError.conflict
+            if let done = receipts[id], done.session.matches(service,device,principal.workspace),
+               !cancel, p["response"] == nil, ContinuousClock.now < done.expiry,
+               state.components.connections[done.connection] != nil {
+                try done.session.check(state)
+                return .object(["connection":.id(done.connection)])
             }
-            guard let result = try flow.callback.consume() else { return .object(["pending":.bool(true)]) }
+            guard let flow = pending[id], flow.session.matches(service,device,principal.workspace)
+            else { throw ComponentAdapterError.denied }
+            if cancel { discard(id); return .object([:]) }
+            do { try flow.check(state) } catch { discard(id); throw error }
+            let waiting: CJ = .object(["pending":.bool(true)])
+            if flow.exchanging {
+                guard p["response"] == nil else { throw ComponentAdapterError.denied }
+                return waiting
+            }
+            let target = try p["response"].map { _ in try p.field("response") }
+            guard let result = try flow.callback.consume(target) else { return waiting }
             defer { discard(id) }
             guard case .code(let code) = result else { return .object(["denied":.bool(true)]) }
-            let secret: HostAccountSecret
-            do {
-                secret = try await flow.profile.exchange(.code(code,flow.callback),account:flow.account,
-                                                         registration:flow.registration,transport:transport)
-            } catch { throw ComponentAdapterError.unavailable }
-            // A valid callback is one-shot, but cancellation or a superseding
-            // sign-in can still invalidate the attempt during token exchange.
-            guard !Task.isCancelled, pending[id] != nil, ContinuousClock.now < flow.callback.expiry else {
-                _ = await flow.profile.withdraw(secret,for:flow.account,transport:transport)
-                throw ComponentAdapterError.denied
-            }
-            discard(id)
-            return try await gateway.registerHostAccount(flow.fields,device:device,service:service,oauth:secret)
+            pending[id]?.exchanging = true
+            return try await finish(id,flow:flow,code:code,gateway:gateway,service:service)
         default: throw ComponentAdapterError.invalid
         }
     }
+
+    private func begin(_ p: CJ, gateway: OperationGateway, device: UUID, service: AidesService,
+                       state: ServerState) async throws -> CJ {
+        try p.fields("action revision workspaceID hostCapabilities installation entry name origin declaration method subject scopes port","oauthBegin")
+        let owner = try HostAccount.custodian(in:state)
+        guard let revision = p["revision"]?.intValue, revision == state.contextRevision,
+              p["port"] == nil ? device == owner : p["port"]?.intValue != nil
+        else { throw ComponentAdapterError.denied }
+        var fields = p.objectValue ?? [:]
+        fields["port"] = nil
+        let registration = CJ.object(fields)
+        let account = try HostAccount(registration:registration,id:UUID(),generation:UUID(),owner:owner,state:state,
+                                      oauth:true,authorizedBy:device)
+        guard let provider = profile(origin:account.origin,declaration:account.declaration),
+              let package = state.installed?[account.installation.uuidString], let generation = package.generation
+        else { throw ComponentAdapterError.denied }
+        let session = Session(account,device:device,state:state,store:service.store)
+        let sessions = Array(starting.values) + pending.values.map(\.session)
+        guard sessions.filter({ $0.matches(service,device,account.workspace) }).count < 8,
+              sessions.filter({ $0.store === service.store }).count < 64 else { throw ComponentAdapterError.conflict }
+        try gateway.registry.verifyContents(package)
+        let id = UUID()
+        starting[id] = session
+        defer { starting[id] = nil }
+        let expiry = ContinuousClock.now + .seconds(300)
+        let callback: OAuthCallback
+        if let port = p["port"]?.intValue {
+            callback = try OAuthCallback(provider:provider,port:port,expiry:expiry)
+        } else {
+            callback = try await OAuthCallback(provider:provider,expiry:expiry)
+        }
+        do {
+            let (url,client) = try await provider.begin(account,callback:callback,transport:transport)
+            let flow = Pending(session:session,account:account,fields:registration,generation:generation,
+                               profile:provider,registration:client,callback:callback)
+            try flow.check(await service.store.snapshot())
+            guard starting[id] != nil else { throw ComponentAdapterError.denied }
+            pending[id] = flow
+            Task { [weak self] in
+                try? await Task.sleep(until:expiry,clock:.continuous)
+                await self?.discard(id)
+            }
+            var result = presentation(provider)
+            result["flow"] = .id(id)
+            result["authorization"] = .string(url.absoluteString)
+            return .object(result)
+        } catch {
+            callback.close()
+            throw ComponentAdapterError.unavailable
+        }
+    }
+
+    private func finish(_ id: UUID, flow: Pending, code: String, gateway: OperationGateway,
+                        service: AidesService) async throws -> CJ {
+        let secret: HostAccountSecret
+        do {
+            let state = await service.store.snapshot()
+            try flow.check(state)
+            guard let package = state.installed?[flow.account.installation.uuidString]
+            else { throw ComponentAdapterError.denied }
+            try gateway.registry.verifyContents(package)
+            secret = try await flow.profile.exchange(.code(code,flow.callback),account:flow.account,
+                                                     registration:flow.registration,transport:transport) {
+                try flow.check(await service.store.snapshot())
+            }
+        } catch { throw ComponentAdapterError.unavailable }
+        let result: CJ
+        do {
+            try flow.check(await service.store.snapshot())
+            result = try await gateway.registerHostAccount(flow.fields,device:flow.session.initiator,
+                service:service,oauth:secret,oauthCommit:{ try flow.check($0) })
+        } catch {
+            // Revoke against the pinned original provider, even if a new
+            // configuration has been installed while the exchange ran.
+            _ = await flow.profile.withdraw(secret,for:flow.account,transport:transport)
+            throw error
+        }
+        // From here the account belongs to the workspace, even if delivery
+        // fails or the initiating pairing has been revoked in the meantime.
+        if flow.callback.onClient, let connection = result["connection"]?.uuid {
+            receipts[id] = Receipt(session:flow.session,connection:connection,expiry:.now + .seconds(60))
+            Task { [weak self] in
+                try? await Task.sleep(for:.seconds(60))
+                await self?.forget(id)
+            }
+        }
+        try flow.session.check(await service.store.snapshot())
+        return result
+    }
+
+    private func forget(_ id: UUID) { receipts[id] = nil }
 
     struct Key: Hashable {
         let store: ObjectIdentifier

@@ -1,0 +1,83 @@
+import AidesCore
+import Foundation
+
+/// Only the authenticated host supplies browser destinations. An installation
+/// can require browser sign-in even when no trusted profile is available.
+struct ComponentAccountAccess {
+    enum Failure: Error {
+        case upgrade, expired, offline, invalidService, browser, unknownResult
+    }
+
+    let pairedCallbacks: Bool
+    let profiles: [ComponentJSON]
+    var reservedOrigins: Set<String> = []
+    var profileStatus = ""
+
+    @MainActor
+    static func discover(client: ComponentClient, installation: String, entry: String, workspace: ComponentJSON,
+                         local: Bool, standard: Bool) async throws -> Self {
+        let capabilities = try await client.request("revision")
+        guard let revision = capabilities["revision"]?.intValue, revision == client.revision,
+              workspace == client.catalog?["workspaceID"] else { throw Failure.expired }
+        let current = capabilities.flag("workspaceAccounts")
+        guard current || (local && !standard) else { throw Failure.upgrade }
+        var input = ["workspaceID":workspace]
+        if current {
+            input["installation"] = .string(installation)
+            input["entry"] = .string(entry)
+        }
+        let result = try await client.request("oauthProfiles",input)
+        guard result["profiles"]?.arrayValue != nil, current == result.flag("clientCallback"),
+              client.revision == revision, workspace == client.catalog?["workspaceID"] else { throw Failure.invalidService }
+        return Self(pairedCallbacks:current,profiles:result.items("profiles"),
+                    reservedOrigins:Set(result.strings("reservedOrigins")),profileStatus:result.text("profileStatus"))
+    }
+
+    static func requiresStandardProfile(_ connector: ComponentJSON?) -> Bool {
+        connector?.items("operations").contains {
+            $0["execution"]?["profile"]?.fieldID.hasPrefix("oauth.") == true
+        } == true
+    }
+
+    func reserves(_ address: String) -> Bool {
+        guard let host = URLComponents(string:address)?.host?.lowercased()
+            .trimmingCharacters(in:CharacterSet(charactersIn:".")) else { return false }
+        return reservedOrigins.contains("https://" + host)
+    }
+
+    func profile(entry: String, choice: ComponentJSON?, standard: Bool) -> ComponentJSON? {
+        guard let choice else { return nil }
+        let matches = profiles.filter { $0["origin"] == choice["origin"] && $0["declaration"] == choice["id"] }
+        guard matches.count == 1, let profile = matches.first, profile.flag("standard") == standard,
+              !profile.strings("scopes").isEmpty else { return nil }
+        if standard {
+            guard pairedCallbacks, profile.fieldID == entry, choice.fieldID == entry,
+                  profile.text("callbackPath") == "/oauth/" + entry,
+                  let epoch = profile["profileEpoch"]?.intValue, epoch > 0, !profile.text("semanticDigest").isEmpty,
+                  !profile.text("name").trimmed.isEmpty, profile.strings("scopes") == ["read"],
+                  let issuer = profile["issuer"]?.stringValue, issuer.hasPrefix("https://"),
+                  profile.text("authorizationURL").hasPrefix(issuer + "/") else { return nil }
+        }
+        return profile
+    }
+
+    static func title(_ profile: ComponentJSON, language: AppLanguage) -> String {
+        let chinese = profile.text("nameZh").trimmed
+        return language.resolved == .simplifiedChinese && !chinese.isEmpty ? chinese : profile.fieldName
+    }
+
+    static func verifiedAuthorization(_ response: ComponentJSON, profile: ComponentJSON?) throws -> URL {
+        guard let url = URL(string:response.text("authorization"),encodingInvalidCharacters:false),
+              url.scheme == "https", url.host != nil, url.user == nil, url.password == nil,
+              url.fragment == nil else { throw Failure.invalidService }
+        guard let profile else { return url } // Local pre-callback server.
+        var endpoint = URLComponents(url:url,resolvingAgainstBaseURL:false)
+        endpoint?.query = nil
+        guard profile["authorizationURL"] == response["authorizationURL"],
+              endpoint?.string == profile.text("authorizationURL"),
+              profile["callbackPath"] == response["callbackPath"],
+              profile.text("callbackPath").wholeMatch(of: /\/oauth\/[a-z][a-z0-9-]{0,62}/) != nil,
+              profile["issuer"] == response["issuer"] else { throw Failure.invalidService }
+        return url
+    }
+}

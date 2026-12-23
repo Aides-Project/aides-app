@@ -1,0 +1,97 @@
+import AidesCore
+import Foundation
+import Testing
+@testable import AidesDesktop
+
+@MainActor
+struct ComponentAccountAccessTests {
+    private let choice = ComponentJSON.object(["id":.string("atlas"),"origin":.string("https://atlas.example")])
+    private var profile: ComponentJSON {
+        .object(["id":choice["id"]!,"origin":choice["origin"]!,"declaration":choice["id"]!,
+            "standard":.bool(true),"profileEpoch":.number(1),"semanticDigest":.string("fixture"),"issuer":.string("https://login.example"),
+            "authorizationURL":.string("https://login.example/authorize"),"callbackPath":.string("/oauth/atlas"),
+            "scopes":.array([.string("read")]),"name":.string("Atlas"),"nameZh":.string("图册")])
+    }
+
+    @Test func standardFormDoesNotAcceptTypedIdentityOrManualCredentials() throws {
+        let connector = ComponentJSON.object(["operations":.array([.object(["execution":.object([
+            "profile":.object(["id":.string("oauth.atlas")])])])])])
+        #expect(ComponentAccountAccess.requiresStandardProfile(connector))
+        #expect(!ComponentAccountAccess.requiresStandardProfile(nil))
+        var draft = ComponentAccountDraft(name:"Workspace",declaration:"atlas",method:"oauth",scopeText:"read")
+        func fields() -> ComponentClient.Payload? {
+            draft.fields(installation:"install",entry:"atlas",choices:[choice],replacing:nil,
+                         allowedOAuthScopes:["read"],standard:true)
+        }
+        let payload = try #require(fields())
+        #expect(payload["subject"] == .string("oauth"))
+        #expect(payload["secret"] == nil && payload["endpoint"] == nil)
+        draft.subject = "impersonate"
+        #expect(fields() == nil)
+        draft.subject = ""
+        draft.method = "token"
+        #expect(fields() == nil)
+        draft.method = "oauth"
+        draft.scopeText = "write"
+        #expect(fields() == nil)
+    }
+
+    @Test func serviceNamesFallbackAndDestinationPins() throws {
+        let access = ComponentAccountAccess(pairedCallbacks:true,profiles:[profile],reservedOrigins:["https://atlas.example"])
+        #expect(access.reserves("https://ATLAS.example.:8443/other"))
+        #expect(!access.reserves("https://atlas.example.evil.test"))
+        #expect(ComponentAccountAccess.title(profile,language:.simplifiedChinese) == "图册")
+        #expect(ComponentAccountAccess.title(profile,language:.english) == "Atlas")
+        #expect(ComponentAccountAccess.title(profile.updating("nameZh",nil),language:.simplifiedChinese) == "Atlas")
+        #expect(access.profile(entry:"atlas",choice:choice,standard:true) == profile)
+        #expect(access.profile(entry:"alias",choice:choice,standard:true) == nil)
+        #expect(access.profile(entry:"atlas",choice:choice,standard:false) == nil)
+        let reply = profile.updating("authorization",.string("https://login.example/authorize?response_type=code"))
+        _ = try ComponentAccountAccess.verifiedAuthorization(reply,profile:profile)
+        for key in ["callbackPath","issuer","authorizationURL","authorization"] {
+            let original = profile
+            #expect(throws:ComponentAccountAccess.Failure.self) {
+                try ComponentAccountAccess.verifiedAuthorization(reply.updating(key,.string("https://other.example")),profile:original)
+            }
+        }
+    }
+
+    @Test func pairedDiscoveryAndLocalLegacyNegotiation() async throws {
+        let id = ComponentJSON.string(UUID().uuidString)
+        for current in [true,false] {
+            for local in [true,false] {
+                var requests = [String]()
+                let client = ComponentClient(area:nil) { input in
+                    let action = input["action"]!.stringValue!
+                    requests.append(action)
+                    if action == "catalog" {
+                        return .object(["revision":.number(3),"workspaceID":id,"installations":.array([])])
+                    }
+                    if action == "revision" {
+                        return .object(["revision":.number(3),"workspaceAccounts":.bool(current)])
+                    }
+                    #expect(input["workspaceID"] == id)
+                    #expect(input["installation"] == (current ? .string("install") : nil))
+                    #expect(input["entry"] == (current ? .string("atlas") : nil))
+                    return .object(["clientCallback":.bool(current),"profiles":.array([])])
+                }
+                await client.refresh(force:true)
+                func query(_ standard: Bool) async throws -> ComponentAccountAccess {
+                    try await ComponentAccountAccess.discover(client:client,installation:"install",entry:"atlas",
+                        workspace:id,local:local,standard:standard)
+                }
+                if current || local {
+                    let access = try await query(current)
+                    #expect(access.pairedCallbacks == current)
+                    #expect(requests == ["catalog","revision","oauthProfiles"])
+                } else {
+                    await #expect(throws:ComponentAccountAccess.Failure.self) { try await query(false) }
+                    #expect(requests == ["catalog","revision"])
+                }
+                if !current {
+                    await #expect(throws:ComponentAccountAccess.Failure.self) { try await query(true) }
+                }
+            }
+        }
+    }
+}

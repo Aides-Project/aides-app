@@ -76,7 +76,11 @@ struct ComponentAccountDraft {
     }
 
     func fields(installation:String,entry:String,choices:[ComponentJSON],replacing:ComponentJSON?,
-                allowedOAuthScopes: [String] = []) -> [String:ComponentJSON]? {
+                allowedOAuthScopes: [String] = [], standard: Bool = false) -> [String:ComponentJSON]? {
+        if standard {
+            guard replacing == nil, choices.count == 1, declaration == entry, method == "oauth",
+                  subject.isEmpty, scopes == ["read"], allowedOAuthScopes == scopes else { return nil }
+        }
         if entry == NotionConnection.declaration || declaration == NotionConnection.declaration ||
             replacing?.text("declaration") == NotionConnection.declaration {
             guard NotionConnection.matches(entry: entry, choices: choices),
@@ -117,7 +121,7 @@ struct ComponentAccountDraft {
                 payload["origin"] = .string(origin.trimmed)
                 return payload
             }
-            guard let choice = choices.first(where:{ $0.fieldID == declaration }), !subject.trimmed.isEmpty,
+            guard let choice = choices.first(where:{ $0.fieldID == declaration }), standard || !subject.trimmed.isEmpty,
                   ["appPassword","token","oauth"].contains(method), choice.text("origin").hasPrefix("https://") else { return nil }
             if ComponentOAuthService.required(entry:entry,declaration:declaration,origin:choice.text("origin"),
                                               endpoint:endpoint.trimmed) {
@@ -134,7 +138,8 @@ struct ComponentAccountDraft {
             if method == "oauth" {
                 guard endpoint.isEmpty, !privateNetwork, !limited, Set(scopes).isSubset(of:allowedOAuthScopes) else { return nil }
             }
-            payload["subject"] = .string(subject.trimmed)
+            // Standard providers resolve the identity from their authenticated API.
+            payload["subject"] = .string(standard ? "oauth" : subject.trimmed)
             payload["method"] = .string(method)
             payload["origin"] = choice["origin"]
             payload["declaration"] = choice["id"]

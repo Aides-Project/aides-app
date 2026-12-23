@@ -28,6 +28,19 @@ struct ProjectGrant: Codable, Equatable, Sendable {
     let root: FileIdentity
     let script: FileIdentity
     let digest: String
+    // Legacy grants originated at the selector on the host.
+    var requester: UUID?
+
+    func recheck() throws {
+        try ProjectFiles.bound(self) { _, _ in }
+    }
+
+    func validateHost(in state: ServerState) throws {
+        try state.requirePairedDevice(grantor)
+        if requester != nil {
+            try ResourceChoice.host(grantor, in: state)
+        } else if let host = state.devices?.host, host != grantor { throw ProjectIO.changed }
+    }
 }
 
 enum ProjectIO: Error { case changed, collision, uncertain, missing, unavailable }
@@ -78,13 +91,27 @@ private enum ProjectFiles {
 }
 
 extension OperationGateway {
-    /// The origin and folder must both be selected on the host. Consume the
-    /// local capability once. Remote API clients only ever receive a version.
+    func projectChoice(_ choice: ResourceChoice, at path: String) throws -> ProjectGrant {
+        let project = try choice.request.identifier("project")
+        guard let platform = ProjectPlatform(rawValue: try choice.request.field("platform")),
+              let reports = choice.request["canReport"]?.boolValue else { throw Abort(.badRequest) }
+        return try ProjectFiles.withRoot(path) { root in
+            let (script, identity) = try ProjectFiles.script(at: root)
+            return try ProjectGrant(workspace: choice.workspace, area: choice.area, project: project,
+                grantor: choice.target, binding: .init(id: UUID(), platform: platform, canReport: reports),
+                path: path, root: FileIdentity(root, directory: true), script: identity,
+                digest: LocalImport.digest(script), requester: choice.requester)
+        }
+    }
+
+    /// Legacy same-device picker handoff. A remote choice uses a separate,
+    /// in-memory ticket and cannot consume this staging file.
     func folder(ticket: UUID, project: UUID, device: UUID, state: ServerState) throws -> (ProjectGrant, UUID?) {
         let scope = try policy.page(device, in: state)
         let file = registry.workspace.appending(path: "ProjectChoices").appending(path: ticket.uuidString)
         let choice = try AppJSON.decoder().decode(ProjectFolderChoice.self, from: LocalImport.read(file, limit: 8192))
         guard choice.project == project, choice.device == device,
+              state.devices?.host == nil || state.devices?.host == device,
               (0...120).contains(Date.now.timeIntervalSince(choice.createdAt)),
               state.app.projects.contains(where: { $0.id == project && $0.areaID == choice.area }) else {
             throw Abort(.forbidden)

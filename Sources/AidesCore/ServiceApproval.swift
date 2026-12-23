@@ -1,6 +1,6 @@
 import Foundation
 
-/// Ephemeral, device-bound questions. These are never included in AppState,
+/// Ephemeral, workspace task questions. These are never included in AppState,
 /// task history, model context or component payloads.
 package struct ServiceApprovalChoice: Codable, Equatable, Sendable, Identifiable {
     package let id: String
@@ -43,6 +43,11 @@ package struct ServiceApprovalPrompt: Codable, Equatable, Sendable, Identifiable
 
 package struct ServiceApprovalState: Codable, Equatable, Sendable {
     package let prompt: ServiceApprovalPrompt?
+    package var promptID: UUID?
+    package var operationID: UUID?
+    package var originDevice: UUID?
+    package var executionDevice: UUID?
+    package var approver: UUID?
     package init(prompt: ServiceApprovalPrompt?) { self.prompt = prompt }
 }
 

@@ -64,7 +64,10 @@ struct WidgetLayoutTests {
         #expect(projected["recent"]?.list.count == 1)
         #expect(projected["recent"]?.list.first?["payload"] == nil)
         #expect(try history.projectedActivity(area: other.id, device: main.id)["recent"]?.list.isEmpty == true)
-        #expect(try history.projectedActivity(area: first.id, device: peer.id)["recent"]?.list.isEmpty == true)
+        let shared = try history.projectedActivity(area:first.id,device:peer.id)
+        #expect(shared["recent"]?.list.first?["originDevice"]?.uuid == main.id)
+        #expect(shared["recent"]?.list.first?["payload"] == nil)
+        #expect(throws:(any Error).self) { try history.projectedActivity(area:first.id,device:UUID()) }
         try history.bind(source)
         #expect(try history.projectedActivity(area: first.id, device: main.id)["recent"]?.list.isEmpty == true)
         let edit = request([visible, hidden], area: first.id)

@@ -119,7 +119,7 @@ enum OperationReviewBenchmark {
                 guard state.operationReviewer == selection else { throw ObsoleteAttempt() }
             }
             let record = await service.store.snapshot().context.calls.values.first { $0.taskID == claim.run.id }
-            _ = try await service.cancelTask(claim.run.id)
+            _ = try await service.cancelTask(claim.run.id, deviceID: device)
             if index == 0 { first = result.elapsedMS; continue }
             samples.append(Observation(name: sample.name, decision: result.decision.rawValue,
                 reason: result.reason.rawValue, environment: result.environment.rawValue, risky: sample.risky,

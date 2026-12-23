@@ -11,11 +11,21 @@ struct AutomationRule: Codable, Sendable {
         let id: UUID
         let key: String
         let accepted: Int
+        // Absent for scheduler-generated events and pre-upgrade records.
+        var requestedBy: UUID?
     }
 
     let id: UUID
     let workspace: UUID
+    // Immutable grant origin and private result audience. A different paired
+    // device may manage this rule without inheriting its data or re-routing it.
     let device: UUID
+    let executor: UUID?
+    let recipient: UUID?
+    var approvedBy: UUID?
+    var editedBy: UUID?
+    var executionDevice: UUID { executor ?? device }
+    var notificationDevice: UUID { recipient ?? device }
     let binding: UUID
     let bindingVersion: Int
     let area: UUID
@@ -57,6 +67,14 @@ struct AutomationRule: Codable, Sendable {
         guard let workspace = state.workspaceID else { throw Abort(.conflict) }
         self.workspace = workspace
         self.device = device
+        executor = state.devices?.host
+        approvedBy = device
+        editedBy = device
+        guard payload["expectedHost"] == nil || payload["expectedHost"] == executor.map(CJ.id),
+              payload["executor"] == nil, payload["device"] == nil, payload["creator"] == nil,
+              payload["approvedBy"] == nil, payload["recipient"] == nil else {
+            throw Abort(.conflict)
+        }
         binding = try payload.identifier("binding")
         let granted = try state.activeBinding(binding)
         area = granted.area
@@ -91,11 +109,16 @@ struct AutomationRule: Codable, Sendable {
             network = true
         }
         if trigger == .record {
-            guard model == nil, input == .object([:]), payload["target"]?.uuid == device else { throw Abort(.forbidden) }
+            guard model == nil, input == .object([:]), let target = payload["target"]?.uuid else { throw Abort(.forbidden) }
+            recipient = target
             notification = try NoticePlan(payload,grant:granted,state:state,now:now)
             next = Int(now.timeIntervalSince1970)
+        } else {
+            guard payload["target"] == nil else { throw Abort(.badRequest) }
+            recipient = nil
         }
-        lock = try state.automationLock(binding: granted, operation: operation, input: input, device: device, model: model)
+        lock = try state.automationLock(binding: granted, operation: operation, input: input, device: device, model: model,
+                                        executor: executor, recipient: recipient)
     }
 
     /// Strict matching skips nonexistent local times. Use the first occurrence on a
@@ -116,18 +139,32 @@ struct AutomationRule: Codable, Sendable {
 
     func validate(_ state: ServerState) throws {
         let grant = try state.activeBinding(binding)
+        if let approvedBy { try state.requirePairedDevice(approvedBy) }
+        if let current, let actor = events.first(where: { $0.id == current })?.requestedBy {
+            try state.requirePairedDevice(actor)
+        }
         guard enabled, workspace == state.workspaceID, bindingVersion == grant.version, grant.area == area,
-              lock == (try state.automationLock(binding: grant, operation: operation, input: input, device: device, model: model))
+              (trigger == .record) == (notification != nil),
+              lock == (try state.automationLock(binding: grant, operation: operation, input: input, device: device, model: model,
+                                                 executor: executor, recipient: recipient))
         else { throw Abort(.forbidden) }
     }
 
+    func checkEdit(_ payload: CJ) throws {
+        guard payload["ruleVersion"] == nil || payload["ruleVersion"] == .int(version),
+              payload["workspaceID"] == nil || payload["workspaceID"] == .id(workspace),
+              payload["target"] == nil, payload["executor"] == nil, payload["device"] == nil,
+              payload["recipient"] == nil, payload["approvedBy"] == nil, payload["creator"] == nil
+        else { throw Abort(.conflict) }
+    }
+
     @discardableResult
-    mutating func enqueue(key: String, now: Int) throws -> Bool {
+    mutating func enqueue(key: String, now: Int, requestedBy: UUID? = nil) throws -> Bool {
         if events.contains(where: { $0.key == key }) { return false }
         guard enabled, spent + pending.count < budget, events.count < 100, pending.count < 16 else {
             throw Abort(.tooManyRequests)
         }
-        let event = Event(id: UUID(), key: key, accepted: now)
+        let event = Event(id: UUID(), key: key, accepted: now, requestedBy: requestedBy)
         events.append(event)
         pending.append(event)
         if current == nil { status = .queued }
@@ -166,6 +203,7 @@ struct AutomationRule: Codable, Sendable {
         }
         guard !pending.isEmpty else { return nil }
         let event = pending.removeFirst()
+        if let actor = event.requestedBy { try state.requirePairedDevice(actor) }
         spent += 1
         status = .running
         current = event.id
@@ -177,7 +215,8 @@ struct AutomationRule: Codable, Sendable {
 }
 
 extension ServerState {
-    func automationLock(binding: ComponentBinding, operation: String, input: CJ, device: UUID, model: UUID?) throws -> String {
+    func automationLock(binding: ComponentBinding, operation: String, input: CJ, device: UUID, model: UUID?,
+                        executor: UUID?, recipient: UUID?) throws -> String {
         try requirePairedDevice(device)
         guard binding.kind == .connector, binding.projects.isEmpty, binding.enabled,
               let package = installed?[binding.component], let generation = package.executionGeneration ?? package.generation,
@@ -189,6 +228,19 @@ extension ServerState {
         try ComponentSchema.check(input, schema)
         var pins = [try TaskBasis.fingerprint(binding), try TaskBasis.fingerprint(settings), generation.uuidString,
                     try TaskBasis.fingerprint(op), try TaskBasis.fingerprint(input), device.uuidString]
+        // Old grants had no routing pins. Keep their original fingerprint
+        // and invocation identity instead of migrating them to a new device.
+        if let executor {
+            try requirePairedDevice(executor)
+            guard devices?.host == executor,
+                  devices?.profiles.contains(where: { $0.id == executor && $0.verifiedHost == true }) == true
+            else { throw Abort(.forbidden) }
+            pins.append("executor-" + executor.uuidString)
+        }
+        if let recipient {
+            try requirePairedDevice(recipient)
+            pins.append("recipient-" + recipient.uuidString)
+        }
         if let account = settings["connection"]?.uuid {
             guard let connection = components.connections[account], let definition = package.definition(binding) else { throw Abort(.forbidden) }
             try checkConnection(connection,id:account,operation:op,definition:definition)
@@ -214,18 +266,26 @@ extension ServerState {
         guard let rule = try? automation(raw) else { return nil }
         var result = (raw.objectValue ?? [:]).filter { key, _ in
             ["id","name","binding","trigger","schedule","weekday","timeZone","operation","status","enabled",
-             "budget","spent","modelCalls","tokens","lastRefresh","retryAfter","network"].contains(key)
+             "budget","spent","bindingVersion","model","modelCalls","tokens","lastRefresh","retryAfter","network"].contains(key)
         }
         result["configuredEnabled"] = .bool(rule.enabled)
+        result["version"] = .int(rule.version)
+        result["creator"] = .id(rule.device)
+        result["approvedBy"] = .id(rule.approvedBy ?? rule.device)
+        result["editedBy"] = rule.editedBy.map(CJ.id)
+        result["executor"] = rule.executor.map(CJ.id)
+        if rule.trigger == .record {
+            result["target"] = .id(rule.notificationDevice)
+            result["preview"] = rule.notification.map { .bool($0.preview) }
+        }
         if rule.enabled && !componentsEnabled(rule.area) {
             result["enabled"] = .bool(false)
             result["status"] = .string("paused")
         } else if rule.enabled {
             do {
                 try rule.validate(self)
-                result["result"] = rule.result
+                if device == rule.device { result["result"] = rule.result }
                 if rule.isSync(in: self) {
-                    if device != rule.device { result["result"] = nil }
                     result["stale"] = .bool(rule.syncStale)
                     result["issue"] = rule.syncIssue.map { .string($0.label) }
                     if let until = rule.syncThrottle(in: self), until > Int(Date.now.timeIntervalSince1970) {
@@ -239,23 +299,28 @@ extension ServerState {
                 }
                 if let plan = rule.notification {
                     result["delivery"] = .string(plan.summary)
-                    result["target"] = .id(rule.device)
+                    result["permission"] = plan.permission.map(CJ.string)
                     // Show the receiving device when a rolling schedule needs
                     // attention without exposing a title, date or record key.
-                    if device == rule.device, rule.spent < rule.budget,
+                    if device == rule.notificationDevice, rule.spent < rule.budget,
                        let revision = plan.revision, plan.next == nil,
                        try grantedDataset(activeBinding(rule.binding),execution:plan.execution).revision == revision {
                         result["noUpcomingRecords"] = .bool(true)
                     }
                 }
             }
-            catch { result["status"] = .string("revoked"); result["enabled"] = .bool(false) }
+            catch {
+                result["status"] = .string("revoked")
+                result["enabled"] = .bool(false)
+                result["configuredEnabled"] = .bool(false)
+            }
         }
         return .object(result)
     }
 
     mutating func editAutomation(_ payload: CJ, device: UUID) throws {
         try requirePairedDevice(device)
+        guard payload["workspaceID"] == nil || payload["workspaceID"] == workspaceID.map(CJ.id) else { throw Abort(.conflict) }
         if payload["action"]?.text == "automate" {
             guard components.rules.count < 128 else { throw Abort(.tooManyRequests) }
             let rule = try AutomationRule(payload, device: device, state: self, now: .now)
@@ -266,15 +331,18 @@ extension ServerState {
         let id = try payload.identifier("rule")
         guard let raw = components.rules[id] else { throw Abort(.notFound) }
         var rule = try automation(raw)
+        try rule.checkEdit(payload)
         if payload["action"]?.text == "removeRule" {
             components.sync?[id] = nil
             components.rules[id] = nil
             return
         }
         guard payload["action"]?.text == "pauseRule", let enabled = payload["enabled"]?.boolValue else { throw Abort(.badRequest) }
+        guard enabled != rule.enabled, rule.status != .revoked else { throw Abort(.conflict) }
         if enabled {
-            guard device == rule.device, rule.spent < rule.budget, !rule.enabled else { throw Abort(.forbidden) }
+            guard rule.spent < rule.budget else { throw Abort(.forbidden) }
             rule.enabled = true
+            rule.approvedBy = device
             try preventDuplicatePlan(rule)
             rule.notification?.reset(at:.now)
             try rule.validate(self)
@@ -283,6 +351,7 @@ extension ServerState {
             }
             if let dataset = rule.dataset { rule.dataRevision = components.datasets[dataset]?.revision }
         }
+        rule.editedBy = device
         rule.version += 1
         rule.enabled = enabled
         rule.pending.removeAll()

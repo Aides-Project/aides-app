@@ -23,9 +23,11 @@ struct ContextRows: Sendable {
     // Ephemeral coverage markers. These are never encoded as context rows.
     var mail = [UUID:MailTurn]()
     var modelApprovals = [UUID:ModelTaskApproval]()
+    var pageResults = [UUID:PageDecisionResult]()
     var finalCoverage: (task: UUID, verified: Int, missing: Int)?
     var operationChange: (revision: Int, run: UUID, action: ProjectAction)?
     var checkpointFailure: UUID?
+    var resourceChoices = [UUID:ResourceChoice]()
     var replyRevision: Int?
     var transitions: (revision: Int, indices: Set<Int>)?
     var titleChange: (revision: Int, chatID: UUID, origin: UUID)?

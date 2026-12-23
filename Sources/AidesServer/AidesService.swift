@@ -90,19 +90,37 @@ struct AidesService: Sendable {
     }
 
     func authenticatedDevice(_ request: Request) async throws -> UUID {
+        let state = await store.snapshot()
         guard let token = request.headers.bearerAuthorization?.token, token.utf8.count == 64,
-              let id = await store.snapshot().tokenOwners[Host.digest(token)] else {
+              let id = state.tokenOwners[Host.digest(token)],
+              state.app.devices.contains(where: { $0.id == id }) else {
             throw Abort(.unauthorized, reason: "Pair this device to continue.")
         }
         return id
     }
 
+    func createInvite(deviceID: UUID) async throws -> InviteResult {
+        // Serialize with revocation. The one-time code also carries the same
+        // workspace and issuer checks through redemption, even after restart.
+        try await store.inspect { state, _ in
+            try state.requirePairedDevice(deviceID)
+            guard let workspace = state.workspaceID else { throw Abort(.conflict) }
+            return try InviteResult(code: host.createInvite(issuer: .init(workspace: workspace, device: deviceID)))
+        }
+    }
+
     func pair(code: String, name: String) async throws -> PairingResult {
         let name = try Self.required(name, max: 80)
-        guard try host.consumeInvite(code) else { throw Abort(.forbidden, reason: "Invalid or expired pairing code.") }
+        let invalid = Abort(.forbidden, reason: "Invalid or expired pairing code.")
+        guard let invite = host.consumeInvite(code) else { throw invalid }
         let token = Host.token()
         let device = PairedDevice(name: name)
         try await store.update { state in
+            guard invite.expiresAt >= .now else { throw invalid }
+            if let issuer = invite.issuer {
+                guard issuer.workspace == state.workspaceID, state.app.devices.contains(where: { $0.id == issuer.device })
+                else { throw invalid }
+            }
             state.tokenOwners[Host.digest(token)] = device.id
             state.app.devices.append(device)
             state.revise()
@@ -110,8 +128,10 @@ struct AidesService: Sendable {
         return PairingResult(token: token, deviceID: device.id)
     }
 
-    func revoke(_ id: UUID) async throws -> AppState {
+    func revoke(_ id: UUID, deviceID: UUID) async throws -> AppState {
         let (app, running, retired) = try await store.update { state in
+            try state.requirePairedDevice(deviceID)
+            guard state.app.devices.contains(where: { $0.id == id }) else { throw Abort(.notFound) }
             let accounts = state.components.connections.filter { $0.value["owner"]?.uuid == id }
             for key in accounts.keys { state.retireAccount(key) }
             if !accounts.isEmpty { state.contextRevision = (state.contextRevision ?? 0) + 1 }
@@ -121,10 +141,12 @@ struct AidesService: Sendable {
             state.tokenOwners = state.tokenOwners.filter { $0.value != id }
             let running = state.revokeChatAttachments(from: id)
             state.revise()
-            return (state.chatState, running, accounts)
+            return (id == deviceID ? AppState() : state.chatState, running, accounts)
         }
+        await localModels.cancelDownloads(deviceID: id)
         for taskID in running { await jobs.cancel(taskID) }
         try host.deleteComponentSecrets(retired)
+        if deviceID != id { try await store.snapshot().requirePairedDevice(deviceID) }
         return app
     }
 
@@ -179,9 +201,10 @@ struct AidesService: Sendable {
         }
     }
 
-    func archive(id: UUID, report: String?) async throws -> AppState {
+    func archive(id: UUID, report: String?, deviceID: UUID) async throws -> AppState {
         let report = try report.map { try Self.required($0, max: 3_000) }
         return try await change { state in
+            try state.requirePairedDevice(deviceID)
             guard let index = state.app.chats.firstIndex(where: { $0.id == id }) else {
                 throw Abort(.notFound)
             }
@@ -329,7 +352,7 @@ struct AidesService: Sendable {
         }
     }
 
-    func addModel(_ input: NewModel) async throws -> AppState {
+    func addModel(_ input: NewModel, deviceID: UUID) async throws -> AppState {
         #if DEBUG
         guard input.kind == .mock else {
             throw Abort(.badRequest, reason: "Add or download models in Settings → Models.")
@@ -338,6 +361,7 @@ struct AidesService: Sendable {
         let model = try Self.required(input.model, max: 200)
         let profile = ModelProfile(name: name, kind: .mock, endpoint: "", model: model)
         return try await change { state in
+            try state.requirePairedDevice(deviceID)
             state.app.models.append(profile)
             if input.kind.isLocal && state.app.settings.defaultModelID == nil {
                 state.app.settings.defaultModelID = profile.id
@@ -348,9 +372,10 @@ struct AidesService: Sendable {
         #endif
     }
 
-    func updateSettings(_ input: SettingsChange) async throws -> AppState {
+    func updateSettings(_ input: SettingsChange, deviceID: UUID) async throws -> AppState {
         let preference = try input.preference.map { try Self.optional($0, max: 2_000) }
         let current = await store.snapshot()
+        try current.requirePairedDevice(deviceID)
         let newDefault = current.app.models.first { $0.id == input.defaultModelID }
         let contextMaximum = if let newDefault, newDefault.kind == .mlx {
             await localModels.variant(for: newDefault.model)?.contextLength
@@ -358,6 +383,14 @@ struct AidesService: Sendable {
             nil as Int?
         }
         let result = try await change { state in
+            try state.requirePairedDevice(deviceID)
+            let before = current.app.settings
+            let latest = state.app.settings
+            guard input.defaultModelID == nil || before.defaultModelID == latest.defaultModelID,
+                  (input.reviewModelID == nil && input.clearReviewModel != true) || before.reviewModelID == latest.reviewModelID,
+                  preference == nil || before.preferenceRevision == latest.preferenceRevision else {
+                throw Abort(.conflict, reason: "These settings changed. Refresh before saving.")
+            }
             if let id = input.defaultModelID, id != state.app.settings.defaultModelID {
                 guard let index = state.app.models.firstIndex(where: { $0.id == id && $0.kind.isLocal && $0.canRun }) else {
                     throw Abort(.badRequest, reason: "The default chat model must be local.")

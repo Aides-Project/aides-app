@@ -12,36 +12,37 @@ func registerLocalModelRoutes(_ api: RoutesBuilder, service: AidesService) {
         return try json(LocalModelCatalog.page(query: query, page: page))
     }
     routes.get { request in
-        _ = try await service.authenticatedDevice(request)
-        return try await json(localModelInventory(service))
+        let device = try await service.authenticatedDevice(request)
+        return try await json(localModelInventory(service, deviceID: device))
     }
     routes.post("download") { request in
-        _ = try await service.authenticatedDevice(request)
+        let device = try await service.authenticatedDevice(request)
         let body = try decode(LocalModelDownloadRequest.self, request)
-        try await service.localModels.startDownload(body.variantID)
-        return try await json(localModelInventory(service))
+        try await service.localModels.startDownload(body.variantID, deviceID: device)
+        return try await json(localModelInventory(service, deviceID: device))
     }
     let byID = routes.grouped(":id")
     byID.post("cancel") { request in
-        _ = try await service.authenticatedDevice(request)
+        let device = try await service.authenticatedDevice(request)
         guard let id = request.parameters.get("id") else { throw Abort(.notFound) }
-        try await service.localModels.cancel(id)
-        return try await json(localModelInventory(service))
+        try await service.localModels.cancel(id, deviceID: device)
+        return try await json(localModelInventory(service, deviceID: device))
     }
     byID.delete { request in
-        _ = try await service.authenticatedDevice(request)
+        let device = try await service.authenticatedDevice(request)
         guard let id = request.parameters.get("id") else { throw Abort(.notFound) }
-        try await service.localModels.delete(id) { modelID in
+        try await service.localModels.delete(id, deviceID: device) { modelID in
             try await MLXRuntime.shared.unload(modelID: modelID)
         }
-        return try await json(localModelInventory(service))
+        return try await json(localModelInventory(service, deviceID: device))
     }
 }
 
-private func localModelInventory(_ service: AidesService) async -> [LocalModelInstallation] {
+private func localModelInventory(_ service: AidesService, deviceID: UUID) async throws -> [LocalModelInstallation] {
     var inventory = await service.localModels.inventory()
     for index in inventory.indices where inventory[index].status == .downloaded {
         inventory[index].loaded = await MLXRuntime.shared.hasLoaded(modelID: inventory[index].id)
     }
+    try await service.store.snapshot().requirePairedDevice(deviceID)
     return inventory
 }

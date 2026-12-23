@@ -10,7 +10,8 @@ enum SyncHost {
               let key = state.components.rules.first(where: { $0.value["current"]?.uuid == request.id })?.key,
               let rule = try? state.ownedRule(key, event: request.id), rule.isSync(in: state),
               rule.binding == request.binding.id, rule.input == request.input,
-              rule.device == request.device, request.operation["id"] == .string(rule.operation)
+              rule.executionDevice == request.device, rule.executor == nil || request.target == rule.executor,
+              request.operation["id"] == .string(rule.operation)
         else { throw ComponentAdapterError.denied }
 
         let budget = SyncBudget(request: request, rule: key)

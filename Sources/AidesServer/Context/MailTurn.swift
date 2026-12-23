@@ -39,7 +39,8 @@ struct MailTurn: Sendable {
               basis.operationGrants?[binding.id.uuidString] == (try? state.agentGrant(binding,settings)),
               stamp == (try? state.actionStamp(pin)) else { return false }
         if log {
-            return pin.deviceID == state.devices?.host && basis.target.provider.isLocal &&
+            return state.devices?.host != nil && (try? state.requirePairedDevice(pin.deviceID)) != nil &&
+                basis.target.provider.isLocal &&
                 basis.selectedConnectors?.contains(binding.id) == true && settings["connection"] == nil &&
                 settings["operations"]?.strings.contains("extract") == true &&
                 package.definition(binding)?["operations"]?.list.contains {

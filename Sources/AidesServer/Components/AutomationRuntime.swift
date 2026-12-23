@@ -9,14 +9,15 @@ extension ServerState {
         let id = try payload.identifier("rule")
         guard let raw = components.rules[id] else { throw Abort(.notFound) }
         var rule = try automation(raw)
-        guard rule.device == device, rule.notification == nil else { throw Abort(.forbidden) }
+        try rule.checkEdit(payload)
+        guard rule.notification == nil else { throw Abort(.forbidden) }
         try rule.validate(self)
         let key: String
         switch try payload.field("action") {
         case "runRule":
             let request = try payload.identifier("requestID")
             key = "manual-" + request.uuidString
-        case "event" where rule.trigger == .external:
+        case "event" where rule.trigger == .external && rule.device == device:
             // Paired producer identity plus stable event ID. No payload field
             // is merged into the approved operation or given to a model.
             let external = try AidesService.required(payload.field("eventID"), max: 256)
@@ -26,7 +27,7 @@ extension ServerState {
         if rule.isSync(in: self), rule.current != nil || !rule.pending.isEmpty {
             return .object(["status": .string("duplicate")])
         }
-        guard try rule.enqueue(key: key, now: Int(now.timeIntervalSince1970)) else {
+        guard try rule.enqueue(key: key, now: Int(now.timeIntervalSince1970), requestedBy: device) else {
             return .object(["status": .string("duplicate")])
         }
         components.rules[id] = try .encoding(rule)
@@ -186,7 +187,7 @@ extension AidesService {
                 "readOnly": .bool(true), "requestID": .id(event)])
             var configured = delivery
             configured.conditional = conditional
-            let response = try await invokeAutomation(payload, device: rule.device, rule: rule.id, delivery: configured)
+            let response = try await invokeAutomation(payload, device: rule.executionDevice, rule: rule.id, delivery: configured)
             guard response["status"]?.text == "ok", let data = response["data"],
                   try JSONEncoder().encode(data).count <= 32_768 else { throw Abort(.badRequest) }
             if rule.model != nil {

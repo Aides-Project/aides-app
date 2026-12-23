@@ -62,8 +62,6 @@ final class Workspace {
     private(set) var finishedInitialRestore = false
     @ObservationIgnored private var reconnectTask: Task<Void, Never>?
 
-    @ObservationIgnored private var chatGPTStatusTask: Task<Void, Never>?
-
     init(preview: Bool = false) {
         #if DEBUG
         let fixture = Bundle.main.bundleURL.deletingLastPathComponent().appending(path: "data")
@@ -472,7 +470,6 @@ final class Workspace {
         var next = service
         next.requests = ConnectionRequests { [weak self] in self?.receive(.revoked) }
         client = next
-        chatGPTStatusTask?.cancel()
         draftApprovals.removeAll()
         projectSelections.removeAll()
         turnSelections.removeAll()
@@ -492,8 +489,6 @@ final class Workspace {
         projectSelections.removeAll()
         turnSelections.removeAll()
         chatRoutesSeen.removeAll()
-        chatGPTStatusTask?.cancel()
-        chatGPTStatusTask = nil
         cloudError = nil
         subscriptions.stop()
         serviceReviews.values.forEach { $0.discard() }
@@ -609,56 +604,46 @@ final class Workspace {
         return client
     }
 
+    private func requireCurrentSession(_ session: ServerClient) throws {
+        try Task.checkCancellation()
+        guard let client, session.belongsToSameLease(as: client) else { throw CancellationError() }
+    }
+
     private func update<Body: Encodable & Sendable>(_ route: [String], _ body: Body,
                                                    query: [URLQueryItem] = []) async throws {
-        let newState: AppState = try await authenticated().post(route, body: body, query: query)
+        let session = try authenticated()
+        let newState: AppState = try await session.post(route, body: body, query: query)
+        try requireCurrentSession(session)
         apply(newState)
     }
 
-    var canConnectChatGPTOnThisMac: Bool {
-        isPreview || (isConnected && client?.endpoint.url.host == "127.0.0.1")
-    }
-
-    func startChatGPTSignIn(replacing: Bool) async -> URL? {
-        guard !isPreview else { return nil }
-        var address: URL?
-        let started = await cloudAction {
-            let result: ChatGPTSignIn = try await authenticated().post(["models", "chatgpt", "sign-in"], body: CloudSignInForm(replace: replacing))
-            address = result.url
-        }
-        if started { monitorChatGPTSignIn() }
-        return address
-    }
-
-    private func monitorChatGPTSignIn() {
-        chatGPTStatusTask?.cancel()
-        let previous = state.cloudConnections?.first { $0.method == .chatGPTSubscription }
-        chatGPTStatusTask = Task { [weak self] in
-            for _ in 0..<123 {
-                do {
-                    try await Task.sleep(for: .seconds(5))
-                    guard let self else { return }
-                    let current = state.cloudConnections?.first { $0.method == .chatGPTSubscription }
-                    if current?.id != previous?.id || current?.credentialRevision != previous?.credentialRevision { return }
-                    let status: CloudSignInStatus = try await authenticated().get(["models", "chatgpt", "sign-in"])
-                    if let message = status.error {
-                        cloudError = message
-                        return
-                    }
-                } catch is CancellationError {
-                    return
-                } catch {
-                    // The existing state poll remains responsible for reconnection.
-                    continue
-                }
+    func signInToChatGPT(replacing connection: CloudConnection?) async -> Bool {
+        guard let session = cloudSession, !isPreview, !isWorking else { return false }
+        cloudError = nil
+        do {
+            try CloudCredentialTarget.check(connection, for: .chatGPTSubscription, in: state)
+            let client = try authenticated()
+            guard let requests = client.requests else { return false }
+            let result = try await requests.run {
+                try await ChatGPTBrowserSignIn.server(client).signIn(replacing: connection)
             }
+            guard !Task.isCancelled, cloudSession == session else { return false }
+            apply(result)
+            return true
+        } catch is CancellationError {
+            return false
+        } catch {
+            guard !Task.isCancelled, cloudSession == session else { return false }
+            cloudError = error.localizedDescription
+            return false
         }
     }
 
-    func refreshChatGPTModels() async {
+    func refreshChatGPTModels(_ connection: CloudConnection) async {
         _ = await cloudAction {
             guard !isPreview else { return }
-            try await update(["models", "chatgpt", "refresh"], ChatGPTAction())
+            try CloudCredentialTarget.check(connection, for: .chatGPTSubscription, in: state)
+            try await update(["models", "chatgpt", "refresh"], ChatGPTAction(), query: CloudCredentialTarget(connection).query)
         }
     }
 
@@ -669,15 +654,26 @@ final class Workspace {
         }
     }
 
-    func saveCloudKey(method: CloudConnectionMethod, key: String, replacing: Bool) async -> Bool {
+    func saveCloudKey(method: CloudConnectionMethod, form: CloudKeyForm) async -> Bool {
         await cloudAction {
+            let current = state.cloudConnections?.first { $0.method == method }.map(CloudCredentialTarget.init)
+            guard method != .chatGPTSubscription, current?.id == form.expectedID,
+                  current?.revision == form.expectedRevision else {
+                throw StorageError("The connection changed. Refresh the list and try again.")
+            }
             if isPreview {
-                guard key.count >= 4 else {
+                guard form.apiKey.count >= 4 else {
                     throw StorageError("Use at least four characters for a preview key.")
                 }
-                try savePreviewCloudConnection(method, replacing: replacing)
+                try savePreviewCloudConnection(method, replacing: form.replace)
             } else {
-                try await update(["models", "cloud", method.rawValue, "key"], CloudKeyForm(apiKey: key, replace: replacing))
+                do {
+                    try await update(["models", "cloud", method.rawValue, "key"], form)
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    throw StorageError(CloudKeyForm.failure(error))
+                }
             }
         }
     }
@@ -688,36 +684,46 @@ final class Workspace {
         CloudPreviewData.save(method, to: &state)
     }
 
-    func enableCloudConnection(_ id: UUID) async -> Bool {
+    func enableCloudConnection(_ connection: CloudConnection) async -> Bool {
         await cloudAction {
+            try CloudCredentialTarget.check(connection, for: connection.method, in: state)
+            let id = connection.id
+            let query = CloudCredentialTarget(connection).query
             if isPreview {
                 guard state.enableCloudConnection(id) else { throw StorageError("The connection is no longer available.") }
             } else {
-                try await update(["models", "cloud", id.uuidString, "enable"], ChatGPTAction())
+                try await update(["models", "cloud", id.uuidString, "enable"], ChatGPTAction(), query: query)
             }
         }
     }
 
-    func removeCloudConnection(_ id: UUID) async -> Bool {
+    func removeCloudConnection(_ connection: CloudConnection) async -> Bool {
         await cloudAction {
+            try CloudCredentialTarget.check(connection, for: connection.method, in: state)
+            let id = connection.id
+            let query = CloudCredentialTarget(connection).query
             if isPreview {
                 state.cloudConnections?.removeAll { $0.id == id }
                 state.models.removeAll { $0.connectionID == id }
-            } else if state.cloudConnections?.contains(where: { $0.id == id && $0.method == .chatGPTSubscription }) == true {
-                let result: ChatGPTSignOut = try await authenticated().delete(["models", "chatgpt"])
+            } else if connection.method == .chatGPTSubscription {
+                let session = try authenticated()
+                let result: ChatGPTSignOut = try await session.delete(["models", "chatgpt"], query: query)
+                try requireCurrentSession(session)
                 apply(result.state)
                 if !result.revoked {
-                    cloudError = "Signed out on this Mac. OpenAI did not confirm revocation. You can disconnect Aides in ChatGPT Settings."
+                    cloudError = "Signed out of this workspace. OpenAI did not confirm revocation. You can disconnect Aides in ChatGPT Settings."
                 }
             } else {
-                let result: AppState = try await authenticated().delete(["models", "cloud", id.uuidString])
+                let session = try authenticated()
+                let result: AppState = try await session.delete(["models", "cloud", id.uuidString], query: query)
+                try requireCurrentSession(session)
                 apply(result)
             }
         }
     }
 
     private func cloudAction(_ operation: () async throws -> Void) async -> Bool {
-        guard !isWorking, !isConnectionBusy else { return false }
+        guard !isWorking, cloudSession != nil else { return false }
         isWorking = true
         cloudError = nil
         defer { isWorking = false }
@@ -1087,7 +1093,9 @@ final class Workspace {
 
     func createInvite() async {
         await perform {
-            let result: InviteResponse = try await authenticated().post(["pair", "invites"], body: EmptyRequest())
+            let session = try authenticated()
+            let result: InviteResponse = try await session.post(["pair", "invites"], body: EmptyRequest())
+            try requireCurrentSession(session)
             newInvite = result.code
         }
     }
@@ -1096,7 +1104,9 @@ final class Workspace {
         await perform {
             let wasCurrent = id == deviceID
             let currentEndpoint = try ServerEndpoint(address)
-            let result: AppState = try await authenticated().delete(["devices", id.uuidString])
+            let session = try authenticated()
+            let result: AppState = try await session.delete(["devices", id.uuidString])
+            try requireCurrentSession(session)
             if wasCurrent {
                 disconnect()
                 if let account = connection.account { try CredentialStore.discard(transitionID:account) }
@@ -1121,7 +1131,6 @@ private struct ProjectCreationRequest: Encodable {
 private struct ProjectAdoptionRequest: Encodable { let areaID: UUID }
 private struct ArchiveRequest: Encodable { let report: String? }
 private struct ChatGPTAction: Encodable {}
-private struct ChatGPTSignIn: Decodable { let url: URL }
 private struct ChatGPTSignOut: Decodable { let state: AppState; let revoked: Bool }
 private struct ChatModelSelection: Encodable {
     let modelID: UUID
@@ -1190,16 +1199,5 @@ enum LocalService {
         }.value
     }
 }
-
-private struct CloudKeyForm: Encodable {
-    let apiKey: String
-    let replace: Bool
-}
-
-private struct CloudSignInStatus: Decodable {
-    let error: String?
-}
-
-private struct CloudSignInForm: Encodable { let replace: Bool }
 
 private struct PreviewHost: Decodable { let port: Int; let credential: AccountCredential }

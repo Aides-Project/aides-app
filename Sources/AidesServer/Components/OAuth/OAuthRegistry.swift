@@ -1,10 +1,60 @@
+import AidesCore
+import Foundation
+
 extension OAuthProvider {
-    /// Add reviewed public client profiles here. Missing registration or
-    /// ambiguous origin/declaration pairs must never start authorization.
+    /// Services with additional protocol or eligibility checks remain host
+    /// adapters. A signed standard profile cannot override their identity.
     static let installed: [OAuthProvider] = [
         try? CloudflareOAuth.profile(CloudflareOAuth.reviewed), try? FastmailOAuth.profile(),
         try? GmailAgentOAuth.profile(GmailAgentReview.installed),
         try? OneDriveOAuth.profile(OneDriveOAuth.reviewed),
         try? OutlookOAuth.profile(OutlookOAuth.reviewed), GmailOAuth.installed
     ].compactMap { $0 }
+
+    /// Past trusted API origins and declarations remain OAuth-only even
+    /// when disabled, withdrawn or unavailable. Check actual destinations too.
+    static func requiresStandard(entry: String, declaration: String, origin: String,
+                                 endpoint: String? = nil, in state: ServerState) -> Bool {
+        let ids = state.oauthReservedIDs
+        if ids.contains(entry.lowercased()) || ids.contains(declaration.lowercased()) { return true }
+        let origins = state.oauthReservedOrigins
+        return [origin,endpoint].compactMap { $0 }.contains { address in
+            guard let host = URLComponents(string:address)?.host?.lowercased()
+                .trimmingCharacters(in:CharacterSet(charactersIn:".")) else { return false }
+            return origins.contains("https://" + host)
+        }
+    }
+
+    /// Resolve a trusted, installed connector in the caller's workspace.
+    /// Neither a package nor a caller may supply an endpoint or a client ID.
+    static func standardProfile(installation: UUID, entry: String, in state: ServerState) -> OAuthProvider? {
+        guard let workspace = state.workspaceID,
+              let installed = state.installed?[installation.uuidString], installed.installation == installation,
+              let identity = state.oauthIdentity(entry), identity.profile.isActive,
+              identity.profile.entry == entry, identity.profile.matches(installed) else { return nil }
+        return try? standardAdapter(identity.profile,epoch:identity.epoch,workspace:workspace,installation:installation)
+    }
+
+    func requireCurrent(for account: HostAccount, in state: ServerState) throws {
+        try account.validateOwner(in:state)
+        if standard != nil {
+            guard let current = Self.standardProfile(installation:account.installation,entry:account.entry,in:state),
+                  sameAuthorization(as:current) else { throw ComponentAdapterError.unavailable }
+        } else if Self.requiresStandard(entry:account.entry,declaration:account.declaration,origin:account.origin,in:state) {
+            throw ComponentAdapterError.denied
+        }
+    }
+}
+
+extension OAuthCoordinator {
+    func profile(for account: HostAccount, in state: ServerState) -> OAuthProvider? {
+        guard account.method == "oauth", account.workspace == state.workspaceID else { return nil }
+        let builtin = profile(origin:account.origin,declaration:account.declaration)
+        guard OAuthProvider.requiresStandard(entry:account.entry,declaration:account.declaration,
+                                             origin:account.origin,in:state) else { return builtin }
+        guard builtin == nil,
+              let resolved = OAuthProvider.standardProfile(installation:account.installation,entry:account.entry,in:state),
+              resolved.origin == account.origin, resolved.declaration == account.declaration else { return nil }
+        return resolved
+    }
 }

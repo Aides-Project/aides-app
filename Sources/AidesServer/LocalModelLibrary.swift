@@ -12,6 +12,7 @@ actor LocalModelLibrary {
 
     private struct Operation {
         let id: UUID
+        let deviceID: UUID
         let task: Task<Void, Never>
         var publishing = false
     }
@@ -128,7 +129,8 @@ actor LocalModelLibrary {
         }
     }
 
-    func startDownload(_ variantID: String) throws {
+    func startDownload(_ variantID: String, deviceID: UUID) async throws {
+        try await store.snapshot().requirePairedDevice(deviceID)
         let artifact = try model(variantID)
         guard !deleting.contains(variantID) else { throw Self.busy }
         guard operations[variantID] == nil, !installed.contains(variantID) else { return }
@@ -146,7 +148,10 @@ actor LocalModelLibrary {
             guard let self else { return }
             defer { try? FileManager.default.removeItem(at: stage) }
             do {
-                try await LocalModelDownload.stage(artifact, in: stage, using: transfer) { bytes in
+                try await LocalModelDownload.stage(artifact, in: stage, using: { source, file, destination, progress in
+                    try await self.store.snapshot().requirePairedDevice(deviceID)
+                    try await transfer(source, file, destination, progress)
+                }) { bytes in
                     Task { await self.track(bytes, variantID: variantID, operationID: id) }
                 }
                 try Task.checkCancellation()
@@ -155,10 +160,17 @@ actor LocalModelLibrary {
                 await self.fail(variantID, operationID: id, error: error, cancelled: Task.isCancelled)
             }
         }
-        operations[variantID] = Operation(id: id, task: task)
+        operations[variantID] = Operation(id: id, deviceID: deviceID, task: task)
     }
 
-    func cancel(_ variantID: String) async throws {
+    func cancelDownloads(deviceID: UUID) {
+        for operation in operations.values where operation.deviceID == deviceID {
+            operation.task.cancel()
+        }
+    }
+
+    func cancel(_ variantID: String, deviceID: UUID) async throws {
+        try await store.snapshot().requirePairedDevice(deviceID)
         _ = try model(variantID)
         guard let operation = operations[variantID] else {
             throw Abort(.conflict, reason: "This model isn't downloading.")
@@ -168,12 +180,13 @@ actor LocalModelLibrary {
         await operation.task.value
     }
 
-    func delete(_ variantID: String, unload: @Sendable (String) async throws -> Void) async throws {
+    func delete(_ variantID: String, deviceID: UUID, unload: @Sendable (String) async throws -> Void) async throws {
         _ = try model(variantID)
         guard operations[variantID] == nil, leases[variantID] == nil, !deleting.contains(variantID) else { throw Self.busy }
         deleting.insert(variantID)
         defer { deleting.remove(variantID) }
         let previous = try await store.update { state -> [UUID] in
+            try state.requirePairedDevice(deviceID)
             let references = Self.references(to: variantID, in: state)
             guard references.isEmpty else {
                 throw Abort(.conflict, reason: "This model is in use by: \(references.map(Self.referenceLabel).joined(separator: ", ")).")
@@ -189,7 +202,11 @@ actor LocalModelLibrary {
         }
         do {
             try await unload(variantID)
-            try moveAside(weights(variantID))
+            let location = weights(variantID)
+            try await store.inspect { state, _ in
+                try state.requirePairedDevice(deviceID)
+                try self.moveAside(location)
+            }
         } catch {
             if !previous.isEmpty {
                 try await store.update { state in
@@ -224,22 +241,24 @@ actor LocalModelLibrary {
     private func publish(_ artifact: LocalModelArtifact, operationID: UUID, stagedAt stage: URL) async throws {
         let id = artifact.variant.id
         try Task.checkCancellation()
-        guard operations[id]?.id == operationID else { return }
+        guard let operation = operations[id], operation.id == operationID else { return }
         operations[id]?.publishing = true
         let destination = weights(id)
-        try moveAside(destination)
-        try FileManager.default.moveItem(at: stage, to: destination)
-        installed.insert(id)
+        let deviceID = operation.deviceID
         do {
             try await store.update { state in
+                try state.requirePairedDevice(deviceID)
+                try Task.checkCancellation()
+                try self.moveAside(destination)
+                try FileManager.default.moveItem(at: stage, to: destination)
                 Self.register(artifact, in: &state)
                 state.revise()
             }
         } catch {
-            installed.remove(id)
-            try moveAside(destination)
+            if !FileManager.default.fileExists(atPath: stage.path) { try moveAside(destination) }
             throw error
         }
+        installed.insert(id)
         receipts.removeValue(forKey: id)
         operations.removeValue(forKey: id)
         try? persistReceipts()
@@ -263,7 +282,7 @@ actor LocalModelLibrary {
         try data.write(to: receiptFile, options: .atomic)
     }
 
-    private func moveAside(_ location: URL) throws {
+    private nonisolated func moveAside(_ location: URL) throws {
         let fm = FileManager.default
         let trash = directory.appending(path: ".aides-trash-\(UUID().uuidString)", directoryHint: .isDirectory)
         do {

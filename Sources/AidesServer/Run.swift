@@ -27,6 +27,7 @@ struct Run: Codable, Identifiable, Sendable {
     var cloudPreferenceRevision: Int?
     var status: WorkStatus = .queued
     var error: String?
+    var hadComponentReview: Bool?
     let createdAt: Date
     var updatedAt: Date
 
@@ -79,7 +80,7 @@ extension Run {
     func summary() -> RunSummary {
         var result = RunSummary(replyID: id, chat: chatID, input: inputMessageID, model: modelID,
                    created: createdAt, updated: updatedAt, status: status)
-        result.hasOperations = operationSeal != nil || (status == .waiting && ["componentApproval","componentUnknown"].contains(error)) ? true : nil
+        result.hasOperations = hadComponentReview == true || operationSeal != nil || (status == .waiting && ["componentApproval","componentUnknown"].contains(error)) ? true : nil
         return result
     }
 }
