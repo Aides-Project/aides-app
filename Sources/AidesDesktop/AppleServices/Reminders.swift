@@ -68,12 +68,12 @@ private actor EventKitReminders: SystemReminderStore {
         return calendar
     }
 
-    func fetch(in list: SystemReminderList, status: String) async throws -> [SystemReminderRecord] {
+    func fetch(in list: SystemReminderList, matching input: SystemReminderInput) async throws -> [SystemReminderRecord] {
         try requireAccess()
         let store = EKEventStore()
         let calendar = try self.calendar(list, in: store)
         let predicate: NSPredicate
-        switch status {
+        switch input.call.operation == "list" ? input.status : "all" {
         case "pending":
             predicate = store.predicateForIncompleteReminders(withDueDateStarting: nil, ending: nil, calendars: [calendar])
         case "done":
@@ -86,12 +86,18 @@ private actor EventKitReminders: SystemReminderStore {
             try await withCheckedThrowingContinuation { continuation in
                 let token = store.fetchReminders(matching: predicate) { @Sendable items in
                     // An unexpected calendar, even with the same title, invalidates the whole response.
-                    let rows = items?.compactMap { item -> SystemReminderRecord? in
-                        guard Self.info(item.calendar) == list else { return nil }
+                    guard let items, items.allSatisfy({ Self.info($0.calendar) == list }) else {
+                        Task { await self.finish(id, nil) }
+                        return
+                    }
+                    // EventKit has no reminder predicate for scoped opaque IDs.
+                    // Only inspect the matching record's schedule and title.
+                    let rows = items.compactMap { item -> SystemReminderRecord? in
+                        if input.call.operation != "list" &&
+                            list.handle(input.call, item.calendarItemIdentifier) != input.id { return nil }
                         return SystemReminderRecord(event: item)
                     }
-                    let result = rows?.count == items?.count ? rows : nil
-                    Task { await self.finish(id, result) }
+                    Task { await self.finish(id, rows) }
                 }
                 pending[id] = Fetch(store: store, token: token, continuation: continuation)
             }
@@ -186,8 +192,11 @@ extension SystemReminderRecord {
         let complexRules = values.readRules(reminder.recurrenceRules ?? [])
         let distinctStart = reminder.startDateComponents.map { SystemReminderDue(event: $0) != due } ?? false
         let complexDate = (reminder.dueDateComponents?.second ?? 0) != 0 || (!due.time.isEmpty && due.zone.isEmpty)
+        let unsupportedSchedule = values.minutesBefore >= 0 && due.time.isEmpty ||
+            values.frequency != "none" && (due.date.isEmpty || values.alarm != nil)
         self.init(nativeID: reminder.calendarItemIdentifier, values: values, completed: reminder.isCompleted,
-                  modified: reminder.lastModifiedDate, complex: complexAlarms || complexRules || distinctStart || complexDate)
+                  modified: reminder.lastModifiedDate,
+                  complex: complexAlarms || complexRules || distinctStart || complexDate || unsupportedSchedule)
     }
 }
 
@@ -249,6 +258,10 @@ extension SystemReminderValues {
             // start date is classified as complex and never implicitly replaced.
             item.startDateComponents = date
             item.dueDateComponents = date
+        } else if item.startDateComponents == nil &&
+                    (minutesBefore >= 0 && minutesBefore != old?.minutesBefore ||
+                     frequency != "none" && frequency != old?.frequency) {
+            item.startDateComponents = try due.components()
         }
         if frequency != old?.frequency || interval != old?.interval {
             item.recurrenceRules = try makeRules()
