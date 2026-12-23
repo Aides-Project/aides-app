@@ -29,7 +29,7 @@ struct VercelTests {
         #expect(ServiceHost.adapters.flatMap { $0.routes }.allSatisfy { $0.profile != "vercel" })
     }
 
-    private func fixture(_ test: (VercelFixture) async throws -> Void) async throws {
+    func fixture(_ test: (VercelFixture) async throws -> Void) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -327,7 +327,7 @@ struct VercelTests {
     }
 }
 
-private struct VercelFixture {
+struct VercelFixture {
     let root: URL
     let server: Process
     let transport: ServiceTransport
@@ -422,11 +422,12 @@ private struct VercelFixture {
         return try await bind(installation, subject: "team_alpha", secret: "fixture", scopes: scopes)
     }
 
-    func bind(_ installation: UUID, subject: String, secret: String, scopes: Set<String>? = nil) async throws -> VercelPage {
+    func bind(_ installation: UUID, subject: String, secret: String, scopes: Set<String>? = nil,
+              entry: String = "source") async throws -> VercelPage {
         let permissions = scopes ?? Set(routes.flatMap(\.scopes))
         let resource = subject + "/prj_Example"
         let registration: [String: CJ] = [
-            "installation": .id(installation), "entry": .string("source"), "origin": .string(VercelService.origin),
+            "installation": .id(installation), "entry": .string(entry), "origin": .string(VercelService.origin),
             "declaration": .string("vercel"), "name": .string(subject), "method": .string("token"),
             "subject": .string(subject), "scopes": .array(permissions.map(CJ.string)), "secret": .string(secret)]
         await #expect(throws: ComponentAdapterError.denied) { try await manage("connect", registration) }
@@ -436,7 +437,7 @@ private struct VercelFixture {
             let account = try HostAccount.decode(.object([
                 "id": .id(id), "installation": .id(installation), "workspace": .id(workspace),
                 "owner": .id(owner.id), "generation": .id(UUID()), "name": .string(subject),
-                "entry": .string("source"), "origin": .string(VercelService.origin),
+                "entry": .string(entry), "origin": .string(VercelService.origin),
                 "declaration": .string("vercel"), "method": .string("token"),
                 "subject": .string(subject), "privateNetwork": .bool(false),
                 "permissions": .array(permissions.sorted().map(CJ.string))
@@ -445,7 +446,7 @@ private struct VercelFixture {
             try HostAccountVault(host: host).stage(HostAccountSecret(access: secret), for: account)
             state.components.connections[id] = try .encoding(account)
             try state.saveBinding(.object(["installation": .id(installation), "area": .id(area.id), "kind": .string("connector"),
-                "entry": .string("source"), "resources": .array([.string(resource)]), "connection": .id(id), "eligible": .bool(true),
+                "entry": .string(entry), "resources": .array([.string(resource)]), "connection": .id(id), "eligible": .bool(true),
                 "operations": .array(routes.map { .string($0.operation) })]), registry: registry)
             let source = try #require(state.bindings?.last)
             try state.saveBinding(.object(["installation": .id(installation), "area": .id(area.id), "kind": .string("view"),
@@ -460,7 +461,7 @@ private struct VercelFixture {
     }
 }
 
-private struct VercelPage {
+struct VercelPage {
     let fixture: VercelFixture
     let installation, account: UUID
     let resource: String

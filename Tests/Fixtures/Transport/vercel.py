@@ -99,9 +99,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.respond({"error": "never-raw"}, 429)
             if mode == "fail":
                 return self.respond({"error": "never-raw"}, 503)
+            revision = pathlib.Path("revision")
+            commit = revision.read_text().strip() if revision.exists() else "a"*40
             error = dict(uid="dpl_Error", state="ERROR", projectId=project, teamId=account,
                          created=until-9000, buildingAt=until-8000, ready=until-3000,
-                         target="production", meta=dict(githubCommitSha="a"*40,
+                         target="production", meta=dict(githubCommitSha=commit,
                          githubCommitOrg="demo", githubCommitRepo="sample",
                          githubCommitMessage="never-raw", PASSWORD="never-raw"),
                          env=dict(SECRET="never-raw"), url="never-raw")
