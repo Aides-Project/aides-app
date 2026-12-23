@@ -77,6 +77,13 @@ struct ComponentMusicForm: View {
     @FocusState private var focused: Bool
     @ViewState private var narrow = false
     @Environment(\.desktopTypography) private var typography
+    @Environment(\.desktopPalette) private var palette
+
+    // Artists, playlist visibility and destinations are part of the review.
+    // Keep them readable even on the light paper background.
+    private var metadataInk: Color {
+        palette.readable(palette.surface, on: palette.surface, target: palette.increased ? 8 : 6.5, minimumMix: 0).color
+    }
 
     private var columns: AnyLayout {
         narrow ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) :
@@ -97,7 +104,7 @@ struct ComponentMusicForm: View {
     var body: some View {
         let breakpoint = max(520, typography.uiSize * 39)
         VStack(alignment: .leading, spacing: 14) {
-            Text(verbatim: source).desktopUIFont(.callout).foregroundStyle(.secondary)
+            Text(verbatim: source).desktopUIFont(.callout).foregroundStyle(metadataInk)
             if !session.canChoose && !session.permits(.createplaylist) {
                 Label(label("readOnly"), systemImage: "lock").desktopUIFont(.callout)
             }
@@ -115,7 +122,7 @@ struct ComponentMusicForm: View {
             if canBrowse { browse }
             if let result = session.result { results(result) }
             else if canBrowse && session.saved == nil && session.message == nil && !session.busy {
-                Text(label("empty")).foregroundStyle(.secondary)
+                Text(label("empty")).foregroundStyle(metadataInk)
             }
         }
         .disabled(session.locked)
@@ -172,7 +179,7 @@ struct ComponentMusicForm: View {
     private var creation: some View {
         DisclosureGroup(label("createplaylist")) {
             VStack(alignment: .leading, spacing: 8) {
-                Text(label("createHint")).desktopUIFont(.callout).foregroundStyle(.secondary)
+                Text(label("createHint")).desktopUIFont(.callout).foregroundStyle(metadataInk)
                 columns {
                     TextField(label("name"), text: Binding(get: { session.name }, set: { session.changeName($0) }))
                         .desktopInput().accessibilityLabel(label("name"))
@@ -188,7 +195,7 @@ struct ComponentMusicForm: View {
             if let song = session.song { metadata(song, heading: label("selectedSong")) }
             if let playlist = session.playlist { metadata(playlist, heading: label("selectedPlaylist")) }
             if session.song != nil && session.playlist != nil {
-                Text(label("appendHint")).desktopUIFont(.callout).foregroundStyle(.secondary)
+                Text(label("appendHint")).desktopUIFont(.callout).foregroundStyle(metadataInk)
             }
             columns {
                 if session.song != nil && session.playlist != nil {
@@ -203,16 +210,16 @@ struct ComponentMusicForm: View {
 
     private func metadata(_ row: Item, heading: String? = nil, readOnly: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            if let heading { Text(verbatim: heading).desktopUIFont(.callout).foregroundStyle(.secondary) }
+            if let heading { Text(verbatim: heading).desktopUIFont(.callout).foregroundStyle(metadataInk) }
             Text(verbatim: row.name).desktopUIFont(.headline)
             let details = [row.artist, row.album].filter { !$0.isEmpty }
-            if !details.isEmpty { Text(verbatim: details.joined(separator: " · ")).foregroundStyle(.secondary) }
+            if !details.isEmpty { Text(verbatim: details.joined(separator: " · ")).foregroundStyle(metadataInk) }
             if row.kind == .playlist {
                 HStack {
                     if row.isPublic { Text(label("isPublic")) }
                     else if row.editable { Text(label("isPrivate")) }
                     if !row.editable || readOnly || !session.canChoose { Text(label("readOnly")) }
-                }.desktopUIFont(.callout).foregroundStyle(.secondary)
+                }.desktopUIFont(.callout).foregroundStyle(metadataInk)
             }
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -233,6 +240,8 @@ struct ComponentMusicForm: View {
                     actions(row, detail: detail, saved: saved, writable: writable, selected: selected)
                 }
             }
+            .layoutPriority(1)
+            .accessibilityHint(Text(verbatim: [row.name, row.artist, row.album].filter { !$0.isEmpty }.joined(separator: " · ")))
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text(verbatim: title + " · " + row.name))
@@ -262,7 +271,7 @@ struct ComponentMusicForm: View {
         }
         if let parent = result.item { item(parent, detail: true) }
         if result.rows.isEmpty && (result.item == nil || result.item?.kind.children != nil) {
-            Text(label("noItems")).foregroundStyle(.secondary)
+            Text(label("noItems")).foregroundStyle(metadataInk)
         }
         ForEach(Array(result.rows.enumerated()), id: \.element.id) { index, row in
             Divider()
