@@ -78,10 +78,30 @@ enum SelectionSourceGrant {
                   row["interval"] == .int(1) else { throw denied }
         case "host":
             if execution["capability"] == .string("apple") {
-                guard action == operation,
+                if execution["profile"]?["id"] == .string("apple.notes") {
+                    guard handler.manifest.id == "notes", action == "create", operation == "create",
+                          execution["action"] == .string("create"), input.objectValue?.count == 1,
+                          let text = input["text"]?.stringValue, AppleNoteText.accepts(text),
+                          let grant = state.components.settings[receiver.id] else { throw denied }
+                    // Opening a model is unrelated to this explicit export.
+                    // Documents still need outbound permission, and both
+                    // devices and the folder must remain authorized.
+                    try checkDocumentExport(settings, area: area, in: state)
+                    if let system = settings["apple"] {
+                        try state.requireDeviceParticipant(system.identifier("device"))
+                        if system["profile"] == .string("apple.notes") {
+                            guard system["actions"]?.strings.contains("get") == true,
+                                  settings["operations"]?.strings.contains("get") == true else { throw denied }
+                        }
+                    }
+                    _ = try AppleSourceGrant(settings: grant, binding: receiver, profile: "apple.notes",
+                        operation: "create", cloud: false, target: nil, state: state)
+                } else {
+                    guard action == operation,
                       (operation == "lookup" && execution["profile"]?["id"] == .string("apple.dictionary")) ||
                       (operation == "translate" && execution["profile"]?["id"] == .string("apple.translation"))
-                else { throw denied }
+                    else { throw denied }
+                }
             } else {
                 guard execution["capability"] == .string("model"),
                       execution["profile"]?["id"] == .string("translation"), action == operation,
@@ -90,19 +110,23 @@ enum SelectionSourceGrant {
                 if !destination.model.kind.isLocal {
                     guard binding.eligible, settings["apple"] == nil || settings["apple"]?["cloud"] == .bool(true)
                     else { throw denied }
-                    if settings["slots"] == nil, let legacy = settings["dataset"] {
-                        guard let id = legacy.uuid, let set = state.components.datasets[id],
-                              set.area == area, set.definition != ComponentDataset.documents else { throw denied }
-                    }
-                    for grant in settings["slots"]?.objectValue?.values ?? [:].values {
-                        guard let id = grant["dataset"]?.uuid, let set = state.components.datasets[id],
-                              set.area == area, set.definition != ComponentDataset.documents ||
-                                grant["permissions"]?.strings.contains("outbound") == true else { throw denied }
-                    }
+                    try checkDocumentExport(settings, area: area, in: state)
                 }
             }
         default: throw denied
         }
         return try state.pageGrant(page,binding)
+    }
+
+    private static func checkDocumentExport(_ settings: CJ, area: UUID, in state: ServerState) throws {
+        if settings["slots"] == nil, let legacy = settings["dataset"] {
+            guard let id = legacy.uuid, let set = state.components.datasets[id],
+                  set.area == area, set.definition != ComponentDataset.documents else { throw ComponentAdapterError.denied }
+        }
+        for grant in settings["slots"]?.objectValue?.values ?? [:].values {
+            guard let id = grant["dataset"]?.uuid, let set = state.components.datasets[id],
+                  set.area == area, set.definition != ComponentDataset.documents ||
+                    grant["permissions"]?.strings.contains("outbound") == true else { throw ComponentAdapterError.denied }
+        }
     }
 }
