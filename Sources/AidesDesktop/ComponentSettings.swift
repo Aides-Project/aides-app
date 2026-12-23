@@ -308,7 +308,7 @@ struct ComponentSources: View {
                             Text(verbatim: connection.accountDetail).desktopUIFont(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        if workspace.isLocalMode, ["token","appPassword"].contains(connection.text("method")),
+                        if workspace.isLocalMode, connection.allowsCredentialReplacement,
                            let item = client.installations.first(where: { $0["id"] == connection["installation"] }) {
                             ReplaceComponentAccount(workspace:workspace,client:client,revision:revision,item:item,account:connection)
                         }
