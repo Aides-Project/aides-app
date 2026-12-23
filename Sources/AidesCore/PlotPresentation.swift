@@ -29,7 +29,7 @@ package enum PlotPresentation {
             if node["type"] == .string("slider") {
                 guard Set(fields.keys).isSubset(of: common.union(["id", "range"])),
                       let id = node["id"]?.stringValue, let slider = PlotSlider(node),
-                      slider.index(page["state"]?[id]) != nil else { throw invalid }
+                      slider.index(page["state"]?[id], declaration:true) != nil else { throw invalid }
             } else {
                 let key = node["action"] == nil ? "source" : "action"
                 guard Set(fields.keys).isSubset(of: common.union([key, "fields"])),
@@ -80,11 +80,11 @@ package struct PlotSlider: Sendable {
         steps = Int(ticks.rounded())
     }
 
-    package func index(_ value: ComponentJSON?) -> Int? {
+    package func index(_ value: ComponentJSON?, declaration: Bool = false) -> Int? {
         guard let n = PlotPresentation.number(value), (lower...upper).contains(n) else { return nil }
         let i = (n - lower) / step
         let index = Int(i.rounded())
-        guard abs(i.rounded() - i) <= 1e-7 || rawValue(index) == n else { return nil }
+        guard abs(i.rounded() - i) <= 1e-7 || (!declaration && rawValue(index) == n) else { return nil }
         return index
     }
 

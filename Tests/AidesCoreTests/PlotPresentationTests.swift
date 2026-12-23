@@ -57,6 +57,22 @@ struct PlotPresentationTests {
         }
     }
 
+    @Test func pageBudgetAndMissingSignals() throws {
+        let definition = try json(page)
+        let plot = try #require(PlotPresentation.nodes(definition).first { $0["type"] == .string("plot") })
+        var values = try #require(definition.objectValue)
+        values["layout"] = .array(Array(repeating:plot,count:5))
+        let excess = ComponentJSON.object(values)
+        #expect(throws: StorageError.self) { try NativePresentation.validate(excess) }
+        let bad = try json(#"{"graph":{"series":[]},"latex":"\\input{a}"}"#)
+        try PlotPresentation.validateOutput(.object([:]),page:definition,operation:"draw",read:false)
+        try PlotPresentation.validateOutput(bad,page:definition,operation:"other",read:false)
+        try PlotPresentation.validateOutput(bad,page:definition,operation:"draw",read:true)
+        #expect(throws: StorageError.self) {
+            try PlotPresentation.validateOutput(bad,page:definition,operation:"draw",read:false)
+        }
+    }
+
     @Test func typesetOnlyFixedLatex() throws {
         let formula = try DisplayFormula(.string(#"\int_{0}^{2\pi} \sin(x) + \frac{1}{\sqrt{x}}"#))
         #expect(formula.runs.map(\.text).joined() == "∫02π sin(x) + (1)⁄(√(x))")
