@@ -7,14 +7,14 @@ import Foundation
 struct GoogleDriveChoiceLease: Sendable {
     let connection: UUID
     let fingerprint: String
+    let directory: Bool
     let expires = ContinuousClock.now + .seconds(900)
 
-    init(in state: ServerState, account: HostAccount, device: UUID, area: UUID, id: String) throws {
+    static func key(in state: ServerState, account: HostAccount, device: UUID, area: UUID, id: String) throws -> String {
         guard let generation = state.installed?[account.installation.uuidString]?.generation,
               GoogleDriveItem.valid(id) else { throw ComponentAdapterError.denied }
-        connection = account.id
         let epoch = try state.connectionLease(account.id)
-        fingerprint = try TaskBasis.fingerprint([
+        return try TaskBasis.fingerprint([
             account.workspace.uuidString,account.installation.uuidString,generation.uuidString,
             device.uuidString,area.uuidString,state.components.areaEpochs?[area]?.uuidString ?? "",
             account.id.uuidString,account.generation.uuidString,epoch.uuidString,id
@@ -35,11 +35,12 @@ extension ServerState {
         guard account.installation.uuidString == binding.component, account.id == id else {
             throw ComponentAdapterError.denied
         }
-        let expected = try GoogleDriveChoiceLease(in:self,account:account,device:device,area:binding.area,id:resource)
-        guard let lease = context.driveChoices.removeValue(forKey:expected.fingerprint), lease.expires > .now
+        let expected = try GoogleDriveChoiceLease.key(in:self,account:account,device:device,area:binding.area,id:resource)
+        guard let lease = context.driveChoices.removeValue(forKey:expected), lease.expires > .now
         else { throw ComponentAdapterError.denied }
         for operation in operations {
             guard let name = operation.stringValue else { throw ComponentAdapterError.denied }
+            guard lease.directory || !["upload","read"].contains(name) else { throw ComponentAdapterError.denied }
             if let route = GoogleDriveService.routes.first(where:{ $0.operation == name }) {
                 guard route.scopes.isSubset(of:account.scopes) else { throw ComponentAdapterError.denied }
             } else {
@@ -49,7 +50,7 @@ extension ServerState {
         }
         for (role,file) in try HostFileSelection.grants(.object(fields)) {
             guard file.resource == resource, file.binding == binding.id, file.target == devices?.host,
-                  (role == "source" && account.scopes.contains("drive.write") && file.actions.isSubset(of:["list","read"])) ||
+                  (role == "source" && lease.directory && account.scopes.contains("drive.write") && file.actions.isSubset(of:["list","read"])) ||
                   (role == "output" && account.scopes.contains("drive.read") && file.actions == ["create"])
             else { throw ComponentAdapterError.denied }
         }

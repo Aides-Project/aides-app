@@ -162,7 +162,12 @@ private struct LocationScope {
         var status: FileLocationStatus = state.bindingInTime(binding.id) ? initial : .expired
         if let connection = settings["connection"]?.uuid, provider == .host {
             switch state.accountState(connection) {
-            case .active: break
+            case .active:
+                if binding.entry == "googledrive" {
+                    guard let row = state.components.connections[connection] else { throw ComponentAdapterError.denied }
+                    let account = try HostAccount.decode(row)
+                    if (try? GoogleDriveService.requireView(account)) == nil { status = .unavailable }
+                }
             case .paused: status = .paused
             case .reauthorizationRequired: status = .expired
             case .disconnected: throw ComponentAdapterError.denied

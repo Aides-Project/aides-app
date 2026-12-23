@@ -73,6 +73,11 @@ struct GoogleDriveWorkspaceTests {
             "operations":.array((GoogleDriveService.routes.map(\.operation) + ["list","read"]).map(CJ.string))]
         // A different paired device cannot consume the originating device's choice.
         await #expect(throws:(any Error).self) { try await f.manage("bind",["binding":.object(raw)],as:owner) }
+        var single = request, wrong = raw
+        single["selectedID"] = .string("Blob")
+        wrong["resources"] = .array([.string("Blob")])
+        _ = try await f.manage("googleDriveChoices",single,as:owner)
+        await #expect(throws:(any Error).self) { try await f.manage("bind",["binding":.object(wrong)],as:owner) }
         _ = try await f.manage("googleDriveChoices",selected,as:owner)
         let output = peer.root.appending(path:"dest")
         try FileManager.default.createDirectory(at:output,withIntermediateDirectories:false)
@@ -106,6 +111,10 @@ struct GoogleDriveWorkspaceTests {
             let id = UUID()
             #expect(try await call(op,input,id:id)["status"] == .string("waiting"))
             return try #require(try await call("approve",id:id)["data"])
+        }
+        await GoogleDriveOAuth.$reviewed.withValue(nil) {
+            await #expect(throws:(any Error).self) { try await call("list") }
+            await #expect(throws:(any Error).self) { try await call("browse") }
         }
         let results = try #require(try await call("browse")["data"])
         #expect(results["canAdd"] == .bool(true))

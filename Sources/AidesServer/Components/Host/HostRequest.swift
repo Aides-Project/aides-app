@@ -68,6 +68,16 @@ extension ComponentInvocation {
         else { throw ComponentAdapterError.denied }
         try ComponentExecutionContract.validate(op,in:definition,path:"host",minimum:minimum)
         try ComponentSchema.check(input,schema)
+        // Local list/read helpers expose host files inside this same View.
+        // They must not outlive its reviewed registration either.
+        if binding.entry == "googledrive", execution["capability"] == .string("file") {
+            guard case .page(let page) = source, page.kind == .view,
+                  let key = settings["connection"]?.uuid, let row = state.components.connections[key]
+            else { throw ComponentAdapterError.denied }
+            let account = try HostAccount.decode(row)
+            try account.validateAuthorization(in:state)
+            try GoogleDriveService.requireView(account)
+        }
         if let connection = op["connection"] {
             guard let key = settings["connection"]?.uuid, let account = state.components.connections[key],
                   connection.stringValue != nil else { throw ComponentAdapterError.denied }
