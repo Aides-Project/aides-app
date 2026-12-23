@@ -22,6 +22,7 @@ extension KeyedEncodingContainer {
 struct ContextRows: Sendable {
     // Ephemeral coverage markers. These are never encoded as context rows.
     var mail = [UUID:MailTurn]()
+    var modelApprovals = [UUID:ModelTaskApproval]()
     var finalCoverage: (task: UUID, verified: Int, missing: Int)?
     var operationChange: (revision: Int, run: UUID, action: ProjectAction)?
     var checkpointFailure: UUID?

@@ -26,6 +26,7 @@ struct HostRequest: Sendable {
     let credential: @Sendable () async throws -> String?
 
     var mailBasis: TaskBasis?
+    var modelGateway: ModelGateway?
 
     fileprivate func perform(_ kind: HostCapability) async throws -> CJ {
         switch kind {
@@ -67,6 +68,9 @@ extension ComponentInvocation {
         if case .page(let page) = source {
             pins.append(try TaskBasis.fingerprint(page))
             pins.append(try TaskBasis.fingerprint(state.components.settings[page.id]))
+        }
+        if ModelHost.supports(op) {
+            pins.append(try ModelHost.grant(op,definition:definition,request:self,state:state))
         }
         return try TaskBasis.fingerprint(pins)
     }
@@ -119,11 +123,14 @@ extension ComponentInvocation {
                 guard op["connection"] != nil else { return nil }
                 // Host adapters must request explicit scopes via accountSecret.
                 throw ComponentAdapterError.denied
-            }, mailBasis:basis)
+            }, mailBasis:basis, modelGateway:kind == .model ? modelGateway : nil)
     }
 
     func fileReview(_ op: CJ, state: ServerState, grant: String?) async throws -> String? {
         guard let grant else { return nil }
+        if ModelHost.supports(op) {
+            return try await ModelHost.review(hostRequest(op,state:state,grant:grant,reviewing:true))
+        }
         if op["execution"]?["capability"] == .string("service"),
            MailAttachmentService.operations.contains(op["id"]?.text ?? ""), ContentUse.mail(op["execution"] ?? .null) {
             return try await MailAttachmentService.review(hostRequest(op,state:state,grant:grant,reviewing:true))
