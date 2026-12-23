@@ -10,6 +10,10 @@ struct ComponentPreview: View {
         let page: ComponentPage
         let data: [String: ComponentJSON]
         let mode: String
+        private let systemMetrics: Bool
+        var displayData: [String: ComponentJSON] {
+            systemMetrics ? SystemMetricDisplay.values(data, page: page) : data
+        }
 
         init(arguments: [String]) throws {
             func option(_ flag: String) -> String? {
@@ -25,6 +29,7 @@ struct ComponentPreview: View {
             guard ["normal", "empty", "error", "denied"].contains(mode) else { throw ComponentPage.Invalid.unsupported }
             let content = try read(path)
             var tables = [String:ComponentJSON]()
+            var metrics = false
             if NativePresentation.localized(content) {
                 var root = URL(fileURLWithPath: path).deletingLastPathComponent()
                 for _ in 0..<7 {
@@ -34,11 +39,14 @@ struct ComponentPreview: View {
                 guard ["views","widgets"].contains(root.lastPathComponent) else { throw ComponentPage.Invalid.unsupported }
                 let folder = root.deletingLastPathComponent()
                 let files = try LocalImport(at: folder).files
+                let entry = URL(fileURLWithPath: path).pathComponents.dropFirst(folder.pathComponents.count).joined(separator: "/")
+                metrics = SystemMetricDisplay.preview(content, entry: entry, files: files)
                 for (name,bytes) in files where name.hasPrefix("locales/") {
                     guard name.hasSuffix(".json") else { throw ComponentPage.Invalid.unsupported }
                     tables[String(name.dropFirst(8).dropLast(5))] = try ComponentJSONDocument.decode(bytes,path:name)
                 }
             }
+            systemMetrics = metrics
             page = try ComponentPage(content, tables: tables, preferences: option("--component-language").map { [$0] })
             if mode == "normal", let fixture = option("--fixture") {
                 data = try read(fixture).objectValue ?? [:]
@@ -72,7 +80,7 @@ struct ComponentPreview: View {
                         if fixture.mode == "empty" || (fixture.data.isEmpty && !fixture.page.sources.isEmpty) {
                             Text(fixture.page.emptyMessage ?? L10n.text("No results"))
                         }
-                        ComponentRenderer(page: fixture.page, data: fixture.data, state: $state,
+                        ComponentRenderer(page: fixture.page, data: fixture.displayData, state: $state,
                             perform: { id, _ in lastAction = id }, navigate: { lastAction = $0 }, preview:true)
                         if !lastAction.isEmpty { Text(lastAction).foregroundStyle(.secondary) }
                     }
