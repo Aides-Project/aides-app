@@ -21,23 +21,29 @@ final class ComponentClient {
     private(set) var epoch = UUID()
     private var refreshID = UUID()
     @ObservationIgnored private var expiryTask: Task<Void, Never>?
-    private let transport: @MainActor (Payload) async throws -> ComponentJSON
+    private let transport: @MainActor (Payload, Bool) async throws -> ComponentJSON
+
+    convenience init(area: UUID?, project: UUID? = nil,
+                     transport: @escaping @MainActor (Payload) async throws -> ComponentJSON) {
+        self.init(area: area, project: project) { payload, _ in try await transport(payload) }
+    }
 
     init(area: UUID?, project: UUID? = nil,
-         transport: @escaping @MainActor (Payload) async throws -> ComponentJSON) {
+         requestTransport: @escaping @MainActor (Payload, Bool) async throws -> ComponentJSON) {
         self.area = area
         self.project = project
-        self.transport = transport
+        self.transport = requestTransport
     }
 
     convenience init(workspace: Workspace, area: UUID?, project: UUID? = nil) {
         let reset = workspace.workspaceResetRevision
-        self.init(area: area, project: project) { payload in
+        self.init(area: area, project: project) { payload, waitingForApple in
             // A settings window can exist before the initial pair has finished.
             guard workspace.isConnected, let device = workspace.deviceID,
                   workspace.workspaceResetRevision == reset, workspace.connectionError == nil,
                   !workspace.hasPendingTransition else { throw CancellationError() }
-            let result: ComponentJSON = try await workspace.authenticated().post(["components","manage"], body: payload)
+            let result: ComponentJSON = try await workspace.authenticated().post(
+                ["components","manage"], body: payload, waitingForApple: waitingForApple)
             guard workspace.isConnected, workspace.deviceID == device, workspace.workspaceResetRevision == reset,
                   workspace.connectionError == nil, !workspace.hasPendingTransition else { throw CancellationError() }
             if let id = result["workspaceID"]?.stringValue, let expected = workspace.currentWorkspaceID,
@@ -154,7 +160,7 @@ final class ComponentClient {
         }
     }
 
-    func request(_ action: String, _ fields: Payload = [:]) async throws -> ComponentJSON {
+    func request(_ action: String, _ fields: Payload = [:], waitingForApple: Bool = false) async throws -> ComponentJSON {
         let start = epoch
         try Task.checkCancellation()
         var payload = fields
@@ -163,7 +169,7 @@ final class ComponentClient {
             || (action == "install" && payload["delivery"] == .string("registry")) {
             payload["hostCapabilities"] = HostCapability.advertisement
         }
-        let value = try await transport(payload)
+        let value = try await transport(payload, waitingForApple)
         try Task.checkCancellation()
         guard start == epoch else { throw CancellationError() }
         return value
@@ -371,7 +377,20 @@ final class ComponentClient {
             throw ComponentPage.Invalid.upgrade
         }
         body["presentationVersion"] = .number(Double(required ?? NativePresentation.version))
-        let result = try await request(action, body)
+        // Only the selected connector can block on a target Mac. Approval
+        // reuses the original operation server-side and carries only its ID.
+        var waitingForApple = false
+        if item?["hostRequirements"]?["apple"] != nil, let connector = binding["connector"],
+           let apple = bindings.first(where: { $0["id"] == connector })?["apple"],
+           apple["profile"]?.stringValue != nil {
+            if action == "invoke", let operation = body["operation"]?.stringValue {
+                waitingForApple = apple.strings("actions").contains(operation)
+            } else if action == "approve", body["allow"] == .bool(true),
+                      body["inspect"] == nil, body["pickup"] == nil, body["cancel"] == nil {
+                waitingForApple = true
+            }
+        }
+        let result = try await request(action, body, waitingForApple: waitingForApple)
         if body["inspect"] == nil, body["pickup"] == nil,
            action == "approve" || result.text("status") == "waiting" || result.text("status") == "unknown" {
             activityChanged()

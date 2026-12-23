@@ -129,20 +129,29 @@ struct ServerClient: Sendable {
     #if DEBUG
     // An isolated integration test can trust its ephemeral CA for one task only.
     @TaskLocal static var testSession: URLSession?
-    private static var session: URLSession { testSession ?? defaultSession }
-    #else
-    private static var session: URLSession { defaultSession }
     #endif
 
-    private static let defaultSession: URLSession = {
+    private static let defaultSession = makeSession(waitingForApple: false)
+    private static let appleSession = makeSession(waitingForApple: true)
+
+    static func session(waitingForApple: Bool = false) -> URLSession {
+        #if DEBUG
+        if let testSession { return testSession }
+        #endif
+        return waitingForApple ? appleSession : defaultSession
+    }
+
+    private static func makeSession(waitingForApple: Bool) -> URLSession {
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = 35
-        configuration.timeoutIntervalForResource = 45
+        // The server may send no bytes until the target Mac finishes. Allow
+        // time for gateway validation and transit outside the broker's lease.
+        configuration.timeoutIntervalForRequest = waitingForApple ? AppleInvocation.executionTimeout + 15 : 35
+        configuration.timeoutIntervalForResource = waitingForApple ? AppleInvocation.executionTimeout + 30 : 45
         configuration.httpShouldSetCookies = false
         configuration.urlCache = nil
         configuration.urlCredentialStorage = nil
         return URLSession(configuration: configuration, delegate: NoRedirects(), delegateQueue: nil)
-    }()
+    }
 
     let endpoint: ServerEndpoint
     var credential: AccountCredential? = nil
@@ -155,11 +164,12 @@ struct ServerClient: Sendable {
     }
 
     @MainActor func post<Body: Encodable & Sendable, Response: Decodable & Sendable>(
-        _ route: [String], body: Body, query: [URLQueryItem] = []
+        _ route: [String], body: Body, query: [URLQueryItem] = [], waitingForApple: Bool = false
     ) async throws -> Response {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
-        return try await request("POST", route: route, query: query, body: encoder.encode(body))
+        return try await request("POST", route: route, query: query, body: encoder.encode(body),
+                                 session: Self.session(waitingForApple: waitingForApple))
     }
 
     @MainActor func delete<Response: Decodable & Sendable>(_ route: [String], query: [URLQueryItem] = []) async throws -> Response {
@@ -167,18 +177,19 @@ struct ServerClient: Sendable {
     }
 
     @MainActor private func request<Response: Decodable & Sendable>(
-        _ method: String, route: [String], query: [URLQueryItem] = [], body: Data? = nil
+        _ method: String, route: [String], query: [URLQueryItem] = [], body: Data? = nil,
+        session: URLSession = Self.session()
     ) async throws -> Response {
         if let requests {
             return try await requests.run {
-                try await send(method, route: route, query: query, body: body)
+                try await send(method, route: route, query: query, body: body, session: session)
             }
         }
-        return try await send(method, route: route, query: query, body: body)
+        return try await send(method, route: route, query: query, body: body, session: session)
     }
 
     private func send<Response: Decodable & Sendable>(
-        _ method: String, route: [String], query: [URLQueryItem], body: Data?
+        _ method: String, route: [String], query: [URLQueryItem], body: Data?, session: URLSession
     ) async throws -> Response {
         let url = (["api", "v1"] + route).reduce(endpoint.url) {
             $0.appendingPathComponent($1)
@@ -188,7 +199,7 @@ struct ServerClient: Sendable {
         }
         if !query.isEmpty { components.queryItems = query }
         guard let address = components.url else { throw ServerError.invalidAddress }
-        var request = URLRequest(url: address)
+        var request = URLRequest(url: address, timeoutInterval: session.configuration.timeoutIntervalForRequest)
         request.httpMethod = method
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if let body {
@@ -199,7 +210,7 @@ struct ServerClient: Sendable {
             request.setValue("Bearer \(credential.token)", forHTTPHeaderField: "Authorization")
         }
 
-        let (data, response) = try await Self.session.data(for: request)
+        let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw ServerError.invalidResponse }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .custom { decoder in
@@ -331,7 +342,7 @@ extension ServerClient {
                 request.setValue("application/octet-stream", forHTTPHeaderField: "Accept")
                 request.setValue("application/json", forHTTPHeaderField: "Content-Type")
                 request.httpBody = try JSONEncoder().encode(payload.updating("host",host.map { .string($0.uuidString) }))
-                let (bytes, response) = try await Self.session.bytes(for: request)
+                let (bytes, response) = try await Self.session().bytes(for: request)
                 guard let http = response as? HTTPURLResponse else { throw ServerError.invalidResponse }
                 guard http.statusCode == 200 else {
                     throw ServerError.response(status: http.statusCode, message: "File transfer unavailable.")

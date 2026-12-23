@@ -128,7 +128,7 @@ actor AppleBroker {
         return .cancelled
     }
 
-    func execute(_ invocation: AppleInvocation, in store: StateStore<ServerState>, timeout: TimeInterval = 60,
+    func execute(_ invocation: AppleInvocation, in store: StateStore<ServerState>, timeout: TimeInterval = AppleInvocation.executionTimeout,
                  pageKey: String? = nil, validate: @escaping @Sendable (ServerState) throws -> Void) async throws -> ComponentJSON {
         guard timeout.isFinite, timeout > 0, timeout <= 300 else { throw AppleFailure.invalid }
         try invocation.checkEnvelope()

@@ -55,6 +55,9 @@ package struct AppleDiscovery: Codable, Sendable {
 /// Only the gateway or the dedicated native source picker can create this envelope.
 /// The resource is opaque outside its owning desktop. No paths or bookmarks.
 package struct AppleInvocation: Codable, Sendable, Equatable {
+    /// Synchronous execution only. Interactive source authorization uses a separate polling ticket.
+    package static let executionTimeout: TimeInterval = 60
+
     package let id: UUID
     package let workspace: UUID
     package let origin: UUID
