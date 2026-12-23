@@ -78,6 +78,45 @@ struct MailIsolationTests {
             return try #require(response["data"])
         }
 
+        func checkPrivateDraft(_ page: ComponentBinding) async throws {
+            let key = UUID()
+            let fields = SMTPMessageTests.input(["local":.string(""),"revision":.string(""),
+                "to":.string("chosen@example.test"),"body":.string("Private draft preview")])
+            func call(_ action: String, _ actor: UUID, _ extra: [String:CJ]) async throws -> CJ {
+                let base: [String:CJ] = ["action":.string(action),"hostCapabilities":HostCapability.advertisement,
+                    "binding":.id(page.id),"version":.int(page.version),"area":.id(page.area),
+                    "presentationVersion":.int(4)]
+                return try await service.invokePage(.object(base.merging(extra) { $1 }),device:actor)
+            }
+            let pending = try await call("invoke",remote,["requestID":.id(key),"operation":.string("localdraft"),
+                "input":fields,"readOnly":.bool(false)])
+            try #require(pending["status"] == .string("waiting"))
+            let waiting = await service.store.snapshot()
+            let row = try #require(waiting.components.receipts[key])
+            #expect(row["payload"] == nil && row["summary"] == nil && row["review"] == nil)
+            let encoded = String(decoding:try JSONEncoder().encode(waiting),as:UTF8.self)
+            #expect(!encoded.contains("chosen@example.test") && !encoded.contains("Private draft preview"))
+            let other = try waiting.projectedReceipts(area:page.area, device:owner)
+            #expect(other["items"]?.list.first?["summary"] == .string("localdraft"))
+            let review = try await call("approve",owner,["approval":.id(key),"inspect":.bool(true)])
+            #expect(review["summary"]?.text.contains("chosen@example.test") == true)
+            let digest = try #require(review["reviewDigest"])
+            for restart in [false,true] {
+                var copy = waiting
+                if restart { copy.recoverChatQueue() } else { copy.pruneAppleReviews(expiring:key) }
+                #expect(copy.components.receipts[key]?["status"] == .string("denied"))
+                #expect(copy.context.appleReviews[key] == nil)
+                #expect(try copy.projectedReceipts(area:page.area,device:remote)["items"] == .array([]))
+            }
+            let rejected = try await call("approve",owner,["approval":.id(key),"reviewDigest":digest,"allow":.bool(false)])
+            #expect(rejected["status"] == .string("denied"))
+            let final = await service.store.snapshot()
+            #expect(final.context.appleReviews[key] == nil && (final.components.mail?.drafts.count ?? 0) == 0)
+            await #expect(throws:(any Error).self) {
+                try await call("approve",remote,["approval":.id(key),"allow":.bool(true)])
+            }
+        }
+
         func refresh(_ inbox: Inbox, at time: Date = .now, disconnect: Bool = false) async throws -> AutomationRule {
             _ = try await service.triggerAutomation(.object(["action":.string("runRule"),
                 "requestID":.id(UUID()),"rule":.id(inbox.rule)]),device:remote)
@@ -131,6 +170,7 @@ struct MailIsolationTests {
             }
             let lab = Lab(service:service,registry:registry,installation:installation,owner:owner.id,remote:remote.id,peer:peer)
             let first = try await lab.connect(area:a,second:false)
+            try await lab.checkPrivateDraft(first.view)
             let second = try await lab.connect(area:b,second:true)
             #expect(try await lab.invoke(first.widget,"pending") == .object(["status":.string("empty")]))
             #expect(peer.calls.isEmpty)
