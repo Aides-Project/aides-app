@@ -15,6 +15,7 @@ struct ServerState: Codable, Sendable {
     var runs: [Run] = []
     var legacy = LegacyArchive()
     var workspaceID: UUID?
+    var oauthDelivery = OAuthDelivery()
     var devices: DeviceBoard?
     @InstalledCatalog var installed: [String: InstalledComponent]? = nil
     var externalCatalog: String?
