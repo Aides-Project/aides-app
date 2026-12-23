@@ -17,7 +17,7 @@ struct ComponentBrowserSignInTests {
         let state = String(repeating:"x",count:64)
         let issuer = "https://login.example"
         let path = "/oauth/atlas"
-        let profile = ComponentJSON.object(["standard":.bool(true),"profileEpoch":.number(2),
+        let profile = ComponentJSON.object(["standard":.bool(true),"externalScopes":.array([.string("items.read")]),"profileEpoch":.number(2),
             "semanticDigest":.string("fixture"),"issuer":.string(issuer),"callbackPath":.string(path),
             "authorizationURL":.string(issuer + "/authorize"),"declaration":.string("atlas"),
             "origin":.string("https://api.example")])
@@ -44,6 +44,7 @@ struct ComponentBrowserSignInTests {
                 var url = URLComponents(string:mode == .invalidDestination ? "https://attacker.example" : issuer + "/authorize")!
                 url.queryItems = [
                     .init(name:"redirect_uri",value:"http://127.0.0.1:\(port)" + path),
+                    .init(name:"scope",value:"items.read"),
                     .init(name:"state",value:state),.init(name:"client_id",value:"fixture"),
                     .init(name:"response_type",value:"code"),.init(name:"code_challenge_method",value:"S256"),
                     .init(name:"code_challenge",value:String(repeating:"a",count:43))

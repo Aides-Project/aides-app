@@ -8,7 +8,7 @@ struct ComponentAccountAccessTests {
     private let choice = ComponentJSON.object(["id":.string("atlas"),"origin":.string("https://atlas.example")])
     private var profile: ComponentJSON {
         .object(["id":choice["id"]!,"origin":choice["origin"]!,"declaration":choice["id"]!,
-            "standard":.bool(true),"profileEpoch":.number(1),"semanticDigest":.string("fixture"),"issuer":.string("https://login.example"),
+            "standard":.bool(true),"externalScopes":.array([.string("items.read")]),"profileEpoch":.number(1),"semanticDigest":.string("fixture"),"issuer":.string("https://login.example"),
             "authorizationURL":.string("https://login.example/authorize"),"callbackPath":.string("/oauth/atlas"),
             "scopes":.array([.string("read")]),"name":.string("Atlas"),"nameZh":.string("图册")])
     }
@@ -48,7 +48,7 @@ struct ComponentAccountAccessTests {
         #expect(access.profile(entry:"atlas",choice:choice,standard:true) == profile)
         #expect(access.profile(entry:"alias",choice:choice,standard:true) == nil)
         #expect(access.profile(entry:"atlas",choice:choice,standard:false) == nil)
-        let reply = profile.updating("authorization",.string("https://login.example/authorize?response_type=code"))
+        let reply = profile.updating("authorization",.string("https://login.example/authorize?response_type=code&scope=items.read"))
         _ = try ComponentAccountAccess.verifiedAuthorization(reply,profile:profile)
         for key in ["callbackPath","issuer","authorizationURL","authorization"] {
             let original = profile
@@ -56,6 +56,31 @@ struct ComponentAccountAccessTests {
                 try ComponentAccountAccess.verifiedAuthorization(reply.updating(key,.string("https://other.example")),profile:original)
             }
         }
+    }
+
+    @Test func standardProviderRequiresTheDisplayedExternalScopeExactlyOnce() throws {
+        let original = profile
+        #expect(ComponentAccountAccess.externalScope(original) == "items.read")
+        let endpoint = "https://login.example/authorize?response_type=code"
+        for suffix in ["","&scope=","&scope=items.write","&scope=items.read%20items.write",
+                       "&scope=items.read+items.write","&scope=items.read&%73cope=items.read"] {
+            let response = original.updating("authorization",.string(endpoint + suffix))
+            #expect(throws:ComponentAccountAccess.Failure.self) {
+                try ComponentAccountAccess.verifiedAuthorization(response,profile:original)
+            }
+        }
+        let valid = original.updating("authorization",.string(endpoint + "&scope=items.read"))
+        for scopes: ComponentJSON in [.null,.array([]),.array([.string("items.write")]),
+                                       .array([.string("items.read"),.string("items.read")])] {
+            #expect(throws:ComponentAccountAccess.Failure.self) {
+                try ComponentAccountAccess.verifiedAuthorization(valid.updating("externalScopes",scopes),profile:original)
+            }
+        }
+        let missing = original.updating("externalScopes",nil)
+        let access = ComponentAccountAccess(pairedCallbacks:true,profiles:[missing])
+        #expect(access.profile(entry:"atlas",choice:choice,standard:true) == nil)
+        let special = missing.updating("standard",.bool(false))
+        _ = try ComponentAccountAccess.verifiedAuthorization(special.updating("authorization",.string(endpoint)),profile:special)
     }
 
     @Test func verifiedMailIdentityIsRequestedOnlyForFirstSignInOnCapableHosts() throws {
@@ -73,7 +98,7 @@ struct ComponentAccountAccessTests {
         draft.method = "token"
         #expect(submit(true) == nil)
         let original = profile
-        let changed = profile.updating("authorization",.string("https://login.example/authorize?response_type=code"))
+        let changed = profile.updating("authorization",.string("https://login.example/authorize?response_type=code&scope=items.read"))
             .updating("verifiesIdentity",.bool(true))
         #expect(throws:ComponentAccountAccess.Failure.self) {
             try ComponentAccountAccess.verifiedAuthorization(changed,profile:original)
