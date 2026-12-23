@@ -38,5 +38,7 @@
   "Unsubscribe and delete history": "退订并删除记录",
   "This removes this feed’s group, reading history and favorites from the selected dataset. You cannot undo this.": "将从所选数据集删除该订阅源的分组、阅读记录与收藏。此操作无法撤销。",
   "You chose to keep this feed’s history.": "你已选择保留该订阅源的阅读记录。",
-  "You chose to remove this feed’s history. Confirm deletion separately to do so.": "你已选择清除该订阅源的阅读记录。删除前仍需单独确认。"
+  "You chose to remove this feed’s history. Confirm deletion separately to do so.": "你已选择清除该订阅源的阅读记录。删除前仍需单独确认。",
+  "Subscriptions by group": "按分组浏览订阅",
+  "Ungrouped feeds": "未分组订阅"
 }

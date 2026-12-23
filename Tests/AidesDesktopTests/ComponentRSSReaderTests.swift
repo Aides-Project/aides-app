@@ -34,7 +34,7 @@ struct ComponentRSSReaderTests {
     }
 
     private func fixture(widget:Bool = false, enabled:Bool = true, actual:String? = nil,
-                         language:String = "en") async throws -> (RSSReader,ComponentPage) {
+                         language:String = "en", grouped:Bool = false) async throws -> (RSSReader,ComponentPage) {
         let area = UUID()
         let definition: JSON, page: ComponentPage
         if let actual {
@@ -80,16 +80,48 @@ struct ComponentRSSReaderTests {
             "slots":.object(["reading":.object(["permissions":.array([.string("read"),.string("manage")])])])])
         let binding = JSON.object(["area":.string(area.uuidString),"installation":.string("installed"),"enabled":.bool(enabled),
             "kind":.string(widget ? "widget" : "view"),"id":.string("panel"),"connector":.string("link"),
-            "entry":.string(widget ? "unread" : "reader"),"connectorVersion":.number(2)])
+            "entry":.string(widget ? "unread" : "reader"),"connectorVersion":.number(2),"version":.number(1)])
         let app = JSON.object(["id":.string("installed"),"connectors":.object(["feed":definition])])
-        let client = ComponentClient(area:area) { _ in
-            .object(["revision":.number(5),"bindings":.array([link,binding]),"installations":.array([app])])
+        let other = "https://journal.test/feed"
+        let next = link.updating("id",.string("link2")).updating("resources",.array([.string(other)]))
+        let second = binding.updating("id",.string("panel2")).updating("connector",next["id"])
+        let disabled = binding.updating("id",.string("off")).updating("enabled",.bool(false))
+        let fork = binding.updating("id",.string("fork")).updating("installation",.string("foreign"))
+        let rows = grouped ? [link,binding,next,second,disabled,fork] : [link,binding]
+        var calls = [String]()
+        let client = ComponentClient(area:area) { request in
+            switch request["action"]?.stringValue {
+            case "catalog":
+                return .object(["revision":.number(5),"bindings":.array(rows),"installations":.array([app])])
+            case "page":
+                return .object(["page":page.content])
+            case "invoke":
+                #expect(request["operation"] == .string("feeds"))
+                #expect(request["readOnly"] == .bool(true))
+                let selected = request["binding"] == binding["id"] ? source : other
+                #expect(request["input"]?["filter"]?["source"] == .string(selected))
+                calls.append(selected)
+                return .object(["status":.string("ok"),"data":list([feed.updating("source",.string(selected))])])
+            default: throw ServerError.invalidResponse
+            }
         }
         await client.refresh()
         if !widget && enabled {
             #expect(client.nativeContentAction(try #require(page.action("article")),page:binding))
         }
-        return (try RSSReader(client:client,binding:binding,page:page),page)
+        let reader = try RSSReader(client:client,binding:binding,page:page)
+        if grouped {
+            #expect(calls.isEmpty)
+            let index = try await RSSGroupIndex.load(client,from:binding)
+            #expect(calls == [source,other])
+            #expect(index.entries.map(\.group) == ["Science","Science"])
+            let target = try #require(index.entries.last)
+            #expect(target.binding == second)
+            #expect(index.valid(target,in:client,from:binding))
+            client.invalidate()
+            #expect(!index.valid(target,in:client,from:binding))
+        }
+        return (reader,page)
     }
 
     private func load(_ reader:RSSReader) async throws -> RSSSnapshot {
@@ -117,6 +149,10 @@ struct ComponentRSSReaderTests {
         #expect(snapshot.filtered("observing",unread:true,favorites:false).first?.fieldID == version)
         #expect(snapshot.filtered("",unread:false,favorites:true) == [snapshot.rows[0]])
         return snapshot
+    }
+
+    @Test func explicitGroupBrowserReadsEachVisibleSourceWithItsOwnGrant() async throws {
+        _ = try await fixture(grouped:true)
     }
 
     @Test func readsOnlySelectedRowsAndWritesWithBothVersions() async throws {
