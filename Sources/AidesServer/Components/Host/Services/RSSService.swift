@@ -100,7 +100,16 @@ private struct RSSReader: Sendable {
     /// stripped metadata, never XML, article HTML or enclosure bytes, survives.
     func refresh() async throws -> CJ {
         try await session.sync(queryVersion:Self.revision) { cursor in
-            let reply = try await response(tag:cursor.baseline)
+            let window = RSSReadWindow.shared
+            _ = try await window.begin(key)
+            let reply: ServiceResponse
+            do {
+                reply = try await response(tag:cursor.baseline)
+                await window.finish(key)
+            } catch {
+                await window.finish(key,failure:error)
+                throw error
+            }
             if reply.status == 304 { return .unchanged }
             let snapshot = try timeline(RSSFeed(reply.body,from:source))
             return .page([.upsert("feed",snapshot)], next:nil, baseline:Self.etag(reply.headers["etag"]))
@@ -115,7 +124,7 @@ private struct RSSReader: Sendable {
 
     func cached() async throws -> CJ {
         let grant = CJ.object(["resource":.string(source.address)])
-        var latest = await RSSForeground.shared.snapshot(key)
+        var latest = await RSSReadWindow.shared.snapshot(key)
         var inputs: [CJ] = [grant]
         if session.request.settings["resources"]?.strings.count == 1 { inputs.append(.object([:])) }
         for input in inputs {
@@ -126,6 +135,7 @@ private struct RSSReader: Sendable {
         else { return output([], status:"unavailable", stale:true) }
         result["stale"] = .bool(latest.stale)
         if session.request.caller == "widget" {
+            if (result["items"]?.list.count ?? 0) > 5 { result["status"] = .string("partial") }
             result["items"] = .array((result["items"]?.list ?? []).prefix(5).map { row in
                 .object((row.objectValue ?? [:]).filter { $0.key != "summary" })
             })
@@ -134,7 +144,7 @@ private struct RSSReader: Sendable {
     }
 
     func read() async throws -> CJ {
-        let cache = RSSForeground.shared
+        let cache = RSSReadWindow.shared
         let save = operation == "timeline" && query.isEmpty
         do {
             let previous = try await cache.begin(key)
@@ -192,6 +202,7 @@ private struct RSSReader: Sendable {
         for entry in feed.items {
             guard query.isEmpty || entry.title.localizedCaseInsensitiveContains(query) ||
                     (!agent && entry.text.localizedCaseInsensitiveContains(query)) else { continue }
+            if agent { _ = try ContentUse.screen(entry.title) }
             let item = row(entry,summary:!agent)
             bytes -= try JSONEncoder().encode(item).count + 1
             if bytes < 0 || rows.count >= (agent ? 5 : 64) { partial = true; break }
@@ -203,6 +214,7 @@ private struct RSSReader: Sendable {
     private func article(_ entry: RSSItem) async throws -> CJ {
         let item = row(entry,summary:false)
         if operation == "extract" {
+            _ = try ContentUse.screen(entry.title)
             let text = try ContentUse.screen(entry.text)
             let excerpt = RSSFeed.clip(text,4096)
             return output([item],status:text == excerpt ? "ok" : "partial",extra:["text":.string(excerpt)])
@@ -223,11 +235,12 @@ private struct RSSReader: Sendable {
     }
 }
 
-/// Foreground reads have no automation permission. Keep only a bounded
+/// The same lease cannot bypass a live Retry-After by switching between
+/// manual and scheduled refresh. Only foreground requests may use the bounded
 /// in-memory timeline, bound to the entire lease and the requesting device.
 /// A cold start has no foreground results; H5 handles durable subscriptions.
-private actor RSSForeground {
-    static let shared = RSSForeground()
+private actor RSSReadWindow {
+    static let shared = RSSReadWindow()
 
     struct Page: Sendable {
         let result: CJ
@@ -272,6 +285,6 @@ private actor RSSForeground {
         if let failure, case SyncFailure.rateLimited(let seconds) = failure {
             records[key]?.retry = Date.now.addingTimeInterval(Double(min(253_402_300_799,max(1,seconds))))
             records[key]?.failed = true
-        } else if failure is ServiceTransportError { records[key]?.failed = true }
+        } else if failure != nil && !(failure is CancellationError) { records[key]?.failed = true }
     }
 }

@@ -24,7 +24,8 @@ private struct RSSFixture: Sendable {
         let manifest = #"""
         {"id":"demo","name":"Demo","schemaVersion":1,"minAidesVersion":"0.8.0","version":"1.0.0",
          "connectors":[{"id":"source","name":"Source","entry":"connector/source.json"}],
-         "views":[{"id":"panel","name":"Panel","entry":"views/panel.json","requires":["connector:source"]}]}
+         "views":[{"id":"panel","name":"Panel","entry":"views/panel.json","requires":["connector:source"]}],
+         "widgets":[{"id":"card","name":"Card","entry":"widgets/card.json","requires":["connector:source"]}]}
         """#
         let ops = RSSService.routes.map { route in
             let capability = route.action == "refresh" ? "sync" : "service"
@@ -46,8 +47,13 @@ private struct RSSFixture: Sendable {
          "actions":[{"id":"fetch","operation":"timeline"},{"id":"open","operation":"article"}],
          "layout":[{"type":"button","action":"fetch"},{"type":"button","action":"open"}]}
         """#
+        let widget = #"""
+        {"title":"Card","dataSources":[{"id":"recent","operation":"cached"}],
+         "layout":[{"type":"stat","title":"Recent","source":"recent","fields":["asOf"]}]}
+        """#
         let archive = LocalImport(source:"test",files:["component.json":Data(manifest.utf8),
-            "connector/source.json":Data(body.utf8),"views/panel.json":Data(view.utf8)])
+            "connector/source.json":Data(body.utf8),"views/panel.json":Data(view.utf8),
+            "widgets/card.json":Data(widget.utf8)])
         installation = try await service.store.update { [owner,remote,area,other] state in
             state.app.devices += [owner,remote]
             var profile = DeviceProfile(owner.id,alias:"Host",enabled:false)
@@ -253,7 +259,7 @@ struct RSSServiceTests {
         }
     }
 
-    @Test func conditionalSyncAcrossRestartAndLateResponseAfterUnsubscribe() async throws {
+    @Test func conditionalSyncAcrossRestartAndForegroundThrottle() async throws {
         try await RSSFixture.run { f in
             let (connector,page) = try await f.bind(f.area)
             var fields: [String:CJ] = ["binding":.id(connector.id), "name":.string("Read"),
@@ -280,11 +286,38 @@ struct RSSServiceTests {
             #expect(failed.result == refreshed.result && failed.syncStale)
             #expect(try await f.call(page,"cached",on:server)["stale"] == .bool(true))
             _ = try await f.sync(key,on:server)
+            #expect(try await f.call(page,"timeline",on:server)["status"] == .string("rateLimited"))
             #expect(f.calls.count == 3)
+        }
+    }
+
+    @Test func widgetCacheAndUnsubscribeWhileReading() async throws {
+        try await RSSFixture.run { f in
+            let (connector,page) = try await f.bind(f.area)
+            let server = f.service
+            try await f.manage("bind",["binding":.object(["installation":.id(f.installation),"area":.id(f.area.id),
+                "kind":.string("widget"),"entry":.string("card"),"connector":.id(connector.id)])])
+            let state = await server.store.snapshot()
+            let widget = try #require(state.bindings?.last)
+            #expect(try await f.call(widget,"cached")["status"] == .string("unavailable"))
+            #expect(f.calls.isEmpty)
+            _ = try await f.call(page,"timeline")
+            let recent = try await f.call(widget,"cached")
+            #expect(recent["items"]?.list.count == 2)
+            #expect(recent["items"]?.list.first?["summary"] == nil)
+            #expect(try await f.call(widget,"cached",device:f.owner.id)["status"] == .string("unavailable"))
+            #expect(f.calls.count == 1)
+            try await f.manage("automate",["binding":.id(connector.id), "name":.string("Read"),
+                "operation":.string("refresh"), "network":.bool(true), "budget":.int(10),
+                "trigger":.string("schedule"), "schedule":.string("14:00"),
+                "input":.object(["resource":.string(f.url)]), "timeZone":.string("UTC")])
+            let active = await server.store.snapshot()
+            let key = try #require(active.components.rules.keys.first)
+            _ = try await f.sync(key)
             try f.mode("slow")
             let inFlight = Task { try await f.call(page,"timeline",on:server) }
-            for _ in 0..<150 where f.calls.count < 4 { try await Task.sleep(for:.milliseconds(10)) }
-            try #require(f.calls.count == 4)
+            for _ in 0..<150 where f.calls.count < 3 { try await Task.sleep(for:.milliseconds(10)) }
+            try #require(f.calls.count == 3)
             let registry = ComponentRegistry(workspace:server.host.directory)
             try await server.store.update { state in
                 try state.saveBinding(.object(["installation":.id(f.installation),"area":.id(f.area.id),
@@ -298,7 +331,8 @@ struct RSSServiceTests {
             let current = await server.store.snapshot()
             #expect(current.components.sync?[key] == nil)
             #expect(current.components.rules[key]?["result"] == nil)
-            #expect(f.calls.count == 4)
+            await #expect(throws:(any Error).self) { try await f.call(widget,"cached") }
+            #expect(f.calls.count == 3)
         }
     }
 }

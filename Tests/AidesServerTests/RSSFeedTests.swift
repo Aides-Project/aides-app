@@ -65,6 +65,12 @@ struct RSSFeedTests {
         #expect(feed.items.allSatisfy { $0.link.isEmpty })
     }
 
+    @Test func titleOnlyReadersNeverReceiveDescriptionFallback() throws {
+        let feed = try rss("<item><description>Private body</description></item>")
+        #expect(feed.items.first?.title == "origin.test")
+        #expect(feed.items.first?.text == "Private body")
+    }
+
     @Test func atomHandlesNamespacesXHTMLAndRemoteBodies() throws {
         let xml = """
         <feed xmlns="http://www.w3.org/2005/Atom" xmlns:x="urn:other">
