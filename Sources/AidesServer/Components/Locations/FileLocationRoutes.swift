@@ -53,7 +53,7 @@ extension AidesService {
                 target = nil
                 input = try scope.browseInput(call)
             } else {
-                target = try await FileLocationTickets.shared.item(call.destination,reference:reference,device:device)
+                target = try await store.snapshot().context.fileLocationTickets.item(call.destination,reference:reference,device:device)
                 var version: String?
                 if action == .mkdir && scope.item == nil && [.onedrive,.googledrive].contains(scope.provider) {
                     let root = try await invokeLocation(scope,action:.browse,input:scope.browseInput(call),id:UUID(),device:device)
@@ -71,7 +71,7 @@ extension AidesService {
                 reply = .init(status:.waiting,approval:approval,approvalPage:scope.operations[key]?.page.id,summary:summary)
             } else if result["status"] == .string("ok"), let output = result["data"] {
                 if action == .browse {
-                    reply = try await FileLocationProjection.page(output,resolved:scope,request:call,device:device)
+                    reply = try await FileLocationProjection.page(output,resolved:scope,request:call,device:device,store:store)
                 } else {
                     reply = try FileLocationProjection.detail(output,item:scope.item,action:action,ticket:call.item)
                 }

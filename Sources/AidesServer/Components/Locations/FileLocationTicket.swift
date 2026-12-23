@@ -85,9 +85,8 @@ struct ResolvedLocationItem: Equatable, Sendable {
 
 /// Process-only continuation tickets. A restart, grant edit, device change or
 /// workspace switch requires another listing. No disk cache of object metadata.
-actor FileLocationTickets {
-    static let shared = FileLocationTickets()
-    private struct Ticket {
+struct FileLocationTickets: Sendable {
+    private struct Ticket: Sendable {
         let reference: FileLocationReference
         let device: UUID
         let value: ResolvedLocationItem
@@ -96,35 +95,45 @@ actor FileLocationTickets {
 
     private let lifetime: Duration
     private var entries = [String:Ticket]()
-    private var reaping = false
+    var isEmpty: Bool { entries.isEmpty }
 
     init(lifetime: Duration = .seconds(120)) { self.lifetime = lifetime }
 
-    func issue(_ items: [ResolvedLocationItem], reference: FileLocationReference, device: UUID) throws -> [FileLocationItem] {
-        purge()
+    mutating func issue(_ items:[ResolvedLocationItem], reference:FileLocationReference,
+                        device:UUID) throws -> [FileLocationItem] {
+        expire()
         guard items.count <= 200, entries.count + items.count <= 8192 else { throw ComponentAdapterError.limit }
         let expires = ContinuousClock.now + lifetime
-        let result = items.map { item in
+        return items.map { item in
             let key = Host.token()
-            entries[key] = Ticket(reference: reference, device: device, value: item, expires: expires)
-            return item.visible(id: key)
+            entries[key] = Ticket(reference:reference, device:device, value:item, expires:expires)
+            return item.visible(id:key)
         }
-        if !reaping && !items.isEmpty {
-            reaping = true
-            Task { [weak self] in
-                while let delay = await self?.purge() { try? await Task.sleep(for: delay) }
+    }
+
+    mutating func revoke(_ bindings:Set<UUID>) {
+        guard !bindings.isEmpty else { return }
+        entries = entries.filter {
+            !bindings.contains($0.value.reference.binding) && !bindings.contains($0.value.reference.page)
+        }
+    }
+
+    private mutating func expire() {
+        entries = entries.filter { $0.value.expires > .now }
+    }
+
+    /// Only the ephemeral workspace context owns the tickets. A failed
+    /// transaction cannot invalidate a different workspace's selected file.
+    static func scheduleExpiry(in store:StateStore<ServerState>) {
+        Task { [weak store] in
+            while let deadline = await store?.snapshot().context.fileLocationTickets.entries.values.map(\.expires).min() {
+                try await Task.sleep(until:deadline,clock:.continuous)
+                try await store?.update { $0.context.fileLocationTickets.expire() }
             }
         }
-        return result
     }
 
-    @discardableResult private func purge() -> Duration? {
-        entries = entries.filter { $0.value.expires > .now }
-        guard let deadline = entries.values.map(\.expires).min() else { reaping = false; return nil }
-        return max(.milliseconds(1), ContinuousClock.now.duration(to: deadline))
-    }
-
-    func resolve(_ key: String, reference: FileLocationReference, device: UUID) throws -> ResolvedLocationItem {
+    func resolve(_ key:String, reference:FileLocationReference, device:UUID) throws -> ResolvedLocationItem {
         guard key.utf8.count == 64, let ticket = entries[key], ticket.device == device,
               ticket.reference == reference, ticket.expires > .now else { throw ComponentAdapterError.denied }
         return ticket.value
