@@ -104,12 +104,12 @@ struct ComponentResourceChoiceTests {
             } catch let error as Abort { #expect(error.status == .forbidden) }
         }
 
-        let ticket = UUID()
-        let file = try stage(ticket)
         try await f.service.store.update { state in
             state.contextRevision = state.contextRevision ?? 0
             state.devices = nil
         }
+        let ticket = UUID()
+        let file = try stage(ticket)
         try await denied(ticket, device: f.peer)
         try await denied(ticket, device: f.owner)
         try await f.service.store.update { state in
@@ -126,17 +126,37 @@ struct ComponentResourceChoiceTests {
         #expect(!FileManager.default.fileExists(atPath: file.path))
         try await denied(ticket, device: f.owner)
 
+        // Both identities can prove access to this Mac. A host switch must
+        // invalidate the outgoing identity's handoff, even on switching back.
+        let workspace = try #require(await f.service.store.snapshot().workspaceID)
+        func prove(_ actor: UUID) async throws {
+            var registration = DeviceCall(.register, workspace: workspace)
+            registration.profile = DeviceProfile(actor, alias: "Fixture", enabled: false)
+            registration.localProof = try f.service.host.createDesktopProof(workspace: workspace, device: actor)
+            _ = try await f.service.deviceCall(registration, device: actor)
+        }
+        let previous = UUID()
+        _ = try stage(previous)
+        let request = try await f.chooseResource(fixture.start).identifier("id")
+        try await prove(f.peer)
+        try await denied(previous, device: f.peer)
+        try await prove(f.owner)
+        try await denied(previous, device: f.owner)
+        #expect(await f.service.store.snapshot().context.resourceChoices[request] == nil)
+
         let stale = UUID()
         let pending = try stage(stale)
         _ = try await f.service.revoke(f.owner, deviceID: f.peer)
-        #expect(await f.service.store.snapshot().devices?.host == nil)
+        #expect(await f.service.store.snapshot().devices?.host == f.peer)
         try await denied(stale, device: f.peer)
+        let newcomer = try await f.service.pair(code: f.service.host.createInvite(), name: "Other").deviceID
+        let beforeRemoval = UUID()
+        _ = try stage(beforeRemoval)
+        _ = try await f.service.revoke(f.peer, deviceID: newcomer)
+        #expect(await f.service.store.snapshot().devices?.host == nil)
+        try await denied(beforeRemoval, device: newcomer)
         let newHost = try await f.service.pair(code: f.service.host.createInvite(), name: "Replacement").deviceID
-        let workspace = try #require(await f.service.store.snapshot().workspaceID)
-        var registration = DeviceCall(.register, workspace: workspace)
-        registration.profile = DeviceProfile(newHost, alias: "Replacement", enabled: false)
-        registration.localProof = try f.service.host.createDesktopProof(workspace: workspace, device: newHost)
-        _ = try await f.service.deviceCall(registration, device: newHost)
+        try await prove(newHost)
         try await denied(stale, device: newHost)
         #expect(FileManager.default.fileExists(atPath: pending.path))
         let fresh = UUID()

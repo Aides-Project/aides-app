@@ -140,7 +140,8 @@ extension ServerState {
         let handoff = registry.data.appending(path: key.uuidString + suffix)
         guard let paired = app.devices.first(where: { $0.id == device }),
               let created = try? handoff.resourceValues(forKeys: [.creationDateKey]).creationDate,
-              created >= paired.createdAt, (0..<120).contains(-created.timeIntervalSinceNow)
+              created >= max(paired.createdAt, context.resourceHandoffFloor),
+              (0..<120).contains(-created.timeIntervalSinceNow)
         else { throw Abort(.forbidden) }
         return nil
     }
