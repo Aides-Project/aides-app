@@ -18,7 +18,7 @@ struct RSSContent: View {
     private func date(_ raw:String) -> String {
         guard let stamp = try? Date(raw,strategy:.iso8601) else { return raw }
         var format = Date.FormatStyle(date:.abbreviated,time:.shortened)
-            .locale(Locale(identifier:page.copy.languages.first ?? "en"))
+            .locale(L10n.locale)
         format.timeZone = TimeZone(secondsFromGMT:0) ?? .gmt
         return stamp.formatted(format) + " UTC"
     }

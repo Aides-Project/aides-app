@@ -122,7 +122,7 @@ struct ComponentNoteForm: View {
         .desktopUIFont(.body)
         .frame(maxWidth: .infinity, alignment: .leading)
         .environment(\.layoutDirection, session.page.copy.direction)
-        .environment(\.locale, Locale(identifier: session.page.copy.languages.first ?? "en"))
+        .environment(\.locale, L10n.locale)
         .environment(\.openURL, OpenURLAction { _ in .discarded })
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("component-apple-notes")
@@ -203,7 +203,7 @@ struct ComponentNoteForm: View {
                 }
             }
             Text(verbatim: label("modified") + " · " + row.modified.formatted(
-                .dateTime.year().month().day().hour().minute().second().locale(Locale(identifier: session.page.copy.languages.first ?? "en"))))
+                .dateTime.year().month().day().hour().minute().second().locale(L10n.locale)))
                 .desktopUIFont(.callout).foregroundStyle(.secondary)
         }.frame(maxWidth: .infinity, alignment: .leading)
     }

@@ -4,15 +4,12 @@ import Foundation
 /// A presentation copy only. JSON in gateway receipts, chat and the host's
 /// bounded history retains the original numbers and enum values.
 enum SystemMetricDisplay {
-    static func values(_ raw: [String: ComponentJSON], page: ComponentPage) -> [String: ComponentJSON] {
+    static func values(_ raw: [String: ComponentJSON], page: ComponentPage,
+                       locale: Locale = L10n.locale) -> [String: ComponentJSON] {
         guard page.sources.count == 1, let source = page.sources.first?.fieldID,
               let payload = raw[source], let rows = payload["items"]?.arrayValue else { return raw }
-        let locale = Locale(identifier: page.copy.languages.first ?? "en")
         let iso = ISO8601DateFormatter()
-        let local = DateFormatter()
-        local.locale = Locale(identifier: "en_US_POSIX")
-        local.dateFormat = "yyyy-MM-dd HH:mm:ss"
-        local.timeZone = .current
+        let local = Date.FormatStyle(date: .abbreviated, time: .standard, locale: locale)
         func label(_ code: String) -> String {
             page.copy.message("ui.system." + code) ?? code.capitalized
         }
@@ -26,7 +23,7 @@ enum SystemMetricDisplay {
         let samples = rows.map { row -> ComponentJSON in
             var copy = row
             if let timestamp = iso.date(from: row.text("timestamp")) {
-                copy = copy.updating("timestamp", .string(local.string(from: timestamp)))
+                copy = copy.updating("timestamp", .string(timestamp.formatted(local)))
             }
             for key in ["memoryUsedBytes", "memoryTotalBytes", "volumeUsedBytes", "volumeAvailableBytes"] {
                 if let bytes = row[key]?.intValue, bytes >= 0 { copy = copy.updating(key, .string(capacity(bytes))) }
@@ -36,10 +33,10 @@ enum SystemMetricDisplay {
                     copy = copy.updating(key, .string(label(code)))
                 }
             }
-            if let ms = row["windowMs"]?.intValue { copy = copy.updating("windowMs", .string("\(ms) ms")) }
+            if let ms = row["windowMs"]?.intValue { copy = copy.updating("windowMs", .string(ms.formatted(.number.locale(locale)) + " ms")) }
             let cpu: String
             if row.text("cpuStatus") == "ready", let percent = row["cpuPercent"]?.intValue, (0...100).contains(percent) {
-                cpu = "\(percent)%"
+                cpu = (Double(percent) / 100).formatted(.percent.locale(locale))
             } else {
                 cpu = label(row.text("cpuStatus") == "collecting" ? "collecting" : "unavailable")
             }

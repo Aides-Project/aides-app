@@ -103,7 +103,7 @@ struct ComponentPhotosForm: View {
     @Environment(\.desktopTypography) private var typography
     @ViewState private var narrow = false
 
-    private var locale: Locale { Locale(identifier: session.page.copy.languages.first ?? "en") }
+    private var locale: Locale { L10n.locale }
     private func label(_ key: String) -> String { session.label(key) }
     private var columns: AnyLayout {
         narrow ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) :

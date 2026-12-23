@@ -13,8 +13,7 @@ struct WeatherReadings: View {
     private func label(_ key: String) -> String { copy.message("ui.weather." + key) ?? "—" }
 
     private func timestamp(_ row: ComponentJSON, _ key: String) -> String {
-        guard let raw = row[key]?.stringValue else { return "—" }
-        return raw.replacingOccurrences(of: "T", with: " ")
+        report.timestamp(row.text(key), dayOnly: key == "day")
     }
 
     private func measure(_ row: ComponentJSON, _ key: String) -> String {
@@ -28,8 +27,7 @@ struct WeatherReadings: View {
         case "rainRate": " mm/h"
         default: ""
         }
-        let locale = Locale(identifier: copy.languages.first ?? "en")
-        return number.formatted(.number.locale(locale).precision(.fractionLength(0...2))) + unit
+        return number.formatted(.number.locale(L10n.locale).precision(.fractionLength(0...2))) + unit
     }
 
     func summary(_ row: ComponentJSON) -> String {

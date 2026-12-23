@@ -27,6 +27,22 @@ struct WeatherDisplayTests {
         #expect(throws: WeatherDisplay.Failure.self) { try WeatherDisplay(extended, now: WeatherFixture.now) }
     }
 
+    @Test func displayUsesHostDateOrderAndKeepsTheForecastZoneAcrossRepeatedHours() throws {
+        let data = try WeatherFixture.report().value(cached: true)
+        let display = try WeatherDisplay(data, now: WeatherFixture.now)
+        let hours = data.items("hourly")
+        for locale in [Locale(identifier: "en_US"), Locale(identifier: "zh-Hans")] {
+            let first = display.timestamp(hours[0].text("time"), dayOnly: false, locale: locale)
+            let second = display.timestamp(hours[1].text("time"), dayOnly: false, locale: locale)
+            #expect(first.contains("-04:00"))
+            #expect(second.contains("-05:00"))
+            #expect(first.replacingOccurrences(of: "-04:00", with: "-05:00") == second)
+            let day = display.timestamp("2026-11-01", dayOnly: true, locale: locale)
+            #expect(day == (locale.identifier == "en_US" ? "Nov 1, 2026" : "2026年11月1日"))
+        }
+        #expect(display.timestamp("", dayOnly: false) == "—")
+    }
+
     @Test func rejectMismatchedLocalOffsetsAndOutOfRangeReadings() throws {
         let data = try WeatherFixture.report().value(cached: false)
         // Same instants as the original report, but not the selected location's time zone.
@@ -225,9 +241,9 @@ struct WeatherSessionTests {
                 #expect(page.copy.message("ui.weather.legal") != nil)
                 let readings = WeatherReadings(report:data, copy:page.copy, widget:kind == "widget", image:pixel)
                 let temperature = language == "zh-Hans" ? "气温" : "Temperature"
-                #expect(readings.summary(sample).contains(temperature + " 12.5°C"))
+                #expect(readings.summary(sample).contains(temperature + " " + 12.5.formatted(.number.locale(L10n.locale)) + "°C"))
                 let hour = try #require(sample.items("hourly").first)
-                #expect(readings.summary(hour).contains(temperature + " 12.1°C"))
+                #expect(readings.summary(hour).contains(temperature + " " + 12.1.formatted(.number.locale(L10n.locale)) + "°C"))
                 // The coordinate labels belong to the original Open-Meteo setup form.
                 for (field, key) in [("latitude","weather.lat"),("longitude","weather.lon")] {
                     let title = try #require(location[field]?["title"]?.stringValue)

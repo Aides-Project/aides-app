@@ -26,6 +26,48 @@ struct ComponentLanguageTests {
         #expect(reopened.language == .english)
     }
 
+    #if DEBUG
+    @Test func componentLabelsChangeIndependentlyOfHostDatesAndCurrency() throws {
+        let suite = "aides-display-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = DesktopLocalization(preferences: defaults)
+        let content = try JSONDecoder().decode(ComponentJSON.self, from: Data(#"""
+        {"title":"Test","presentationVersion":3,"layout":[
+          {"type":"table","fields":["updated","amount"],"columns":{
+            "updated":{"label":"@l10n:library.updated","format":"dateTime","timeZone":"local"},
+            "amount":{"label":"Amount","format":"currency","currency":"AUD"}}}
+        ]}
+        """#.utf8))
+        let tables: [String: ComponentJSON] = [
+            "en": .object(["library.updated": .string("Updated")]),
+            "zh-Hans": .object(["library.updated": .string("更新日期")]),
+            "fr": .object(["library.updated": .string("Mis à jour")])]
+        let raw = "2026-12-23T08:00:00Z"
+        let stamp = try Date(raw, strategy: .iso8601)
+        try DesktopLocalization.$shared.withValue(settings) {
+            let page = try ComponentPage(content, tables: tables)
+            let node = try #require(page.controls.first)
+            for language in AppLanguage.allCases {
+                settings.language = language
+                let expected = DateFormatter()
+                expected.locale = L10n.locale
+                expected.dateStyle = .medium
+                expected.timeStyle = .short
+                for (tag, label) in [("zh-Hans","更新日期"), ("en","Updated"), ("fr","Mis à jour")] {
+                    settings.componentLanguage = tag
+                    let date = PageColumn("updated", in: node, page: page)
+                    #expect(date.label == label)
+                    #expect(date.display(.string(raw)) == expected.string(from: stamp))
+                    let amount = PageColumn("amount", in: node, page: page)
+                    #expect(amount.display(.string("12.50")) == "AUD 12" + (L10n.locale.decimalSeparator ?? ".") + "50")
+                    #expect(amount.display(.string("12.50"), locale: Locale(identifier: "fr_FR")) == "AUD 12,50")
+                }
+            }
+        }
+    }
+    #endif
+
     @Test func matchingAndIsolation() throws {
         let table: [String:ComponentJSON] = [
             "en":.object(["name":.string("Ledger"),"empty":.string("Nothing here")]),

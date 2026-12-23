@@ -102,6 +102,19 @@ struct WeatherDisplay {
     let legal, dark, light: URL
     let alerts: [Alert]
     let fetched, expiry: Date
+    let zone: TimeZone
+
+    func timestamp(_ raw: String, dayOnly: Bool, locale: Locale = L10n.locale) -> String {
+        if dayOnly {
+            // A forecast day is a civil date at the location, not a UTC instant.
+            guard let day = try? Date(raw, strategy: .iso8601.year().month().day()) else { return "—" }
+            return day.formatted(Date.FormatStyle(date: .abbreviated, time: .omitted, locale: locale, timeZone: .gmt))
+        }
+        guard let date = try? Date(raw, strategy: .iso8601) else { return "—" }
+        // Keep the place's offset visible during the repeated hour at the end of DST.
+        return date.formatted(Date.FormatStyle(date: .abbreviated, time: .standard, locale: locale, timeZone: zone)
+            .timeZone(.iso8601(.long)))
+    }
 
     func current(at date: Date) -> Bool {
         date >= fetched && date < expiry
@@ -120,6 +133,7 @@ struct WeatherDisplay {
               let rows = data["alerts"]?.arrayValue, rows.count <= 64,
               ["available","unsupported","temporarilyUnavailable","unknown"].contains(data.text("alertAvailability")),
               let credit = data["attribution"] else { throw Failure.invalid }
+        self.zone = zone
         self.fetched = fetched
         self.expiry = expiry
         guard fetched <= now, now < expiry else { throw Failure.expired }
