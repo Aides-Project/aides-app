@@ -1,0 +1,10 @@
+"NSCalendarsWriteOnlyAccessUsageDescription" = "Aides 会按你的要求添加日程，不读取已有日程。";
+"NSCalendarsFullAccessUsageDescription" = "Aides 会读取你所选日历中的日程，并按你的要求创建、编辑或删除日程。";
+"NSRemindersFullAccessUsageDescription" = "Aides 会读取你所选的列表，并按你的要求添加、编辑、完成或删除提醒事项。";
+"NSContactsUsageDescription" = "Aides 会查找姓名、电话号码和电子邮件地址，并可按你的选择添加或更新联系人。";
+"NSPhotoLibraryAddUsageDescription" = "Aides 会将你选中的图片存入照片图库。";
+"NSPhotoLibraryUsageDescription" = "Aides 会浏览你选择的照片和相簿，按你的要求存入所选图片并整理相簿。";
+"NSLocationUsageDescription" = "当你在地图或路线中选择当前位置时，Aides 会使用这台 Mac 的位置。";
+"NSAppleMusicUsageDescription" = "Aides 会显示你的音乐资料库，并可按你的选择创建播放列表或向列表添加歌曲。";
+"NSAppleEventsUsageDescription" = "Aides 会控制 Pages 文稿、Numbers 表格、Keynote 讲演或备忘录，读取或编辑你选择的文稿和笔记。";
+"NSLocalNetworkUsageDescription" = "连接到你在本地网络中的 Aides 服务器。";

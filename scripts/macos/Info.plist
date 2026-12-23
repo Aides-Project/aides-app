@@ -33,6 +33,24 @@
     <string>15.0</string>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>NSCalendarsWriteOnlyAccessUsageDescription</key>
+    <string>Aides adds events you request to Calendar without reading your existing events.</string>
+    <key>NSCalendarsFullAccessUsageDescription</key>
+    <string>Aides reads events in the calendars you choose and can create, edit or delete events at your request.</string>
+    <key>NSRemindersFullAccessUsageDescription</key>
+    <string>Aides reads the lists you choose and can add, edit, complete or delete reminders at your request.</string>
+    <key>NSContactsUsageDescription</key>
+    <string>Aides looks up names, phone numbers and email addresses and can add or update contacts you choose.</string>
+    <key>NSPhotoLibraryAddUsageDescription</key>
+    <string>Aides saves images you choose to your photo library.</string>
+    <key>NSPhotoLibraryUsageDescription</key>
+    <string>Aides browses the photos and albums you choose, saves selected images and organizes albums at your request.</string>
+    <key>NSLocationUsageDescription</key>
+    <string>Aides uses this Mac’s location when you choose your current location on a map or for a route.</string>
+    <key>NSAppleMusicUsageDescription</key>
+    <string>Aides shows your music library and can create playlists or add songs you select.</string>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>Aides controls Pages, Numbers, Keynote or Notes to read or edit the documents and notes you choose.</string>
     <key>NSLocalNetworkUsageDescription</key>
     <string>Connect to your Aides server on your local network.</string>
     <key>NSAppTransportSecurity</key>

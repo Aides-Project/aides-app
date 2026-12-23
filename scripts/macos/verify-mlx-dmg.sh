@@ -20,7 +20,7 @@ hdiutil attach -nobrowse -readonly -mountpoint "$mount_dir" "$1" >/dev/null
 app="$fixture/Aides.app"
 ditto "$mount_dir/Aides.app" "$app"
 helper_dir="$app/Contents/Helpers"
-codesign --verify --deep --strict "$app"
+python3 -I "$(dirname "$0")/privacy.py" verify "$app"
 test -x "$helper_dir/AidesServer"
 test -x "$helper_dir/AidesComponentRunner"
 test -s "$helper_dir/../Resources/Licenses/quickjs/LICENSE"
