@@ -229,7 +229,7 @@ struct ComponentMusicSessionTests {
     }
 
     @Test func clearMetadataOnConflictRevocationExpiryAndUnknownOutcome() async throws {
-        for reason in ["conflict", "revoked", "unknown", "offline", "expired"] {
+        for reason in ["conflict", "revoked", "unauthorized", "unknown", "offline", "expired"] {
             let f = try Fixture(), s = try await f.open()
             try await f.selectPlaylist(s)
             try await f.selectSong(s)
@@ -243,6 +243,12 @@ struct ComponentMusicSessionTests {
                 try await f.idle(s)
             }
             #expect(s.uncertain == (reason == "unknown"))
+            if ["revoked", "unauthorized"].contains(reason) {
+                #expect(s.locked && Action.allCases.allSatisfy { !s.permits($0) })
+                s.changeName("Private")
+                s.create()
+                s.browse(.list)
+            }
             #expect(s.playlist == nil && s.song == nil && s.result == nil && s.query.isEmpty && s.message != nil)
             s.append()
             #expect(!s.busy)

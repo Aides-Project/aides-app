@@ -105,7 +105,7 @@ struct ComponentMusicForm: View {
         let breakpoint = max(520, typography.uiSize * 39)
         VStack(alignment: .leading, spacing: 14) {
             Text(verbatim: source).desktopUIFont(.callout).foregroundStyle(metadataInk)
-            if !session.canChoose && !session.permits(.createplaylist) {
+            if canBrowse && !session.canChoose && !session.permits(.createplaylist) {
                 Label(label("readOnly"), systemImage: "lock").desktopUIFont(.callout)
             }
             if let message = session.message {
