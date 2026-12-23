@@ -537,7 +537,8 @@ extension OperationGateway {
     /// OAuth registration is only reachable from the verified callback. The
     /// public manage route always calls this method without an OAuth secret.
     func registerHostAccount(_ p: CJ, device: UUID, service: AidesService,
-                             oauth: HostAccountSecret? = nil,
+                             login: OAuthIdentityChoice? = nil, oauth: HostAccountSecret? = nil,
+                             oauthGeneration: UUID? = nil,
                              recovery: AccountReauthorization? = nil,
                              oauthCommit: (@Sendable (ServerState) throws -> Void)? = nil) async throws -> CJ {
         let state = await service.store.snapshot()
@@ -550,7 +551,7 @@ extension OperationGateway {
         else { throw Abort(.conflict) }
         let account: HostAccount
         let old: HostAccount?
-        let generation = UUID()
+        let generation = oauthGeneration ?? UUID()
         if p["action"] == .string("rotateAccount") {
             try p.fields("action revision workspaceID hostCapabilities connection secret scopes expiresAt","rotateAccount")
             let id = try p.identifier("connection")
@@ -609,6 +610,10 @@ extension OperationGateway {
                     current.accounts.links[account.id]?.recovery = nil
                 }
                 current.components.connections[account.id] = try .encoding(account)
+                if recovery == nil, let login {
+                    guard let approvedProvider, oauthCommit != nil else { throw ComponentAdapterError.denied }
+                    try login.commit(account,secret:secret,provider:approvedProvider,in:&current)
+                }
                 try vault.stage(secret,for:account)
             }
         } catch {

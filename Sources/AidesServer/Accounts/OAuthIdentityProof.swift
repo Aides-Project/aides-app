@@ -4,6 +4,15 @@ import Foundation
 /// A hint for a future sign-in, never a grant. No raw subject, access token,
 /// email, dynamic client registration or scope is copied into an identity.
 struct OAuthIdentityChoice: Sendable {
+    let selected: UUID?
+    let known: [UUID:Lease]
+
+    struct Lease: Sendable, Equatable {
+        let proof: CJ
+        let generation: UUID
+        let paused: Bool
+    }
+
     static func proof(_ account: HostAccount, secret: HostAccountSecret, provider: OAuthProvider) throws -> CJ? {
         guard account.method == "oauth", account.entry == provider.id,
               provider.accepts(secret,for:account), let namespace = provider.identityNamespace else { return nil }
