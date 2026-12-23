@@ -13,7 +13,8 @@ struct ComponentNoteSessionTests {
     final class Fixture {
         let area = UUID(), workspaceID = UUID(), installation = UUID()
         var generation = UUID()
-        let device = JSON.string(UUID().uuidString)
+        let target = PairedDevice(name: "Test Mac")
+        var device: JSON { .string(target.id.uuidString) }
         var enabled = Action.allCases.map(\.rawValue)
         var selectedDevice: JSON?
         var blocked = false

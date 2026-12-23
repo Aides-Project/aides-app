@@ -16,6 +16,11 @@ struct ComponentContactsPanel: View {
         workspace.isConnected && workspace.connectionError == nil && !workspace.hasPendingTransition
     }
 
+    private var target: UUID? {
+        guard let source = client.contactSource(for: binding)?["apple"] else { return nil }
+        return UUID(uuidString: source.text("device"))
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
@@ -35,6 +40,8 @@ struct ComponentContactsPanel: View {
             }.buttonStyle(.plain)
             if !connected {
                 Text(L10n.text("Offline")).foregroundStyle(.secondary)
+            } else if let target, !workspace.state.devices.contains(where: { $0.id == target }) {
+                Text(L10n.text("Device no longer paired")).foregroundStyle(DesktopWarning())
             } else if let session, session.current {
                 let source = AppleBindingSummary.label(session.source, page: binding) { id in
                     workspace.state.devices.contains(where: { $0.id == id }) ? workspace.deviceLabel(id) : nil
@@ -51,6 +58,10 @@ struct ComponentContactsPanel: View {
         .task(id: connected ? reload : nil) {
             clear()
             guard connected else { return }
+            guard let target, workspace.state.devices.contains(where: { $0.id == target }) else {
+                failed = true
+                return
+            }
             let epoch = client.epoch, reset = workspace.workspaceResetRevision, device = workspace.deviceID
             do {
                 let response = try await client.pageRequest("page", binding: binding)
@@ -58,16 +69,18 @@ struct ComponentContactsPanel: View {
                 let page = try ComponentPage(response["page"] ?? .null,
                     tables: item?["locales"]?.objectValue ?? [:], preferences: client.componentPreferences)
                 try Task.checkCancellation()
-                guard page.localized, epoch == client.epoch,
+                guard page.localized, epoch == client.epoch, self.target == target,
                       page.copy.tables["en"]?["ui.contacts.select"] != nil else { throw ComponentPage.Invalid.unsupported }
                 session = try ComponentContactSession(client: client, binding: binding, page: page) { [workspace] in
                     workspace.isConnected && workspace.connectionError == nil && !workspace.hasPendingTransition &&
-                    workspace.workspaceResetRevision == reset && workspace.deviceID == device
+                    workspace.workspaceResetRevision == reset && workspace.deviceID == device &&
+                    workspace.state.devices.contains { $0.id == target }
                 }
             } catch { if !Task.isCancelled { failed = true } }
         }
         .onChange(of: workspace.workspaceResetRevision) { clear(); reload = UUID() }
         .onChange(of: workspace.deviceID) { clear(); reload = UUID() }
+        .onChange(of: session?.current) { if session?.current == false { session?.close() } }
         .onDisappear { clear() }
     }
 

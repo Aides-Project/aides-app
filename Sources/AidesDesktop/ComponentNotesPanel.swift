@@ -15,6 +15,11 @@ struct ComponentNotesPanel: View {
         workspace.isConnected && workspace.connectionError == nil && !workspace.hasPendingTransition
     }
 
+    private var target: UUID? {
+        guard let source = client.noteSource(for: binding)?["apple"] else { return nil }
+        return UUID(uuidString: source.text("device"))
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             if copy == nil {
@@ -30,6 +35,8 @@ struct ComponentNotesPanel: View {
             }
             if !connected {
                 Text(L10n.text("Offline")).foregroundStyle(.secondary)
+            } else if let target, !workspace.state.devices.contains(where: { $0.id == target }) {
+                Text(L10n.text("Device no longer paired")).foregroundStyle(DesktopWarning())
             } else if let session, session.current {
                 if copy == nil, let label = AppleBindingSummary.label(session.source, page: binding,
                     deviceName: { workspace.deviceLabel($0) }) {
@@ -47,14 +54,19 @@ struct ComponentNotesPanel: View {
         .task(id: connected ? reload : nil) {
             clear()
             guard connected else { return }
+            guard let target, workspace.state.devices.contains(where: { $0.id == target }) else {
+                failed = true
+                return
+            }
             let epoch = client.epoch, reset = workspace.workspaceResetRevision, device = workspace.deviceID
             do {
                 let page = try await client.notePage(binding)
                 try Task.checkCancellation()
-                guard epoch == client.epoch else { throw CancellationError() }
+                guard epoch == client.epoch, self.target == target else { throw CancellationError() }
                 session = try ComponentNoteSession(client: client, binding: binding, page: page, copy: copy) { [workspace] in
                     workspace.isConnected && workspace.connectionError == nil && !workspace.hasPendingTransition &&
-                    workspace.workspaceResetRevision == reset && workspace.deviceID == device
+                    workspace.workspaceResetRevision == reset && workspace.deviceID == device &&
+                    workspace.state.devices.contains { $0.id == target }
                 }
             } catch { if !Task.isCancelled { failed = true } }
         }
