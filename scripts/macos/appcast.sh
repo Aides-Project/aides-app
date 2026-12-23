@@ -16,7 +16,9 @@ repo="$(cd "$(dirname "$0")/../.." && pwd -P)"
 swiftpm_dir="${AIDES_PACKAGE_SWIFTPM_DIR:-$repo/.build}"
 archive="$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")"
 generate="$swiftpm_dir/artifacts/sparkle/Sparkle/bin/generate_appcast"
-[[ -x "$generate" ]] || { printf 'Sparkle generate_appcast was not built.\n' >&2; exit 1; }
+signer="$swiftpm_dir/artifacts/sparkle/Sparkle/bin/sign_update"
+[[ -f "$signer" && -x "$signer" ]] || { printf 'Sparkle sign_update was not built.\n' >&2; exit 1; }
+[[ -f "$generate" && -x "$generate" ]] || { printf 'Sparkle generate_appcast was not built.\n' >&2; exit 1; }
 stage="$(mktemp -d "${TMPDIR:-/tmp}/aides-appcast.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
 ditto "$archive" "$stage/$(basename "$archive")"
@@ -39,8 +41,6 @@ printf '%s\n' "$key" | "$generate" --ed-key-file - \
 enclosure="/rss/channel/item/enclosure[@url='$url/$(basename "$archive")']"
 signature="$(xmllint --xpath "string($enclosure/@*[local-name()='edSignature' and namespace-uri()='http://www.andymatuschak.org/xml-namespaces/sparkle'])" "$stage/appcast.xml")"
 [[ -n "$signature" ]] || { printf 'The release archive is missing an EdDSA signature. Check that the signing key matches the bundled public key.\n' >&2; exit 1; }
-signer="$swiftpm_dir/artifacts/sparkle/Sparkle/bin/sign_update"
-[[ -x "$signer" ]]
 printf '%s\n' "$key" | "$signer" --ed-key-file - --verify "$stage/appcast.xml"
 printf '%s\n' "$key" | "$signer" --ed-key-file - --verify "$archive" "$signature"
 install -m 644 "$stage/appcast.xml" "$(dirname "$archive")/appcast.xml"

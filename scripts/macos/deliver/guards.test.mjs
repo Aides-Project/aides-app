@@ -1,0 +1,117 @@
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { test } from 'node:test'
+
+const mac = { skip: process.platform !== 'darwin' }
+const scripts = resolve(import.meta.dirname,'..')
+
+// Exercise the shipped /bin/bash. Bash 3.2's set -e can ignore a failed standalone [[ ... ]].
+function fixture(t) {
+  const dir = mkdtempSync(join(tmpdir(),'aides-guards-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  function write(file,text='fixture',mode=0o644) {
+    mkdirSync(dirname(join(dir,file)),{recursive:true})
+    writeFileSync(join(dir,file),text,{mode})
+  }
+  const stub = (name,script=':') => write('bin/'+name,'#!/bin/bash\nset -eu\n'+script+'\n',0o755)
+  const run = (file,args,env={}) => spawnSync('/bin/bash',[join(scripts,file),...args],{
+    cwd:dir,encoding:'utf8',env:{PATH:dir+'/bin:/usr/bin:/bin:/usr/sbin:/sbin',TMPDIR:dir,HOME:dir,...env}
+  })
+  return { dir,write,stub,run }
+}
+
+function image(t) {
+  const scratch = fixture(t)
+  const {dir,write,stub} = scratch
+  const contents = 'Aides.app/Contents'
+  stub('hdiutil',`case "$1" in
+    attach) ln -s "$TMPDIR/Aides.app" "$5/Aides.app" ;;
+    detach) rm -f "$2/Aides.app" ;;
+    *) exit 70 ;;
+  esac`)
+  stub('otool','echo @rpath/Sparkle.framework/Versions/B/Sparkle')
+  stub('codesign',`if [[ "$1" == -dv ]]; then
+    echo "Authority=Developer ID Application: Fixture"
+    echo "TeamIdentifier=$TEAM"
+    echo "Timestamp=fixture"
+    echo "Signature=adhoc"
+  fi`)
+  stub('lipo','echo "$ARCH"')
+  write(contents+'/Helpers/AidesServer','#!/bin/bash\necho "$VERSION"\n',0o755)
+  for (const file of ['MacOS/AidesDesktop','Helpers/AidesComponentRunner','Helpers/AidesFormatRunner',
+    'Frameworks/Sparkle.framework/stub','Resources/mlx.metallib','Resources/swift-transformers_Hub.bundle/stub']) {
+    write(contents+'/'+file)
+  }
+  symlinkSync(resolve(scripts,'../../Sources/AidesDesktop/Resources'),join(dir,contents,'Resources/Aides_AidesDesktop.bundle'))
+  return {...scratch,contents}
+}
+
+test('release verification stops before recording any mismatched mounted inputs',mac,t=>{
+  const {dir,write,stub,run,contents} = image(t)
+  for (const tool of ['xcrun','spctl','python3']) stub(tool)
+  stub('node','echo recorded')
+  const resources = contents+'/Resources/'
+  for (const file of ['Aides.txt','AidesOffice/OpenXML-LICENSE.txt','AidesOffice/LICENSE.TXT',
+    'quickjs/LICENSE','mlx-swift-lm/LICENSE','Sparkle/LICENSE']) write(resources+'Licenses/'+file)
+  const dmg = 'Aides-0.8.1-arm64.dmg'
+  write(dmg)
+  const plist = {
+    CFBundleIdentifier:'org.typogalaxy.aides',CFBundleExecutable:'AidesDesktop',
+    CFBundleShortVersionString:'0.8.1',CFBundleVersion:'18',LSMinimumSystemVersion:'15.0',
+    CFBundleURLTypes:[{CFBundleURLSchemes:['aides']}],SUFeedURL:'https://download.aides.dev/macos/appcast.xml',
+    SUPublicEDKey:'coNeb5xea8czBpJQH8QKpH24RrR60wJlcLfPEjySKss=',SUVerifyUpdateBeforeExtraction:true,
+    SURequireSignedFeed:true,SUEnableAutomaticChecks:true,SUAllowsAutomaticUpdates:false
+  }
+  function verify(patch={},env={},file=dmg) {
+    write(contents+'/Info.plist',JSON.stringify({...plist,...patch}))
+    return run('verify-release.sh',[file,'v0.8.1','18','--record'],{
+      TEAM:'0123456789',ARCH:'arm64',VERSION:'0.8.1',...env
+    })
+  }
+  const valid = verify()
+  assert.equal(valid.status,0,valid.stderr)
+  assert.match(valid.stdout,/recorded/)
+  function reject(result,label) {
+    assert.equal(result.status,1,label+' '+result.stderr)
+    assert.doesNotMatch(result.stdout,/recorded|Verified signing/,label)
+  }
+  reject(verify({}, {}, 'other.dmg'),'filename')
+  reject(verify({}, {AIDES_RELEASE_CHANNEL:'github'}),'channel')
+  for (const [key,value] of Object.entries(plist)) {
+    reject(verify({[key]:typeof value==='boolean' ? !value : 'wrong'}),key)
+  }
+  for (const env of [{TEAM:'INVALID'},{ARCH:'x86_64'},{VERSION:'0.8.0'}]) reject(verify({},env),JSON.stringify(env))
+  write(resources+'mlx.metallib','')
+  reject(verify(),'empty Metal library')
+  write(resources+'mlx.metallib')
+  rmSync(join(dir,resources,'Licenses/quickjs/LICENSE'))
+  reject(verify(),'missing notice')
+})
+
+test('appcast refuses a missing verification tool before invoking the signer',mac,t=>{
+  const {dir,write,run} = fixture(t)
+  const dmg = 'Aides-0.8.1-arm64.dmg'
+  const bin = 'artifacts/sparkle/Sparkle/bin/'
+  const archive = join(dir,dmg)
+  write(dmg)
+  write(bin+'generate_appcast',`#!/bin/bash
+echo generated
+for stage do :; done
+cat >/dev/null
+echo '<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle"><channel><item><enclosure url="https://download.aides.dev/macos/0.8.1/${dmg}" sparkle:edSignature="fixture"/></item></channel></rss>' > "$stage/appcast.xml"
+`,0o755)
+  const generate = () => run('appcast.sh',[archive,'Aides-Project/aides-app','0.8.1'],{
+    AIDES_PACKAGE_SWIFTPM_DIR:dir,AIDES_SPARKLE_PRIVATE_KEY:'fixture'
+  })
+  const missing = generate()
+  assert.equal(missing.status,1,missing.stderr)
+  assert.doesNotMatch(missing.stdout,/generated/)
+  assert.equal(existsSync(join(dir,'appcast.xml')),false)
+  write(bin+'sign_update','#!/bin/bash\ncat >/dev/null\n',0o755)
+  const valid = generate()
+  assert.equal(valid.status,0,valid.stderr)
+  assert.equal(existsSync(join(dir,'appcast.xml')),true)
+})

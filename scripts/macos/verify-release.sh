@@ -5,8 +5,10 @@ if [[ $# -lt 3 || $# -gt 4 || ! "$2" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ || ! "$3" =~ 
     exit 64
 fi
 script_dir="$(cd "$(dirname "$0")" && pwd -P)"
+# macOS Bash 3.2 does not reliably apply errexit to standalone [[ ... ]].
+fail() { echo "$1" >&2; exit 1; }
 dmg="$1"
-[[ -f "$dmg" && "${dmg##*/}" == "Aides-${2#v}-arm64.dmg" ]]
+[[ -f "$dmg" && "${dmg##*/}" == "Aides-${2#v}-arm64.dmg" ]] || fail "Missing or misnamed release DMG."
 stage="$(mktemp -d "${TMPDIR:-/tmp}/aides-verify-release.XXXXXXXX")"
 mount="$stage/image"
 mkdir "$mount"
@@ -19,7 +21,7 @@ trap cleanup EXIT
 channel="${AIDES_RELEASE_CHANNEL:-production}"
 case "$channel" in
     github)
-        [[ "${2#v}" == 0.8.0 && "$3" -gt 16 ]]
+        [[ "${2#v}" == 0.8.0 && "$3" -gt 16 ]] || fail "GitHub requires 0.8.0 and build > 16."
         feed=https://github.com/Aides-Project/aides-app/releases/latest/download/appcast.xml
         ;;
     production)
@@ -34,24 +36,31 @@ hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$dmg" >/dev/null
 app="$mount/Aides.app"
 contents="$app/Contents"
 framework="$contents/Frameworks/Sparkle.framework"
-plist() { plutil -extract "$1" raw "$contents/Info.plist"; }
-[[ "$(plist CFBundleIdentifier)" == org.typogalaxy.aides ]]
-[[ "$(plist CFBundleExecutable)" == AidesDesktop ]]
-[[ "$(plist CFBundleShortVersionString)" == "${2#v}" && "$(plist CFBundleVersion)" == "$3" ]]
-[[ "$(plist LSMinimumSystemVersion)" == 15.0 && "$(plist CFBundleURLTypes.0.CFBundleURLSchemes.0)" == aides ]]
-[[ "$(plist SUFeedURL)" == "$feed" ]]
+require_plist() {
+    local value
+    value="$(plutil -extract "$1" raw "$contents/Info.plist")"
+    [[ "$value" == "$2" ]] || fail "Unexpected Info.plist value for $1."
+}
+require_plist CFBundleIdentifier org.typogalaxy.aides
+require_plist CFBundleExecutable AidesDesktop
+require_plist CFBundleShortVersionString "${2#v}"
+require_plist CFBundleVersion "$3"
+minimum=15.0
+require_plist LSMinimumSystemVersion "$minimum"
+require_plist CFBundleURLTypes.0.CFBundleURLSchemes.0 aides
+require_plist SUFeedURL "$feed"
 bash "$script_dir/verify-sparkle-link.sh" "$contents/MacOS/AidesDesktop"
-[[ "$(plist SUPublicEDKey)" == coNeb5xea8czBpJQH8QKpH24RrR60wJlcLfPEjySKss= ]]
+require_plist SUPublicEDKey coNeb5xea8czBpJQH8QKpH24RrR60wJlcLfPEjySKss=
 for flag in SUVerifyUpdateBeforeExtraction SURequireSignedFeed SUEnableAutomaticChecks; do
-    [[ "$(plist "$flag")" == true ]]
+    require_plist "$flag" true
 done
-[[ "$(plist SUAllowsAutomaticUpdates)" == false ]]
+require_plist SUAllowsAutomaticUpdates false
 python3 -I "$(dirname "$0")/privacy.py" verify "$app"
 if [[ "$channel" == production ]]; then
     xcrun stapler validate "$app"
     spctl --assess --type execute --verbose=2 "$app"
     team="$(codesign -dv --verbose=4 "$app" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
-    [[ "$team" =~ ^[A-Z0-9]{10}$ ]]
+    [[ "$team" =~ ^[A-Z0-9]{10}$ ]] || fail "Invalid signing team."
 else
     team=adhoc
 fi
@@ -70,20 +79,23 @@ for product in "$dmg" "$app" "$contents/Helpers/AidesServer" "$contents/Helpers/
     grep -qx "TeamIdentifier=$team" <<< "$info"
     grep -q '^Timestamp=' <<< "$info"
 done
+required_arch=arm64
 for binary in "$contents/MacOS/AidesDesktop" "$contents/Helpers/AidesServer" "$contents/Helpers/AidesComponentRunner" "$contents/Helpers/AidesFormatRunner" "$contents/Helpers/AidesOffice"; do
-    [[ "$(lipo -archs "$binary")" == arm64 ]]
+    architecture="$(lipo -archs "$binary")"
+    [[ "$architecture" == "$required_arch" ]] || fail "Unexpected architecture for $binary."
 done
-[[ "$("$contents/Helpers/AidesServer" --version)" == "${2#v}" ]]
-[[ -s "$contents/Resources/mlx.metallib" && -d "$contents/Resources/swift-transformers_Hub.bundle" ]]
+server_version="$("$contents/Helpers/AidesServer" --version)"
+[[ "$server_version" == "${2#v}" ]] || fail "Unexpected App Server version."
+[[ -s "$contents/Resources/mlx.metallib" && -d "$contents/Resources/swift-transformers_Hub.bundle" ]] || fail "Missing MLX resources."
 # Check the actual packaged UI resources against the tagged checkout, including restored CI builds.
 for resource in "$script_dir"/../../Sources/AidesDesktop/Resources/*.json; do
     cmp "$resource" "$contents/Resources/Aides_AidesDesktop.bundle/$(basename "$resource")"
 done
 for notice in Aides.txt AidesOffice/OpenXML-LICENSE.txt AidesOffice/LICENSE.TXT quickjs/LICENSE mlx-swift-lm/LICENSE Sparkle/LICENSE; do
-    [[ -s "$contents/Resources/Licenses/$notice" ]]
+    [[ -s "$contents/Resources/Licenses/$notice" ]] || fail "Missing license: $notice."
 done
 if [[ "${4:-}" == --record ]]; then
-    node "$script_dir/deliver/record.mjs" "$dmg" "$2" "$3" "$(plist LSMinimumSystemVersion)" "$(lipo -archs "$contents/MacOS/AidesDesktop")"
+    node "$script_dir/deliver/record.mjs" "$dmg" "$2" "$3" "$minimum" "$required_arch"
 else
     node "$script_dir/deliver/record.mjs" "$dmg" "$2" "$3"
 fi
