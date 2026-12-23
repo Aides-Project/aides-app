@@ -118,6 +118,11 @@ actor ChatGPTConnection {
         }
     }
 
+    func cancelSignIns(deviceID: UUID) {
+        if attempt?.deviceID == deviceID { attempt = nil }
+        failures.removeValue(forKey: deviceID)
+    }
+
     func migrationID() -> UUID? {
         guard let profile = try? loadProfile(), profile.tokens != nil else { return nil }
         return profile.id
@@ -143,7 +148,10 @@ actor ChatGPTConnection {
         return try await validToken(for: id)
     }
 
-    func refreshCatalog(deviceID: UUID) async throws -> AppState {
+    func refreshCatalog(deviceID: UUID, expected: CloudExpectation? = nil) async throws -> AppState {
+        let snapshot = await store.snapshot()
+        try snapshot.requirePairedDevice(deviceID)
+        try expected?.validate(snapshot.app.cloudConnections?.first { $0.method == .chatGPTSubscription })
         guard !changing, let profile = try loadProfile(), profile.tokens != nil else {
             throw Abort(.conflict, reason: "Sign in to ChatGPT before refreshing its models.")
         }
@@ -154,14 +162,14 @@ actor ChatGPTConnection {
         return try await publish(catalog, profile: profile, deviceID: deviceID)
     }
 
-    func disconnect(expectedID: UUID? = nil, deviceID: UUID) async throws -> (state: AppState, revoked: Bool) {
+    func disconnect(expectedID: UUID? = nil, deviceID: UUID, expected: CloudExpectation? = nil) async throws -> (state: AppState, revoked: Bool) {
         guard !changing, refreshTask == nil else { throw busy() }
         changing = true
         defer { changing = false }
-        attempt = nil
         let stored = try loadProfile()
         let state = try await store.update { state in
             try state.requirePairedDevice(deviceID)
+            try expected?.validate(state.app.cloudConnections?.first { $0.method == .chatGPTSubscription })
             if let expectedID, state.app.cloudConnections?.contains(where: {
                 $0.id == expectedID && $0.method == .chatGPTSubscription
             }) != true { throw Abort(.notFound) }
@@ -171,6 +179,7 @@ actor ChatGPTConnection {
             state.revise()
             return state.chatState
         }
+        attempt = nil
         var revoked = true
         if var profile = stored, let tokens = profile.tokens {
             do {
@@ -296,11 +305,11 @@ func registerChatGPTRoutes(_ app: Application, api: any RoutesBuilder, service: 
     }
     api.post("models", "chatgpt", "refresh") { request in
         let device = try await service.authenticatedDevice(request)
-        return try await json(service.chatGPT.refreshCatalog(deviceID: device))
+        return try await json(service.chatGPT.refreshCatalog(deviceID: device, expected: CloudExpectation(request)))
     }
     api.delete("models", "chatgpt") { request in
         let device = try await service.authenticatedDevice(request)
-        let result = try await service.chatGPT.disconnect(deviceID: device)
+        let result = try await service.chatGPT.disconnect(deviceID: device, expected: CloudExpectation(request))
         return try json(ChatGPTSignOut(state: result.state, revoked: result.revoked))
     }
     app.get("auth", "callback") { request in
