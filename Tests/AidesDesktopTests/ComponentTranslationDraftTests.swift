@@ -105,3 +105,52 @@ struct ComponentTranslationDraftTests {
         #expect(TranslationDraft(pages:"1,1").pageNumbers == nil)
     }
 }
+
+extension ComponentTranslationDraftTests {
+    @Test func appleUsesOnlyTheExplicitPairAndSelectedText() throws {
+        var draft = TranslationDraft(model: Self.local.id, source: "en", target: "zh-Hans",
+            terms: [.init(source: "private", target: "secret")], text: "one\nprivate\ntwo")
+        draft.segments = TranslationSegment.lines(draft.text)
+        draft.selected = ["t0", "t2"]
+        let pair = try #require(TranslationLanguages(draft))
+        let fields = ComponentJSON.object(["source": .string("en"), "target": .string("zh-Hans")])
+        #expect(pair.input == fields)
+        #expect(pair.request(draft) == fields.updating("text", .string("one\ntwo")))
+        draft.text = "changed"
+        #expect(pair.request(draft) == nil)
+        draft.file = .object(["handle": .string("private")])
+        #expect(pair.request(draft) == fields.updating("text", .string("one\ntwo")))
+        draft.target = "fr"
+        #expect(pair.request(draft) == nil)
+        for value in ["auto", "fr", "", "zh_cn"] {
+            draft.source = value
+            #expect(TranslationLanguages(draft) == nil)
+        }
+    }
+
+    @Test func appleRejectsOversizeRequestsAndWrongReplies() throws {
+        var draft = TranslationDraft(source: "en", target: "fr")
+        let pair = try #require(TranslationLanguages(draft))
+        for value in ["\u{0}hidden", String(repeating: "a", count: 12_287) + "\nb",
+                      Array(repeating: "a", count: 33).joined(separator: "\n")] {
+            draft.text = value
+            draft.segments = TranslationSegment.lines(value)
+            draft.selected = Set(draft.segments.map(\.id))
+            #expect(pair.request(draft) == nil)
+        }
+        draft.text = "one\ntwo"
+        draft.segments = TranslationSegment.lines(draft.text)
+        draft.selected = ["t0", "t1"]
+        let reply = pair.input.updating("engine", .string("apple")).updating("status", .string("installed"))
+            .updating("text", .string("un, deux"))
+        let result = try TranslationResult(apple: reply, languages: pair, draft: draft)
+        #expect(result.complete && result.plain == "un, deux" && result.usage.isEmpty)
+        #expect(result.units.first?.source == draft.text && result.detected == "en")
+        for (key, value) in [("target", "zh"), ("source", "zh"), ("engine", "cloud"),
+                             ("status", "supported"), ("text", " "), ("text", String(repeating: "Z", count: 65_537))] {
+            #expect(throws: (any Error).self) {
+                try TranslationResult(apple: reply.updating(key, .string(value)), languages: pair, draft: draft)
+            }
+        }
+    }
+}

@@ -213,3 +213,52 @@ struct TranslationResult {
         return result
     }
 }
+
+/// Model choices never participate in a language-pack check or translation.
+/// Keep the language pair together so validation and replies bind to the
+/// same explicit selection, even if a field changes while awaiting a result.
+struct TranslationLanguages: Equatable {
+    enum Availability: String { case installed, supported, unsupported }
+    let source: String
+    let target: String
+
+    init?(_ draft: TranslationDraft) {
+        guard draft.source != draft.target, TranslationDraft.language(draft.source),
+              TranslationDraft.language(draft.target) else { return nil }
+        source = draft.source
+        target = draft.target
+    }
+
+    var input: ComponentJSON { .object(["source": .string(source), "target": .string(target)]) }
+
+    func request(_ draft: TranslationDraft) -> ComponentJSON? {
+        let units = draft.selection
+        guard Self(draft) == self, (1...32).contains(units.count),
+              units.count == draft.selected.count,
+              draft.file != nil || TranslationSegment.lines(draft.text) == draft.segments else { return nil }
+        let text = units.map(\.source).joined(separator: "\n")
+        guard text.utf8.count <= 12_288, !text.utf8.contains(0), !text.trimmed.isEmpty else { return nil }
+        return input.updating("text", .string(text))
+    }
+
+    func status(_ reply: ComponentJSON) throws -> Availability {
+        guard reply["source"] == input["source"], reply["target"] == input["target"],
+              reply["engine"] == .string("apple"), let status = Availability(rawValue: reply.text("status"))
+        else { throw ServerError.invalidResponse }
+        return status
+    }
+}
+
+extension TranslationResult {
+    /// The framework translates one selection as a whole. It may change line
+    /// breaks, so never infer a paragraph/translation mapping from its output.
+    init(apple reply: ComponentJSON, languages: TranslationLanguages, draft: TranslationDraft) throws {
+        guard try languages.status(reply) == .installed, let source = languages.request(draft)?["text"]?.stringValue,
+              let text = reply["text"]?.stringValue, !text.trimmed.isEmpty, text.utf8.count <= 65_536
+        else { throw ServerError.invalidResponse }
+        let id = draft.selection.map(\.id).joined(separator: ", ")
+        self.init(units: [.init(id: id, source: source)])
+        detected = languages.source
+        edits[id] = text
+    }
+}
