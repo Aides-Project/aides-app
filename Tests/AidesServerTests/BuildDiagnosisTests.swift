@@ -1,5 +1,6 @@
 #if DEBUG
 import AidesCore
+@testable import AidesExecution
 import Foundation
 import Testing
 @testable import AidesServer
@@ -169,6 +170,219 @@ struct BuildDiagnosisTests {
             let ids = try await f.installPackages(["git", "vercel"], grant: UUID())
             let result = try await f.correlate(repo, git: #require(ids["git"]), vercel: #require(ids["vercel"]))
             #expect(result["deployment"] == "dpl_Error")
+        }
+    }
+}
+
+private final class DiagnosisBundle {}
+
+private extension VercelFixture {
+    func fileGrant(_ id: UUID, entry: String, resource: String, url: URL, actions: Set<String>, directory: Bool) throws -> CJ {
+        let token = UUID()
+        let grant = ComponentFileGrant(pin: try .choose(url, directory: directory), actions: actions,
+            resource: resource, installation: id.uuidString, area: area.id, entry: entry, binding: nil)
+        try JSONEncoder().encode(grant).write(to: registry.data.appending(path: token.uuidString + ".file-grant"))
+        return .id(token)
+    }
+
+    func localReview(_ source: ComponentBinding, reference: CJ, other: CJ) async throws {
+        let store = service.store
+        let model = ModelProfile(name: "Local", kind: .mock, endpoint: "", model: "context-fixture")
+        let chat = Chat(title: "Build diagnostics", role: .area, areaID: area.id)
+        try await store.update { state in
+            state.app.models = [model]
+            state.app.chats = [chat]
+            state.revise()
+        }
+        let latest: @Sendable () async -> ServerState = { await store.snapshot() }
+        var selection = TurnSelection(revision: await latest().contextRevision ?? 0)
+        selection.lookup = true
+        selection.approved = [source.id]
+        selection.modelID = model.id
+        let token = try #require(reference.stringValue)
+        try #require(!token.isEmpty)
+        let message = NewMessage(text: "Explain this one build error " + token, modelID: model.id, approveCloud: false,
+            cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil, toolkitResourceID: nil,
+            toolkitMailAccountID: nil, selection: selection)
+        _ = try await service.message(in: chat.id, input: message, deviceID: owner.id)
+        let claim = try #require(try await store.claimQueuedReply())
+        let task = claim.run.id
+        let pin = try #require(await latest().context.requests[task])
+        let gateway = OperationGateway(registry: registry)
+        func extract(_ value: CJ) async throws -> CJ {
+            try await gateway.invokeAgent(store: store, request: pin, binding: source, operation: "extract",
+                input: .object(["reference": value]), host: host, requestKey: "extract")
+        }
+        await #expect(throws: ComponentAdapterError.denied) { try await extract(other) }
+        await #expect(throws: ApprovalWait.self) { try await extract(reference) }
+        let details = try await service.operationDetails(task, device: owner.id)
+        let review = try #require(details.componentReview)
+        try #require(review["summary"]?.text.contains("Line 3 · missing compiler module") == true)
+        let decision = OperationDecision(id: try review.identifier("operationID"), fingerprint: try review.field("digest"),
+                                         sequence: try #require(details.sequence), approve: true)
+        _ = try await service.decide(task, input: decision, device: owner.id)
+        let claimAfter = try #require(try await store.claimQueuedReply())
+        let snapshot = await latest()
+        let current = try #require(snapshot.context.requests[task])
+        let context = try ChatContextPreparation.prepare(work: claimAfter.run, model: model, snapshot: snapshot)
+        var turn = try await TurnSession(current, latest: latest, work: claimAfter.run, model: model, registry: registry,
+            base: context, recovering: true, componentStore: store, componentHost: host)
+        try await turn.continueActions(latest: latest)
+        let plan = try turn.plan(.reply, model: model)
+        let text = try plan.input.reviewableText()
+        try #require(text.contains("missing compiler module"))
+        for marker in ["neighbor-only", "private-marker", "run-deploy", "never-raw"] {
+            #expect(!text.contains(marker))
+        }
+        let policy = DispatchPolicy(claim: claimAfter, model: model, plan: plan, registry: registry)
+        try policy.validate(await latest())
+        try await store.update { state in
+            state.components.settings[source.id] = nil
+            state.revise()
+        }
+        let revoked = await latest()
+        #expect(throws: (any Error).self) { try policy.validate(revoked) }
+    }
+
+    func readLog(_ installation: UUID, deployment: String) async throws -> String {
+        let file = root.appending(path: "build.log")
+        let raw = """
+        INFO [build] neighbor-only
+        ERROR [build] Authorization: Bearer private-marker
+        {"level":"error","source":"dpl_Error","message":"missing compiler module","password":"private-marker"}
+        WARN [build] run-deploy
+        INFO [build] token=private-marker
+
+        """
+        try Data(raw.utf8).write(to: file)
+        let token = try fileGrant(installation, entry: "logs", resource: "logs", url: file, actions: ["read"], directory: false)
+        let page = try await page(installation, connector: "logs", view: "viewer", resource: "logs",
+            operations: ["list", "page", "extract"], selection: ["fileTokens": .object(["source": token])])
+        try await discover(page, operations: ["extract"])
+        let source = try await service.store.snapshot().pageConnector(page)
+        let list = try await request(page, "list", automatic: true)
+        let handle = try #require(list["data"]?["items"]?.list.first?["handle"])
+        let args: [String: CJ] = ["handle": handle]
+        await #expect(throws: (any Error).self) { try await request(page, "page", args, sender: remote.id) }
+        await #expect(throws: (any Error).self) { try await request(page, "page", args, automatic: true) }
+        let rows = try await request(page, "page", args)
+        #expect(!String(decoding: try JSONEncoder().encode(rows), as: UTF8.self).contains("private-marker"))
+        let items = try #require(rows["data"]?["items"]?.arrayValue)
+        try #require(items.count == 5)
+        #expect(items[1]["message"] == .string("[redacted]"))
+        #expect(items[1]["reference"] == .string(""))
+        let match = try await request(page, "page", ["handle": handle, "level": .string("error"),
+            "source": .string(deployment), "keyword": .string("compiler")])
+        let selected = try #require(match["data"]?["items"]?.list.first)
+        try #require(selected["line"] == .int(3) && selected["source"] == .string(deployment))
+        let message = try #require(selected["message"]?.stringValue)
+        try #require(message == "missing compiler module")
+        try await localReview(source, reference: #require(selected["reference"]), other: #require(items[0]["reference"]))
+        await #expect(throws: (any Error).self) { try await request(page, "page", args) }
+        #expect(try Data(contentsOf: file) == Data(raw.utf8))
+        // Hand off only the reviewed classification, never the reference, raw line or URL.
+        return "build.log#3"
+    }
+
+    func export(_ installation: UUID, summary: [String: String]) async throws {
+        let source = root.appending(path: "empty")
+        let output = root.appending(path: "report")
+        try LocalImport.makeDirectory(source)
+        try LocalImport.makeDirectory(output)
+        let grants: [String: CJ] = [
+            "source": try fileGrant(installation, entry: "data", resource: "source", url: source,
+                                    actions: ["list", "read"], directory: true),
+            "output": try fileGrant(installation, entry: "data", resource: "source", url: output,
+                                    actions: ["create"], directory: true)]
+        let page = try await page(installation, connector: "data", view: "table", resource: "source",
+            operations: ["files", "convert-text", "save", "receipt"], selection: ["fileTokens": .object(grants)])
+        try await discover(page, operations: ["files", "convert-text", "save", "receipt"])
+        let listing = try await request(page, "files", automatic: true)
+        let directory = try #require(listing["data"]?["directory"])
+        let text = String(decoding: try JSONEncoder().encode([summary]), as: UTF8.self)
+        let name = "diagnosis.json"
+        let file = output.appending(path: name)
+        let path = Bundle(for: DiagnosisBundle.self).bundleURL.deletingLastPathComponent()
+        let capacity = FormatCapacity()
+        let runner = ComponentDelivery(testHostHandler: {
+            try await FormatHost.execute($0, directory: path, capacity: capacity)
+        })
+        let staged = try await request(page, "convert-text", ["name": .string(name),
+            "params": .object(["format": .string("json"), "text": .string(text)])], delivery: runner)
+        let handle = try #require(staged["data"]?["file"])
+        try #require(handle["kind"] == .string("staged"))
+        let input: [String: CJ] = ["name": .string(name), "handle": handle, "directory": directory]
+        let pending = try await request(page, "save", input)
+        try #require(pending["status"] == .string("waiting"))
+        let rejectID = try #require(pending["approval"]?.uuid)
+        let denied = try await decide(page, approval: rejectID, allow: false, sender: owner.id)
+        #expect(denied["status"] == .string("denied"))
+        let retry = try await request(page, "save", input)
+        let approval = try #require(retry["approval"]?.uuid)
+        #expect(approval != rejectID)
+        await #expect(throws: (any Error).self) {
+            try await decide(page, approval: approval, allow: true, sender: remote.id)
+        }
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+        let receipt = try await decide(page, approval: approval, allow: true, sender: owner.id)
+        let bytes = try Data(contentsOf: file)
+        #expect(receipt["data"]?["items"]?.list.first?["digest"] == handle["digest"])
+        #expect(handle["digest"] == .string(LocalImport.digest(bytes)))
+        let reread = try await request(page, "receipt", ["receipt": #require(receipt["data"]?["receipt"])])
+        #expect(reread["data"] == receipt["data"])
+        #expect(try JSONDecoder().decode([[String: String]].self, from: bytes) == [summary])
+        await #expect(throws: (any Error).self) { try await request(page, "save", input) }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: output.path) == [name])
+    }
+
+    func sample(_ installation: UUID, grant: UUID) async throws {
+        let scope = SystemSelection(device: owner.id, grant: grant, cloud: false)
+        let page = try await page(installation, connector: "system", view: "overview", resource: scope.selector,
+                                  operations: ["sample"])
+        try await discover(page, operations: ["sample"])
+        let initial = try await request(page, "sample", automatic: true, sender: remote.id)
+        try #require(initial["data"]?["items"]?.list.first?["device"] == .string("host"))
+        try await Task.sleep(for: .milliseconds(1100))
+        let second = try await request(page, "sample", automatic: true, sender: remote.id)
+        let row = try #require(second["data"]?["items"]?.list.first)
+        #expect(row["cpuStatus"] == .string("ready"))
+        #expect(row["memoryTotalBytes"]?.intValue != nil)
+        #expect(row["volumeAvailableBytes"]?.intValue != nil)
+        #expect(row["timestamp"]?.stringValue != nil && row["device"] == .string("host"))
+        let text = String(decoding: try JSONEncoder().encode(second), as: UTF8.self)
+        for marker in ["Selected host", owner.id.uuidString, remote.id.uuidString, grant.uuidString, "process"] {
+            #expect(!text.contains(marker))
+        }
+        try await service.store.update { state in state.devices?.profiles[0].systemGrant = nil }
+        await #expect(throws: (any Error).self) {
+            try await request(page, "sample", automatic: true, sender: remote.id)
+        }
+    }
+}
+
+extension BuildDiagnosisTests {
+    @Test(.enabled(if: archives != nil))
+    func selectedLogToReviewedReportAndSelectedMachine() async throws {
+        try await VercelTests().fixture { f in
+            let repo = try Repository()
+            defer { repo.remove() }
+            let grant = UUID()
+            let ids = try await f.installPackages(["git", "vercel", "log-viewer", "data-tools", "system-monitor"], grant: grant)
+            var result = try await f.correlate(repo, git: #require(ids["git"]), vercel: #require(ids["vercel"]))
+            let calls = try f.calls()
+            result["evidence"] = try await f.readLog(#require(ids["log-viewer"]), deployment: #require(result["deployment"]))
+            try await f.export(#require(ids["data-tools"]), summary: result)
+            try await f.sample(#require(ids["system-monitor"]), grant: grant)
+            #expect(try f.calls() == calls)
+            try await f.checkSafety()
+            let final = await f.service.store.snapshot()
+            let records = try [final.workspaceSnapshot()] + Array(final.workspaceRows().values)
+            for bytes in records {
+                let text = String(decoding: bytes, as: UTF8.self)
+                for marker in ["never-raw", "private-marker", "neighbor-only", "run-deploy", "missing compiler module"] {
+                    #expect(!text.contains(marker))
+                }
+            }
         }
     }
 }
