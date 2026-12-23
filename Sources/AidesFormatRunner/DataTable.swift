@@ -80,6 +80,7 @@ struct DataTable: Equatable {
     }
 
     static func parse(_ source: String, format: String, delimiter: String) throws -> Self {
+        guard !source.utf8.contains(0) else { throw TableIssue("encoding", 1, 1) }
         guard !source.isEmpty else { throw TableIssue("empty", 1, 1) }
         guard source.utf8.count <= byteLimit else { throw FormatFailure.limit }
         var table: Self
