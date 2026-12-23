@@ -142,4 +142,65 @@ struct OAuthDeliveryTests {
         let untrusted = try await AidesService(host: service.host)
         #expect(await untrusted.store.snapshot().oauthProfileStatus == "invalid")
     }
+
+    @Test func rejectionIsAtomicAndWithdrawalOnlyFencesAffectedServices() async throws {
+        let f = try await ComponentUpdateTests.Fixture()
+        defer { f.dispose() }
+        let store = f.service.store
+        let state = await store.snapshot()
+        let workspace = try #require(state.workspaceID)
+        let signer = Signer()
+        func pair(_ revision: Int, status: String) throws -> Data {
+            let bytes = try OfficialCatalog.verifiedPayload(signer.document(revision, fields: ["status": .string(status)]),
+                                                            keys: signer.keys)
+            var payload = try JSONDecoder().decode([String:CJ].self, from: bytes)
+            let first = try #require(payload["profiles"]?.list.first)
+            var second = try #require(first.objectValue)
+            second["status"] = .string("active")
+            second["revision"] = .int(1)
+            for key in ["id", "entry", "declaration"] { second[key] = .string("sibling") }
+            second["callbackPath"] = .string("/oauth/sibling")
+            payload["profiles"] = .array([first, .object(second)])
+            return try signer.sign(payload)
+        }
+        try await store.acceptOAuthSnapshot(pair(1, status: "active"), keys: signer.keys, workspace: workspace)
+        let withdrawal = try pair(2, status: "withdrawn")
+        try await store.auxiliary { _, tx in
+            try tx.write("""
+                CREATE TRIGGER reject_oauth BEFORE INSERT ON signed_oauth_v1
+                BEGIN SELECT RAISE(ABORT, 'synthetic interrupted write'); END
+                """)
+        }
+        await #expect(throws: StorageError.self) {
+            try await store.acceptOAuthSnapshot(withdrawal, keys: signer.keys, workspace: workspace)
+        }
+        #expect(state.oauthProfiles.map(\.id) == ["demo", "sibling"])
+        try await store.auxiliary { _, tx in try tx.write("DROP TRIGGER reject_oauth") }
+        try await store.acceptOAuthSnapshot(withdrawal, keys: signer.keys, workspace: workspace)
+        #expect(state.oauthProfiles.map(\.id) == ["sibling"])
+        try await store.acceptOAuthSnapshot(pair(3, status: "active"), keys: signer.keys, workspace: workspace)
+        #expect(state.oauthEpoch("demo") == 3)
+        #expect(state.oauthEpoch("sibling") == 1)
+    }
+
+    @Test func expiredCacheCannotAuthorizeOrForgetItsWatermark() async throws {
+        let f = try await ComponentUpdateTests.Fixture()
+        defer { f.dispose() }
+        let store = f.service.store
+        let state = await store.snapshot()
+        let workspace = try #require(state.workspaceID)
+        let signer = Signer()
+        let short = try signer.document(2, age: 86_397)
+        try await store.acceptOAuthSnapshot(short, keys: signer.keys, workspace: workspace)
+        #expect(state.oauthEpoch("demo") == 2)
+        try await Task.sleep(for: .seconds(3))
+        #expect(state.oauthProfileStatus == "expired")
+        #expect(state.oauthIdentity("demo") == nil)
+        #expect(state.oauthReservedOrigins == ["https://api.example.com"])
+        await #expect(throws: StorageError.self) {
+            try await store.acceptOAuthSnapshot(signer.document(1), keys: signer.keys, workspace: workspace)
+        }
+        try await store.acceptOAuthSnapshot(signer.document(3), keys: signer.keys, workspace: workspace)
+        #expect(state.oauthEpoch("demo") == 2)
+    }
 }
