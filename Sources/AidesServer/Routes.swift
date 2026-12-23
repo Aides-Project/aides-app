@@ -83,6 +83,7 @@ func configureRoutes(_ app: Application, service: AidesService) {
     registerMemoryRoutes(api, service: service)
     registerAreaRoutes(api, service: service)
     registerProjectOperations(api, service: service)
+    registerFileLocationRoutes(api, service: service)
     registerServiceApprovals(api, service: service)
     registerAppleBridgeRoutes(api, service: service)
     api.post("device-files") { req in

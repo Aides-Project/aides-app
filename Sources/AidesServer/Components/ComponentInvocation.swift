@@ -32,10 +32,16 @@ struct ComponentInvocation: Sendable {
     // An IMAP original read shares the SMTP receipt. Only the host constructs
     // this nested invocation, whose own binding is still resolved below.
     var sendingPageID: UUID?
+    // A server-resolved picker can never follow a replaced account, package or host.
+    var fileLocationGrant: String?
     var input: CJ { payload["input"] ?? .object([:]) }
 
     func resolve(_ state:ServerState, name:String, child:Bool = false) throws -> CJ {
         let invalid = ComponentAdapterError.denied
+        if let fileLocationGrant {
+            guard case .page(let page) = source, page.kind == .view,
+                  try state.pageGrant(page, binding) == fileLocationGrant else { throw invalid }
+        }
         if let reviewer { try state.requirePairedDevice(reviewer) }
         let current = try state.activeBinding(binding.id)
         if let prior = state.components.receipts[id],
