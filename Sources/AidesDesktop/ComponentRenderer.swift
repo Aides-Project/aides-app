@@ -151,12 +151,25 @@ struct ComponentRenderer: View {
         return Binding(get:{ state },set:{ state = editor.edit($0,after:state,data:data) })
     }
 
+    // A label on a layout propagates to every descendant in SwiftUI.
+    // Name the group while keeping each action and data point distinct.
+    static let groupedAccessibilityTypes: Set<String> = [
+        "calendar", "plot", "map", "chart", "list", "table", "result", "row", "stack",
+        "group", "form", "multiselect", "segmented", "dateRange", "file", "search"
+    ]
+
     private func controls(_ nodes: [ComponentJSON], row: ComponentJSON, inForm: Bool = false) -> some View {
         ForEach(nodes.indices, id: \.self) { index in
             let node = nodes[index]
             if node["visibleWhen"] == nil || state.flag(node.text("visibleWhen")) {
                 if let label = node["accessibility"]?.stringValue {
-                    control(node, row:row, inForm:inForm).accessibilityLabel(page.localize(label))
+                    if Self.groupedAccessibilityTypes.contains(node.text("type")) {
+                        control(node, row:row, inForm:inForm)
+                            .accessibilityElement(children: .contain)
+                            .accessibilityLabel(page.localize(label))
+                    } else {
+                        control(node, row:row, inForm:inForm).accessibilityLabel(page.localize(label))
+                    }
                 } else {
                     control(node, row:row, inForm:inForm)
                 }
