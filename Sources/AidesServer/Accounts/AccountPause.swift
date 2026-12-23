@@ -261,6 +261,7 @@ actor AccountConnectionWork {
     }
 
     func cancelStale(in store: StateStore<ServerState>) async {
+        await GoogleDrivePickerFlows.shared.invalidate(in:store)
         let candidates = active.filter { $0.value.store == ObjectIdentifier(store) }
         guard !candidates.isEmpty else { return }
         let current = await store.snapshot()

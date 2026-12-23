@@ -103,12 +103,13 @@ actor OAuthCoordinator {
         pending.removeValue(forKey:id)?.callback.close()
     }
 
-    func invalidate(store: StateStore<ServerState>, device: UUID) {
+    func invalidate(store: StateStore<ServerState>, device: UUID) async {
         for (id,flow) in pending where flow.session.revoked(device,in:store) { discard(id) }
         for (id,attempt) in starting where attempt.session.revoked(device,in:store) {
             starting.removeValue(forKey:id)?.callback?.close()
         }
         receipts = receipts.filter { !$0.value.session.revoked(device,in:store) }
+        await GoogleDrivePickerFlows.shared.invalidate(in:store,device:device)
     }
 
     /// Close the listener immediately after a pause. A delayed event from
