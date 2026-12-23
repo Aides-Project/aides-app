@@ -31,6 +31,7 @@ struct AccountsPane: View {
     let workspaceID: UUID
     let location: AccountLocation?
     let navigate: (AccountLocation?) -> Void
+    @FocusedValue(\.manageComponents) private var components
     @ViewState private var client: ComponentClient
     @ViewState private var snapshot: AccountsSnapshot?
     @ViewState private var filter = AccountsSnapshot.Filter.all
@@ -43,6 +44,7 @@ struct AccountsPane: View {
     @ViewState private var error: String?
     @ViewState private var actionFailed = false
     @ViewState private var loading = false
+    @ViewState private var editingMetadata = false
     @ViewState private var refresh = UUID()
 
     init(workspace: Workspace, workspaceID: UUID, client: ComponentClient? = nil, location: AccountLocation?,
@@ -62,6 +64,8 @@ struct AccountsPane: View {
                         Button { navigate(nil) } label: {
                             Label(L10n.text("All accounts"), systemImage: "chevron.left")
                         }
+                    } else if let snapshot {
+                        addAccount(snapshot.directory.revision)
                     }
                     Spacer()
                     if loading || client.busy { ProgressView().controlSize(.small) }
@@ -80,7 +84,7 @@ struct AccountsPane: View {
                     Button(L10n.text("Done")) { self.latest = nil }
                 }
             }
-            if let snapshot, snapshot.directory.revision == client.revision {
+            if let snapshot, editingMetadata || snapshot.directory.revision == client.revision {
                 content(snapshot)
                 receiptSection
             }
@@ -90,11 +94,11 @@ struct AccountsPane: View {
         .disabled(client.busy || loading)
         .task(id: refresh) { await load() }
         .onChange(of: workspace.state.revision) {
-            if !client.busy && accountEditor == nil && retirement == nil { reload() }
+            if !editingMetadata && !client.busy && accountEditor == nil && retirement == nil { reload() }
         }
         .onChange(of: client.busy) {
             // Nested editors can replace the catalog before their sheet dismisses.
-            if !client.busy, let snapshot, snapshot.directory.revision != client.revision,
+            if !editingMetadata, !client.busy, let snapshot, snapshot.directory.revision != client.revision,
                accountEditor == nil, retirement == nil { reload() }
         }
         .onDisappear { client.invalidate() }
@@ -128,14 +132,40 @@ struct AccountsPane: View {
         if let location {
             if let account = value.account(at: location) {
                 AccountDetails(workspace: workspace, client: client, directory: value.directory, account: account,
-                               highlighted: highlighted, pause: confirmPause, retire: { retirement = $0 }, reload: reload)
-                    .id(account.id)
+                               highlighted: highlighted, pause: confirmPause, retire: { retirement = $0 }, reload: reload) { active in
+                    // Refresh after closing. A remote edit must not unmount an open
+                    // draft. The host still checks the original revision at save.
+                    editingMetadata = active
+                    if !active { reload() }
+                }
+                .id(account.id)
             } else {
                 Text(L10n.text("This account or connection is no longer available."))
             }
         } else {
             AccountsIndex(workspace: workspace, snapshot: value, items: client.installations, filter: $filter,
-                          select: { navigate($0) }, connect: { accountEditor = $0 })
+                          select: { navigate($0) })
+        }
+    }
+
+    @ViewBuilder private func addAccount(_ revision: Int) -> some View {
+        let choices = AccountConnectTarget.targets(client.installations, revision: revision)
+        if !choices.isEmpty {
+            Menu {
+                ForEach(choices) { choice in
+                    Button { accountEditor = choice } label: {
+                        let suffix = String(choice.item.fieldID.prefix(8))
+                        Label([choice.item.packageLabel, suffix, choice.item.displayName("connector", choice.entry)]
+                            .joined(separator: " · "), systemImage: choice.item.componentSymbol)
+                    }
+                }
+            } label: {
+                Label(L10n.text("Add account…"), systemImage: "plus")
+            }
+            .fixedSize()
+            .accessibilityIdentifier("settings-account-add")
+        } else if let components {
+            Button(L10n.text("Browse components")) { components.perform() }
         }
     }
 

@@ -49,7 +49,7 @@ import Testing
             case .string("accountReceipts"): return .object(["receipts": .array([])])
             case .string("accountImpact"):
                 return .object(["preview": .string(UUID().uuidString), "connections": .number(2), "oauth": .number(2),
-                    "manual": .number(0), "areas": .array([.string("School")]), "components": .array([.string("OneDrive"), .string("Outlook")]),
+                    "manual": .number(0), "resourceSelections": .number(2), "areas": .array([.string("School")]), "components": .array([.string("OneDrive"), .string("Outlook")]),
                     "bindings": .number(2), "plans": .number(2), "drafts": .number(4), "submissions": .number(1),
                     "remoteReferences": .number(0), "checkpoints": .number(5), "reviews": .number(2)])
             default:
@@ -93,8 +93,28 @@ import Testing
                 try await capture("detail", AccountsPane(workspace: workspace, workspaceID: workspaceID, client: detail,
                     location: .init(workspace: workspaceID, destination: .connection(connection)), navigate: { _ in }))
                 await client.refresh()
+                let draft = AccountMetadataDraft(school, workspace: workspaceID, revision: 7)
+                let editor = AccountMetadataEditor(client: client, initial: draft, currentWorkspace: { workspaceID }, completion: {})
+                try await capture("metadata", editor)
                 let request = AccountRetirementRequest(directory: directory, account: school, target: .all, remove: true)
                 try await capture("remove", AccountReviewSheet(request: request, client: client, completion: { _ in }))
+                let source = ComponentJSON.object(["id": .string(UUID().uuidString), "device": .string(host.uuidString),
+                    "profile": .string("apple.calendar"), "actions": .array([.string("read")]), "label": .string("Demo calendar")])
+                let payload = response.updating("accounts", .array([])).updating("appleSources", .array([source]))
+                let values = try AccountsSnapshot(payload, workspace: workspaceID, revision: 7)
+                let system = Form {
+                    AccountsIndex(workspace: workspace, snapshot: values, items: [item],
+                                  filter: .constant(.all), select: { _ in })
+                }.formStyle(.grouped).buttonStyle(.desktopFlat)
+                try await capture("system", system)
+                let receipt = AccountActionReceipt(id: UUID(), local: .disconnected, cleanupPending: true,
+                    results: [.init(connection: connection, provider: .unconfirmed), .init(connection: UUID(), provider: .manual)])
+                let report = Form {
+                    Section {
+                        AccountReceiptView(receipt: receipt, retry: {})
+                    } header: { DesktopSectionHeader(L10n.text("Disconnects and removals")) }
+                }.formStyle(.grouped).buttonStyle(.desktopFlat)
+                try await capture("receipt", report)
             }
         }
     }

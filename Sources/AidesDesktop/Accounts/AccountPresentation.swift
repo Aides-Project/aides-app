@@ -71,7 +71,6 @@ struct AccountsIndex: View {
     let items: [ComponentJSON]
     @Binding var filter: AccountsSnapshot.Filter
     let select: (AccountLocation) -> Void
-    let connect: (AccountConnectTarget) -> Void
 
     var body: some View {
         let groups = snapshot.groups(filter)
@@ -84,11 +83,14 @@ struct AccountsIndex: View {
                 }
                 Text(L10n.text("Uncategorized")).tag(AccountsSnapshot.Filter.uncategorized)
             }.desktopSelectionControl().accessibilityIdentifier("account-purpose-filter")
-            addAccount
+            if AccountConnectTarget.targets(items, revision: snapshot.directory.revision).isEmpty {
+                Text(L10n.text("Install a component with an account connection to add an account."))
+                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+            }
         }
         if groups.isEmpty {
             Section {
-                Text(snapshot.directory.accounts.isEmpty ? L10n.text("No accounts in this workspace.")
+                Text(snapshot.directory.accounts.isEmpty ? L10n.text("No third-party accounts in this workspace.")
                      : L10n.text("No accounts match this purpose."))
                     .foregroundStyle(.secondary)
             }
@@ -125,8 +127,10 @@ struct AccountsIndex: View {
                 ForEach(snapshot.systemSources) { source in
                     VStack(alignment: .leading, spacing: 5) {
                         Text(verbatim: source.label).desktopUIFont(.body, weight: .medium)
-                        Text(verbatim: [source.profile, workspace.deviceLabel(source.device), source.actions.joined(separator: ", ")]
+                        Text(verbatim: [AppleSourceCopy.title(source.profile), workspace.deviceLabel(source.device)]
                             .joined(separator: " · ")).desktopUIFont(.callout)
+                        Text(verbatim: source.actions.map(AppleSourceCopy.operation).joined(separator: ", "))
+                            .desktopUIFont(.callout).foregroundStyle(.secondary)
                         if source.device == workspace.deviceID, let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy") {
                             Link(L10n.text("Open Privacy & Security"), destination: url).desktopLink()
                         } else {
@@ -136,27 +140,6 @@ struct AccountsIndex: View {
                     }
                 }
             } header: { DesktopSectionHeader(L10n.text("Managed by macOS")) }
-        }
-    }
-
-    @ViewBuilder private var addAccount: some View {
-        let choices = AccountConnectTarget.targets(items, revision: snapshot.directory.revision)
-        if choices.isEmpty {
-            Text(L10n.text("Install a component with an account connection to add an account."))
-                .desktopUIFont(.callout).foregroundStyle(.secondary)
-        } else {
-            Menu {
-                ForEach(choices) { choice in
-                    Button { connect(choice) } label: {
-                        let suffix = String(choice.item.fieldID.prefix(8))
-                        Label([choice.item.packageLabel, suffix, choice.item.displayName("connector", choice.entry)]
-                            .joined(separator: " · "), systemImage: choice.item.componentSymbol)
-                    }
-                }
-            } label: {
-                Label(L10n.text("Add account…"), systemImage: "plus")
-            }
-            .accessibilityIdentifier("settings-account-add")
         }
     }
 }

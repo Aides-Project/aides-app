@@ -13,7 +13,7 @@
   "Account paused": "账户已暂停",
   "Disconnected": "已断开",
   "Reauthorization required": "需要重新授权",
-  "No accounts in this workspace.": "此工作区没有账户。",
+  "No third-party accounts in this workspace.": "此工作区没有第三方账户。",
   "No accounts match this purpose.": "没有符合此用途的账户。",
   "Install a component with an account connection to add an account.": "请先安装支持账户连接的组件，再添加账户。",
   "Open Privacy & Security": "打开「隐私与安全性」",
