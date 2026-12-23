@@ -113,7 +113,8 @@ private struct AccountContent {
             choices.insert(id)
         }
         guard !ticketsOnly, let mail = workspace.mail else { return }
-        for (scope, owner) in mail.owners ?? [:] where connections.contains(owner.connection) || detached.contains(owner.binding) {
+        for (scope, owner) in mail.owners ?? [:] where connections.contains(owner.connection) ||
+            (detached.contains(owner.binding) && workspace.settings[owner.binding]?["connection"]?.uuid == owner.connection) {
             scopes.insert(scope)
         }
         // Gmail rows saved by older versions carry the local connection ID
@@ -166,6 +167,16 @@ private struct AccountContent {
         for key in references { state.components.mail?.remote[key] = nil }
         for id in submissions { state.components.mail?.submissions[id] = nil }
         for id in connections { state.components.syncThrottle?[id] = nil }
+        for binding in bindings {
+            guard let id = state.components.settings[binding]?["connection"]?.uuid,
+                  let declaration = state.components.connections[id]?["declaration"]?.stringValue,
+                  ["gmailagent","googledrive","googledriveagent"].contains(declaration),
+                  let fields = state.components.settings[binding]?.objectValue else { continue }
+            // These grants require new selections. Keep only the link and
+            // operation allowlist, never a provider file ID or derived index.
+            state.components.settings[binding] = .object(fields.filter { ["connection","operations"].contains($0.key) })
+            state.components.directories[binding] = nil
+        }
         for id in rules {
             state.components.sync?[id] = nil
             guard var row = state.components.rules[id]?.objectValue else { continue }
