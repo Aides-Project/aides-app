@@ -9,12 +9,22 @@ enum ModelHost {
 
     static func grant(_ op: CJ, definition: CJ, request: ComponentInvocation, state: ServerState) throws -> String {
         guard request.source.name == "view", request.payload["readOnly"] != .bool(true),
-              request.settings["connection"] == nil, op["execution"]?["profile"]?["id"] == .string("translation"),
-              definition["operations"]?.list.allSatisfy({
-                  $0["execution"]?["adapter"] == .string("host") &&
-                    ["model","file","format"].contains($0["execution"]?["capability"]?.stringValue)
-              }) == true else { throw ComponentAdapterError.denied }
+              request.settings["connection"] == nil, supports(op),
+              let operations = definition["operations"]?.arrayValue, operations.contains(op),
+              operations.allSatisfy(permitsTranslationOperation) else { throw ComponentAdapterError.denied }
         return try ModelTaskDestination(request.input,state:state).pin
+    }
+
+    // Check the connector's declarations independently of the user's grants.
+    // Apple translation still needs its own source and device lease at dispatch.
+    private static func permitsTranslationOperation(_ op: CJ) -> Bool {
+        guard let execution = op["execution"], execution["adapter"] == .string("host") else { return false }
+        switch execution["capability"]?.stringValue {
+        case "model": return execution["profile"]?["id"] == .string("translation")
+        case "file", "format": return true
+        case "apple": return AppleRoute.resolve(op, caller: "view")?.profile == "apple.translation"
+        default: return false
+        }
     }
 
     static func review(_ request: HostRequest) async throws -> String {

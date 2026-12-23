@@ -14,7 +14,7 @@ struct ModelHostTests {
         let local = ModelProfile(name:"Debug",kind:.mock,endpoint:"",model:"debug")
         let page: ComponentBinding
 
-        init(_ root: URL) async throws {
+        init(_ root: URL, apple: (profile: String, operation: String)? = nil) async throws {
             let host = try Host(environment:["AIDES_DATA_DIR":root.appending(path:"workspace").path])
             service = try await AidesService(host:host)
             let registry = ComponentRegistry(workspace:host.directory)
@@ -22,12 +22,21 @@ struct ModelHostTests {
             model = ModelProfile(name:"Demo",kind:.openAI,endpoint:"",model:"demo",hasCredential:true,connectionID:connection.id)
             try host.saveAPIKey("synthetic-only",for:model.id)
             let manifest = #"""
-            {"id":"demo","name":"Demo","schemaVersion":1,"minAidesVersion":"0.8.0","version":"1.0.0",
+            {"id":"demo","name":"Demo","schemaVersion":1,"minAidesVersion":"\#(apple == nil ? "0.8.0" : "0.8.1")","version":"1.0.0",
              "connectors":[{"id":"source","name":"Source","entry":"connector/source.json"}],
              "views":[{"id":"panel","name":"Panel","entry":"views/panel.json","requires":["connector:source"]}]}
             """#
+            let companion = apple.map { route in
+                #"""
+                {"id":"\#(route.operation)","name":"Optional Apple source","availability":["view","agent"],
+                 "effects":["read"],"resources":["apple"],"input":{"type":"object","additionalProperties":false},
+                 "output":{"type":"object","additionalProperties":true},"execution":{"adapter":"host","capability":"apple",
+                 "version":1,"action":"read","profile":{"id":"\#(route.profile)"}}},
+                """#
+            } ?? ""
+            let resources = apple == nil ? "" : #""resources":[{"id":"apple","type":"resource"}],"#
             let connector = #"""
-            {"operations":[{"id":"translate","name":"Translate","availability":["view"],"effects":["execute","outbound"],
+            {\#(resources)"operations":[\#(companion){"id":"translate","name":"Translate","availability":["view"],"effects":["execute","outbound"],
              "input":{"type":"object","additionalProperties":true},"output":{"type":"object","additionalProperties":true},
              "execution":{"adapter":"host","capability":"model","version":1,"action":"generate","profile":{"id":"translation"}}}]}
             """#
@@ -76,7 +85,8 @@ struct ModelHostTests {
         }
     }
 
-    @Test func loopbackConsentScopeUsageAndNoHistory() async throws {
+    @Test(arguments: [false, true])
+    func loopbackConsentScopeUsageAndNoHistory(withOptionalAppleTranslation: Bool) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
         try FileManager.default.createDirectory(at:root,withIntermediateDirectories:false)
         defer { try? FileManager.default.removeItem(at:root) }
@@ -101,7 +111,7 @@ struct ModelHostTests {
             let (bytes,_) = try await URLSession(configuration:.ephemeral).data(for:local)
             return HTTPPayload(statusCode:200,body:bytes)
         })
-        let f = try await Fixture(root)
+        let f = try await Fixture(root, apple: withOptionalAppleTranslation ? ("apple.translation", "availability") : nil)
         let id = UUID()
         let pending = try await f.call(id,client:client)
         #expect(pending["status"] == .string("waiting"))
@@ -129,6 +139,15 @@ struct ModelHostTests {
         let bytes = try state.workspaceSnapshot()
         #expect(!String(decoding:bytes,as:UTF8.self).contains("Welcome"))
         #expect(!String(decoding:bytes,as:UTF8.self).contains("欢迎"))
+    }
+
+    @Test func unrelatedAppleProfileCannotShareModelConnector() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let f = try await Fixture(root, apple: ("apple.dictionary", "lookup"))
+        await #expect(throws:(any Error).self) { try await f.call(UUID()) }
+        let state = await f.service.store.snapshot()
+        #expect(state.context.modelApprovals.isEmpty && state.app.metrics.requests == 0)
     }
 
     @Test func debugGlossaryThroughLiveGateway() async throws {
