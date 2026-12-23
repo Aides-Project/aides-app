@@ -260,7 +260,8 @@ struct ComponentRenderer: View {
             return AnyView(VStack(alignment:.leading,spacing:5) {
                 Text(title).desktopUIFont(.callout).foregroundStyle(.secondary)
                 Text(text).desktopUIFont(.largeTitle,weight:.semibold).monospacedDigit()
-                    .lineLimit(1).minimumScaleFactor(0.65).textSelection(.enabled).help(text)
+                    .lineLimit(2).minimumScaleFactor(0.65).fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled).help(text)
             }.padding(.trailing,12))
         case "input","search":
             if let entry = page.action(action) {
