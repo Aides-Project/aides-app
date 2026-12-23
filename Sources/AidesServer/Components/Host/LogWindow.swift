@@ -78,12 +78,12 @@ struct LogLine: Sendable {
     // Whole-field redaction prevents exposing the tail of quoted, escaped,
     // or space-separated credentials. No caller-controlled expression.
     private static let sensitive = try! NSRegularExpression(pattern:
-        #"(?i)(?:bearer|basic\s|auth(?:orization)?\s*[:=]|cookie|token|pass(?:word|wd|code)|secret|api[_ -]?key|credential|signature|private[_ -]?key|session|headers?|connection[_ -]?string|dsn\b|data source|://|@|/Users/|/private/|[\w-]{22,}|(?:\d{1,3}\.){3}\d{1,3}|(?:\d[ -]?){8}|[\w-]+\s*[:=]|验证码|密码|电话|地址|姓名|邮箱|手机|密钥|用户|令牌)"#)
+        #"(?i)(?:bearer|basic\s|auth(?:orization)?\s*[:=]|cookie|token|pass(?:word|wd|code)|secret|api[_ -]?key|credential|signature|private[_ -]?key|session|headers?|connection[_ -]?string|dsn\b|data source|://|@|/Users/|/private/|[\w-]{22,}|(?:\d{1,3}\.){3}\d{1,3}|(?:\d[ -]?){8}|[:=]|\b(?:user(?:name|id)?|email|e-mail|address|phone|mobile|ssn|name|customer|recipient|sender|contact|otp|ip|uid)\b|\b(?:sk-|gh[pousr]_|github_pat_|AKIA|ASIA|xox[baprs]-)|验证码|密码|电话|地址|姓名|邮箱|手机|密钥|用户|令牌)"#)
 
     private static func mask(_ raw: String) -> String {
         let field = raw.precomposedStringWithCompatibilityMapping
         guard field.utf8.count <= maximum, ComponentContentText.safe(field, multiline: false),
-              !field.contains("\\"), !field.contains("%"),
+              !field.contains("\\"), !field.contains("%"), !field.contains("{"),
               sensitive.firstMatch(in: field, range: NSRange(field.startIndex..., in: field)) == nil else {
             return "[redacted]"
         }

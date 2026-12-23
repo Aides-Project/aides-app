@@ -31,7 +31,7 @@ struct LogWindowTests {
 
     @Test func redactBeforeFilteringAndNeverProjectUnexpectedFields() throws {
         let extra = "syntheticOnly"
-        let secrets = ["Authorization: Bearer \(extra)", "Cookie: \(extra)", "X-Forwarded-For: \(extra)",
+        let secrets = ["Name synthetic", "user synthetic", "sk-testExample", "Authorization: Bearer \(extra)", "Cookie: \(extra)", "X-Forwarded-For: \(extra)",
             "postgresql://admin:\(extra)@db", "uid=\(extra)", "email \(extra)@example.test",
             "PHONE=1234567890", "密码：\(extra)", "Bearer \(extra)", "token \(extra)", "https://example.test/\(extra)"]
         let bytes = Data((secrets.map { "ERROR \($0)\r\n" }.joined() +
