@@ -142,10 +142,14 @@ struct ComponentEntrySettings: View {
 struct BindingDraft: Identifiable {
     let id = UUID()
     var value: ComponentJSON
+    var appleTarget: UUID?
+    var appleTicket: AppleSourceTicket?
     init(existing: ComponentJSON) {
         value = existing.updating("widgetLayout", nil).updating("presentationTitleZH", nil)
             .updating("enabled", existing["configuredEnabled"] ?? existing["enabled"])
             .updating("configuredEnabled", nil)
+            .updating("appleCloud", nil)
+        appleTarget = existing["apple"]?["device"]?.stringValue.flatMap(UUID.init(uuidString:))
     }
     init(area: UUID, installation: String, kind: String, entry: ComponentJSON) {
         value = .object(["area": .string(area.uuidString), "kind": .string(kind), "entry": .string(entry.fieldID),
@@ -177,7 +181,7 @@ private struct ComponentBindingEditor: View {
     @ViewState private var confirmDiscard = false
 
     private var hasEdits: Bool {
-        fileChoices.changed || directorySelected || (original != nil && original != draft.value)
+        draft.appleTicket != nil || fileChoices.changed || directorySelected || (original != nil && original != draft.value)
     }
     @ViewState private var directory: URL?
     @ViewState private var remoteDirectory: ReadyResource?
@@ -286,7 +290,12 @@ private struct ComponentBindingEditor: View {
         if notion { return operations.isEmpty || !operations.isSubset(of: permitted) }
         return selectedAccount == nil || !operations.isSubset(of:permitted) || !MailWidgetCounter.validBinding(operations)
     }
+    private var appleProfile: String? {
+        guard kind == "connector" else { return nil }
+        return AppleSourceScope.operations(connector).first?["execution"]?["profile"]?["id"]?.stringValue
+    }
     private var blockedSelection: Bool {
+        if appleProfile != nil && !draft.canSaveAppleSource(connector) { return true }
         if staleScope { return true }
         if gitAccess { return !draft.canSaveRepository(selected: directory != nil, local: workspace.isLocalMode,
                                                       remote: remoteDirectory) }
@@ -362,6 +371,10 @@ private struct ComponentBindingEditor: View {
                     }
                 }
                 if kind == "connector", let connector { access(connector) }
+                if let profile = appleProfile, let connector {
+                    AppleSourcePicker(workspace: workspace, client: client, revision: revision,
+                                      installation: item, connector: connector, profile: profile, draft: $draft)
+                }
                 if let schema = (kind == "connector" ? connector?["configuration"] : item["pages"]?[entry.fieldID]?["configuration"]) {
                     ComponentConfiguration(schema: schema, value: Binding(get: { draft.value["configuration"] ?? .object([:]) },
                         set: { put("configuration", $0) }), references: references, copy: item.componentCopy)
@@ -390,7 +403,13 @@ private struct ComponentBindingEditor: View {
         .onChange(of: scopedResources) { old, current in
             for value in old where !current.contains(value) { workspace.discardResource(value) }
         }
-        .onDisappear { for value in scopedResources { workspace.discardResource(value) } }
+        .onChange(of: draft.appleTicket) { old, current in
+            if let old, old != current { client.cancelAppleSelection(old.id, workspace: old.workspace) }
+        }
+        .onDisappear {
+            for value in scopedResources { workspace.discardResource(value) }
+            if let old = draft.appleTicket { client.cancelAppleSelection(old.id, workspace: old.workspace) }
+        }
         .interactiveDismissDisabled(client.busy || hasEdits)
         .alert(L10n.text("Discard unsaved changes?"), isPresented: $confirmDiscard) {
             Button(L10n.text("Keep editing"), role: .cancel) {}
@@ -400,7 +419,7 @@ private struct ComponentBindingEditor: View {
 
     @ViewBuilder private func access(_ connector: ComponentJSON) -> some View {
         Section {
-            if !workspace.isLocalMode && !systemAccess {
+            if !workspace.isLocalMode && !systemAccess && (appleProfile == nil || offersFilePicker) {
                 ResourceDevices(workspace:workspace, requester:workspace.deviceID)
             }
             if !connector.items("connections").isEmpty {
@@ -462,9 +481,9 @@ private struct ComponentBindingEditor: View {
                 ComponentSystemPicker(workspace: workspace, draft: $draft)
             } else if RSSBinding.matches(connector) {
                 RSSBindingPicker(draft:$draft)
-            } else if standard == nil && !notion && storage == nil && !offersFilePicker && connector.items("resources").contains(where: { $0.text("type") != "documents" }) {
+            } else if standard == nil && !notion && storage == nil && !offersFilePicker && connector.items("resources").contains(where: { $0.text("type") != "documents" && (appleProfile == nil || $0.fieldID != "apple") }) {
                 TextField("", text: Binding(
-                    get: { draft.value.strings("resources").joined(separator: "\n") },
+                    get: { draft.value.strings("resources").filter { appleProfile == nil || $0 != "apple" }.joined(separator: "\n") },
                     set: { put("resources", .array($0.components(separatedBy: "\n").map(ComponentJSON.string))) }
                 ), axis: .vertical).lineLimit(2...6).desktopInput(.multiline, label: L10n.text("Resource identifiers, one per line"))
             }
@@ -512,7 +531,8 @@ private struct ComponentBindingEditor: View {
                     .desktopUIFont(.callout).foregroundStyle(.secondary)
             }
             ForEach(connector.items("operations"), id: \.fieldID) { operation in
-                let label = notion ? NotionTarget.permissionLabel(operation) :
+                let label = operation["execution"]?["capability"] == .string("apple") ?
+                    AppleSourceCopy.permission(operation) : notion ? NotionTarget.permissionLabel(operation) :
                     gmailAgent ? GmailAgentPermissions.permissionLabel(operation) : operation.permissionLabel
                 Toggle(label, isOn: includes("operations", operation.fieldID)).toggleStyle(.switch)
                     .disabled((gitAccess && (draft.value.flag("revokeDirectory") ||
@@ -616,6 +636,7 @@ private struct ComponentBindingEditor: View {
                     staged.append(file)
                     binding = binding.updating("directoryToken", .string(token.uuidString))
                 }
+                if appleProfile != nil { binding = draft.appleSubmission(binding, connector: connector) }
                 try await client.change("bind", ["binding": binding], at: revision)
                 dismiss()
             } catch { self.error = L10n.error(error.localizedDescription) }
@@ -627,6 +648,14 @@ extension ComponentClient {
     /// Use the same frozen dependency check as the page itself. A stale row
     /// must not acquire the name of the newly selected account or data.
     func bindingSource(_ row: ComponentJSON, workspace: Workspace? = nil) -> String {
+        if let source = row["apple"], let target = UUID(uuidString: source.text("device")) {
+            let device = workspace.map { model in
+                model.state.devices.contains(where: { $0.id == target }) ?
+                    model.deviceLabel(target) : L10n.text("Device no longer paired")
+            }
+            return [AppleSourceCopy.title(source.text("profile")), source.text("label"), device]
+                .compactMap { $0 }.joined(separator: " · ")
+        }
         if let workspace, let target = systemTarget(for: row) {
             let label = workspace.deviceLabel(target.device)
             return target.available(in: workspace.systemMonitorProfiles) ? label : label + " · " + L10n.text("Unavailable")
