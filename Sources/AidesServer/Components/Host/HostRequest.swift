@@ -267,6 +267,10 @@ extension ComponentInvocation {
         guard try JSONEncoder().encode(result).count <= 1 << 20 else { throw ComponentAdapterError.limit }
         try ComponentSchema.check(result,output)
         try await request.check()
+        if request.caller == "agent", DriveUse.matches(request.execution) {
+            guard request.profile == DriveUse.agent, request.localModel == true else { throw ComponentAdapterError.denied }
+            return try DriveUse.project(result,operation:op.field("id"),input:request.input)
+        }
         if request.caller == "agent", ContentUse.mail(request.execution) {
             return try ContentUse.projection(result, operation:op.field("id"))
         }

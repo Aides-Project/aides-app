@@ -89,7 +89,7 @@ struct PlanDependencies: Sendable {
               scopeRevision == request.scope.revision else { throw StorageError("This plan belongs to another attempt.") }
         if mail {
             guard state.context.mail[request.taskID]?.active(request.taskID,in:state) == true else {
-                throw StorageError("Mail permission expired. Select the source again.")
+                throw StorageError("Private access expired. Select the source again.")
             }
         }
         let needed = uses

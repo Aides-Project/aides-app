@@ -248,7 +248,7 @@ extension ServerState {
         }
         if let model {
             let account = settings["connection"]?.uuid.flatMap { components.connections[$0] }
-            guard let execution = op["execution"], !ContentUse.mail(execution,account:account),
+            guard let execution = op["execution"], !ContentUse.isolated(execution,account:account),
                   let selected = app.models.first(where: { $0.id == model }),
                   app.canUse(selected, interactively: false), selected.kind == .mlx || selected.kind == .mock else {
                 throw Abort(.forbidden, reason: "Choose an available local model for background summaries.")
