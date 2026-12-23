@@ -44,6 +44,21 @@ final class FileLocationSession {
     var locked: Bool { busy || pending != nil || !current }
     var location: FileLocation? { directory?.location }
 
+    var accountIssue: AccountAccessIssue? {
+        guard current, let location, location.status != .available,
+              let page = client.displayPages("view").first(where:{ $0.fieldID == location.id.page.uuidString }),
+              page.text("connector") == location.id.binding.uuidString else { return nil }
+        return client.accountIssue(for:page)
+    }
+
+    /// The source's specialized page handles exports. Navigation hands it
+    /// neither the selected ticket nor content from this session.
+    var sourceView: String? {
+        guard current, let location, [.onedrive,.webdav,.googledrive].contains(location.provider),
+              let page = try? scope.reviewPage(location.id.page,location:location,client:client) else { return nil }
+        return page.fieldID
+    }
+
     init(scope: LocationScope, client: ComponentClient, device: UUID,
          connected: @escaping @MainActor () -> Bool, send: @escaping Send) {
         self.scope = scope
@@ -329,7 +344,7 @@ final class FileLocationSession {
             invalidate(FileLocationStatus.conflict.locationNotice)
             return
         }
-        if reply.status == .partial { notice = reply.status.locationNotice }
+        if reply.status == .partial && act != .browse { notice = reply.status.locationNotice }
         switch act {
         case .browse:
             try directory?.append(reply,offset:call.offset)

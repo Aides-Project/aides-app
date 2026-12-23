@@ -7,6 +7,7 @@ struct FileLocationBrowser: View {
     let directory: LocationDirectory
     let compact: Bool
     let configure: () -> Void
+    let showSource: ((String) -> Void)?
     @FocusState private var searching: Bool
 
     private var location: FileLocation { directory.location }
@@ -19,6 +20,9 @@ struct FileLocationBrowser: View {
         VStack(alignment:.leading,spacing:10) {
             navigation
             if location.status != .available {
+                if let issue = model.accountIssue {
+                    AccountAccessNotice(workspace:workspace,issue:issue)
+                }
                 Button(L10n.text("Area Settings"),action:configure)
             } else if let selected = model.selected {
                 ScrollView {
@@ -223,6 +227,15 @@ struct FileLocationBrowser: View {
                             let value = versions[index]
                             Text(verbatim:value.name + " · " + LocationText.metadata(value))
                         }
+                    }
+                }
+                if let showSource, model.sourceView != nil {
+                    Button(L10n.text("Open source view")) {
+                        if let target = model.sourceView { showSource(target) }
+                    }
+                    if location.provider == .googledrive && item.size == nil && item.kind == "file" {
+                        Text(L10n.text("Check export options for authorized documents in the Google Drive view."))
+                            .desktopUIFont(.callout).foregroundStyle(.secondary)
                     }
                 }
                 if item.actions.isDisjoint(with:[.preview,.open,.download]) && item.kind != "folder" {

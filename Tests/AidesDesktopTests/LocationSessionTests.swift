@@ -81,6 +81,7 @@ struct LocationSessionTests {
     func clearOnAccessChange(_ change: String) async {
         let peer = Peer()
         let session = await peer.session()
+        #expect(session.sourceView == peer.page.uuidString)
         session.perform(.preview)
         await session.task?.value
         #expect(session.preview?.name == peer.file.name)
@@ -93,6 +94,7 @@ struct LocationSessionTests {
         await session.revalidate()
         #expect(session.preview == nil && session.content == nil && session.selected == nil)
         #expect(session.directory == nil && session.pending == nil)
+        #expect(session.sourceView == nil)
         #expect(peer.requests.filter { $0.action == .browse }.count == 1)
     }
 
