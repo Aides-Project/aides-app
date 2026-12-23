@@ -87,6 +87,11 @@ struct AppleDesktopBridgeTests {
         peer.session = .locked
         _ = try await bridge.poll()
         #expect(peer.calls.last?.capabilities?.session == .locked)
+        #expect(peer.probe.closed)
+        peer.session = .interactive
+        peer.offer = true
+        #expect(try await bridge.poll())
+        try await eventually { peer.probe.calls.count == 2 }
     }
 
     @Test func alteredLeaseRefusesDeliveryBeforeInvokingService() async throws {

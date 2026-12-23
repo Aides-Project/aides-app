@@ -17,6 +17,7 @@ final class AppleDesktopBridge {
     private var lastReport: ContinuousClock.Instant?
     private var lastInteraction: AppleSession?
     private var work: [UUID: Task<Void, Never>] = [:]
+    private var started = Set<UUID>()
     private var stopped = false
 
     init(workspace: UUID, device: UUID, registry: AppleServiceRegistry,
@@ -50,13 +51,19 @@ final class AppleDesktopBridge {
         }
     }
 
+    private func suspend() {
+        work.values.forEach { $0.cancel() }
+        work.removeAll()
+        started.removeAll()
+        registry.suspend()
+    }
+
     private func reset() {
         let previous = session
         session = nil
         lastReport = nil
         lastInteraction = nil
-        work.values.forEach { $0.cancel() }
-        work.removeAll()
+        suspend()
         if let previous {
             // Best effort using only the original connection lease. On
             // invalidation the server's short session expiry is authoritative.
@@ -70,8 +77,8 @@ final class AppleDesktopBridge {
         stopped = true
         worker?.cancel()
         worker = nil
-        reset()
         registry.disconnect()
+        reset()
     }
 
     private func requireConnected(_ id: UUID) throws {
@@ -98,6 +105,7 @@ final class AppleDesktopBridge {
         let id = session ?? UUID()
         session = id
         var report: AppleCapabilities?
+        if lastInteraction == .interactive, registry.interaction != .interactive { suspend() }
         if lastInteraction != registry.interaction ||
             (lastReport?.duration(to: .now) ?? .seconds(10)) >= .seconds(10) {
             report = try await registry.capabilities()
@@ -124,6 +132,7 @@ final class AppleDesktopBridge {
             guard let self, self.session == id else { return }
             defer {
                 if self.session == id {
+                    self.started.remove(ticket)
                     self.work[ticket] = nil
                     self.lastReport = nil
                 }
@@ -144,7 +153,8 @@ final class AppleDesktopBridge {
         do {
             let reply = try await exchange(request)
             guard reply.ticket == request.ticket, reply.lease == request.lease,
-                  reply.expires == expires else { throw AppleFailure.revoked }
+                  reply.expires == expires, work[ticket] != nil else { throw AppleFailure.revoked }
+            started.insert(ticket)
         } catch {
             throw AppleFailure.revoked
         }
@@ -157,6 +167,9 @@ final class AppleDesktopBridge {
                 do {
                     try await Task.sleep(for: .seconds(2))
                     guard let self else { return }
+                    // Do not mark a write started on the server while the
+                    // adapter is still probing access or rejecting a claim.
+                    guard self.started.contains(ticket) else { continue }
                     try await self.check(request, expires: expires)
                 } catch {
                     if !Task.isCancelled, let self, self.session == id { self.work[ticket]?.cancel() }
