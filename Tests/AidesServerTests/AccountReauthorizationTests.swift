@@ -90,6 +90,22 @@ struct AccountReauthorizationTests {
                     await #expect(throws:(any Error).self) { try await session.finish(wrong,foreign:true) }
                     #expect(try f.vault.read(old).oauth != nil)
                     #expect(try await store.snapshot().activeBinding(first.id).enabled)
+                    if mode == "live" {
+                        let pending = try await session.begin(id)
+                        // A fresh root selection is not covered by the prior login.
+                        try await store.update { state in
+                            var settings = state.components.settings[second.id]?.objectValue ?? [:]
+                            settings["resources"] = .array([.string("new-root")])
+                            state.components.settings[second.id] = .object(settings)
+                        }
+                        await #expect(throws:(any Error).self) { try await session.finish(pending) }
+                        #expect(try f.vault.read(old).oauth != nil)
+                        try await store.update { state in
+                            var settings = state.components.settings[second.id]?.objectValue ?? [:]
+                            settings["resources"] = .array([.string("demo")])
+                            state.components.settings[second.id] = .object(settings)
+                        }
+                    }
                     let obsolete = try await session.begin(id)
                     if mode == "expired" {
                         try Data("standard-foreign".utf8).write(to:root.appending(path:"scenario"))
