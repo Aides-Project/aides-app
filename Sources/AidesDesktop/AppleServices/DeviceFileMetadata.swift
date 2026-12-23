@@ -19,6 +19,15 @@ struct DeviceFileMetadata: Sendable {
     let isLocal: Bool
     let isUbiquitous: Bool
     let issue: String?
+
+    /// This inference applies only to a freshly verified local write, never to
+    /// directory listings or API copies outside the selected iCloud account.
+    func offlineReceipt() -> Self {
+        guard isUbiquitous, isLocal, state != .conflict, state != .error else { return self }
+        return Self(state: .pendingUpload, revision: revision, byteCount: byteCount,
+                    isDirectory: isDirectory, isPackage: isPackage, isLocal: true,
+                    isUbiquitous: true, issue: "offline")
+    }
 }
 
 struct DeviceFileCloud: Sendable {
@@ -84,8 +93,27 @@ struct DeviceFileSnapshot: Sendable {
         digest(ComponentFileDisk<DeviceDiskFailure>.stamp(value) + ":\(value.st_ctimespec.tv_sec):\(value.st_ctimespec.tv_nsec)")
     }
 
+    /// The provider can evict a file between inspecting it and opening its
+    /// descriptor. Suppress implicit hydration even in that race. This block
+    /// is synchronous, thread-local, and never surrounds the explicit request.
+    static func withoutHydration<T>(_ body: () throws -> T) throws -> T {
+        let kind = IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES
+        let scope = IOPOL_SCOPE_THREAD
+        let previous = getiopolicy_np(kind, scope)
+        if previous == IOPOL_MATERIALIZE_DATALESS_FILES_OFF { return try body() }
+        guard previous >= 0, setiopolicy_np(kind, scope, IOPOL_MATERIALIZE_DATALESS_FILES_OFF) == 0
+        else { throw AppleFailure.unavailable }
+        defer { _ = setiopolicy_np(kind, scope, previous) }
+        return try body()
+    }
+
     static func inspect(_ url: URL, iCloud: Bool) throws -> Self {
-        guard url.isFileURL, url.baseURL == nil, !url.pathComponents.contains(".."),
+        try withoutHydration { try inspectLocal(url, iCloud: iCloud) }
+    }
+
+    private static func inspectLocal(_ url: URL, iCloud: Bool) throws -> Self {
+        guard url.isFileURL, url.host(percentEncoded: false)?.isEmpty != false, url.baseURL == nil,
+              !url.pathComponents.contains(".."), !url.pathComponents.contains("."),
               !url.path.contains("\0"), (try? ComponentFilePin.validate(url.lastPathComponent)) != nil
         else { throw AppleFailure.invalid }
         do {
