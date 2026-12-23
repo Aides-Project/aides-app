@@ -10,6 +10,7 @@ actor OAuthCoordinator {
 
     private struct Pending {
         let store: StateStore<ServerState>
+        let initiator: UUID
         let account: HostAccount
         let fields: CJ
         let profile: OAuthProvider
@@ -36,6 +37,13 @@ actor OAuthCoordinator {
 
     private func discard(_ id: UUID) {
         pending.removeValue(forKey:id)?.callback.close()
+    }
+
+    func invalidate(store: StateStore<ServerState>, device: UUID) {
+        for (id,flow) in pending where flow.store === store &&
+                (flow.initiator == device || flow.account.owner == device) {
+            discard(id)
+        }
     }
 
     func manage(_ p: CJ, gateway: OperationGateway, device: UUID, service: AidesService) async throws -> CJ {
@@ -76,7 +84,7 @@ actor OAuthCoordinator {
                 guard current.contextRevision == state.contextRevision, ContinuousClock.now < expiry else {
                     throw ComponentAdapterError.conflict
                 }
-                pending[id] = Pending(store:service.store,account:account,fields:p,profile:provider,
+                pending[id] = Pending(store:service.store,initiator:device,account:account,fields:p,profile:provider,
                                       registration:registration,callback:callback)
                 Task {
                     try? await Task.sleep(until:expiry,clock:.continuous)
@@ -90,7 +98,7 @@ actor OAuthCoordinator {
         case .string("oauthPoll"), .string("oauthCancel"):
             try p.fields("action workspaceID flow","oauthPoll")
             let id = try p.identifier("flow")
-            guard let flow = pending[id], flow.store === service.store, flow.account.owner == device,
+            guard let flow = pending[id], flow.store === service.store, flow.initiator == device,
                   flow.account.workspace == principal.workspace else { throw ComponentAdapterError.denied }
             if p["action"] == .string("oauthCancel") { discard(id); return .object([:]) }
             guard flow.fields["revision"]?.intValue == state.contextRevision else {
