@@ -88,8 +88,8 @@
       "ui.weather.daily", "ui.weather.details", "ui.weather.direction", "ui.weather.expires", "ui.weather.feels",
       "ui.weather.fresh", "ui.weather.high", "ui.weather.hourly", "ui.weather.humidity", "ui.weather.legal",
       "ui.weather.low", "ui.weather.missing", "ui.weather.noAlerts", "ui.weather.noForecast", "ui.weather.now",
-      "ui.weather.rainRate", "ui.weather.sunrise", "ui.weather.sunset", "ui.weather.updated", "ui.weather.uv",
-      "ui.weather.visibility", "ui.weather.wind"
+      "ui.weather.rainRate", "ui.weather.sunrise", "ui.weather.sunset", "ui.weather.temp", "ui.weather.updated",
+      "ui.weather.uv", "ui.weather.visibility", "ui.weather.wind"
     ],
     "widget": [
       "ui.weather.alertTitle", "ui.weather.alertsUnavailable", "ui.weather.alertsUnsupported", "ui.weather.cached",
@@ -106,7 +106,7 @@
       "ui.weather.condition.sunShowers", "ui.weather.condition.thunderstorms",
       "ui.weather.condition.tropicalStorm", "ui.weather.condition.windy", "ui.weather.condition.wintryMix",
       "ui.weather.details", "ui.weather.fresh", "ui.weather.legal", "ui.weather.noAlerts", "ui.weather.now",
-      "ui.weather.updated"
+      "ui.weather.temp", "ui.weather.updated"
     ]
   }
 }
