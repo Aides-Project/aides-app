@@ -1,0 +1,138 @@
+#if DEBUG
+import AidesCore
+import Foundation
+import Testing
+@testable import AidesServer
+
+private struct ResourceFixture {
+    let f: OperationFixture
+    let registry: ComponentRegistry
+    let start: [String:CJ]
+    let binding: [String:CJ]
+
+    init(_ f: OperationFixture, directory: Bool = false) async throws {
+        self.f = f
+        try await f.registerResourceHost()
+        let registry = ComponentRegistry(workspace: f.service.host.directory)
+        self.registry = registry
+        try LocalImport.makeDirectory(registry.data)
+        let manifest = #"""
+        {"id":"demo","name":"Demo","schemaVersion":1,"minAidesVersion":"0.8.0","version":"1.0.0",
+        "connectors":[{"id":"source","name":"Source","entry":"connector/source.json"}]}
+        """#
+        let execution = directory ?
+            #"{"adapter":"host","capability":"command","action":"status","profile":{"id":"git"},"version":1}"# :
+            #"{"adapter":"host","capability":"file","action":"list","version":1}"#
+        let action = directory ? "status" : "list"
+        let resource = directory ? "repository" : "file"
+        let connector = #"""
+        {"resources":[{"id":"\#(resource)","type":"directory"}],"operations":[
+            {"id":"\#(action)","name":"Test","effects":["read"],"availability":["view"],
+             "resources":["\#(resource)"],"input":{"type":"object","additionalProperties":true},
+             "output":{"type":"object","additionalProperties":true},"execution":\#(execution)}]}
+        """#
+        let archive = LocalImport(source:"test",files:["component.json":Data(manifest.utf8),
+            "connector/source.json":Data(connector.utf8)])
+        let area = try #require(f.project.areaID)
+        let installation = try await f.service.store.update { state in
+            try registry.install(archive, state: &state)
+            let key = try #require(state.installed?.keys.first)
+            state.components.areaMembers = [area:[key]]
+            return key
+        }
+        var scope: [String:CJ] = ["area": .id(area), "entry": .string("source"), "installation": .string(installation)]
+        binding = scope.merging(["kind": .string("connector"), "resources": .array([.string(resource)]),
+                                 "operations": .array([.string(action)])]) { _, new in new }
+        scope["target"] = .id(f.owner)
+        scope["op"] = .string("start")
+        scope["purpose"] = .string(directory ? "directory" : "source")
+        if !directory {
+            scope["folder"] = .bool(false)
+            scope["resource"] = .string(resource)
+            scope["actions"] = .array([.string("read")])
+        }
+        start = scope
+    }
+
+    func save(_ token: UUID, device: UUID? = nil, override: [String:CJ] = [:]) async throws -> ComponentBinding {
+        var raw = binding
+        if start["purpose"] == .string("directory") { raw["directoryToken"] = .id(token) }
+        else { raw["fileTokens"] = .object(["source": .id(token)]) }
+        let args = CJ.object(raw.merging(override) { _, new in new })
+        return try await f.service.store.update { state in
+            try state.saveBinding(args, registry: registry, device: device ?? f.peer)
+            return try #require(state.bindings?.last)
+        }
+    }
+}
+
+struct ComponentResourceChoiceTests {
+    @Test(arguments: [true, false])
+    func peerBindsHostResourceOnceAndCanReuseSameScope(directory: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let fixture = try await ResourceFixture(f, directory: directory)
+        let id = try await f.chooseResource(fixture.start).identifier("id")
+        let url = directory ? f.folder : f.folder.appending(path: "check.sh")
+        let ready = try await f.selectResource(id, url)
+        #expect(ready["name"] == .string(url.lastPathComponent))
+        await #expect(throws: (any Error).self) { try await fixture.save(id, device: f.owner) }
+        await #expect(throws: (any Error).self) { try await fixture.save(id, override: ["projects": .array([.id(f.project.id)])]) }
+        let binding = try await fixture.save(id)
+        await #expect(throws: (any Error).self) { try await fixture.save(id) }
+        let snapshot = await f.service.store.snapshot()
+        let settings = try #require(snapshot.components.settings[binding.id])
+        if directory {
+            #expect(settings["directoryTarget"] == .id(f.owner))
+            let expected = try ComponentAdapterHost.directoryID(url)
+            #expect(settings["directoryID"] == .string(expected))
+        } else {
+            let grant = try #require(try HostFileSelection.grants(settings)["source"])
+            #expect(grant.target == f.owner && grant.binding == binding.id && grant.actions == ["read"])
+            #expect(grant.pin.name == url.lastPathComponent)
+        }
+        let catalog = try snapshot.componentCatalog(.object(["area": .id(binding.area)]), device: f.peer)
+        #expect(!String(decoding: try JSONEncoder().encode(catalog), as: UTF8.self).contains(f.root.path))
+        var fields = fixture.start
+        fields["op"] = .string("available")
+        let available = try await f.chooseResource(fields)
+        #expect(available["items"]?.list.first?["reuse"] == .id(binding.id))
+        fields["op"] = .string("start")
+        fields["reuse"] = .id(binding.id)
+        if !directory {
+            let expanded = fields.merging(["actions": CJ.array([.string("read"), .string("transfer")])]) { _, new in new }
+            await #expect(throws: (any Error).self) { try await f.chooseResource(expanded) }
+        }
+        let reuse = try await f.chooseResource(fields)
+        #expect(reuse["status"] == .string("ready"))
+        _ = try await fixture.save(reuse.identifier("id"))
+        let stale = try await f.chooseResource(fields).identifier("id")
+        try await f.service.store.update { state in
+            state.bindings?[0].generation = UUID()
+            state.bindings?[0].version += 1
+        }
+        await #expect(throws: (any Error).self) { try await fixture.save(stale) }
+        try await f.service.store.update { state in state.devices?.host = f.peer }
+        let changed = await f.service.store.snapshot()
+        #expect(throws: (any Error).self) { try changed.activeBinding(binding.id) }
+    }
+
+    @Test func existingFileAndInstallationAreRecheckedBeforeSaving() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let fixture = try await ResourceFixture(f)
+        let url = f.folder.appending(path: "sample.txt")
+        try Data("one".utf8).write(to: url)
+        let id = try await f.chooseResource(fixture.start).identifier("id")
+        await #expect(throws: (any Error).self) { try await f.selectResource(id, f.service.host.directory) }
+        _ = try await f.selectResource(id, url)
+        try Data("two".utf8).write(to: url, options: .atomic)
+        await #expect(throws: (any Error).self) { try await fixture.save(id) }
+        let next = try await f.chooseResource(fixture.start).identifier("id")
+        _ = try await f.selectResource(next, url)
+        let key = try #require(fixture.start["installation"]?.text)
+        try await f.service.store.update { state in state.installed?[key]?.generation = UUID() }
+        await #expect(throws: (any Error).self) { try await fixture.save(next) }
+    }
+}
+#endif
