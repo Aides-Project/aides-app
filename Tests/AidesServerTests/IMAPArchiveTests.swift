@@ -135,10 +135,22 @@ struct IMAPArchiveTests {
                     root:peer.root,row:selected,name:"agenda.txt",value:"SECRET",
                     swap:{ try peer.mode("changed") },restore:{ try peer.mode("attachment") })
             }
+            let previousCount = peer.calls.count
+            _ = try await gateway.manage(.object(["action":.string("rotateAccount"),"connection":.id(id),
+                "hostCapabilities":HostCapability.advertisement,
+                "revision":.int(await service.store.snapshot().contextRevision ?? 0),
+                "secret":.string("next"),"scopes":.array([.string("mail.list")])]),device:owner.id,service:service)
+            let rotated = try HostAccount.decode(#require(await service.store.snapshot().components.connections[id]))
+            #expect(rotated.generation != account.generation)
+            #expect(throws:ComponentAdapterError.unavailable) { try HostAccountVault(host:host).read(account) }
+            #expect(await service.store.snapshot().components.sync?[rule] == nil)
+            await #expect(throws:(any Error).self) { try await call("inbox") }
+            #expect(peer.calls.count == previousCount)
             _ = try await gateway.manage(.object(["action":.string("disconnect"),"connection":.id(id),
                 "revision":.int(await service.store.snapshot().contextRevision ?? 0)]),device:owner.id,service:service)
-            #expect(await service.store.snapshot().components.sync?[rule] == nil)
-            #expect(throws:ComponentAdapterError.unavailable) { try HostAccountVault(host:host).read(account) }
+            let reopened = try await AidesService(host:host)
+            #expect(await reopened.store.snapshot().components.connections[id] == nil)
+            #expect(throws:ComponentAdapterError.unavailable) { try HostAccountVault(host:host).read(rotated) }
         }
     }
 }

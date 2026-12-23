@@ -344,6 +344,22 @@ struct GmailTests {
         await #expect(throws:ComponentAdapterError.conflict) { try await approve("folderdelete",pin(boxes[3])) }
         await #expect(throws:ComponentAdapterError.conflict) { try await approve("folderdelete",pin(boxes[0])) }
         #expect(try await approve("folderdelete",pin(renamed))["status"] == .string("verified"))
+
+        let pending = UUID()
+        let last = current.merging(["change":CJ.string("star")]) { $1 }
+        #expect(try await call("change",last,key:pending)["status"] == .string("waiting"))
+        let account = try HostAccount.decode(#require(await service.store.snapshot().components.connections[id]))
+        let revoked = try await gateway.manage(.object(["action":.string("disconnect"),"connection":.id(id),
+            "revision":.int(await service.store.snapshot().contextRevision ?? 0)]),device:owner.id,service:service)
+        #expect(revoked["local"] == .string("disconnected") && revoked["provider"] == .string("accepted"))
+        #expect(throws:ComponentAdapterError.unavailable) { try HostAccountVault(host:host).read(account) }
+        let log = peer.root.appending(path:"calls")
+        let activity = try Data(contentsOf:log)
+        await #expect(throws:(any Error).self) { try await call("approve",key:pending) }
+        await #expect(throws:(any Error).self) { try await call("history",original) }
+        let reopened = try await AidesService(host:host)
+        #expect(await reopened.store.snapshot().components.connections[id] == nil)
+        #expect(try Data(contentsOf:log) == activity)
     }
 
     private func fixture(_ routes: [ServiceRoute], compose: Bool) throws -> LocalImport {
