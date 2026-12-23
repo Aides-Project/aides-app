@@ -22,6 +22,17 @@ extension FileLocationStatus {
 }
 
 enum LocationText {
+    // NSWorkspace reports dispatch, not the state of the document window.
+    static func presentationReceipt(_ action: FileLocationAction) -> String? {
+        switch action {
+        case .reveal: L10n.text("Asked Finder on the selected Mac to show the item.")
+        case .open: L10n.text("Requested that the selected Mac open the file.")
+        case .grapher: L10n.text("Asked Grapher on the selected Mac to open the file.")
+        case .preview: L10n.text("Preview closed on the selected Mac.")
+        default: nil
+        }
+    }
+
     static var downloadHelp: String {
         L10n.text("Check the selected Mac’s connection, free space and iCloud Drive sign-in. Download large packages in Finder, then refresh.")
     }

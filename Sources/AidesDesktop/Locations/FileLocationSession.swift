@@ -379,7 +379,8 @@ final class FileLocationSession {
             notice = partial ? FileLocationStatus.partial.locationNotice :
                 L10n.text("Review the updated location before continuing. Cloud sync is not confirmed.")
         case .open, .grapher, .preview, .reveal:
-            if reply.status == .available { notice = L10n.text("Completed on the selected Mac.") }
+            guard location.provider == .apple else { throw ServerError.invalidResponse }
+            if reply.status == .available { notice = LocationText.presentationReceipt(act) }
         case .select, .create, .read: throw ServerError.invalidResponse
         }
     }
