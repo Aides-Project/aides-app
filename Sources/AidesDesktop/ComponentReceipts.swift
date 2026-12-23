@@ -252,7 +252,8 @@ struct ComponentApprovalSheet: View {
         }
         .desktopUIFont(.body)
         .padding(24)
-        .frame(width: 540, height: devices.isEmpty ? 440 : 540)
+        .frame(minWidth: 360, idealWidth: 540, maxWidth: 680,
+               minHeight: 340, idealHeight: devices.isEmpty ? 440 : 540, maxHeight: 720)
         .privacySensitive()
         .environment(\.openURL, OpenURLAction { _ in .discarded })
     }
