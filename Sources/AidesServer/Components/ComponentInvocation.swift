@@ -44,6 +44,14 @@ struct ComponentInvocation: Sendable {
             guard !child, source.name == "view", payload["readOnly"] != .bool(true) else { throw invalid }
         }
         _ = try gateway.policy.page(device,in:state)
+        if SystemSamplingHost.matches(execution) {
+            _ = try SystemSamplingHost.selection(settings, state:state)
+            if case .page(let page) = source {
+                guard payload["readOnly"] == .bool(true),
+                      page.kind != .widget || state.components.widgetLayout?[page.id]?["hidden"] != .bool(true)
+                else { throw invalid }
+            }
+        }
         if let connection = settings["connection"]?.uuid {
             guard let account = state.components.connections[connection],
                   account["installation"]?.text == binding.component, account["entry"]?.text == binding.entry else { throw invalid }

@@ -107,9 +107,11 @@ extension ComponentInvocation {
         }
         let basis: TaskBasis?
         if case .agent(let request) = source { basis = request.basis } else { basis = nil }
+        let target = SystemSamplingHost.matches(execution)
+            ? try SystemSamplingHost.selection(settings, state:state).device : state.devices?.host
         return HostRequest(input:input, operation:op, execution:execution, settings:settings,
             action:action, capability:kind.rawValue, caller:source.name, profile:execution["profile"]?["id"]?.stringValue,
-            binding:binding, device:device, id:id, target:state.devices?.host,
+            binding:binding, device:device, id:id, target:target,
             directory:state.components.directories[binding.id].map { URL(fileURLWithPath:$0,isDirectory:true) },
             host:host, store:store, selector:try hostSelector(op), localModel:basis?.target.provider.isLocal, conditional:delivery.conditional,
             check:check, credential:{

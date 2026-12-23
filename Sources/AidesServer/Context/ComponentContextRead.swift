@@ -79,6 +79,8 @@ struct ComponentContextRead: Sendable {
                !url.hasPrefix(origin + "/") { return false }
             switch adapter {
             case "host":
+                if SystemSamplingHost.matches(exec),
+                   (try? SystemSamplingHost.selection(settings, state:state, cloud:!local)) == nil { return false }
                 guard current, !child, local || (explicit && binding.eligible && !FilePlanning.supports(exec)),
                       !effects.contains("outbound") || explicit, !effects.contains("delete") || explicit,
                       op["resources"]?.list.isEmpty != false || settings["resources"]?.strings.isEmpty == false else { return false }

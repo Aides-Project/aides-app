@@ -43,9 +43,13 @@ extension Policy {
               payload["binding"]?.uuid == binding.id, payload["requestDigest"]?.text == (try state.actionStamp(request)),
               let item = try ComponentContextRead.available(binding, package: package, state: state, basis: basis, offset: 0)
                 .first(where: { $0.id == payload["operation"]?.text }) else { throw denied }
-        if let target = request.deviceTurn?.target, target != request.deviceTurn?.host { throw denied }
         guard request.deviceTurn?.clarify != true else { throw denied }
         let execution = item.descriptor["execution"]
+        if SystemSamplingHost.matches(execution) {
+            guard let settings = state.components.settings[binding.id] else { throw denied }
+            _ = try SystemSamplingHost.selection(settings, state:state, cloud:!basis.target.provider.isLocal,
+                                                  target:request.deviceTurn?.target)
+        } else if let target = request.deviceTurn?.target, target != request.deviceTurn?.host { throw denied }
         if execution?["adapter"] == .string("cli") {
             guard let path = state.components.directories[binding.id],
                   state.components.settings[binding.id]?["directoryID"]?.text ==
