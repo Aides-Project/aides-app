@@ -18,6 +18,7 @@ struct AppleHost: Sendable {
     let grant: String
     let source: AppleSourceGrant
     let route: AppleRoute
+    private let executionInput: CJ
     let project: UUID?
 
     static func matches(_ execution: CJ?) -> Bool {
@@ -38,6 +39,7 @@ struct AppleHost: Sendable {
     init(_ call: ComponentInvocation, op: CJ, grant: String, state: ServerState) throws {
         let denied = ComponentAdapterError.denied
         guard let route = AppleRoute.resolve(op, caller:call.source.name), route.accepts(input:call.input),
+              var fields = call.input.objectValue,
               let workspace = state.workspaceID, let package = state.installed?[call.binding.component],
               let readOnly = call.payload["readOnly"]?.boolValue, !readOnly || !route.requiresApproval,
               call.appleTransfer != nil || route.profile != "apple.files" || !["read", "create"].contains(route.operation)
@@ -84,6 +86,10 @@ struct AppleHost: Sendable {
             if let approver = transfer.approver { try state.requirePairedDevice(approver) }
             try transfer.check(state)
         }
+        // Only the public resource selector is resolved separately. The review
+        // and the device must see the exact same unmodified operands.
+        fields["resource"] = nil
+        executionInput = .object(fields)
         self.invocation = call
         self.grant = grant
         self.project = project
@@ -130,13 +136,12 @@ struct AppleHost: Sendable {
         try validate(state, op:op, approver:approver)
         guard let workspace = state.workspaceID, let package = state.installed?[call.binding.component],
               let installation = package.installation, let generation = call.binding.generation,
-              !route.requiresApproval || approver != nil, var fields = call.input.objectValue
+              !route.requiresApproval || approver != nil
         else { throw ComponentAdapterError.denied }
-        fields["resource"] = nil
         let execution = AppleInvocation(id:call.id, workspace:workspace, origin:call.device, host:state.devices?.host,
             approver:approver, target:source.device, area:call.binding.area, project:project,
             component:package.manifest.id, installation:installation, binding:call.binding.id, generation:generation,
-            resource:source.resource, profile:route.profile, operation:route.operation, input:.object(fields),
+            resource:source.resource, profile:route.profile, operation:route.operation, input:executionInput,
             mutation:route.requiresApproval, caller:call.source.name)
         let scope = OperationScope(workspace:workspace, device:call.device, area:call.binding.area, project:project)
         func audit(_ outcome: OperationAudit.Outcome) {
@@ -186,7 +191,7 @@ struct AppleHost: Sendable {
 
     /// System writes can leave the device even with a local model.
     /// Include the exact English warning in the signed-off summary too.
-    var appleNotice: String? { Self.impact(route, input:invocation.input) }
+    var appleNotice: String? { Self.impact(route, input:executionInput) }
 
     static func impact(_ route: AppleRoute, input: CJ) -> String? {
         if route.profile == MapControl.profile {
@@ -222,24 +227,8 @@ struct AppleHost: Sendable {
         }
     }
 
-    static let noteReviewLimit = 2 * AppleNoteText.limit + 8192
-
     func review() throws -> String {
-        // Show exactly the fields that cross the bridge. A truncated or
-        // reformatted value is not a substitute for reviewing the change.
-        var fields = invocation.input.objectValue ?? [:]
-        fields["resource"] = nil
-        let bytes = try JSONEncoder.sortedComponent(.object(fields))
-        // Include even the most heavily escaped 64 KiB note, plus the
-        // opaque identity, title and revision. Never truncate the review.
-        let limit: Int
-        if route.profile == "apple.notes", ["create", "update", "append"].contains(route.operation) {
-            guard let text = invocation.input["text"]?.stringValue, AppleNoteText.accepts(text)
-            else { throw ComponentAdapterError.invalid }
-            limit = Self.noteReviewLimit
-        } else { limit = 32_000 }
-        guard bytes.count <= limit else { throw ComponentAdapterError.limit }
-        return String(decoding:bytes, as:UTF8.self) + "\nSHA-256 " + ComponentAdapterHost.digest(bytes)
+        try AppleReview.arguments(route, input:executionInput)
     }
 }
 

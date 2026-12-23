@@ -475,10 +475,10 @@ struct ComponentInvocation: Sendable {
                 guard approval == nil else { throw Abort(.conflict) }
                 let bytes = try JSONEncoder().encode(input)
                 guard bytes.count <= 524288 else { throw ComponentAdapterError.limit }
+                let service = apple ? try AppleHost(self,op:op,grant:grant ?? "",state:state) : nil
                 let fields: String
                 if let fileDetails {
-                    let note = apple && op["execution"]?["profile"]?["id"] == .string("apple.notes")
-                    let limit = note ? AppleHost.noteReviewLimit + 80 : 32768 // newline and SHA-256
+                    let limit = service.map { AppleReview.argumentLimit($0.route) } ?? 32768
                     guard fileDetails.utf8.count <= limit else { throw ComponentAdapterError.limit }
                     fields = fileDetails
                 } else if bytes.count > 8192, op["execution"]?["adapter"] == .string("storage"),
@@ -489,7 +489,6 @@ struct ComponentInvocation: Sendable {
                     fields = String(decoding:bytes,as:UTF8.self)
                 }
                 var target = op["execution"]?["url"]?.text ?? op["execution"]?["program"]?.text ?? op["execution"]?["collection"]?.text ?? name
-                let service = apple ? try AppleHost(self,op:op,grant:grant ?? "",state:state) : nil
                 if let service {
                     target = try service.destination(in:state)
                 } else if grant != nil, let execution = op["execution"], let package = state.installed?[binding.component] {
