@@ -63,24 +63,28 @@ extension ComponentFileCopyLoopbackTests {
             "entry":.string("locations"),"kind":.string("view"),"connector":.string(connector.fieldID)])
         try await admin.change("bind", ["binding":page], at: try #require(admin.revision))
 
-        func locations(_ reference: FileLocationReference? = nil) async throws -> FileLocationReply {
-            if let reference {
-                return try await remote.post(["file-locations"], body: FileLocationRequest(
-                    workspace:workspace, area:area, reference:reference, action:.browse))
+        func locations(_ location: FileLocation? = nil) async throws -> FileLocationReply {
+            if let location {
+                let request = FileLocationRequest(workspace:workspace, area:area, reference:location.id, action:.browse)
+                return try await remote.post(["file-locations"], body: request, waitingForApple: request.waitsForApple(at: location))
             }
             return try await remote.post(["file-locations"], body: FileLocationRequest(workspace:workspace,area:area))
         }
-        func submit(_ request: FileCopyRequest, from client: ServerClient) async throws -> FileCopyReply {
-            try await client.post(["file-copy"], body: request)
-        }
         let all = try await locations()
+        func submit(_ request: FileCopyRequest, from client: ServerClient) async throws -> FileCopyReply {
+            let destination: FileLocation?
+            if case .prepare(let plan) = request {
+                destination = all.locations.first { $0.id == plan.target }
+            } else { destination = nil }
+            return try await client.post(["file-copy"], body: request, waitingForApple: request.waitsForApple(at: destination))
+        }
         let server = try #require(all.locations.first { $0.provider == .host && $0.device == host })
         let client = try #require(all.locations.first { $0.provider == .apple && $0.device == device })
         for endpoint in [server,client] {
             try #require(endpoint.status == .available && endpoint.actions.contains(.read) && endpoint.actions.contains(.create))
         }
-        let source = try #require(try await locations(server.reference).items.first)
-        let listing = try await locations(client.reference)
+        let source = try #require(try await locations(server).items.first)
+        let listing = try await locations(client)
         try #require(listing.status == .available)
         let peer = try #require(listing.items.first)
         #expect(source.name == peer.name && source.size == peer.size && source.id != peer.id)

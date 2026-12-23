@@ -173,8 +173,8 @@ import Testing
         // filename search and preview must not grant a copy or a script read.
         #expect(view.filesPage(restricted) == .organizer)
         let scope = LocationScope(workspace:workspace,area:area,project:nil)
-        let browser = FileLocationSession(scope:scope,client:view,device:device,connected:{true}) { request in
-            try await remote.post(["file-locations"],body:request)
+        let browser = FileLocationSession(scope:scope,client:view,device:device,connected:{true}) { request, waitingForApple in
+            try await remote.post(["file-locations"],body:request,waitingForApple:waitingForApple)
         }
         let note = source.appending(path:"Résumé-报告.txt")
         try Data("Synthetic note".utf8).write(to:note,options:.withoutOverwriting)
