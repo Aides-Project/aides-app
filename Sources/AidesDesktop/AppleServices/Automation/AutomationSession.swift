@@ -75,10 +75,11 @@ final class AutomationSession {
 
     @discardableResult
     private func send(_ command: AutomationCommand, _ parameters: [String: D], evidence: Bool = true,
-                      pin: AutomationFile? = nil) throws -> AEReply {
+                      pin: AutomationFile? = nil, verify: (() throws -> Void)? = nil) throws -> AEReply {
         guard !finished else { throw AppleFailure.revoked }
         try preflight(command.changesState || (unconfirmed && !readBack))
         if let pin { try files.require(pin, target: target) }
+        try verify?()
         if command.changesState {
             unconfirmed = true
             readBack = false
@@ -263,14 +264,9 @@ final class AutomationSession {
     }
 
     func set(_ field: AEField, of object: AEObject, to value: AEValue) throws {
-        if target == .notes {
-            try requireScope(object)
-            guard ["append", "update"].contains(operation), field == .body else { throw AppleFailure.unauthorized }
-            try checkedNote(object, writing: true)
-        } else {
-            try mutable(object)
-            guard allowsWrite(field, of: object) else { throw AppleFailure.unauthorized }
-        }
+        guard target != .notes else { throw AppleFailure.unauthorized }
+        try mutable(object)
+        guard allowsWrite(field, of: object) else { throw AppleFailure.unauthorized }
         try send(.set, ["----": D.aeReference(object.property(field)), "data": encode(value, for: field)])
     }
 
@@ -321,7 +317,12 @@ final class AutomationSession {
         }
         let image: AutomationFile?
         if case let .image(url) = properties[.file] { image = .image(url) } else { image = nil }
-        let reply = try send(.make, fields, pin: image)
+        let reply = try send(.make, fields, pin: image) {
+            if type == .note {
+                guard try self.metadata(.id, parent).text() == parent.id,
+                      try !self.metadata(.shared, parent).bool() else { throw AppleFailure.unauthorized }
+            }
+        }
         let object = try parent.child(type, reply.selector(type))
         if type == .document {
             guard object.id != nil else { throw AppleFailure.unknown }
@@ -386,7 +387,24 @@ final class AutomationSession {
         guard target == .notes, operation == "open" else { throw AppleFailure.unauthorized }
         try requireScope(note)
         try checkedNote(note, writing: false)
-        try send(.show, ["----": D.aeReference(note)])
+        let shown = try send(.show, ["----": D.aeReference(note)]) {
+            try self.checkedNote(note, writing: false)
+        }
+        guard try shown.selector(.note) == .id(note.id ?? "") else { throw AppleFailure.unknown }
+    }
+
+    /// Compare again after the last potentially slow network lease check.
+    /// The public Notes dictionary offers no atomic conditional write.
+    func replaceNote(_ note: AEObject, html: String, expectedHTML: String, modified: Date) throws {
+        guard target == .notes, ["append", "update"].contains(operation) else { throw AppleFailure.unauthorized }
+        try requireScope(note)
+        try send(.set, ["----": D.aeReference(note.property(.body)), "data": D.aeText(html)]) {
+            try self.checkedNote(note, writing: true)
+            guard try self.metadata(.body, note).text().utf8.elementsEqual(expectedHTML.utf8),
+                  try self.metadata(.modificationDate, note).date() == modified else {
+                throw AppleFailure.conflict
+            }
+        }
     }
 }
 

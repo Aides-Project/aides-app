@@ -92,21 +92,34 @@ enum AEShow: String { case next, previous, stop }
 
 enum AutomationNotes: Sendable {
     case selection
-    case folder(account: String, folder: String)
+    case folder(account: String, folder: String, ancestors: [String] = [])
 
     func permits(_ object: AEObject, counting kind: AEKind?) -> Bool {
         switch self {
         case .selection:
             // Only the local picker may enumerate accounts and folders.
             guard kind == nil || kind == .account || kind == .folder else { return false }
+            if case .property(let field) = object.steps.last, field == .shared || field == .container {
+                return object.parent.kind == .folder && kind == nil && permits(object.parent, counting: nil)
+            }
             return object.steps.allSatisfy { step in
                 switch step {
                 case .child(.account, _), .child(.folder, _), .property(.name), .property(.id): true
                 default: false
                 }
             }
-        case let .folder(account, folder):
-            let root = AEObject.application.child(.account, .id(account)).child(.folder, .id(folder))
+        case let .folder(account, folder, ancestors):
+            let accountObject = AEObject.application.child(.account, .id(account))
+            let root = (ancestors + [folder]).reduce(accountObject) { $0.child(.folder, .id($1)) }
+            // Only verify named ancestors, never enumerate siblings or read their notes.
+            if kind == nil, case .property(let field) = object.steps.last,
+               root.steps.starts(with: object.parent.steps) {
+                switch object.parent.kind {
+                case .account: return field == .id || field == .name
+                case .folder: return [.id, .name, .shared, .container].contains(field)
+                default: return false
+                }
+            }
             guard object.steps.starts(with: root.steps), kind == nil || kind == .note || kind == .attachment else {
                 return false
             }
