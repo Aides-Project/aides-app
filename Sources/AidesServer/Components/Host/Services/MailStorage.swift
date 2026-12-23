@@ -171,6 +171,12 @@ struct MailStorage: Codable, Sendable {
         }
         return try await request.store.update { state in
             var storage = try writable(session,in:state)
+            // A source can be revoked after the last async lease check.
+            // Recheck it inside the same transaction that creates the copy.
+            if let invocation = request.mailInvocation, invocation.payload["selectionSource"] != nil {
+                try state.requirePairedDevice(invocation.device)
+                try SelectionSourceGrant.check(invocation.payload, in: state)
+            }
             let source = try original.map { try validateGrant($0,in:state) }
             let result = try storage.save(request.input, scope:scope, original:source)
             state.components.mail = storage

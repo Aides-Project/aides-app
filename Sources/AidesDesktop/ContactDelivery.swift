@@ -59,7 +59,7 @@ extension ComponentClient {
             let purpose: ContactDestination.Purpose
             if let device = handoffDevice(view, link, profile: "apple.calendar", operation: "create") {
                 purpose = .invitation(device)
-            } else if let account = localDraftAccount(view, link) {
+            } else if selectionMayRetain(from: source), let account = localDraftAccount(view, link) {
                 purpose = .draft(account)
             } else { return nil }
             return ContactDestination(source: source, sourceLink: origin, view: view, link: link,
@@ -166,11 +166,12 @@ final class ContactDelivery: Identifiable {
             fields["subject"] = .string(subject)
             fields["body"] = .string(body)
             let key = ComponentJSON.string(id.uuidString)
-            requested = true
-            let result = try await client.pageRequest("invoke", binding: destination.view, fields: [
+            let request = try client.selectionFields(destination.source, [
                 "operation": .string("localdraft"), "source": .string("localdraft"), "input": .object(fields),
                 "workspaceID": .string(destination.workspace.uuidString), "readOnly": .bool(false), "requestID": key
             ])
+            requested = true
+            let result = try await client.pageRequest("invoke", binding: destination.view, fields: request)
             try check()
             guard result.text("status") == "waiting", result["approval"] == key,
                   result["review"]?.text("operation") == "localdraft", !result.text("summary").isEmpty

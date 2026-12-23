@@ -77,7 +77,7 @@ struct ContactDeliveryTests {
                 var row = J.object(["id":link,"area":id,"version":.number(2),"installation":key,
                     "kind":.string("connector"),"entry":.string(connector),"enabled":.bool(true),"operations":ops])
                 if apple {
-                    row = row.updating("resources",.array([.string("apple")])).updating("apple",.object([
+                    row = row.updating("selectionRestricted",.bool(false)).updating("resources",.array([.string("apple")])).updating("apple",.object([
                         "profile":.string(profile),"actions":ops,"revision":.number(2),"device":.string(target.uuidString),
                         "label":.string("Selected resource")
                     ]))
@@ -91,7 +91,7 @@ struct ContactDeliveryTests {
                 }
                 bindings += [row,page]
             }
-            catalog = .object(["areaEnabled":.bool(true),"memberships":.bool(true),"revision":.number(1),
+            catalog = .object(["selectionHandoffs":.bool(true),"areaEnabled":.bool(true),"memberships":.bool(true),"revision":.number(1),
                 "workspaceID":.string(workspace.uuidString),"hostCapabilities":HostCapability.advertisement,
                 "bindings":.array(bindings),"installations":.array(installations),"connections":.array([account])])
             detail = .object(["contact":.object(["id":.string("private-contact"),"name":.string("Private name")]),
@@ -143,6 +143,11 @@ struct ContactDeliveryTests {
         #expect(calls[0]["input"] == .object(["id":.string("private-contact"),"field":.string("email"),"offset":.number(20)]))
         #expect(calls[0]["binding"] == f.source["id"])
         #expect(calls[1]["binding"] == delivery.destination.view["id"])
+        #expect(calls[1]["selectionSource"] == .object([
+            "workspace":.string(f.workspace.uuidString), "generation":.string(delivery.destination.sourceGeneration),
+            "page":.string(f.source.fieldID), "version":.number(1),
+            "connector":.string(delivery.destination.sourceLink.fieldID), "connectorVersion":.number(2)
+        ]))
         #expect(calls[1]["input"]?["to"] == .string("second@example.test"))
         #expect(calls[1]["input"]?["subject"] == .string("Subject"))
         #expect(calls[1]["input"]?["body"] == .string("Body"))
@@ -152,6 +157,24 @@ struct ContactDeliveryTests {
         await delivery.decide(pending,allow:true)
         #expect(delivery.outcome == .saved)
         #expect(f.calls.filter { $0.text("action") == "approve" }.count == 1)
+    }
+
+    @Test func olderOrRestrictedSourceCannotTransferToDraft() async throws {
+        for legacy in [true,false] {
+            let f = Fixture()
+            try await f.setup()
+            let delivery = try f.delivery()
+            if legacy { f.catalog = f.catalog.updating("selectionHandoffs",nil) }
+            else {
+                f.catalog = f.catalog.updating("bindings",.array(f.catalog.items("bindings").map {
+                    $0 == delivery.destination.sourceLink ? $0.updating("selectionRestricted",.bool(true)) : $0
+                }))
+            }
+            await f.client.refresh(force:true)
+            #expect(!delivery.current)
+            await delivery.confirm(subject:"",body:"")
+            #expect(!f.calls.contains { $0.text("action") == "invoke" })
+        }
     }
 
     @Test func noStaleTransfer() async throws {

@@ -120,6 +120,22 @@ enum SelectionSourceGrant {
                       (operation == "translate" && execution["profile"]?["id"] == .string("apple.translation"))
                     else { throw denied }
                 }
+            } else if execution["capability"] == .string("service") {
+                // Only Contacts → a new local mail draft. No source record,
+                // attachment, replacement, sender or additional recipient.
+                let permitted = MailCompose.keys.union(["local","revision"])
+                guard action == "localdraft", operation == action, execution["action"] == .string("create"),
+                      ContentUse.mail(execution), page.component != target.component,
+                      let fields = input.objectValue, Set(fields.keys) == permitted,
+                      permitted.subtracting(["to","subject","body"]).allSatisfy({ fields[$0] == .string("") }),
+                      let address = fields["to"]?.stringValue, try MailCompose.address(address) == address,
+                      let read = original["operations"]?.list.first(where: { $0["id"] == .string("get") }),
+                      AppleRoute.resolve(read, caller: "view")?.profile == "apple.contacts",
+                      package.definition(page)?["actions"]?.list.contains(where: {
+                          $0["id"] == .string("get") && $0["operation"] == .string("get")
+                      }) == true else { throw denied }
+                _ = try AppleSourceGrant(settings: settings, binding: binding, profile: "apple.contacts",
+                                         operation: "get", cloud: false, target: nil, state: state)
             } else {
                 guard execution["capability"] == .string("model"),
                       execution["profile"]?["id"] == .string("translation"), action == operation,
