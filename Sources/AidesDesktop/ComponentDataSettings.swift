@@ -135,8 +135,7 @@ struct ComponentDataSettings: View {
                     }.value
                     guard client.epoch == epoch else { return }
                     let destination = workspace.state.areas.first { $0.id == area }?.name ?? ""
-                    let host = workspace.state.devices.first { $0.id == workspace.files.board.host }?.name ?? L10n.text("Workspace host")
-                    let lines = [L10n.text("This Mac") + " → " + host + " · " + destination,
+                    let lines = [workspace.importDeviceSummary + " · " + destination,
                                  url.lastPathComponent + " · " + value.fieldName]
                     confirmation = ComponentConfirmation(title: L10n.text("Restore this dataset?"),
                         summary: lines.joined(separator: "\n"), button: L10n.text("Restore")) {
