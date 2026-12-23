@@ -6,13 +6,14 @@ import Testing
 @testable import AidesServer
 
 struct DriveMCPIntegrationTests {
-    @Test(arguments:["extract","refuse","revoke","rate","changed","restricted"])
+    @Test(arguments:["extract","refuse","revoke","rate","changed","restricted","picker-same","picker-other"])
     func privateTurn(_ mode: String) async throws {
         #expect(GoogleDriveAgentService.routes.isEmpty)
         let pins = try DriveMCPWireTests().configuration { _ in nil }.pins
         let review = GoogleDriveAgentReview(clientID:"456-agent.apps.googleusercontent.com",firstObtained:.now,
             pins:pins,quota:GmailProjectQuota(limit:64),standardTier:true,verifiedDeletion:true,
-            publicDistribution:true,driveAPI:true,mcpAPI:true,agentClient:true,regionalAccess:true,adminAccess:true)
+            publicDistribution:true,driveAPI:true,mcpAPI:true,agentClient:true,regionalAccess:true,adminAccess:true,
+            pickerEnabled:mode.hasPrefix("picker-"))
         try await GmailMCPTests().loopback { peer in
             try peer.scenario(mode)
             try await GoogleDriveAgentReview.$installed.withValue(review) {
@@ -35,6 +36,26 @@ struct DriveMCPIntegrationTests {
             state.components.areaMembers = [area.id:[installation.uuidString]]
         }
         let initial = await store.snapshot(), workspace = try #require(initial.workspaceID)
+        if mode.hasPrefix("picker-") {
+            // No connection exists yet. The browser can pick a shared ID using
+            // either identity. Only the subsequent MCP search decides visibility.
+            let common: [String:CJ] = ["workspaceID":.id(workspace),"revision":.int(initial.contextRevision ?? 0),
+                "hostCapabilities":HostCapability.advertisement,"installation":.id(installation),"area":.id(area.id)]
+            var pick = common
+            pick["action"] = .string("googleDriveAgentPickerStart")
+            pick["port"] = .int(50123)
+            let challenge = try await gateway.manage(.object(pick),device:remote.id,service:service)
+            let query = try #require(URLComponents(string:challenge.field("authorization"))?.queryItems)
+            let state = try #require(query.first(where:{ $0.name == "state" })?.value)
+            var finish = common
+            finish["action"] = .string("googleDriveAgentPickerFinish")
+            finish["flow"] = challenge["flow"]
+            finish["response"] = .string("/oauth/googledriveagent-picker?state=" + state +
+                "&code=one-file&picked_file_ids=drive-native&scope=https://www.googleapis.com/auth/drive.file")
+            let submitted = try await gateway.manage(.object(finish),device:remote.id,service:service)
+            #expect(submitted == .object(["submitted":.bool(true)]))
+            #expect(await store.snapshot().components.connections.isEmpty && peer.calls == 0)
+        }
         let start = try await gateway.manage(.object(["action":.string("oauthBegin"),
             "workspaceID":.id(workspace),"revision":.int(initial.contextRevision ?? 0),
             "hostCapabilities":HostCapability.advertisement,"installation":.id(installation),
@@ -150,7 +171,13 @@ struct DriveMCPIntegrationTests {
             #expect(first == .object(["status":.string("restricted")]))
             return
         }
+        if mode == "picker-other" {
+            #expect(first == .object(["status":.string("empty")]))
+            #expect(peer.calls == 2 && !FileManager.default.fileExists(atPath:peer.root.appending(path:"read").path))
+            return
+        }
         let item = try #require(first["items"]?.list.first)
+        #expect(item["id"] != .string("drive-native"))
         let target = try CJ.object(["id":#require(item["id"]), "version":#require(item["version"])])
         if mode == "changed" {
             await #expect(throws:(any Error).self) { try await approve("extract",target) }
