@@ -39,7 +39,9 @@ struct FileCopyScope: Sendable {
               (plan.folder == nil) == (target.item == nil),
               target.item == nil || (target.item?.kind == "folder" && target.item?.actions.contains(.create) == true)
         else { throw ComponentAdapterError.denied }
-        guard let size = file.size, (0...FileCopyPlan.maximumBytes).contains(size) else { throw ComponentAdapterError.limit }
+        guard let size = file.size, FileCopyPlan.accepts(bytes:size,at:target.provider) else {
+            throw ComponentAdapterError.limit
+        }
         for endpoint in [source,target] where endpoint.provider != .host && endpoint.provider != .apple {
             let available = ServiceHost.adapters.compactMap { $0 as? any FileCopyService.Type }.contains { adapter in
                 adapter.routes.contains { $0.profile == endpoint.provider.rawValue }
