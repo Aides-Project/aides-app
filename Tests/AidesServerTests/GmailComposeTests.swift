@@ -124,6 +124,7 @@ extension GmailTests {
             #expect(try await call("send",next,key:operation)["status"] == .string("unknown"))
             try peer.scenario("compose")
             current = try await AidesService(host:host)
+            #expect(try await call("send",next,key:operation)["status"] == .string("unknown"))
             let receipt = try await run("reconcile",["operation":.id(operation)])
             #expect(receipt["status"] == .string(scenario == "unknown" ? "unknown" : "verified"))
             await #expect(throws:ComponentAdapterError.conflict) { try await run("send",next) }

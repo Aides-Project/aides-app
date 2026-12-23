@@ -119,8 +119,10 @@ struct CloudflareTests {
             }
             return pages
         }
-        func call(_ name: String, _ input: [String:CJ] = [:], key: UUID = UUID(), allow: Bool = true) async throws -> CJ {
-            let state = await service.store.snapshot()
+        func call(_ name: String, _ input: [String:CJ] = [:], key: UUID = UUID(), allow: Bool = true,
+                  on server: AidesService? = nil) async throws -> CJ {
+            let instance = server ?? service
+            let state = await instance.store.snapshot()
             let page: ComponentBinding
             if name == "approve" {
                 let pageID = state.components.receipts[key]?["page"]?.uuid
@@ -135,13 +137,13 @@ struct CloudflareTests {
             let auto = state.installed?[page.component]?.definition(page)?["dataSources"]?.list.contains {
                 $0["operation"] == .string(name)
             } == true
-            let reply = try await service.invokePage(.object(["action":.string(name == "approve" ? "approve" : "invoke"),
+            let reply = try await instance.invokePage(.object(["action":.string(name == "approve" ? "approve" : "invoke"),
                 "hostCapabilities":HostCapability.advertisement,"binding":.id(page.id),"version":.int(page.version),
                 "area":.id(area.id),"operation":.string(name),"approval":.id(key),"allow":.bool(allow),
                 "requestID":.id(key),"presentationVersion":.int(4),"readOnly":.bool(auto),
                 "input":.object(input)]),device:remote.id,delivery:delivery)
             if reply["status"] == .string("waiting"), routes.contains(where: { $0.operation == name && $0.action == "read" }) {
-                return try await call("approve",key:key)
+                return try await call("approve",key:key,on:instance)
             }
             return reply
         }
@@ -230,6 +232,10 @@ struct CloudflareTests {
         _ = try await call("dnsupdate",next,key:lost)
         await #expect(throws:ComponentAdapterError.unknown) { try await call("approve",key:lost) }
         #expect(try await call("dnsupdate",next,key:lost)["status"] == .string("unknown"))
+        let beforeReplay = try Data(contentsOf:calls)
+        let recovered = try await AidesService(host:host)
+        #expect(try await call("dnsupdate",next,key:lost,on:recovered)["status"] == .string("unknown"))
+        #expect(try Data(contentsOf:calls) == beforeReplay)
         let current = try await update("192.0.2.7")
         #expect(current["oldContent"] == .string("192.0.2.6"))
         let delete = UUID()
@@ -312,9 +318,21 @@ struct CloudflareTests {
         let unauthorized = UUID()
         #expect(try await readOnly("dnscreate",key:unauthorized)["status"] == .string("waiting"))
         await #expect(throws:ComponentAdapterError.denied) { try await readOnly("approve",key:unauthorized) }
+        let pending = UUID()
+        #expect(try await readOnly("dnscreate",key:pending)["status"] == .string("waiting"))
+        _ = try await manage("rotateAccount", ["connection":.id(secondaryID),"secret":.string("rotated"),
+                                               "scopes":.array([.string("zone.read")])])
+        #expect(await service.store.snapshot().components.receipts[pending]?["status"] == .string("denied"))
+        let prior = try Data(contentsOf:calls)
+        await #expect(throws:(any Error).self) { try await readOnly("approve",key:pending) }
+        await #expect(throws:(any Error).self) { try await readOnly("dns") }
+        #expect(try Data(contentsOf:calls) == prior)
         _ = try await manage("disconnect", ["connection":.id(secondaryID)])
         await #expect(throws:(any Error).self) { try await readOnly("dns") }
         #expect(try await call("dns",selection)["data"]?["status"] == .string("empty"))
+        let reopened = try await AidesService(host:host)
+        #expect(await reopened.store.snapshot().components.connections[secondaryID] == nil)
+        #expect(try await call("dns",selection,on:reopened)["data"]?["status"] == .string("empty"))
         let profile = try #require(try CloudflareOAuth.profile(.init(clientID: "fixture", remoteScopes: ["account.read":["account.read"]])))
         let callback = try await OAuthCallback(provider:profile,expiry:.now + .seconds(30))
         defer { callback.close() }

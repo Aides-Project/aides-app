@@ -263,6 +263,11 @@ struct WebDAVTests {
             #expect(try await call("upload",proposal,key:key)["status"] == .string(error == .conflict ? "failed":"unknown"))
             let log = try String(contentsOf:calls,encoding:.utf8)
             #expect(log.components(separatedBy:"PUT " + path + "\n").count == 2)
+            if error == .unknown {
+                let reopened = try await AidesService(host:host)
+                #expect(try await call("upload",proposal,key:key,on:reopened)["status"] == .string("unknown"))
+                #expect(try String(contentsOf:calls,encoding:.utf8) == log)
+            }
         }
         #expect(try await call("inspect",["path":.string("lost.bin")])["data"]?["status"] == .string("ok"))
         let folder = UUID()
