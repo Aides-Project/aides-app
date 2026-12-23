@@ -257,8 +257,8 @@ struct GmailMCPTests {
                 ("find","read",.labels), ("change","update",.change(id:"m",change:.restore)),
                 ("draft","read",.draft(id:"d")),
                 ("draft","create",.save(id:nil,mail:mail)), ("draft","update",.save(id:"d",mail:mail)),
-                ("send","send",.send(mail:mail)), ("send","send",.reply(id:"m",mail:inherited)),
-                ("send","send",.forward(id:"m",mail:inherited))]
+                ("send","send",.send(mail:mail)), ("reply","send",.reply(id:"m",mail:inherited)),
+                ("forward","send",.forward(id:"m",mail:inherited))]
             for (operation,action,command) in entries {
                 let session = peer.session(operation,change:"restore",action:action)
                 _ = try await peer.call(session,command) { _ in

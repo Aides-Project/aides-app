@@ -72,11 +72,27 @@ extension GmailMCPCommand {
         case .change(let id, _):
             guard value["messageId"] == .string(id) else { throw invalid }
             return .object(["messageId":.string(id), "labelIds":try labelIDs(value)])
+        case .original(let id):
+            guard value["id"] == .string(id), let raw = value["raw"]?.stringValue,
+                  raw.utf8.count <= 65536 else { throw invalid }
+            return .object(["raw":.string(raw)])
         case .draft(let id):
-            return try message(value, body: true, expected: id)
+            guard var fields = try message(value,body:true,expected:id).objectValue,
+                  value["htmlBody"] == nil, value["omittedContent"] == nil,
+                  try list(value,"bccRecipients",0).isEmpty, try list(value,"attachments",0).isEmpty,
+                  try list(value,"attachmentIds",0).isEmpty else { throw invalid }
+            // Internal readback only. Never include these in H9 evidence.
+            for key in ["toRecipients","ccRecipients"] {
+                fields[key] = .array(try list(value,key,100).map {
+                    guard let address = $0.stringValue else { throw invalid }
+                    return .string(try MailCompose.address(address))
+                })
+            }
+            return .object(fields)
         case .save(let id, _):
             return try message(value, body: false, expected: id)
         case .send, .reply, .forward:
+            if case .forward(let id, _) = self, value["originalMessageId"] != .string(id) { throw invalid }
             return try message(value, body: false)
         }
     }

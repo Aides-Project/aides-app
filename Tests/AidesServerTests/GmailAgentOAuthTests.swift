@@ -32,6 +32,20 @@ struct GmailAgentOAuthTests {
                         read.union(["mail.send"]), read.union(["mail.forward"])] {
             #expect(throws:ComponentAdapterError.denied) { try GmailAgentOAuth.requested(invalid) }
         }
+        let draft = read.union(["mail.draft"]), send = draft.union(["mail.send"])
+        let forwardGrant = send.union(["mail.body","mail.forward","mail.attachment"])
+        let auth = "https://www.googleapis.com/auth/"
+        #expect(try GmailAgentOAuth.requested(draft) ==
+            ["openid",base+"readonly",auth+"userinfo.email",auth+"gmail.drafts"])
+        #expect(try GmailAgentOAuth.requested(send) ==
+            ["openid",base+"readonly",auth+"userinfo.email",auth+"gmail.drafts",auth+"gmail.send"])
+        #expect(try GmailAgentOAuth.requested(forwardGrant) == ["openid",auth+"userinfo.email",auth+"gmail.modify"])
+        for key in ["mail.send","mail.body","mail.draft","mail.attachment","mail.forward"] {
+            #expect(throws:ComponentAdapterError.denied) { try GmailAgentOAuth.requested(forwardGrant.subtracting([key])) }
+        }
+        #expect(throws:ComponentAdapterError.denied) {
+            try GmailAgentOAuth.address(.object(["email":.string("test@example.invalid"),"email_verified":.bool(false)]))
+        }
         let forward = GmailMCPCommand.forward(id:"m",mail:.init(to:[],cc:[],bcc:[],subject:"",body:""))
         #expect(throws:ComponentAdapterError.denied) {
             try forward.authorize(operation:"send",action:"send",scopes:["mail.agent","mail.send"])
