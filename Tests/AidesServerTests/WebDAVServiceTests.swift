@@ -99,12 +99,12 @@ struct WebDAVTests {
             state.components.areaMembers = [area.id:[id.uuidString]]
             return id
         }
-        func manage(_ action: String, _ values: [String:CJ]) async throws -> CJ {
+        func manage(_ action: String, _ values: [String:CJ], as actorID:UUID? = nil) async throws -> CJ {
             var fields = values
             fields["action"] = .string(action)
             fields["hostCapabilities"] = HostCapability.advertisement
             fields["revision"] = .int(await service.store.snapshot().contextRevision ?? 0)
-            return try await OperationGateway(registry:registry).manage(.object(fields),device:owner.id,service:service)
+            return try await OperationGateway(registry:registry).manage(.object(fields),device:actorID ?? owner.id,service:service)
         }
         let endpoint = "https://origin.test:8443/remote.php/dav/files/test/Work%20Space/"
         func connect(_ url: String, scopes: [String] = ["dav.list"]) async throws -> UUID {
@@ -236,6 +236,63 @@ struct WebDAVTests {
             #expect(log.components(separatedBy:"PUT " + path + "\n").count == 2)
         }
         #expect(try await call("inspect",["path":.string("lost.bin")])["data"]?["status"] == .string("ok"))
+        let folder = UUID()
+        #expect(try await call("mkdir",["path":.string("归档")],key:folder)["status"] == .string("waiting"))
+        #expect(try await call("approve",key:folder)["data"]?["status"] == .string("verified"))
+        let etag = CJ.string("\"version-1\"")
+        for target in ["https://download.test/stolen","../secret","/other","work/%2e%2e/leak"] {
+            await #expect(throws:ComponentAdapterError.invalid) {
+                try await call("move",["path":.string("remote.bin"),"destination":.string(target),"etag":etag])
+            }
+        }
+        let copy = UUID()
+        let target = CJ.string("归档/副本 %.bin")
+        let copied = try await call("copy",["path":.string("remote.bin"),"destination":target,"etag":etag],key:copy)
+        #expect(copied["review"]?["arguments"]?.text.contains("Overwrite F") == true)
+        #expect(try await call("approve",key:copy)["data"]?["path"] == target)
+        for (name,outcome) in [("remote.bin",ComponentAdapterError.conflict),("conflict.bin",.conflict),("unknown.bin",.unknown)] {
+            let key = UUID()
+            #expect(try await call("move",["path":target,"destination":.string(name),"etag":etag],key:key)["status"] == .string("waiting"))
+            await #expect(throws:outcome) { try await call("approve",key:key) }
+        }
+        let move = UUID()
+        #expect(try await call("move",["path":target,"destination":.string("moved.bin"),"etag":etag],key:move)["status"] == .string("waiting"))
+        #expect(try await call("approve",key:move)["data"]?["status"] == .string("verified"))
+        #expect(try await call("inspect",["path":target])["data"]?["status"] == .string("empty"))
+        #expect(try await call("download",["path":.string("moved.bin")])["data"]?["file"]?["digest"] == .string(digest))
+
+        let state = await service.store.snapshot()
+        let source = try state.pageConnector(#require(pages.first))
+        var ruleInput: [String:CJ] = ["binding":.id(source.id),"name":.string("Sync"),"operation":.string("refresh"),
+            "network":.bool(false),"budget":.int(10),"trigger":.string("schedule"),"schedule":.string("14:00"),
+            "input":.object([:]),"timeZone":.string("UTC")]
+        await #expect(throws:(any Error).self) { try await manage("automate",ruleInput,as:remote.id) }
+        ruleInput["network"] = .bool(true)
+        _ = try await manage("automate",ruleInput,as:remote.id)
+        let rule = try #require(await service.store.snapshot().components.rules.keys.first)
+        func refresh() async throws {
+            _ = try await service.triggerAutomation(.object(["action":.string("runRule"),
+                "requestID":.id(UUID()),"rule":.id(rule)]),device:remote.id)
+            let gateway = ModelGateway(host:host,store:service.store,chatGPT:service.chatGPT,
+                                       localModels:service.localModels,client:ModelClient())
+            try await service.automationTick(gateway:gateway,now:.now,delivery:delivery)
+        }
+        #expect(try await call("snapshot")["data"]?["stale"] == .bool(true))
+        try await refresh()
+        let cached = try await call("snapshot")
+        #expect(cached["data"]?["stale"] == .bool(false))
+        #expect(cached["data"]?["items"]?.list.count == 7)
+        try Data().write(to:root.appending(path:"partial"))
+        try await refresh()
+        let stale = try await call("snapshot")
+        #expect(stale["data"]?["stale"] == .bool(true))
+        #expect(stale["data"]?["items"] == cached["data"]?["items"])
+        let pending = UUID()
+        #expect(try await call("mkdir",["path":.string("later")],key:pending)["status"] == .string("waiting"))
+        _ = try await manage("disconnect",["connection":.id(id)])
+        await #expect(throws:(any Error).self) { try await call("approve",key:pending) }
+        await #expect(throws:(any Error).self) { try await call("snapshot") }
+        #expect(try !String(contentsOf:calls,encoding:.utf8).contains("MKCOL later"))
         #expect(!FileManager.default.fileExists(atPath:root.appending(path:"leak").path))
     }
 }

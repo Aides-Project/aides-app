@@ -115,9 +115,33 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if path == "different.bin":
                 files[path] = b"corrupted"
             return self.respond(status)
+        if self.command in ("MOVE", "COPY"):
+            destination = self.headers.get("Destination", "")
+            prefix = "https://" + host + root
+            if not destination.startswith(prefix):
+                pathlib.Path("leak").touch()
+                return self.respond(403)
+            target = unquote(destination[len(prefix):])
+            assert self.headers["Overwrite"] == "F" and self.headers["If-Match"] == tag
+            if target in files or target == "conflict.bin":
+                return self.respond(412)
+            if target == "unknown.bin":
+                body = (f'<d:multistatus xmlns:d="DAV:"><d:response><d:href>{root}unknown.bin</d:href>'
+                        '<d:status>HTTP/1.1 403 Forbidden</d:status></d:response></d:multistatus>')
+                return self.respond(207, body.encode())
+            files[target] = files[path]
+            if self.command == "MOVE":
+                del files[path]
+            return self.respond(201)
+        if self.command == "MKCOL":
+            assert self.headers["If-None-Match"] == "*"
+            if path in files:
+                return self.respond(412)
+            files[path] = None
+            return self.respond(201)
         return self.respond(405)
 
-    do_GET = do_PUT = do_OPTIONS = do_PROPFIND = request
+    do_GET = do_PUT = do_OPTIONS = do_PROPFIND = do_MKCOL = do_COPY = do_MOVE = request
 
 
 with http.server.HTTPServer(("127.0.0.1", 0), Handler) as server:
