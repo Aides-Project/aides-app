@@ -11,7 +11,7 @@ struct OAuthIdentityProofTests {
         #expect(microsoft == drive.identityNamespace && drive.verifiesIdentity)
         #expect(outlook.callbackPath != drive.callbackPath)
         let workspace = UUID(), id = OneDriveTests.subject
-        let proof = try #require(microsoft.proof(subject:id,workspace:workspace))
+        let proof = try #require(try microsoft.proof(subject:id,workspace:workspace))
         #expect(microsoft.contains(proof))
         #expect(try microsoft.proof(subject:id,workspace:UUID()) != proof)
         #expect(try microsoft.proof(subject:id + "B",workspace:workspace) != proof)
