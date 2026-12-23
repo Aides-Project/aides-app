@@ -6,7 +6,10 @@ enum WebDAVService: ServiceAdapter {
     static let routes: [ServiceRoute] = [
         route("capabilities", [], callers: ["view"]),
         route("browse", ["path","offset"]),
-        route("inspect", ["path"])
+        route("inspect", ["path"]),
+        route("download", ["path","etag"], scopes: ["dav.read"], callers: ["view"]),
+        route("upload", ["path","handle"], action: "create", scopes: ["dav.create","dav.read"], callers: ["view"]),
+        route("replace", ["path","handle","etag"], action: "update", scopes: ["dav.replace","dav.read"], callers: ["view"])
     ]
 
     static func route(_ operation: String, _ fields: Set<String>, action: String = "read",
@@ -25,12 +28,23 @@ enum WebDAVService: ServiceAdapter {
         return target
     }
 
+    static func review(_ request: HostRequest) async throws -> String? {
+        guard let route = routes.first(where:{ request.operation["id"] == .string($0.operation) }) else {
+            throw ComponentAdapterError.denied
+        }
+        let client = try await WebDAVClient(route.authorize(request,transport:.init()))
+        if ["upload","replace"].contains(route.operation) { return try await client.uploadReview() }
+        return nil
+    }
+
     static func execute(_ session: ServiceSession) async throws -> CJ {
         let client = try WebDAVClient(session)
         do {
             switch session.route.operation {
             case "capabilities": return try await client.capabilities()
             case "browse", "inspect": return try await client.list()
+            case "download": return try await client.download()
+            case "upload","replace": return try await client.upload()
             default: throw ComponentAdapterError.denied
             }
         } catch let failure as WebDAVFailure where !session.possibleMutation && session.route.action == "read" {

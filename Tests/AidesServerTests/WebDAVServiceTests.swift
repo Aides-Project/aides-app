@@ -25,6 +25,7 @@ struct WebDAVTests {
         let anchor = try Data(contentsOf: root.appending(path: "ca.der"))
         let transport = ServiceTransport(loopbackTestAnchor: anchor, port: port)
         let delivery = ComponentDelivery(testHostHandler: {
+            if $0.capability == "file" { return try await FileHost.execute($0) }
             if $0.capability == "sync" { return try await SyncHost.execute($0, transport:transport) }
             return try await ServiceHost.execute($0, transport: transport)
         })
@@ -38,7 +39,8 @@ struct WebDAVTests {
          "views":[{"id":"panel","name":"Panel","entry":"views/panel.json","requires":["connector:source"]}]}
         """#
         let routes = WebDAVService.routes
-        let names = routes.map(\.operation)
+        let fileActions = ["filelist":"list","preview":"preview","save":"create"]
+        let names = routes.map(\.operation) + fileActions.keys.sorted()
         let descriptors = routes.map { route in
             let action = route.action
             if action == "refresh" {
@@ -56,14 +58,23 @@ struct WebDAVTests {
              "execution":{"adapter":"host","capability":"service","action":"\#(action)","version":1,"profile":{"id":"webdav"}}}
             """#
         }
+        let local = fileActions.map { operation, action in
+            let effect = action == "create" ? "create" : "read"
+            return #"""
+            {"id":"\#(operation)","name":"Test","effects":["\#(effect)"],"availability":["view"],
+             "resources":["item"],"input":{"type":"object","additionalProperties":true},
+             "output":{"type":"object","additionalProperties":true},
+             "execution":{"adapter":"host","capability":"file","action":"\#(action)","version":1}}
+            """#
+        }
         let body = #"""
         {"connections":[{"id":"webdav","origin":"https://webdav.invalid"}],"resources":[{"id":"item"}],
-         "operations":[\#(descriptors.joined(separator:","))]}
+         "operations":[\#((descriptors + local).joined(separator:","))]}
         """#
-        let sources = routes.filter { $0.action == "read" }.map { #"{"id":"\#($0.operation)","operation":"\#($0.operation)"}"# }
-        let actions = routes.filter { !["read","refresh"].contains($0.action) }.map { #"{"id":"\#($0.operation)","operation":"\#($0.operation)"}"# }
+        let sources = routes.filter { $0.action == "read" && $0.operation != "download" }.map { #"{"id":"\#($0.operation)","operation":"\#($0.operation)"}"# }
+        let actions = routes.filter { !["read","refresh"].contains($0.action) || $0.operation == "download" }.map { #"{"id":"\#($0.operation)","operation":"\#($0.operation)"}"# }
         let view = #"""
-        {"title":"Panel","dataSources":[\#(sources.joined(separator:","))],"actions":[\#(actions.joined(separator:","))],
+        {"title":"Panel","dataSources":[{"id":"filelist","operation":"filelist"},\#(sources.joined(separator:","))],"actions":[{"id":"preview","operation":"preview"},{"id":"save","operation":"save"},\#(actions.joined(separator:","))],
          "layout":[{"type":"text","text":"WebDAV"}]}
         """#
         let path = ProcessInfo.processInfo.environment["AIDES_TEST_WEBDAV_ARCHIVE"]
@@ -109,8 +120,22 @@ struct WebDAVTests {
             await #expect(throws: (any Error).self) { try await connect(bad) }
         }
         let id = try await connect(endpoint, scopes:Array(Set(routes.flatMap(\.scopes))))
+        let inputDir = root.appending(path:"input")
+        let outputDir = root.appending(path:"output")
+        for directory in [inputDir,outputDir] { try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:false) }
+        let bytes = Data((0..<(1 << 19)).map { UInt8(truncatingIfNeeded:$0) })
+        try bytes.write(to:inputDir.appending(path:"local.bin"))
         let pages = try await service.store.update { state -> [ComponentBinding] in
+            func grant(_ url:URL, actions:Set<String>) throws -> CJ {
+                let file = ComponentFileGrant(pin:try ComponentFilePin.choose(url,directory:true),actions:actions,
+                    resource:"dav",installation:installation.uuidString,area:area.id,entry:entry,binding:nil)
+                let token = UUID()
+                try JSONEncoder().encode(file).write(to:registry.data.appending(path:token.uuidString + ".file-grant"))
+                return .id(token)
+            }
             try state.saveBinding(.object(["installation":.id(installation),"area":.id(area.id),"kind":.string("connector"),
+                "fileTokens":.object(["source":try grant(inputDir,actions:["list","read"]),
+                                      "output":try grant(outputDir,actions:["create"])]),
                 "entry":.string(entry),"resources":.array([.string("dav")]),"connection":.id(id),
                 "operations":.array(names.map(CJ.string))]),registry:registry)
             let source = try #require(state.bindings?.last)
@@ -166,6 +191,51 @@ struct WebDAVTests {
         #expect(try await call("browse", ["path":.string("forbidden")])["data"]?["status"] == .string("restricted"))
         await #expect(throws:(any Error).self) { try await call("browse", ["path":.string("redirect")]) }
         await #expect(throws:(any Error).self) { try await call("browse", ["path":.string("malice")]) }
+        let localFiles = try await call("filelist")
+        let token = try #require(localFiles["data"]?["items"]?.list.first?["handle"])
+        let directory = try #require(localFiles["data"]?["directory"])
+        let upload: [String:CJ] = ["path":.string("remote.bin"),"handle":token]
+        let denied = UUID()
+        #expect(try await call("upload",upload,key:denied)["status"] == .string("waiting"))
+        #expect(try await call("approve",key:denied,allow:false)["status"] == .string("denied"))
+        #expect(try !String(contentsOf:calls,encoding:.utf8).contains("PUT"))
+        let digest = ComponentAdapterHost.digest(bytes)
+        let create = UUID()
+        let summary = try await call("upload",upload,key:create)
+        #expect(summary["review"]?["arguments"]?.text.contains(digest) == true)
+        let uploaded = try await call("approve",key:create)
+        #expect(uploaded["data"]?["digest"] == .string(digest))
+        let download = try await call("download",["path":.string("remote.bin"),"etag":.string("\"version-1\"")])
+        let staged = try #require(download["data"]?["file"])
+        #expect(staged["digest"] == .string(digest))
+        let save = UUID()
+        #expect(try await call("save",["directory":directory,"name":.string("copy.bin"),"handle":staged],key:save)["status"] == .string("waiting"))
+        #expect(try await call("approve",key:save)["status"] == .string("ok"))
+        #expect(try Data(contentsOf:outputDir.appending(path:"copy.bin")) == bytes)
+        let text = try await call("download",["path":.string("子目录/图 100%.txt")])
+        let textFile = try #require(text["data"]?["file"])
+        #expect(try await call("preview",["handle":textFile])["data"]?["preview"] != nil)
+        let replacement: [String:CJ] = ["path":.string("remote.bin"),"handle":token,"etag":.string("\"version-1\"")]
+        let replace = UUID()
+        #expect(try await call("replace",replacement,key:replace)["status"] == .string("waiting"))
+        #expect(try await call("approve",key:replace)["data"]?["status"] == .string("verified"))
+        let noTag = try await call("download",["path":.string("no-tag"),"etag":.string("")])
+        #expect(noTag["data"]?["file"]?["size"] == .int(3))
+        var bad = replacement
+        bad["path"] = .string("no-tag")
+        let refused = UUID()
+        #expect(try await call("replace",bad,key:refused)["status"] == .string("waiting"))
+        await #expect(throws:ComponentAdapterError.conflict) { try await call("approve",key:refused) }
+        for (path,error) in [("race.bin",ComponentAdapterError.conflict),("lost.bin",.unknown),("different.bin",.unknown)] {
+            let key = UUID()
+            let proposal: [String:CJ] = ["path":.string(path),"handle":token]
+            #expect(try await call("upload",proposal,key:key)["status"] == .string("waiting"))
+            await #expect(throws:error) { try await call("approve",key:key) }
+            #expect(try await call("upload",proposal,key:key)["status"] == .string(error == .conflict ? "failed":"unknown"))
+            let log = try String(contentsOf:calls,encoding:.utf8)
+            #expect(log.components(separatedBy:"PUT " + path + "\n").count == 2)
+        }
+        #expect(try await call("inspect",["path":.string("lost.bin")])["data"]?["status"] == .string("ok"))
         #expect(!FileManager.default.fileExists(atPath:root.appending(path:"leak").path))
     }
 }

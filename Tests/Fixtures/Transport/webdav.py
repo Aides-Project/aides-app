@@ -98,9 +98,26 @@ class Handler(http.server.BaseHTTPRequestHandler):
             else:
                 return self.respond(404)
             return self.respond(207, ('<d:multistatus xmlns:d="DAV:">' + body + '</d:multistatus>').encode())
+        if self.command == "GET":
+            assert (path == "no-tag" and "If-Match" not in self.headers) or self.headers.get("If-Match") == tag
+            return self.respond(200, files[path], **({} if path == "no-tag" else {"ETag": tag}))
+        if self.command == "PUT":
+            if path in files:
+                assert self.headers.get("If-Match") == tag
+            else:
+                assert self.headers.get("If-None-Match") == "*"
+            if path == "race.bin":
+                return self.respond(412)
+            status = 204 if path in files else 201
+            files[path] = data
+            if path == "lost.bin":
+                return
+            if path == "different.bin":
+                files[path] = b"corrupted"
+            return self.respond(status)
         return self.respond(405)
 
-    do_OPTIONS = do_PROPFIND = request
+    do_GET = do_PUT = do_OPTIONS = do_PROPFIND = request
 
 
 with http.server.HTTPServer(("127.0.0.1", 0), Handler) as server:
