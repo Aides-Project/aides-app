@@ -433,7 +433,11 @@ struct ComponentInvocation: Sendable {
         let effects = Set(op["effects"]?.strings ?? [])
         let sensitive = Self.needsApproval(op,payload:payload)
         let apple = AppleHost.matches(op["execution"])
-        let privateView = source.name == "view" && binding.entry == DriveUse.view
+        // A local draft can carry a selected address. It belongs in private
+        // draft storage only after approval, never in the receipt journal.
+        let draftView = source.name == "view" && name == "localdraft" &&
+            op["execution"]?["capability"] == .string("service") && ContentUse.mail(op["execution"] ?? .null)
+        let privateView = draftView || (source.name == "view" && binding.entry == DriveUse.view)
         if !sensitive && approval != nil { throw Abort(.conflict) }
         if sensitive {
             let fileDetails = approval == nil && initial.components.receipts[id] == nil
@@ -576,7 +580,7 @@ struct ComponentInvocation: Sendable {
                     response["originDevice"] = .id(device)
                 }
                 if privateView {
-                    pending["driveView"] = .bool(true)
+                    pending[draftView ? "draftView" : "driveView"] = .bool(true)
                     try state.retainAppleReview(&pending,id:id)
                 }
                 state.components.receipts[id] = .object(pending)
@@ -767,7 +771,7 @@ extension ServerState {
     mutating func recordOutcome(_ receipt: CJ, id: UUID) {
         var fields = receipt.objectValue ?? [:]
         if let previous = components.receipts[id] {
-            for key in ["approver","executionDevice","decisionTime","serviceApprovals","serviceApprovers","pageGrant","apple","driveView","project"] {
+            for key in ["approver","executionDevice","decisionTime","serviceApprovals","serviceApprovers","pageGrant","apple","driveView","draftView","project"] {
                 fields[key] = previous[key]
             }
         }
