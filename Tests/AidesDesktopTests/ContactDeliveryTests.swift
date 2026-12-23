@@ -11,7 +11,8 @@ struct ContactDeliveryTests {
 
     @MainActor
     private final class Fixture {
-        let area = UUID(), workspace = UUID(), target = UUID()
+        let area = UUID(), workspace = UUID(), mac = PairedDevice(name: "Mac A")
+        var target: UUID { mac.id }
         var client: ComponentClient!
         var catalog: J = .null
         var pages = [String: J]()
@@ -271,6 +272,7 @@ extension ContactDeliveryTests {
                     let f = Fixture()
                     try await f.setup(root: Self.root)
                     let delivery = try f.delivery(calendar: calendar)
+                    workspace.state.devices = [f.mac]
                     let title = calendar ? L10n.text("Calendar invitation preview") : L10n.text("Email draft")
                     let width: CGFloat = narrow ? 390 : 540
                     let typography = DesktopTypography(ui: narrow ? 18 : 14, content: narrow ? 20 : 16)

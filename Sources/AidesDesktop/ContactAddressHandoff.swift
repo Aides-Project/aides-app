@@ -102,7 +102,12 @@ struct ContactDeliverySheet: View {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 12) {
                             if delivery.current {
-                                Text(verbatim: destination).desktopUIFont(.callout).foregroundStyle(.secondary)
+                                let source = delivery.destination.sourceLink["apple"]
+                                let device = UUID(uuidString: source?.text("device") ?? "")
+                                Text(verbatim: [L10n.text("Source"), source?.text("label") ?? "", workspace.deviceLabel(device)]
+                                    .joined(separator: " · ")).desktopUIFont(.callout).foregroundStyle(.secondary)
+                                Text(verbatim: L10n.text("Destination") + " · " + destination)
+                                    .desktopUIFont(.callout).foregroundStyle(.secondary)
                                 if let outcome = delivery.outcome {
                                     receipt(outcome)
                                 } else {
@@ -182,8 +187,10 @@ struct ContactDeliverySheet: View {
             Text(verbatim: zone.identifier).desktopUIFont(.caption).foregroundStyle(.secondary)
             Text(L10n.text("Preview only on this Mac. Nothing will be written to Calendar. No attendees will be added or invited."))
         case .saved:
-            Label(L10n.text("Draft saved on the workspace host. Open local drafts in the selected Email view to continue. Nothing was sent."),
-                  systemImage: "checkmark.circle")
+            Label(L10n.text("Draft saved on the workspace host. Nothing was sent."), systemImage: "checkmark.circle")
+            if Set(delivery.destination.link.strings("operations")).isSuperset(of: ["localopen", "localdrafts"]) {
+                Text(L10n.text("Open local drafts in the selected Email view to continue."))
+            }
         case .denied: Text(L10n.text("Permission denied."))
         case .failed: Text(L10n.text("Could not complete the handoff. Check the connection and select the address again."))
         case .unknown: Text(L10n.text("Stopped. Check Activity before retrying.")).foregroundStyle(DesktopWarning())

@@ -11,6 +11,7 @@
   "Starts at": "开始时间",
   "Ends at": "结束时间",
   "Choose an end time after the start.": "结束时间须晚于开始时间。",
-  "Draft saved on the workspace host. Open local drafts in the selected Email view to continue. Nothing was sent.": "草稿已保存在工作区主机上。可在所选邮件视图的本地草稿中继续编辑。未发送邮件。",
+  "Draft saved on the workspace host. Nothing was sent.": "草稿已保存在工作区主机上。未发送邮件。",
+  "Open local drafts in the selected Email view to continue.": "可在所选邮件视图的本地草稿中继续编辑。",
   "Could not complete the handoff. Check the connection and select the address again.": "未能完成交接。请检查连接，重新选择邮箱地址。"
 }
