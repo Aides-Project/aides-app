@@ -106,6 +106,20 @@ struct NotesOperationsTests {
         }
     }
 
+    @Test func movedOrSharedFolderDuringFinalCheckPreventsCreationAndEditing() throws {
+        for operation in ["create", "append", "update"] {
+            for moved in [false, true] {
+                let p = try Pipeline()
+                let fields = try operation == "create" ? ["text": .string("New")] : p.change("New")
+                p.m.beforeWrite = { [weak events = p.m] in
+                    if moved { events?.movedFolder = true } else { events?.sharedFolder = true }
+                }
+                #expect(throws: AppleFailure.unauthorized) { try p.run(operation, fields) }
+                #expect(p.m.sideEffects == 0)
+            }
+        }
+    }
+
     @Test func conflictsNeverMutateAndAmbiguousEffectsNeverRetry() throws {
         let p = try Pipeline()
         let change = try p.change("edit")

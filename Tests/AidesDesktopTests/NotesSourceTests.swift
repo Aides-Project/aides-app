@@ -21,6 +21,7 @@ final class NotesEvents {
     var locked = false
     var siblings = false
     var moved = false
+    var movedFolder = false
     var wrongShown = false
     var write: String?
     var nextText: String?
@@ -72,7 +73,8 @@ final class NotesEvents {
         case automationCode("cfol"):
             switch field {
             case automationCode("ID  "): return D(string: key?.int32Value == 2 ? "other" : "root")
-            case automationCode("cntr"): return try D.aeReference(account)
+            case automationCode("cntr"):
+                return try D.aeReference(movedFolder ? AEObject.application.child(.account, .id("other")) : account)
             case automationCode("shrd"): return D(boolean: sharedFolder)
             case automationCode("pnam"): return D(string: folderName)
             default: throw AppleFailure.invalid
