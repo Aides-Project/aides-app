@@ -12,11 +12,15 @@ struct NumbersEventTests {
         let url = dir.appending(path: "copy.numbers")
         try Data([0x50, 0x4b, 0x03, 0x04]).write(to: url)
         let date = Date(timeIntervalSince1970: 1_700_051_234)
+        var opened = false
         var values: [D] = []
         let session = try AutomationSession(target: .numbers, operation: "cells", files: [.document(url)],
             notes: nil, terms: ["NmCl", "ctxt", "fcur"], preflight: { _ in }) { action, args in
             switch action {
-            case .open: return try D.aeReference(.application.child(.document, .id("test")))
+            case .count: return D(int32: opened ? 1 : 0)
+            case .open:
+                opened = true
+                return try D.aeReference(.application.child(.document, .id("test")))
             case .get:
                 switch args["----"]?.forKeyword(automationCode("seld"))?.typeCodeValue {
                 case automationCode("ID  "): return D(string: "test")
