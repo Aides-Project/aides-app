@@ -71,15 +71,13 @@ class Proxy(http.server.BaseHTTPRequestHandler):
             conn.request(self.command, self.path, body, headers)
             response = conn.getresponse()
             data = response.read()
+            self.server.responses.append(data)
             if response.status == 200 and self.path == "/api/v1/components/manage":
-                self.server.responses.append(data)
                 if self.server.drop and json.loads(body)["action"] == "oauthPoll" and "response" in json.loads(body):
                     assert "connection" in json.loads(data)
                     self.server.drop = False
                     self.close_connection = True
                     return
-            elif response.status == 200 and self.path == "/api/v1/sync/bootstrap":
-                self.server.responses.append(data)
             self.send_response(response.status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(data)))
@@ -97,6 +95,7 @@ def https_proxy(root, upstream):
         proxy.upstream = upstream
         proxy.drop = False
         proxy.responses = []
+        proxy.issued = set()
         proxy.socket = make_tls(root).wrap_socket(proxy.socket, server_side=True)
         thread = threading.Thread(target=proxy.serve_forever, daemon=True)
         thread.start()
@@ -149,7 +148,8 @@ def worker(products, root, test, descriptor, settings):
     xctest = subprocess.check_output(["/usr/bin/xcrun", "--find", "xctest"], text=True).strip()
     parent, child = socket.socketpair()
     with parent, child:
-        env = dict(PATH="/usr/bin:/bin:/usr/sbin:/sbin", **settings)
+        home = tempfile.mkdtemp(dir=root, prefix="worker-")
+        env = dict(PATH="/usr/bin:/bin:/usr/sbin:/sbin", HOME=home, CFFIXED_USER_HOME=home, TMPDIR=home, **settings)
         env[descriptor] = str(child.fileno())
         command = [xctest, "-XCTest", test, products / "AidesPackageTests.xctest"]
         with subprocess.Popen(command, pass_fds=[child.fileno()], env=env, stdout=subprocess.DEVNULL,
@@ -272,17 +272,29 @@ def callback(peer, root, port, challenge):
 def audit(root, proxy, host, parties):
     folder = root / "workspace/credentials/host-accounts"
     found = {}
+    secrets = set()
     for file in folder.iterdir():
+        assert file.is_file() and not file.is_symlink()
         assert file.stat().st_mode & 0o077 == 0
         record = json.loads(file.read_bytes())
         account = record["account"]
         assert account["owner"] == host["owner"] and account["workspace"] == host["workspace"]
         assert account["subject"] == "synthetic-reader" and account["installation"] == host["installation"]
+        assert account["id"] not in found
         found[account["id"]] = account["authorizedBy"]
         for key in ["access", "refresh"]:
             secret = record["secret"][key].encode()
-            assert secret and all(secret not in body for body in proxy.responses)
+            assert secret and secret not in secrets
+            secrets.add(secret)
     assert found == parties
+    # Include all earlier grants in later checks, even after their files were
+    # retired. Only the in-memory proxy ever retains these synthetic markers.
+    proxy.issued.update(secrets)
+    assert all(key not in body for body in proxy.responses for key in proxy.issued)
+    for file in root.rglob("*"):
+        if file.parent != folder and not file.is_symlink() and file.is_file():
+            body = file.read_bytes()
+            assert all(key not in body for key in proxy.issued)
 
 
 def bind_and_read(peer, account, package):
@@ -331,6 +343,49 @@ def converge(peers, *accounts):
         assert not any({"secret", "access", "refresh", "oauth", "subject", "authorizedBy"} & row.keys() for row in rows)
 
 
+def pause_and_resume(b, c, request, connection, other):
+    """A management action on C fences B's old page, pending review and stale revision."""
+    def account(peer, expected):
+        directory = peer.manage("accounts")
+        assert directory["workspaceID"] == peer.workspace
+        encoded = json.dumps(directory)
+        assert not any(key in encoded for key in ['"proof"', '"subject"', '"authorizedBy"', 'synthetic-reader'])
+        links = {link["id"]: (identity, link) for identity in directory["accounts"]
+                 for link in identity["connections"]}
+        assert set(links) == {connection, other}
+        identity, link = links[connection]
+        # An older sign-in without an identity selection must not silently merge grants.
+        assert identity["id"] != links[other][0]["id"]
+        assert link["status"] == expected and links[other][1]["status"] == "active"
+        assert len(link["bindings"]) == 1
+        return identity["id"]
+
+    identity = account(c, "active")
+    ticket = b.manage("invoke", requestID=str(uuid.uuid4()).upper(), **request)
+    lookup = {k: request[k] for k in ["area", "binding", "version", "presentationVersion"]}
+    lookup["approval"] = ticket["approval"]
+    revision = c.revision()
+    c.manage("pauseAccount", account=identity, paused=True, revision=revision)
+    b.reject("pauseAccount", account=identity, paused=False, revision=revision)
+    assert account(b, "paused") == identity
+    assert b.manage("accountStatus", connection=connection, revision=b.revision()) == {
+        "status": "paused", "canRotate": False}
+    b.reject("invoke", requestID=str(uuid.uuid4()).upper(), **request)
+    b.reject("approve", allow=True, **lookup)
+    b.manage("pauseAccount", account=identity, paused=False, revision=b.revision())
+    assert account(c, "active") == identity
+    b.reject("approve", allow=True, **lookup)
+    b.reject("invoke", requestID=str(uuid.uuid4()).upper(), **request)
+    catalog = b.manage("catalog", area=request["area"])
+    panel = next(row for row in catalog["bindings"] if row["id"] == request["binding"])
+    assert panel["version"] > request["version"]
+    current = dict(request, version=panel["version"])
+    cross_device_review(b, c, current)
+    print("PASS account pause blocks stale approvals and revisions, independent grant retained,"
+          " fresh review after resume reads once")
+    return current
+
+
 def signed_exercise(products, root, mirror):
     with issuer(root) as port, ExitStack() as stack:
         host_stack = stack.enter_context(ExitStack())
@@ -373,6 +428,9 @@ def signed_exercise(products, root, mirror):
         print("PASS independent native loopback callbacks, crossed responses denied, response loss, receipt recovery,"
               " two publications, restricted read, cross-device review and one-shot pickup, no leaked token")
 
+        request = pause_and_resume(b, c, request, account, second_account)
+        audit(root, proxy, host, {account: b.id, second_account: c.id})
+
         # Restart with a pending callback and the same durable workspace.
         stale = callback(b, root, port, start(b, package, "Interrupted"))
         host_stack.close()
@@ -403,7 +461,8 @@ def signed_exercise(products, root, mirror):
         audit(root, proxy, host, {})
         calls = (root / "issuer/calls").read_text().splitlines()
         assert calls == ["authorize", "authorize", "exchange", "identity", "read", "read", "exchange", "identity",
-                         "authorize", "revoke", "authorize", "revoke", "authorize", "exchange", "identity", "revoke"], calls
+                         "read", "authorize", "revoke", "authorize", "revoke", "authorize", "exchange", "identity",
+                         "revoke"], calls
         print("PASS restart and pairing revocation invalidate pending flows, C retains and revokes B's grant,"
               " former binding blocked, vault empty")
         print("PASS native profile discovery, signIn, lost receipt recovery and one exchange in C")
