@@ -68,6 +68,9 @@ enum ComponentExecutionContract {
                 try require(slots == [.object(["id": .string("apple"), "type": .string("resource")])],
                             path + "/resources")
                 let operations = connector["operations"]?.list ?? []
+                if e["profile"]?["id"] == .string("apple.weather") {
+                    try require(operations.count == 1, at + "/profile")
+                }
                 try require(operations.allSatisfy { sibling in
                     let execution = sibling["execution"]
                     return execution?["capability"] != .string("apple") || execution?["profile"] == e["profile"]

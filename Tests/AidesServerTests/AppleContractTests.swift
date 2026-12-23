@@ -21,7 +21,7 @@ struct AppleContractTests {
 
     @Test func sdkVectorsMatchExecutionAndInstallation() throws {
         let rows = try cases()
-        #expect(rows.count >= 154)
+        #expect(rows.count >= 164)
         var covered = Set<AppleRoute>()
         for row in rows {
             let connector = try #require(row["connector"])
@@ -44,6 +44,34 @@ struct AppleContractTests {
             }
         }
         #expect(covered == Set(AppleRoute.all))
+    }
+
+    @Test func forecastRequiresNativeDisplayAtDispatchAndOnPairedDevice() throws {
+        let rows = try cases()
+        let row = try #require(rows.first { $0["name"] == .string("apple.weather.forecast") })
+        let op = try #require(row["connector"]?["operations"]?.list.first)
+        let route = try #require(AppleRoute.resolve(op, caller: "view"))
+        #expect(route.callers == ["view", "widget"])
+        #expect(route.accepts(input: .object([:])))
+        #expect(!route.accepts(input: .object(["resource": .string("apple")])))
+        func check(_ caller: String, _ input: CJ = .object([:])) throws {
+            try AppleInvocation(workspace: UUID(), origin: UUID(), host: nil, approver: nil,
+                target: UUID(), area: UUID(), project: nil, component: "demo", installation: UUID(),
+                binding: UUID(), generation: UUID(), resource: "selected", profile: "apple.weather",
+                operation: "forecast", input: input, mutation: false, caller: caller).checkEnvelope()
+        }
+        for caller in ["view", "widget"] {
+            try check(caller)
+            #expect(throws: AppleFailure.invalid) { try check(caller, .object(["latitude": .number(0)])) }
+        }
+        for caller in ["agent", "automation", "script", "View", "unknown"] {
+            #expect(!HostContract.permits(op, caller))
+            #expect(throws: AppleFailure.invalid) { try check(caller) }
+            var invalid = try #require(op.objectValue)
+            invalid["availability"] = .array([.string("view"), .string(caller), .string("widget")])
+            #expect(!HostContract.permits(.object(invalid), "view"))
+            #expect(!HostContract.permits(.object(invalid), "widget"))
+        }
     }
 
     @Test func descriptorsCannotExpandCallersOrChangeEffects() throws {

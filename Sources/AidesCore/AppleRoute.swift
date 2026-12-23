@@ -49,7 +49,7 @@ package struct AppleRoute: Sendable, Hashable {
         add("apple.dictionary", ["lookup"], "read", ["read"], ["view", "agent"])
         add("apple.translation", ["availability", "translate"], "read", ["read"], ["view", "agent"])
         add("apple.translation", ["download"], "execute", ["execute", "outbound"], ["view"])
-        add("apple.weather", ["forecast"], "read", ["read", "outbound"], ["view", "agent", "widget"])
+        add("apple.weather", ["forecast"], "read", ["read", "outbound"], ["view", "widget"])
         add("apple.pages", ["templates", "inspect"], "read", ["read", "execute"], ["view", "agent"])
         add("apple.pages", ["create"], "create", ["create", "execute"], ["view", "agent"])
         add("apple.pages", ["open"], "execute", ["read", "execute"], ["view"])
@@ -108,6 +108,14 @@ package struct AppleRoute: Sendable, Hashable {
               op["connection"] == nil, op["verification"] == nil, op["output"]?["type"] == .string("object"),
               let schema = op["input"], schema["type"] == .string("object"), acceptsSchema(schema, depth: 0)
         else { return nil }
+        // The native panel alone supplies attribution and unmodified alerts.
+        // The selected location and units are part of the device grant.
+        if route.profile == "apple.weather" {
+            guard schema["properties"] == nil || schema["properties"] == .object([:]),
+                  schema["required"] == nil || schema["required"] == .array([]),
+                  schema["default"] == nil || schema["default"] == .object([:]),
+                  schema["enum"] == nil else { return nil }
+        }
         return route
     }
 
@@ -159,7 +167,8 @@ package struct AppleRoute: Sendable, Hashable {
     /// lease. Each adapter checks its own operation-specific field types,
     /// object identity and current OS permission before accessing the service.
     package func accepts(input: ComponentJSON) -> Bool {
-        input.objectValue != nil && Self.acceptsValue(input, depth: 0)
+        if profile == "apple.weather" { return input == .object([:]) }
+        return input.objectValue != nil && Self.acceptsValue(input, depth: 0)
     }
 
     private static func acceptsValue(_ value: ComponentJSON, depth: Int, resource: Bool = false) -> Bool {
