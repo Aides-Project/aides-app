@@ -52,6 +52,7 @@ final class ComponentProcess: Sendable {
         (allow sysctl-read (sysctl-name "hw.ncpu" "hw.logicalcpu" "hw.activecpu" "kern.osrelease"))
         """
 
+    private let deadline: ContinuousClock.Instant
     private let byteLimit: Int
     private let pid: pid_t
     private let input: FileHandle
@@ -71,6 +72,8 @@ final class ComponentProcess: Sendable {
         guard !gitSnapshot || (directory != nil && GitTool.programs.contains(program))
         else { throw ComponentAdapterError.denied }
         guard !formatWorker || directory == nil else { throw ComponentAdapterError.denied }
+        guard timeout > .zero else { throw ComponentAdapterError.limit }
+        deadline = ContinuousClock.now + timeout
         byteLimit = (formatWorker ? 66 : 4) << 20
         let feed = Pipe(), stream = Pipe()
         input = feed.fileHandleForWriting
@@ -95,11 +98,11 @@ final class ComponentProcess: Sendable {
             profile += "\n" + (gitSnapshot ? Self.gitSnapshot : Self.folder)
         }
         command += ["-p", profile, program] + arguments
+        guard ContinuousClock.now < deadline else { throw ComponentAdapterError.limit }
         pid = try Self.launch(command, directory, feed.fileHandleForReading.fileDescriptor,
                               stream.fileHandleForWriting.fileDescriptor, formatWorker, gitSnapshot)
         try? feed.fileHandleForReading.close()
         try? stream.fileHandleForWriting.close()
-        let deadline = ContinuousClock.now + timeout
         var clock = mach_timebase_info_data_t()
         mach_timebase_info(&clock)
         let maxMemory: UInt64 = (formatWorker ? 384 : 96) << 20
@@ -193,6 +196,8 @@ final class ComponentProcess: Sendable {
         try Task.checkCancellation()
         try state.withLock { state in
             if let failure = state.failure { throw failure }
+            // A fast child can exit before the first watchdog tick.
+            guard ContinuousClock.now < deadline else { throw ComponentAdapterError.limit }
             state.bytes += n
             guard state.bytes <= byteLimit else { throw ComponentAdapterError.limit }
         }
@@ -256,7 +261,10 @@ final class ComponentProcess: Sendable {
                 state.exit = signal == 0 ? (status >> 8) & 255 : 128 + signal
                 return state.exit
             }
-            if let status { return status }
+            if let status {
+                try budget(0)
+                return status
+            }
             try await Task.sleep(for: .milliseconds(5))
         }
     }

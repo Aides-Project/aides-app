@@ -142,6 +142,13 @@ struct GitHostTests {
         #expect(try await gateway.call("status")["data"]?["reason"] == .string("detached"))
     }
 
+    @Test(arguments: [Duration.zero, .milliseconds(-1)])
+    func rejectsExpiredBudgetBeforeResolvingExecutable(_ timeout: Duration) {
+        #expect(throws: ComponentAdapterError.limit) {
+            try ComponentProcess(program: "", timeout: timeout)
+        }
+    }
+
     @Test func rejectsUntrustedPathsAndConfiguration() async throws {
         let repo = try Repository()
         defer { repo.remove() }
@@ -181,6 +188,8 @@ struct GitHostTests {
         #expect(!FileManager.default.fileExists(atPath:marker.path))
         await #expect(throws: ComponentAdapterError.limit) { try await read.tool.run(["status"],limit:1) }
         await #expect(throws: ComponentAdapterError.limit) { try await read.tool.run(["status"],timeout:.zero) }
+        await #expect(throws: ComponentAdapterError.limit) { try await read.tool.run(["status"],timeout:.milliseconds(-1)) }
+        await #expect(throws: ComponentAdapterError.limit) { try await read.tool.run(["status"],timeout:.nanoseconds(1)) }
         await #expect(throws: ComponentAdapterError.denied) {
             try await GitRead(snapshot:copy,alias:"test",check:{ throw ComponentAdapterError.denied })
         }
