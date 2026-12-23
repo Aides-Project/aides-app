@@ -203,7 +203,7 @@ private struct ComponentBindingEditor: View {
     private var metricOnly: Bool { ComponentCellMetric.resource(in: connector) != nil }
     private var systemAccess: Bool { kind == "connector" && SystemSelection.operation(in: connector) != nil }
     private var invalidSystemAccess: Bool {
-        systemAccess && !draft.canSaveSystem(profiles: workspace.files.board.profiles)
+        systemAccess && !draft.canSaveSystem(profiles: workspace.systemMonitorProfiles)
     }
     private var offersFilePicker: Bool {
         connector?.items("operations").contains { op in
@@ -480,7 +480,7 @@ extension ComponentClient {
     func bindingSource(_ row: ComponentJSON, workspace: Workspace? = nil) -> String {
         if let workspace, let target = systemTarget(for: row) {
             let label = workspace.deviceLabel(target.device)
-            return target.available(in: workspace.files.board.profiles) ? label : label + " · " + L10n.text("Unavailable")
+            return target.available(in: workspace.systemMonitorProfiles) ? label : label + " · " + L10n.text("Unavailable")
         }
         guard row.text("kind") == "connector" else {
             let page = pagePresentation(row)

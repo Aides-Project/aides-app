@@ -1,6 +1,14 @@
 import AidesCore
 import SwiftUI
 
+extension Workspace {
+    /// Local revocation takes effect before registration reaches the host.
+    /// Never count an obsolete board row as consent from this Mac.
+    var systemMonitorProfiles: [DeviceProfile] {
+        files.board.profiles.filter { $0.id != deviceID || $0.systemGrant == files.systemGrant }
+    }
+}
+
 extension SystemSelection {
     static func operation(in definition: ComponentJSON?) -> ComponentJSON? {
         definition?.items("operations").first { operation in
@@ -62,7 +70,7 @@ struct ComponentSystemPicker: View {
     let workspace: Workspace
     @Binding var draft: BindingDraft
 
-    private var profiles: [DeviceProfile] { workspace.files.board.profiles }
+    private var profiles: [DeviceProfile] { workspace.systemMonitorProfiles }
 
     var body: some View {
         let choices = SystemSelection.choices(profiles)
