@@ -8,6 +8,25 @@ struct AppleRouteTests {
         let effects, callers: Set<String>
     }
 
+    @Test func negotiateAppleIndependentlyOfLegacyHostAndPageVersions() {
+        let apple = ComponentJSON.object(["apple": .number(1)])
+        let legacy = ComponentJSON.object(["file": .number(1)])
+        let old = HostCapability.capabilities(for: "0.8.0")
+        #expect(old["apple"] == nil)
+        #expect(HostCapability.accepts(legacy, advertised: old))
+        #expect(!HostCapability.accepts(apple, advertised: old))
+        for version in ["0.7.999", "0.8.1-rc.1", "0.8.01", "0.8.1.0", "1..0.0"] {
+            #expect(!HostCapability.accepts(apple, advertised: HostCapability.capabilities(for: version)))
+        }
+        for version in ["0.8.1", "0.8.2", "0.10.0", "1.0.0"] {
+            let advertised = HostCapability.capabilities(for: version)
+            #expect(HostCapability.accepts(apple, advertised: advertised))
+            #expect(HostCapability.accepts(legacy, advertised: advertised))
+            #expect(!HostCapability.accepts(.object(["apple": .number(2)]), advertised: advertised))
+            #expect(!HostCapability.accepts(.object(["apple.files": .number(1)]), advertised: advertised))
+        }
+    }
+
     @Test func sdkRouteParity() throws {
         let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .appending(path: "Fixtures/ComponentContract/apple-routes.json")

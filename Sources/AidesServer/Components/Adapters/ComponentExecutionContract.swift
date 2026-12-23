@@ -59,7 +59,20 @@ enum ComponentExecutionContract {
                         effects.contains("outbound"), at + "/url")
         }
         switch adapter {
-        case "host": try HostContract.validate(operation, minimum:minimum, path:path)
+        case "host":
+            try HostContract.validate(operation, minimum:minimum, path:path)
+            if e["capability"] == .string("apple") {
+                // A binding has a single device-owned source grant. Different
+                // profiles require separate connectors and explicit selection.
+                let slots = connector["resources"]?.list.filter { $0["id"] == .string("apple") }
+                try require(slots == [.object(["id": .string("apple"), "type": .string("resource")])],
+                            path + "/resources")
+                let operations = connector["operations"]?.list ?? []
+                try require(operations.allSatisfy { sibling in
+                    let execution = sibling["execution"]
+                    return execution?["capability"] != .string("apple") || execution?["profile"] == e["profile"]
+                }, at + "/profile")
+            }
         case "http":
             if let check = operation["verification"] { try ComponentDelivery.checkDescriptor(check) }
             let method = e["method"]?.text ?? ""
