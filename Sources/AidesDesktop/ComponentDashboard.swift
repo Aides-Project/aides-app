@@ -39,7 +39,7 @@ struct AreaDashboard: View {
                       let selected = client.pages("view").first(where: { $0.fieldID == id }),
                       let page = client.filesPage(selected) {
                 FileLocationsPanel(workspace:workspace,client:client,binding:selected,page:page,
-                                   configure:{ show(.areaSettings) }) {
+                                   configure:{ show(.areaSettings) },showSource:{ show(.component($0)) }) {
                     ScrollViewReader { proxy in
                         ScrollView { panel(selected,scroll:proxy) }
                     }

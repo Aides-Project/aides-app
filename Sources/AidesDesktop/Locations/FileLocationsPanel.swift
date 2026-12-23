@@ -8,6 +8,7 @@ struct FileLocationsPanel<Organizer: View>: View {
     let binding: ComponentJSON
     let page: FilesPage
     let configure: () -> Void
+    let showSource: (String) -> Void
     @ViewBuilder let organizer: () -> Organizer
     @ViewState private var organizing = false
 
@@ -26,7 +27,8 @@ struct FileLocationsPanel<Organizer: View>: View {
                       let area = client.area, let device = session.device,
                       client.catalog?["workspaceID"] == .string(id.uuidString) {
                 let scope = LocationScope(workspace:id,area:area,project:client.project)
-                LocationsContent(workspace:workspace,title:client.entryTitle(binding),configure:configure) {
+                LocationsContent(workspace:workspace,title:client.entryTitle(binding),configure:configure,
+                                 showSource:showSource) {
                     FileLocationSession(scope:scope,client:client,device:device,connected:{
                         ChatSession(workspace) == session && workspace.currentWorkspaceID == id &&
                             client.filesPage(binding) == page
@@ -48,6 +50,7 @@ struct LocationsContent: View {
     let workspace: Workspace
     let title: String
     let configure: () -> Void
+    var showSource: ((String) -> Void)? = nil
     let makeSession: () -> FileLocationSession
     @ViewState private var model: FileLocationSession?
     @Environment(\.desktopTypography) private var typography
@@ -71,7 +74,7 @@ struct LocationsContent: View {
                             if !compact { Divider() }
                             if let directory = model.directory {
                                 FileLocationBrowser(workspace:workspace,model:model,directory:directory,
-                                                    compact:compact,configure:configure)
+                                                    compact:compact,configure:configure,showSource:showSource)
                             } else if !compact {
                                 VStack(spacing:10) {
                                     Image(systemName:"folder").desktopUIFont(.largeTitle)
@@ -224,6 +227,7 @@ extension FileLocation {
         case .webdav: "WebDAV"
         case .googledrive: "Google Drive"
         }
+        if provider == .host, let device, workspace.files.board.host == device { return workspace.deviceLabel(device) }
         return [source,device.map { workspace.deviceLabel($0) },account].compactMap { $0 }.joined(separator:" · ")
     }
 
