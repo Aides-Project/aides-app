@@ -100,7 +100,8 @@ extension ComponentInvocation {
             if let connection = model.connection { target += " · " + String(connection.uuidString.prefix(8)) }
             if let reviewer = basis.reviewer, !model.provider.isLocal { target += " · Local review " + reviewer.identifier }
             target += "\n" + (op["id"] == .string("find") ? "Up to five senders, dates, subjects and references" :
-                op["id"] == .string("extract") ? "Selected message excerpt" : "Status only")
+                op["id"] == .string("extract") ? "Selected message excerpt" :
+                op["id"] == .string("draft") ? "Status and one-turn draft reference" : "Status only")
         }
         let origin = state.devices?.profiles.first(where: { $0.id == device })?.alias ?? device.uuidString
         return origin + " → " + ProcessInfo.processInfo.hostName + "\n" + target
@@ -132,7 +133,9 @@ extension OperationGateway {
             guard turn.active(request.taskID,in:state),
                   turn.permits(binding.id,operation:operation,input:input) else { throw ComponentAdapterError.denied }
         } else if ContentUse.mail(execution) {
-            guard operation == "find" else { throw ComponentAdapterError.denied }
+            guard operation == "find" || (binding.entry == "gmailagent" &&
+                execution["profile"]?["id"] == .string("gmailagent") && operation == "draft" &&
+                (try? GmailMCPMail.proposal(input)) != nil) else { throw ComponentAdapterError.denied }
         }
         if LogHost.extract(execution) {
             guard local, request.deviceID == state.devices?.host, let reference = input["reference"]?.stringValue,
