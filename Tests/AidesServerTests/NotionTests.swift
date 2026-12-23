@@ -197,6 +197,72 @@ struct NotionTests {
         try mode("rename")
         await #expect(throws: ComponentAdapterError.conflict) { try await call("query", filter) }
         try mode("")
+        let version = try #require(snapshot["version"])
+        func propose(_ operation: String, _ input: [String:CJ]) async throws -> UUID {
+            let key = UUID()
+            let proposal = try await call(operation,input,key:key)
+            #expect(proposal["status"] == .string("waiting"))
+            let review = try #require(proposal["review"]?["arguments"]?.stringValue)
+            let approved = try JSONDecoder().decode(CJ.self, from: Data(review.utf8))
+            #expect(approved == .object(input))
+            return key
+        }
+        func approved(_ op: String, _ input: [String:CJ]) async throws -> CJ {
+            let key = try await propose(op, input)
+            let receipt = try #require(try await call("approve", key:key)["data"])
+            #expect(receipt["status"] == .string("verified"))
+            return try #require(receipt["items"]?.list.first)
+        }
+        let append: [String:CJ] = ["resource":.string(page),"version":version,"type":.string("to_do"),"text":.string("Review")]
+        let refusal = try await propose("append", append)
+        #expect(try await call("approve", key:refusal, allow:false)["status"] == .string("denied"))
+        let stale = try await propose("append", append.merging(["version":.string("stale")]) { $1 })
+        await #expect(throws: ComponentAdapterError.conflict) { try await call("approve",key:stale) }
+        let edit: [String:CJ] = ["resource":.string(page),"version":version,"type":.string("to_do"),"text":.string("Reviewed"),
+                                "id":.string(uid(7)),"old":.string("Child")]
+        let staleBlock = try await propose("editblock", edit)
+        try mode("concurrent")
+        await #expect(throws: ComponentAdapterError.conflict) { try await call("approve",key:staleBlock) }
+        try mode("")
+        let formatted = edit.merging(["id":.string(uid(8)),"type":.string("paragraph"),"old":.string("Bold")]) { $1 }
+        let refused = try await propose("editblock", formatted)
+        await #expect(throws: ComponentAdapterError.conflict) { try await call("approve",key:refused) }
+        let property = filter.merging(["version":version,"id":.string(uid(9)),"old":.string("false"),"value":.string("true")]) { $1 }
+        for flag in ["rename","moved-record"] {
+            let pending = try await propose("editproperty", property)
+            try mode(flag)
+            if flag == "rename" {
+                await #expect(throws: ComponentAdapterError.conflict) { try await call("approve",key:pending) }
+            } else {
+                await #expect(throws: ComponentAdapterError.denied) { try await call("approve",key:pending) }
+            }
+            try mode("")
+        }
+        let foreign = try await propose("editproperty", property.merging(["id":.string(uid(99))]) { $1 })
+        await #expect(throws: ComponentAdapterError.denied) { try await call("approve",key:foreign) }
+        #expect(try await approved("editblock",edit)["title"] == .string("☑ Reviewed"))
+        #expect(try await approved("editproperty",property)["value"] == .string("true"))
+        let notes = richFilter.merging(["version":version,"id":.string(uid(9)),"old":.string("Alpha"),"value":.string("Beta")]) { $1 }
+        #expect(try await approved("editproperty",notes)["value"] == .string("Beta"))
+        for (op,target) in [("createpage",page),("createrecord",source)] {
+            let creation: [String:CJ] = ["resource":.string(target),"version":version,"title":.string("Same")]
+            let created = try await approved(op,creation)
+            #expect(created["title"] == .string("Same"))
+            #expect(created["id"] != .string(uid(1)))
+        }
+        #expect(try await approved("append",append)["title"] == .string("☐ Review"))
+        let paragraph = append.merging(["type":.string("paragraph"),"text":.string("Check result")]) { $1 }
+        let lost = try await propose("append", paragraph)
+        try mode("lost")
+        await #expect(throws: ComponentAdapterError.unknown) { try await call("approve",key:lost) }
+        #expect(try await call("append",paragraph,key:lost)["status"] == .string("unknown"))
+        try mode("")
+        let observed = try #require(try await call("blocks",selected)["data"]?["items"]?.list)
+        #expect(observed.filter { $0["title"] == .string("Check result") }.count == 1)
+        let activity = try String(contentsOf:calls,encoding:.utf8).split(separator:"\n")
+        #expect(activity.filter { $0.hasPrefix("PATCH") }.count == 5)
+        #expect(activity.filter { $0.hasPrefix("POST /v1/pages") }.count == 2)
+        #expect(!activity.contains(where: { $0.contains(uid(99)) || $0.contains(uid(12)) }))
         _ = try await manage("disconnect", ["connection":.id(id)])
         await #expect(throws: (any Error).self) { try await call("page", selected) }
     }
