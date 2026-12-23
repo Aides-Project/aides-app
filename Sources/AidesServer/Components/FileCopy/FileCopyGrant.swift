@@ -118,8 +118,9 @@ struct FileCopyGrant: Sendable {
     }
 
     func involves(_ bindings: Set<UUID>) -> Bool {
-        [scope.plan.source,scope.plan.target].contains {
-            bindings.contains($0.binding) || bindings.contains($0.page)
+        [scope.source,scope.target].contains { endpoint in
+            bindings.contains(endpoint.binding.id) ||
+                endpoint.operations.values.contains { bindings.contains($0.page.id) }
         }
     }
 
@@ -173,9 +174,22 @@ extension ServerState {
         }
     }
 
-    mutating func revokeCopyApprovals(_ bindings: Set<UUID>) {
+    mutating func revokeFileLocations(_ bindings: Set<UUID>) {
         guard !bindings.isEmpty else { return }
-        for (id, grant) in context.copyApprovals where grant.involves(bindings) {
+        context.fileLocationTickets.revoke(bindings)
+        revokeCopyApprovals(bindings)
+    }
+
+    mutating func revokeCopyApprovals(_ bindings: Set<UUID>, device: UUID? = nil) {
+        guard !bindings.isEmpty || device != nil else { return }
+        for (id, grant) in context.copyApprovals {
+            let scope = grant.scope
+            let participant = device.map { idToRevoke in
+                idToRevoke == scope.origin || idToRevoke == scope.host ||
+                idToRevoke == scope.source.location.device || idToRevoke == scope.target.location.device ||
+                idToRevoke == components.fileCopies?[id]?.approver
+            } ?? false
+            guard participant || grant.involves(bindings) else { continue }
             context.copyApprovals[id] = nil
             guard let row = components.fileCopies?[id], row.seal == grant.seal else { continue }
             // Once the destination has been dispatched, never promise that it did not write.

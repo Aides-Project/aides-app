@@ -19,7 +19,13 @@ import Testing
         try await pairedHost(.pdf)
     }
 
+    @Test(.enabled(if:ProcessInfo.processInfo.environment["AIDES_FILES_DEVICE_ZIP"] != nil))
+    func pairedDeviceCopiesUseTheGrantedRoots() async throws {
+        try await pairedHost(.device)
+    }
+
     private enum Fixture: String {
+        case device = "AIDES_FILES_DEVICE_ZIP"
         case files = "AIDES_FILES_ZIP"
         case pdf = "AIDES_PAGE_PICKER_PDF"
     }
@@ -70,7 +76,7 @@ import Testing
             let credential: AccountCredential = try await bootstrap.post(["pair"],body:["name":name,"code":try helper(["invite"])])
             return ServerClient(endpoint:bootstrap.endpoint,credential:credential,requests:ConnectionRequests(revoked:{}))
         }
-        let local = try await pair("Host"), remote = try await pair("Receiver")
+        let local = try await pair("Host"), remote = try await pair(fixture == .device ? "Host" : "Receiver")
         let host = try #require(local.credential?.deviceID), device = try #require(remote.credential?.deviceID)
         try #require(host != device)
         let area = UUID()
@@ -152,6 +158,13 @@ import Testing
             }
             let output = try await invoke(action,ComponentPage.parameters(action,state:fields,row:.null),automatic:false)
             return try ComponentFileCopy(output,selected:row,epoch:view.epoch,host:host,device:device)
+        }
+        if fixture == .device {
+            _ = try await bind(["list","read","transfer"])
+            try await exerciseDeviceCopy(original:original,copies:copies,admin:admin,
+                local:local,remote:remote,workspace:workspace,area:area,host:host,device:device,
+                installation:installation,generation:try #require(install["generation"]))
+            return
         }
         let restricted = try await bind(["list","read"])
         do { _ = try await prepare(restricted); Issue.record("No transfer grant") }

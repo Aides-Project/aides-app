@@ -124,6 +124,9 @@ struct ComponentRegistry: Sendable {
         if state.installed == nil { state.installed = [:] }
         state.installed?[id] = record
         if automatic { return record }
+        if previous != nil {
+            state.revokeFileLocations(Set((state.bindings ?? []).filter { $0.component == id }.map(\.id)))
+        }
         for i in (state.bindings ?? []).indices where state.bindings?[i].component == id {
             if let binding = state.bindings?[i] { state.retireSyncs(binding: binding.id) }
             state.bindings?[i].enabled = false
@@ -151,7 +154,10 @@ extension ServerState {
             guard old.area == proposal.area, old.component == proposal.component, old.id == proposal.id,
                   old.kind == proposal.kind, old.entry == proposal.entry, old.version == proposal.version else { throw Abort(.conflict) }
         }
-        if existing != nil { retireSyncs(binding: proposal.id) }
+        if existing != nil {
+            revokeFileLocations([proposal.id])
+            retireSyncs(binding: proposal.id)
+        }
         var binding = proposal
         binding.version = (existing?.version ?? 0) + 1
         binding.generation = reservedGeneration ?? UUID()

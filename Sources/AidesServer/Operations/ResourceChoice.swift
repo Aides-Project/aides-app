@@ -148,6 +148,8 @@ struct ResourceChoice: Sendable {
 
 extension ServerState {
     mutating func revokeResourceChoices(for device: UUID) {
+        context.fileLocationTickets.revoke(device: device)
+        revokeCopyApprovals([], device: device)
         context.appleChoices = context.appleChoices.filter { _, choice in
             choice.invocation.origin != device && choice.invocation.target != device && choice.expires > .now
         }
