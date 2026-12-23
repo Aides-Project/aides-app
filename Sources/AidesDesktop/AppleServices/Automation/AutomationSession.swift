@@ -73,9 +73,11 @@ final class AutomationSession {
     }
 
     @discardableResult
-    private func send(_ command: AutomationCommand, _ parameters: [String: D], evidence: Bool = true) throws -> AEReply {
+    private func send(_ command: AutomationCommand, _ parameters: [String: D], evidence: Bool = true,
+                      pin: AutomationFile? = nil) throws -> AEReply {
         guard !finished else { throw AppleFailure.revoked }
         try preflight(command.changesState || (unconfirmed && !readBack))
+        if let pin { try files.require(pin, target: target) }
         if command.changesState {
             unconfirmed = true
             readBack = false
@@ -166,9 +168,8 @@ final class AutomationSession {
     private func encode(_ value: AEValue, for field: AEField) throws -> D {
         switch (field, value) {
         case let (.value, .formula(formula)):
-            guard target == .numbers, operation == "formula", formula.hasPrefix("="),
-                  !formula.contains(where: { $0.isNewline }) else { throw AppleFailure.invalid }
-            return try D.aeText(formula, limit: 2048)
+            guard target == .numbers, operation == "formula" else { throw AppleFailure.unauthorized }
+            return try Self.formula(formula)
         case let (.value, .text(text)):
             guard !["=", "-", "+", "@"].contains(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1)) else {
                 throw AppleFailure.invalid
@@ -207,8 +208,45 @@ final class AutomationSession {
         }
     }
 
-    private func allowsWrite(_ field: AEField) -> Bool {
-        switch field {
+    /// Even an approved formula operation cannot introduce URLs, external
+    /// references, scripting, arbitrary functions, or an unbounded expression.
+    /// The Numbers adapter independently checks each referenced cell's scope.
+    static func formula(_ value: String) throws -> D {
+        guard value.utf8.count <= 2048, value.first == "=", value.count > 1 else { throw AppleFailure.invalid }
+        let allowed = ["SUM", "MIN", "MAX", "COUNT", "AVERAGE", "ABS", "ROUND", "IF", "PRODUCT"]
+        var depth = 0
+        var token = ""
+        for character in value.dropFirst().uppercased() + " " {
+            if character.isASCII, character.isLetter || character.isNumber || character == "$" {
+                token.append(character)
+                continue
+            }
+            guard " +-*/^():.,%<>=;".contains(character) else { throw AppleFailure.invalid }
+            if !token.isEmpty {
+                if character == "(" {
+                    guard allowed.contains(token) else { throw AppleFailure.invalid }
+                } else {
+                    guard token.allSatisfy(\.isNumber) ||
+                            token.range(of: #"^\$?[A-Z]{1,3}\$?[1-9][0-9]{0,5}$"#, options: .regularExpression) != nil
+                    else { throw AppleFailure.invalid }
+                }
+                token = ""
+            }
+            if character == "(" { depth += 1 }
+            if character == ")" { depth -= 1 }
+            guard (0...16).contains(depth) else { throw AppleFailure.invalid }
+        }
+        guard depth == 0, !value.contains("::") else { throw AppleFailure.invalid }
+        return try D.aeText(value)
+    }
+
+    private func allowsWrite(_ field: AEField, of object: AEObject) -> Bool {
+        if field == .name && object.kind != .sheet && object.kind != .table { return false }
+        if field == .value && object.kind != .cell { return false }
+        if [.baseLayout, .titleShowing, .bodyShowing, .skipped, .presenterNotes].contains(field)
+            && object.kind != .slide { return false }
+        if field == .activeSheet && object != document { return false }
+        return switch field {
         case .file, .documentTheme, .documentTemplate: false
         case .bodyText, .objectText: ["create", "replace", "paragraph", "text", "page", "section", "addslide"].contains(operation)
         case .font, .size: ["create", "style", "paragraph", "text"].contains(operation)
@@ -230,7 +268,7 @@ final class AutomationSession {
             try checkedNote(object, writing: true)
         } else {
             try mutable(object)
-            guard allowsWrite(field) else { throw AppleFailure.unauthorized }
+            guard allowsWrite(field, of: object) else { throw AppleFailure.unauthorized }
         }
         try send(.set, ["----": D.aeReference(object.property(field)), "data": encode(value, for: field)])
     }
@@ -280,7 +318,9 @@ final class AutomationSession {
             for (field, value) in properties { encoded[field.rawValue] = try encode(value, for: field) }
             fields["prdt"] = try D.aeRecord(encoded)
         }
-        let reply = try send(.make, fields)
+        let image: AutomationFile?
+        if case let .image(url) = properties[.file] { image = .image(url) } else { image = nil }
+        let reply = try send(.make, fields, pin: image)
         let object = try parent.child(type, reply.selector(type))
         if type == .document {
             guard object.id != nil else { throw AppleFailure.unknown }
@@ -293,8 +333,7 @@ final class AutomationSession {
     func open(_ copy: URL) throws -> AEObject {
         guard target.nativeExtension != nil, document == nil,
               !["templates", "next", "previous", "stop"].contains(operation) else { throw AppleFailure.unauthorized }
-        try files.require(.document(copy), target: target)
-        let result = try send(.open, ["----": D.aeList([D(fileURL: copy)])])
+        let result = try send(.open, ["----": D.aeList([D(fileURL: copy)])], pin: .document(copy))
         let object = try AEObject.application.child(.document, result.selector(.document))
         guard let id = object.id, try metadata(.id, object).text() == id,
               try metadata(.file, object).url().standardizedFileURL.path == copy.standardizedFileURL.path,
@@ -310,8 +349,7 @@ final class AutomationSession {
               !["open", "inspect", "export", "present", "next", "previous", "stop"].contains(operation) else {
             throw AppleFailure.unauthorized
         }
-        try files.require(.output(output), target: target)
-        try send(.save, ["----": D.aeReference(document), "kfil": D(fileURL: output)])
+        try send(.save, ["----": D.aeReference(document), "kfil": D(fileURL: output)], pin: .output(output))
         guard try metadata(.file, document).url().standardizedFileURL.path == output.standardizedFileURL.path,
               try !metadata(.modified, document).bool() else { throw AppleFailure.unknown }
     }
@@ -321,7 +359,6 @@ final class AutomationSession {
         let details = try format.details(target)
         guard terms.contains(details.code),
               (details.suffix ?? "") == output.pathExtension.lowercased() else { throw AppleFailure.unsupported }
-        try files.require(.output(output), target: target)
         let command: AutomationCommand
         var options: [String: D]
         switch target {
@@ -340,7 +377,8 @@ final class AutomationSession {
         }
         guard terms.isSuperset(of: options.keys) else { throw AppleFailure.unsupported }
         try send(command, ["----": D.aeReference(document), target == .keynote ? "kfil" : "pfil": D(fileURL: output),
-                           "exft": D(enumCode: automationCode(details.code)), "expr": D.aeRecord(options)])
+                           "exft": D(enumCode: automationCode(details.code)), "expr": D.aeRecord(options)],
+                 pin: .output(output))
     }
 
     func show(_ note: AEObject) throws {
