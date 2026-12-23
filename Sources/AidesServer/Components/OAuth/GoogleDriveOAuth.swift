@@ -46,6 +46,7 @@ struct GoogleDriveAgentReview: Sendable {
     let agentClient: Bool
     let regionalAccess: Bool
     let adminAccess: Bool
+    var pickerEnabled = false
 
     func validate(now: Date = .now) throws {
         let registration = GoogleDriveReview(clientID:clientID,standardTier:standardTier,

@@ -139,7 +139,11 @@ actor OAuthCoordinator {
         if let purpose = GoogleDrivePurpose(rawValue:provider.id) {
             row["drivePurpose"] = .string(purpose.rawValue)
             row["externalScopes"] = .array(GoogleDrivePurpose.providerScopes.map(CJ.string))
-            if purpose == .view { row["pickerEnabled"] = .bool(GoogleDriveOAuth.reviewed?.pickerEnabled == true) }
+            let picker = purpose == .view ? GoogleDriveOAuth.reviewed?.pickerEnabled : GoogleDriveAgentReview.installed?.pickerEnabled
+            row["pickerEnabled"] = .bool(picker == true)
+            if purpose == .agent, picker == true, let client = try? GoogleDrivePicker.reviewedAgentClient() {
+                row["pickerClientID"] = .string(client)
+            }
         }
         if let service = provider.standard {
             // The UI reviews the exact provider scope, not only the local

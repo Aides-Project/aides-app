@@ -83,6 +83,23 @@ class Peer(http.server.BaseHTTPRequestHandler):
         if self.headers["Host"] == "oauth2.googleapis.com":
             assert self.headers.get("Authorization") is None and self.command == "POST"
             params = urllib.parse.parse_qs(raw.decode())
+            if scenario.startswith("agent-picker"):
+                assert self.path == "/token" and set(params) == {
+                    "client_id", "code", "code_verifier", "grant_type", "redirect_uri"
+                }
+                assert params["client_id"] == ["456-agent.apps.googleusercontent.com"]
+                assert params["code"] == ["synthetic-code"] and len(params["code_verifier"][0]) >= 43
+                assert params["grant_type"] == ["authorization_code"]
+                assert params["redirect_uri"] == ["http://127.0.0.1:50123/oauth/googledriveagent-picker"]
+                reply = dict(token_type="Bearer", expires_in=3600, access_token="temporary-agent-picker",
+                             scope="https://www.googleapis.com/auth/drive.file")
+                if scenario == "agent-picker-extra":
+                    reply["scope"] += " openid"
+                if scenario == "agent-picker-refresh":
+                    reply["refresh_token"] = "unexpected"
+                if scenario == "agent-picker-rejected":
+                    return self.reply(dict(error="invalid_grant"), 400)
+                return self.reply(reply)
             if scenario.startswith("drive"):
                 clients = {"123-human.apps.googleusercontent.com": "googledrive",
                            "456-agent.apps.googleusercontent.com": "googledriveagent"}
