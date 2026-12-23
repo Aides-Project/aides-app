@@ -73,7 +73,7 @@ struct AppleDesktopAdaptersTests {
                 #expect(Set(status.operations) == Set(AppleRoute.all.filter { $0.profile == profile }.map(\.operation)))
             case "apple.files":
                 #expect(status.access == .limited)
-                #expect(Set(status.operations).isSuperset(of: ["browse", "details", "download", "read", "create"]))
+                #expect(Set(status.operations).isSuperset(of: ["browse", "details", "download", "read", "create", "open", "preview", "reveal"]))
             default:
                 #expect(status.access == .unavailable)
                 #expect(status.operations.isEmpty)
@@ -101,8 +101,8 @@ struct AppleDesktopAdaptersTests {
                 await expectRefusal(registry, invocation(profile, read, selecting: selecting), .unavailable)
             }
         }
-        // No presenter is installed in the base file adapter.
-        let files = AppleServiceRegistry([AppleFilesAdapter()], session: { .interactive })
+        // A deliberately headless file adapter cannot offer presentation actions.
+        let files = AppleServiceRegistry([AppleFilesAdapter(presentation: nil)], session: { .interactive })
         for operation in ["preview", "open", "reveal", "grapher"] {
             await expectRefusal(files, invocation("apple.files", operation, selecting: true), .unsupported)
         }
