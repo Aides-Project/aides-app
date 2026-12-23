@@ -53,7 +53,10 @@ extension ModelGateway {
                     let text = try plan.context.reviewableText()
                     let review = LocalReview.context("Translate selected material with " + target.model.kind.rawValue,data:text)
                     let result = try await componentCall(review,limit:128,reviewer:reviewer,to:target,request:request,check:check)
-                    guard (try? LocalReview.validateDecision(result.text)) != nil else { throw ComponentAdapterError.denied }
+                    guard result.text.utf8.count <= 1024,
+                          (try? ComponentJSONDocument.decode(Data(result.text.utf8),path:"review",maxDepth:2))
+                            == .object(["allowed":.bool(true)]),
+                          (try? LocalReview.validateDecision(result.text)) != nil else { throw ComponentAdapterError.denied }
                 }
                 let result = try await componentCall(plan.context,limit:plan.spec.limit,reviewer:nil,to:target,request:request,check:check)
                 return try plan.result(result)

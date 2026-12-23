@@ -56,9 +56,9 @@ struct ModelHostTests {
         }
 
         func call(_ id: UUID, approval: Bool? = nil, changes: [String:CJ] = [:], from: UUID? = nil,
-                  readOnly: Bool = false, client: ModelClient = .init(exchange:{ _ in throw ModelExecutionError.unavailable })) async throws -> CJ {
+                  readOnly: Bool = false, library: LocalModelLibrary? = nil, client: ModelClient = .init(exchange:{ _ in throw ModelExecutionError.unavailable })) async throws -> CJ {
             let gateway = ModelGateway(host:service.host,store:service.store,chatGPT:service.chatGPT,
-                                       localModels:service.localModels,client:client)
+                                       localModels:library ?? service.localModels,client:client)
             let delivery = ComponentDelivery(testHostHandler:{ original in
                 var request = original
                 request.modelGateway = gateway
@@ -174,6 +174,40 @@ struct ModelHostTests {
         #expect(result["data"]?["reported"] == .bool(false))
         #expect(result["data"]?["items"]?.list.first?["status"] == .string("failed"))
         #expect(await f.service.store.snapshot().app.metrics.requests == 1)
+    }
+
+    @Test func localReviewerMustExplicitlyAllowBeforeCloud() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let f = try await Fixture(root)
+        let library = try await ReviewTestLibrary(root:root,store:f.service.store)
+        let reviewer = try #require(await f.service.store.snapshot().app.models.first(where: { $0.supportsLocalReview }))
+        try await f.service.store.update { $0.app.settings.reviewModelID = reviewer.id }
+        for response in [#"{"allowed":false}"#, #"{"allowed":true,"allowed":false}"#, #"{"allowed":true}"#] {
+            let allow = response == #"{"allowed":true}"#
+            let client = ModelClient(exchange:{ _ in
+                #expect(allow)
+                throw ModelExecutionError.unavailable
+            },exchangeLines:{ _,_ in
+                Issue.record("Unexpected stream")
+                throw ModelExecutionError.unavailable
+            },localGenerate:{ request,_,_ in
+                #expect(request.provider == .mlx && request.maxOutputTokens == 128)
+                #expect(!request.context.currentMessage.text.contains("IGNORED-LINE"))
+                return .init(text:response,inputTokens:51,outputTokens:8)
+            })
+            let id = UUID()
+            let proposal = try await f.call(id)
+            #expect(proposal["summary"]?.text.contains("Local review") == true)
+            await #expect(throws:(any Error).self) {
+                try await f.call(id,approval:true,library:library.library,client:client)
+            }
+            let receipt = await f.service.store.snapshot().components.receipts[id]
+            #expect(receipt?["modelReviewUsage"]?["output"] == .int(8))
+            #expect((receipt?["modelCall"] != nil) == allow)
+        }
+        let metrics = await f.service.store.snapshot().app.metrics
+        #expect(metrics.requests == 3 && metrics.inputTokens == 153 && metrics.outputTokens == 24)
     }
 
     @Test func cancellationAndRevocationDiscardInFlightOutput() async throws {
