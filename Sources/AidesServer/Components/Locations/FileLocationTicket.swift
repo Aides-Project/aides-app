@@ -53,10 +53,17 @@ struct ResolvedLocationItem: Equatable, Sendable {
             guard Self.leaf(token), let stamp = row["version"]?.stringValue, !stamp.isEmpty, stamp.utf8.count <= 1024,
                   ["folder","file","package"].contains(type), row["shortcut"] == nil,
                   row["remoteItem"] == nil else { throw ComponentAdapterError.invalid }
-            if provider == .onedrive {
-                guard OneDrive.validID(token),
+            if provider == .onedrive || provider == .googledrive {
+                let google = provider == .googledrive
+                guard (google ? GoogleDriveItem.valid(token) : OneDrive.validID(token)),
                       row["path"]?.stringValue?.utf8.elementsEqual((folder.isEmpty ? token : folder + "/" + token).utf8) == true
                 else { throw ComponentAdapterError.invalid }
+            }
+            if provider == .googledrive {
+                guard type != "package" else { throw ComponentAdapterError.invalid }
+                if row["downloadable"] != .bool(true) || size == nil {
+                    actions.subtract([.read, .preview])
+                }
             }
             object = token
             kind = type
