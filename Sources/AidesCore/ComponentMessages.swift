@@ -89,6 +89,15 @@ package struct ComponentMessages: Sendable {
         return result
     }
 
+    /// Only fixed host enums are translated. Provider data and resource
+    /// identities must never be interpreted as translation keys.
+    package static func driveLabels(_ profile: String) -> [String:[String]] {
+        guard profile == "googledrive" || profile == "onedrive" else { return [:] }
+        return ["status":["ok","empty","partial","restricted","rateLimited","unavailable","verified","pending","unknown"],
+                "kind":["external","managed","staged","directory"], "downloadable":["true","false"],
+                "type":profile == "onedrive" ? ["file","folder","version"] : ["file","folder"]]
+    }
+
     package func validate(pages: [ComponentJSON], manifest: ComponentJSON? = nil) throws {
         let modern = pages.filter { NativePresentation.localized($0) }
         if modern.isEmpty && tables.isEmpty { return }
@@ -106,6 +115,15 @@ package struct ComponentMessages: Sendable {
             for entry in manifest?[kind + "s"]?.arrayValue ?? [] {
                 if let id = entry["id"]?.stringValue {
                     labels += [kind + "." + id + ".name", kind + "." + id + ".description"]
+                }
+            }
+        }
+        for view in manifest?["views"]?.arrayValue ?? [] {
+            let required = (view["requires"]?.arrayValue ?? []).compactMap(\.stringValue).filter { $0.hasPrefix("connector:") }
+            let references = required.isEmpty ? (view["optionalRequires"]?.arrayValue ?? []).compactMap(\.stringValue) : required
+            for reference in references where reference.hasPrefix("connector:") {
+                for (key,values) in Self.driveLabels(String(reference.dropFirst("connector:".count))) {
+                    labels += values.map { "ui." + key + "." + $0 }
                 }
             }
         }

@@ -52,6 +52,7 @@ struct ComponentRenderer: View {
     var git: GitPage?
     var completedAppleWrite: String?
     var mailReplyMenu: MailReplyMenu?
+    var driveActions: ComponentDriveActions?
     var stagedMailRow: ComponentJSON?
     private struct Replacement {
         let action: String?
@@ -163,12 +164,13 @@ struct ComponentRenderer: View {
     }
 
     private func control(_ node: ComponentJSON, row: ComponentJSON, inForm: Bool) -> AnyView {
+        guard driveActions?.shows(node,page:page,row:row,data:data,fields:state) != false else { return AnyView(EmptyView()) }
         let title = page.localize(node.text("title"))
         let fields = node.strings("fields")
         let response = data[node.text("source")]
         let rows = ComponentPage.rows(response)
         let columns = fields.map {
-            let column = PageColumn($0, in:node, page:page)
+            let column = PageColumn($0, in:node, page:page, drive:driveActions)
             return git?.column(column,in:node) ?? column
         }
         let raw: String

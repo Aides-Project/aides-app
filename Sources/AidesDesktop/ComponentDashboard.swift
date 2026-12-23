@@ -257,6 +257,7 @@ struct PageReadBatch {
     static func load(_ page: ComponentPage, fields: ComponentJSON,
                      files: PageFileSources? = nil, only: Set<String>? = nil,
                      drive: ComponentDriveListing? = nil,
+                     driveActions: ComponentDriveActions? = nil,
                      invoke: (ComponentJSON) async throws -> ComponentJSON,
                      accept: (ComponentJSON) throws -> Bool,
                      purge: (String) -> Void) async throws -> Self {
@@ -267,6 +268,10 @@ struct PageReadBatch {
             try Task.checkCancellation()
             let id = source.fieldID
             guard only?.contains(id) != false, files?.shouldRead(id,fields:fields) != false else { continue }
+            if let driveActions {
+                guard driveActions.permitsSource(source) else { continue }
+                if id == "list", !driveActions.needsList(after:batch.data["browse"],fields:fields) { continue }
+            }
             if drive?.browse != source, let path = source["input"]?["query"]?.stringValue, path.hasPrefix("$state."),
                fields.text(String(path.dropFirst(7))).trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
                 batch.data[id] = .object(["items":.array([])])
@@ -279,8 +284,15 @@ struct PageReadBatch {
                     throw ServerError.response(status:403,message:L10n.text("Permission denied."))
                 }
                 guard try accept(response) else { break }
-                batch.data[id] = response["data"] ?? .null
-                batch.offers[id] = response.items("recordOffers")
+                let value = response["data"] ?? .null
+                if let driveActions {
+                    batch.data[id] = driveActions.projection(value,source:id,browse:batch.data["browse"],fields:fields)
+                } else {
+                    batch.data[id] = value
+                }
+                if driveActions?.mayOfferRecords(id,value:value,fields:fields) != false {
+                    batch.offers[id] = response.items("recordOffers")
+                }
             } catch {
                 try Task.checkCancellation()
                 if error is CancellationError { throw error }
@@ -460,7 +472,9 @@ struct ComponentPanel: View {
                     MailWidgetContent(counter:mail.counter,account:account,page:page,response:data[mail.counter.rawValue])
                 }
             } else if let page, !isMetric || canRead {
-                if inbox == nil && standaloneWriter == nil && !page.sources.isEmpty && !busy && message == nil &&
+                let driveActions = client.driveActions(binding)
+                let allowsEmptyMessage = driveActions == nil || ["ok","empty"].contains(data["browse"]?.text("status") ?? "")
+                if allowsEmptyMessage && inbox == nil && standaloneWriter == nil && !page.sources.isEmpty && !busy && message == nil &&
                     data.values.allSatisfy({ ComponentPage.rows($0).isEmpty }) {
                     Text(page.emptyMessage ?? L10n.text("No results")).foregroundStyle(.secondary)
                 }
@@ -494,6 +508,7 @@ struct ComponentPanel: View {
                                   openDay:dayAction,
                                   clearReceipt:clearReceipt, scroll:scroll, git:gitPage(page,data:data),
                                   completedAppleWrite:completedAppleWrite, mailReplyMenu:mailReplyMenu,
+                                  driveActions:driveActions,
                                   stagedMailRow:ComponentMailProfile(rawValue:binding.text("entry"))?.sending == true
                                     ? form.stagedMailRow(page) : nil)
                     .disabled(busy || waiting != nil || uncertain)
@@ -972,10 +987,12 @@ struct ComponentPanel: View {
             // The primary grant is resolved first. A denial may close the
             // editor before any dependent reads are scheduled.
             let listing = driveListing
+            let actions = client.driveActions(binding)
+            if actions?.canBrowse == false { throw ServerError.response(status:403,message:L10n.text("Permission denied.")) }
             let generation = drivePaging.generation
             var batch = try await PageReadBatch.load(loaded, fields: form.fields, files:files,
                 only:sources?.initial(on:loaded,fields:form.fields,continuing:opening != nil) ?? client.storageSources(loaded,binding:binding),
-                drive:listing, invoke: { source in
+                drive:listing, driveActions:actions, invoke: { source in
                 let first = try await invoke(source,row:.null,readOnly:true)
                 if account != nil, source.fieldID == "inbox", first["data"]?.text("status") == "restricted" {
                     form.purge(source.fieldID,on:loaded,inbox:true)
@@ -1123,7 +1140,9 @@ struct ComponentPanel: View {
             }
         }
         var input: ComponentJSON
+        let driveActions = client.driveActions(binding)
         if readOnly {
+            guard driveActions?.permitsSource(action) != false else { throw ComponentPage.Invalid.unsupported }
             input = try readInput ?? ComponentPage.parameters(action,state:form.fields,row:row)
         } else if isRSS {
             guard let rss, canRead, rss.reader.connector == client.rssConnector(for:binding) else { throw CancellationError() }
@@ -1131,6 +1150,8 @@ struct ComponentPanel: View {
             // Keep the standard pending approval and H4 flow. Never evaluate
             // external text or record values as declarative input expressions.
             _ = try form.begin(action.updating("input",nil),row:row,data:[:])
+        } else if let driveActions, let page {
+            input = try driveActions.request(action,row:row,data:values,page:page,form:&form)
         } else {
             input = try form.begin(action,row:row,data:values,page:page)
         }
