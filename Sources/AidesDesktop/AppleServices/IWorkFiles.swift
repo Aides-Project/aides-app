@@ -128,8 +128,10 @@ enum IWorkFiles {
         defer { choice.close() }
         let check: @Sendable () async throws -> Void = {
             try await request.check()
-            let live = try await access.vault.load(call, as: IWorkBookmark.self)
-            guard live.grant == record.grant, live.version == record.version else { throw AppleFailure.revoked }
+            // The initial vault load proved the exact immutable grant. Check
+            // its presence without reloading bookmark secrets for every event.
+            guard try await access.vault.index(record.device).contains(where: { $0.grant == record.grant })
+            else { throw AppleFailure.revoked }
             try record.validate(choice, protected: await access.protected())
         }
         let scratch = try IWorkScratch()

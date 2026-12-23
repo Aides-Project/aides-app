@@ -139,6 +139,11 @@ extension DeviceFileCoordinator {
                           DeviceFileSnapshot.revision(item) == revision else { throw AppleFailure.conflict }
                 }
                 try verify()
+                // A .key may instead be a private key. Check only the ZIP
+                // signature before allocating or reading any additional bytes.
+                var signature = [UInt8](repeating: 0, count: 4)
+                guard count >= 4, pread(fd, &signature, 4, 0) == 4, signature == [0x50, 0x4b, 0x03, 0x04]
+                else { throw AppleFailure.invalid }
                 var bytes = Data(count: count)
                 try bytes.withUnsafeMutableBytes { buffer in
                     var offset = 0
