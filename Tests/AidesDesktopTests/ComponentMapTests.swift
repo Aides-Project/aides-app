@@ -11,6 +11,7 @@ struct ComponentMapTests {
         let origin = UUID(), area = UUID(), mac = PairedDevice(name:"Synthetic")
         var target: UUID { mac.id }
         var descriptor: J?
+        var locales: J = .object([:])
         var spoof = false
         var requests = [ComponentClient.Payload]()
         var next: J = .object(["status":.string("denied")])
@@ -49,7 +50,7 @@ struct ComponentMapTests {
             if body["action"] == .string("catalog") {
                 let capabilities = J.object(["apple":.number(1)])
                 let item = J.object(["id":.string("demo"),"source":.string("github"),"official":.bool(true),
-                    "hostRequirements":capabilities,"presentations":.object(["view.places":.number(4)]),
+                    "hostRequirements":capabilities,"locales":locales,"presentations":.object(["view.places":.number(4)]),
                     "connectors":.object(["places":descriptor ?? .object(["operations":.array(enabled.map(operation))])])])
                 let grant = J.object(["id":.string("grant"),"installation":.string("demo"),
                     "area":.string(area.uuidString),"kind":.string("connector"),"entry":.string("places"),
@@ -69,7 +70,7 @@ struct ComponentMapTests {
 
         func open() async throws -> ComponentMapSession {
             await client.refresh(force:true)
-            return try ComponentMapSession(client:client,binding:binding,page:page(),origin:origin,connected:{ true })
+            return try ComponentMapSession(client:client,binding:binding,page:page(),origin:origin,connected:{ _ in true })
         }
 
         func idle(_ session: ComponentMapSession) async throws {
