@@ -54,6 +54,29 @@ struct NumbersExport: Sendable {
         return tree
     }
 
+    // Excel stores formulas without the leading '='. Never count the same
+    // cached result as both a literal cell and a successfully exported formula.
+    private struct ExcelSample: Hashable {
+        let value: NumbersValue
+        let formula: String?
+
+        init(value: NumbersValue, formula: String?) {
+            self.value = value
+            // Normalize operator glyphs only for the bounded numeric grammar.
+            // Quoted literals and other formulas must survive verbatim.
+            guard let formula, formula.utf8.count <= 2048, !formula.contains("\""), !formula.contains("'") else {
+                self.formula = formula
+                return
+            }
+            let ascii = NumbersFormula.normalizedOperators(formula)
+            if (try? AutomationSession.formula("=" + ascii)) != nil {
+                self.formula = ascii.uppercased().filter { !$0.isWhitespace }
+            } else {
+                self.formula = formula
+            }
+        }
+    }
+
     private func verifyExcel(_ members: [String: Data]) throws {
         guard let main = members["xl/workbook.xml"],
               !members.keys.contains(where: { $0.hasPrefix("xl/externalLinks/") || $0.hasPrefix("xl/embeddings/") }) else {
@@ -69,36 +92,51 @@ struct NumbersExport: Sendable {
         }
         let properties = try workbook.nodes(forXPath: "//*[local-name()='workbookPr']/@date1904")
         let epoch = ["1", "true"].contains(properties.first?.stringValue ?? "") ? 24107.0 : 25569.0
-        var required = Set(samples.map(\.value))
+        var required = [ExcelSample: Int]()
+        for sample in samples {
+            let formula = sample.formula
+            let expression = formula.hasPrefix("=") ? String(formula.dropFirst()) : formula
+            let key = ExcelSample(value: sample.value, formula: formula.isEmpty ? nil : expression)
+            required[key, default: 0] += 1
+        }
+        func consume(_ sample: ExcelSample) -> Bool {
+            guard let count = required[sample] else { return false }
+            required[sample] = count == 1 ? nil : count - 1
+            return true
+        }
         for file in files.values {
             try Task.checkCancellation()
             let worksheet = try xml(file, root: "worksheet")
             let cells = try worksheet.nodes(forXPath: "//*[local-name()='sheetData']/*[local-name()='row']/*[local-name()='c']")
-            for case let cell as XMLElement in cells where !required.isEmpty {
+            for case let cell as XMLElement in cells {
+                if required.isEmpty { break }
+                let formula = cell.children?.first(where: { $0.localName == "f" }).map { $0.stringValue ?? "" }
                 let raw = cell.children?.first(where: { $0.localName == "v" })?.stringValue ?? ""
+                let value: NumbersValue
                 switch cell.attribute(forName: "t")?.stringValue {
                 case "s":
                     guard let index = Int(raw), shared.indices.contains(index) else { throw AppleFailure.invalid }
-                    required.remove(.text(shared[index]))
-                case "inlineStr": required.remove(.text(cell.stringValue ?? ""))
-                case "str": required.remove(.text(raw))
-                case "b" where raw == "0" || raw == "1": required.remove(.boolean(raw == "1"))
+                    value = .text(shared[index])
+                case "inlineStr": value = .text(cell.stringValue ?? "")
+                case "str": value = .text(raw)
+                case "b" where raw == "0" || raw == "1": value = .boolean(raw == "1")
                 case "d":
-                    if let date = ISO8601DateFormatter().date(from: raw) { required.remove(.date(date)) }
+                    guard let date = ISO8601DateFormatter().date(from: raw) else { continue }
+                    value = .date(date)
                 case "n", nil:
-                    if let value = Double(raw), value.isFinite {
-                        required.remove(.number(value))
-                        // Excel also stores date/time as a serial day in the
-                        // workbook epoch. Use the local wall clock of Numbers.
-                        if required.contains(where: { $0.kind == "date" }) {
-                            required = required.filter {
-                                guard case let .date(date) = $0 else { return true }
-                                let local = date.timeIntervalSince1970 + Double(TimeZone.current.secondsFromGMT(for: date))
-                                return abs((value - epoch) * 86400 - local) > 0.5
-                            }
-                        }
-                    }
-                default: break
+                    guard let number = Double(raw), number.isFinite else { continue }
+                    value = .number(number)
+                default: continue
+                }
+                let sample = ExcelSample(value: value, formula: formula)
+                if !consume(sample), case let .number(serial) = value {
+                    // Excel can store a local wall clock as a serial day. A
+                    // single number may satisfy at most one pending sample.
+                    if let match = required.keys.first(where: { candidate in
+                        guard case let .date(date) = candidate.value, candidate.formula == sample.formula else { return false }
+                        let local = date.timeIntervalSince1970 + Double(TimeZone.current.secondsFromGMT(for: date))
+                        return abs((serial - epoch) * 86400 - local) <= 0.5
+                    }) { _ = consume(match) }
                 }
             }
         }
