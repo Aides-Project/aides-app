@@ -35,7 +35,8 @@ private struct DatasetShare {
               let names = row["fields"]?.strings, names.count == row["fields"]?.list.count, (1...16).contains(names.count),
               Set(names).count == names.count, Set(names).isSubset(of:Self.columns(descriptor)),
               let expires = row["expires"]?.intValue, expires > now else { throw Abort(.forbidden) }
-        try state.requirePairedDevice(device)
+        // An absent grantor invalidates this share, not the viewer's session.
+        guard state.app.devices.contains(where: { $0.id == device }) else { throw Abort(.forbidden) }
         try state.requireArea(source)
         try state.requireArea(target)
         self.id = id
@@ -93,10 +94,14 @@ extension OperationGateway {
         let area = try p.identifier("area")
         let action = try p.field("action")
         guard p["project"] == nil else { throw Abort(.forbidden) }
+        @Sendable func checkIdentity(_ state: ServerState) throws {
+            if p["workspaceID"] != nil, p["workspaceID"]?.uuid != state.workspaceID { throw Abort(.conflict) }
+        }
         if action == "shares" {
-            try p.fields("action area share offset","shares")
+            try p.fields("action workspaceID area share offset","shares")
             return try await service.store.inspect { state,_ in
                 var subject = try policy.page(device,in:state)
+                try checkIdentity(state)
                 try state.requireArea(area)
                 subject.area = area
                 let now = Int(Date.now.timeIntervalSince1970)
@@ -134,18 +139,19 @@ extension OperationGateway {
         guard let revision = p["revision"]?.intValue else { throw Abort(.badRequest) }
         return try await service.store.update { state in
             _ = try policy.page(device,in:state)
+            try checkIdentity(state)
             try state.requireArea(area)
             try state.editContext(revision,device:device)
             var rows = state.components.shares ?? [:]
             if action == "unshare" {
-                try p.fields("action area share revision","unshare")
+                try p.fields("action workspaceID area share revision","unshare")
                 let id = try p.identifier("share")
                 guard rows[id]?["area"]?.uuid == area else { throw Abort(.forbidden) }
                 rows[id] = nil
                 state.components.shares = rows.isEmpty ? nil : rows
                 return .object([:])
             }
-            try p.fields("action area target dataset collection fields duration revision","share")
+            try p.fields("action workspaceID area target dataset collection fields duration revision","share")
             guard action == "share", let seconds = p["duration"]?.intValue, (1...604800).contains(seconds),
                   let dataset = p["dataset"]?.uuid, let source = state.components.datasets[dataset], source.area == area
             else { throw Abort(.forbidden) }
@@ -162,5 +168,15 @@ extension OperationGateway {
             state.components.shares = rows
             return grant.summary(outgoing:true)
         }
+    }
+}
+
+extension ServerState {
+    mutating func revokeDatasetShares(for device: UUID) {
+        guard let shares = components.shares else { return }
+        let retained = shares.filter { $0.value["grantor"]?.uuid != device }
+        guard retained.count != shares.count else { return }
+        components.shares = retained.isEmpty ? nil : retained
+        contextRevision = (contextRevision ?? 0) + 1
     }
 }

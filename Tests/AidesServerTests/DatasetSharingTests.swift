@@ -1,13 +1,14 @@
 import AidesCore
 import Foundation
 import Testing
+import Vapor
 @testable import AidesServer
 
 struct DatasetSharingTests {
     @Test func shareOnlySelectedScalarsUntilRevokedOrExpired() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }
-        let host = try Host(environment:["AIDES_DATA_DIR":root.appending(path:"workspace").path])
+        let host = try AidesServer.Host(environment:["AIDES_DATA_DIR":root.appending(path:"workspace").path])
         let service = try await AidesService(host:host)
         let gateway = OperationGateway(registry:ComponentRegistry(workspace:host.directory))
         let source = Area(name:"Source",icon:.folder,sortOrder:0)
@@ -33,6 +34,9 @@ struct DatasetSharingTests {
         }
         func submit(_ action:String, _ area:UUID, _ extra:[String:CJ], _ device: UUID) async throws -> CJ {
             var payload = extra
+            if payload["workspaceID"] == nil {
+                payload["workspaceID"] = .id(try #require(await service.store.snapshot().workspaceID))
+            }
             payload["area"] = .id(area)
             payload["action"] = .string(action)
             if action != "shares" { payload["revision"] = .int(await service.store.snapshot().contextRevision ?? 0) }
@@ -48,6 +52,13 @@ struct DatasetSharingTests {
         }
         await #expect(throws:(any Error).self) { try await grant(["amount"],duration:0) }
         await #expect(throws:(any Error).self) { try await grant(["amount"],duration:604801) }
+        let mismatched = ["workspaceID":CJ.id(UUID())]
+        await #expect(throws:(any Error).self) { try await submit("shares",source.id,mismatched,peer.id) }
+        await #expect(throws:(any Error).self) {
+            try await submit("share", source.id, ["workspaceID":.id(UUID()), "target":.id(target.id),
+                "dataset":.id(dataset), "collection":.string("rows"), "duration":.int(60),
+                "fields":.array([.string("amount")])], peer.id)
+        }
         let id = try await grant(["amount"])
         let selector: [String:CJ] = ["share":.id(id)]
         let sourceIndex = try await submit("shares",source.id,[:],owner.id)
@@ -76,7 +87,10 @@ struct DatasetSharingTests {
         let check = try await gateway.manage(.object(["action":.string("shares"),"area":.id(target.id),"share":.id(id)]),
                                              device:peer.id,service:reopened)
         #expect(check == first)
-        _ = try await submit("unshare",source.id,selector,owner.id)
+        await #expect(throws:(any Error).self) {
+            try await submit("unshare", source.id, ["workspaceID":.id(UUID()), "share":.id(id)], peer.id)
+        }
+        _ = try await submit("unshare",source.id,selector,peer.id)
         await #expect(throws:(any Error).self) { try await submit("shares",target.id,selector,peer.id) }
         let temporary = try await grant(["amount"],duration:1)
         try await Task.sleep(for:.milliseconds(1100))
@@ -88,6 +102,18 @@ struct DatasetSharingTests {
             state.components.datasets[dataset]?.definition = definition
             state.app.devices.removeAll { $0.id == owner.id }
         }
-        await #expect(throws:(any Error).self) { try await submit("shares",target.id,["share":.id(changed)],peer.id) }
+        do {
+            _ = try await submit("shares",target.id,["share":.id(changed)],peer.id)
+            Issue.record("Access with a revoked grantor")
+        } catch let error as Abort { #expect(error.status == .forbidden) }
+        try await service.store.update { state in state.app.devices.append(owner) }
+        let prior = await service.store.snapshot().contextRevision ?? 0
+        _ = try await service.revoke(owner.id, deviceID: peer.id)
+        let updated = await service.store.snapshot()
+        #expect(updated.contextRevision == prior + 1)
+        #expect(updated.components.shares?[changed] == nil)
+        #expect(updated.components.datasets[dataset] != nil)
+        let refreshed = try await submit("shares", target.id, [:], peer.id)
+        #expect(refreshed["incoming"] == .array([]))
     }
 }
