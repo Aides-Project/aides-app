@@ -101,6 +101,7 @@ actor OAuthCoordinator {
         var row: [String:CJ] = ["id":.string(provider.id),"callbackPath":.string(provider.callbackPath)]
         row["issuer"] = provider.issuer.map(CJ.string)
         row["authorizationURL"] = .string(provider.authorizationURL)
+        row["verifiesIdentity"] = .bool(provider.verifiesIdentity)
         return row
     }
 
@@ -261,7 +262,7 @@ actor OAuthCoordinator {
         do {
             try flow.check(await service.store.snapshot())
             var fields = flow.fields
-            if flow.profile.standard != nil {
+            if flow.profile.verifiesIdentity, flow.account.subject == "oauth" {
                 guard let subject = secret.oauth?.verifiedSubject, var values = fields.objectValue
                 else { throw ComponentAdapterError.denied }
                 values["subject"] = .string(subject)
