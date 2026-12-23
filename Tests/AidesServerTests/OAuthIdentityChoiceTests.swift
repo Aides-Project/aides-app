@@ -5,14 +5,14 @@ import Testing
 @testable import AidesServer
 
 struct OAuthIdentityChoiceTests {
-    private struct Fixture {
+    struct Fixture {
         let peer: OneDriveTests.Peer
         let f: AccountFixture
         let mail,drive: UUID
         let workspace: UUID
         let gateway: OperationGateway
 
-        init(_ peer: OneDriveTests.Peer) async throws {
+        init(_ peer: OneDriveTests.Peer, drivePackage: LocalImport? = nil) async throws {
             self.peer = peer
             let f = try await AccountFixture(peer.root.appending(path:"host"))
             self.f = f
@@ -30,8 +30,9 @@ struct OAuthIdentityChoiceTests {
                   "connection":"\#(entry)","input":{"type":"object"},"output":{"type":"object"},
                   "execution":{"adapter":"host","capability":"account","action":"status","version":1}}]}
                 """#
-                let archive = LocalImport(source:entry,files:["component.json":Data(manifest.utf8),
+                let template = LocalImport(source:entry,files:["component.json":Data(manifest.utf8),
                     "connector/service.json":Data(connector.utf8)])
+                let archive = entry == "onedrive" ? drivePackage ?? template : template
                 return try await f.service.store.update { state in
                     try registry.install(archive,state:&state)
                     return try #require(state.installed?.values.first { $0.manifest.id == "demo" + entry }?.installation)
@@ -55,14 +56,15 @@ struct OAuthIdentityChoiceTests {
         }
 
         func begin(_ entry: String, identity: UUID? = nil, recovery: UUID? = nil, subject: String = "oauth",
-                   local: Bool = false) async throws -> [String:CJ] {
+                   local: Bool = false, write: Bool = false) async throws -> [String:CJ] {
             let mail = entry == "outlook"
             var p: [String:CJ] = [
                 "revision":.int(await f.service.store.snapshot().contextRevision ?? 0),
                 "hostCapabilities":HostCapability.advertisement,"installation":.id(mail ? self.mail : drive),
                 "entry":.string(entry),"origin":.string(OutlookOAuth.origin),"declaration":.string(entry),
                 "name":.string("Same label"),"method":.string("oauth"),"subject":.string(subject),
-                "scopes":.array([.string(mail ? "mail.list" : "drive.read")]),"port":.int(51001)
+                "scopes":.array(write ? [.string("drive.read"),.string("drive.write")] : [.string(mail ? "mail.list" : "drive.read")]),
+                "port":.int(51001)
             ]
             p["identity"] = identity.map(CJ.id)
             p["reauthorizeConnection"] = recovery.map(CJ.id)
