@@ -252,7 +252,7 @@ extension OperationGateway {
         switch action {
         case "oauthProfiles","oauthBegin","oauthPoll","oauthCancel":
             return try await OAuthCoordinator.current.manage(p,gateway:self,device:device,service:service)
-        case "revision": return .object(["backgroundUpdates":.bool(true),"revision":.int(state.contextRevision ?? 0),
+        case "revision": return .object(["remoteNotifications":.bool(true),"backgroundUpdates":.bool(true),"revision":.int(state.contextRevision ?? 0),
                                          "widgetRevision":.int(state.components.widgetRevision ?? 0)])
         case "updates":
             guard p["workspaceID"] == nil || p["workspaceID"]?.uuid == principal.workspace,
@@ -293,11 +293,11 @@ extension OperationGateway {
             }
             return .object(["page":definition,"assets":.object(assets)])
         case "invoke","approve": return try await service.invokePage(p,device:device)
-        case "notices","noticeReceipt","openNotice":
+        case "notices","noticeReceipt","openNotice","noticePermission":
             let now = Int(Date().timeIntervalSince1970)
             var snapshot = state
             if action == "openNotice" || (action == "notices" && !state.components.rules.values.contains(where: {
-                $0["device"]?.uuid == device && $0["notification"]?["items"]?.list.contains(where: { $0["status"]?.text == "offline" }) == true
+                ($0["recipient"]?.uuid ?? $0["device"]?.uuid) == device && $0["notification"]?["items"]?.list.contains(where: { $0["status"]?.text == "offline" }) == true
             })) { return try snapshot.notices(p,device:device,now:now) }
             return try await service.store.update { current in
                 guard try policy.page(device,in:current) == principal else { throw Abort(.forbidden) }
