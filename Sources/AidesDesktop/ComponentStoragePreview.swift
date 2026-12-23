@@ -88,6 +88,26 @@ extension ComponentStorageContext {
 
 extension ComponentClient {
     func storageSources(_ page: ComponentPage, binding: ComponentJSON) -> Set<String>? {
+        // A system lookup is independent of the personal vocabulary dataset.
+        // Probing an ungranted history read on refresh would purge the definition.
+        if let connector = bindings.first(where: { $0["id"] == binding["connector"] }),
+           connector["apple"]?.text("profile") == "apple.dictionary",
+           let package = installations.first(where: { $0["id"] == binding["installation"] }),
+           let definition = package["connectors"]?[connector.text("entry")] {
+            let operations = definition.items("operations")
+            return Set(page.sources.compactMap { source in
+                let operation = source.text("operation")
+                guard let execution = operations.first(where: { $0.fieldID == operation })?["execution"],
+                      execution.text("adapter") == "storage" else { return source.fieldID }
+                guard connector.strings("operations").contains(operation) else { return nil }
+                if let slots = connector["slots"] {
+                    guard let grant = slots[execution.text("slot")], grant.strings("permissions").contains("read"),
+                          grant["dataset"] != nil,
+                          grant["fields"] == nil || grant["fields"]?[execution.text("collection")] != nil else { return nil }
+                } else if connector["dataset"] == nil { return nil }
+                return source.fieldID
+            })
+        }
         guard let storage = storageContext(binding),
               let package = installations.first(where:{ $0.fieldID == binding.text("installation") }),
               let connector = package["connectors"]?[storage.binding.text("entry")] else { return nil }
