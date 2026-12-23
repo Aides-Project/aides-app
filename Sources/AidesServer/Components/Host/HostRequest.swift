@@ -25,6 +25,7 @@ struct HostRequest: Sendable {
     let check: @Sendable () async throws -> Void
     let credential: @Sendable () async throws -> String?
 
+    var apple: AppleHost?
     var mailBasis: TaskBasis?
     var modelGateway: ModelGateway?
     // Only trusted View mail routes use this context to resolve a second,
@@ -48,6 +49,7 @@ struct HostRequest: Sendable {
         case .system: try await SystemHost.execute(self)
         case .command: try await CommandHost.execute(self)
         case .model: try await ModelHost.execute(self)
+        case .apple: try await AppleHost.execute(self)
         }
     }
 }
@@ -74,6 +76,11 @@ extension ComponentInvocation {
         var pins = [workspace.uuidString, generation.uuidString, package.manifest.version, package.digest ?? "",
                     state.devices?.host?.uuidString ?? "", device.uuidString, source.name, areaEpoch?.uuidString ?? "",
                     try TaskBasis.fingerprint(op), try TaskBasis.fingerprint(binding), try state.agentGrant(binding,settings)]
+        if AppleHost.matches(execution) {
+            let apple = try AppleHost(self,op:op,grant:"",state:state)
+            pins += [try package.appleProvenance(), apple.source.grant.uuidString,
+                     apple.project?.uuidString ?? "", String(state.context.resourceHandoffFloor.timeIntervalSince1970)]
+        }
         if execution["profile"]?["id"]?.stringValue?.hasPrefix("oauth.") == true {
             guard let identity = state.oauthIdentity(binding.entry),
                   identity.profile.matches(package), identity.profile.matches(operation: op),
@@ -93,6 +100,11 @@ extension ComponentInvocation {
     }
 
     private func hostSelector(_ op:CJ) throws -> String? {
+        if AppleHost.matches(op["execution"]) {
+            guard input["resource"] == nil || input["resource"] == .string("apple"),
+                  settings["resources"]?.strings.contains("apple") == true else { throw ComponentAdapterError.denied }
+            return "apple"
+        }
         guard op["resources"]?.list.isEmpty == false else {
             guard input["resource"] == nil else { throw ComponentAdapterError.denied }
             return nil
@@ -134,7 +146,10 @@ extension ComponentInvocation {
             guard try resolve(current,name:name) == op, try hostGrant(op,in:current) == grant else {
                 throw ComponentAdapterError.denied
             }
-            if !reviewing && Self.needsApproval(op, payload:payload) {
+            if let appleTransfer {
+                guard kind == .apple else { throw ComponentAdapterError.denied }
+                try appleTransfer.check(current)
+            } else if !reviewing && Self.needsApproval(op, payload:payload) {
                 let row = current.components.receipts[id]
                 guard row?["status"] == .string("dispatching"), row?["hostGrant"] == .string(grant),
                       row?["digest"]?.text == (try TaskBasis.fingerprint(payload)) else { throw ComponentAdapterError.denied }
@@ -143,8 +158,9 @@ extension ComponentInvocation {
         }
         let basis: TaskBasis?
         if case .agent(let request) = source { basis = request.basis } else { basis = nil }
+        let apple = kind == .apple ? try AppleHost(self,op:op,grant:grant,state:state) : nil
         let target = SystemSamplingHost.matches(execution)
-            ? try SystemSamplingHost.selection(settings, state:state).device : state.devices?.host
+            ? try SystemSamplingHost.selection(settings, state:state).device : apple?.source.device ?? state.devices?.host
         var request = HostRequest(input:input, operation:op, execution:execution, settings:settings,
             action:action, capability:kind.rawValue, caller:source.name, profile:execution["profile"]?["id"]?.stringValue,
             binding:binding, device:device, id:id, target:target,
@@ -155,15 +171,32 @@ extension ComponentInvocation {
                 guard op["connection"] != nil else { return nil }
                 // Host adapters must request explicit scopes via accountSecret.
                 throw ComponentAdapterError.denied
-            }, mailBasis:basis, modelGateway:kind == .model ? modelGateway : nil)
+            }, apple:apple, mailBasis:basis, modelGateway:kind == .model ? modelGateway : nil)
         if source.name == "view", kind == .service, MailComposeService.providers[request.profile ?? ""] != nil {
             request.mailInvocation = self
         }
         return request
     }
 
+    /// A copy plan owns both resource grants and a single business decision.
+    /// This narrow interface never constructs a general service or script request.
+    func transferHostRequest(_ op:CJ, state:ServerState,
+                             check:@escaping @Sendable () async throws -> Void) throws -> HostRequest {
+        guard case .page(let page) = source, page.kind == .view, let execution = op["execution"],
+              execution["adapter"] == .string("host"), execution["capability"] == .string("service"),
+              ["onedrive", "webdav", "googledrive"].contains(execution["profile"]?["id"]?.stringValue),
+              try resolve(state,name:op.field("id")) == op else { throw ComponentAdapterError.denied }
+        return try hostRequest(op,state:state,grant:hostGrant(op,in:state),reviewing:true,additionalCheck:check)
+    }
+
     func fileReview(_ op: CJ, state: ServerState, grant: String?) async throws -> String? {
         guard let grant else { return nil }
+        if AppleHost.matches(op["execution"]) {
+            let request = try hostRequest(op,state:state,grant:grant,reviewing:true)
+            try await request.check()
+            guard let apple = request.apple else { throw ComponentAdapterError.denied }
+            return try apple.review()
+        }
         if ModelHost.supports(op) {
             return try await ModelHost.review(hostRequest(op,state:state,grant:grant,reviewing:true))
         }
@@ -223,7 +256,8 @@ extension ComponentInvocation {
             #else
             result = try await request.perform(kind)
             #endif
-        } catch let error as ComponentAdapterError { throw error }
+        } catch let error as AppleFailure where kind == .apple { throw error }
+        catch let error as ComponentAdapterError { throw error }
         catch is CancellationError { throw CancellationError() }
         catch { throw ComponentAdapterError.failed }
         guard try JSONEncoder().encode(result).count <= 1 << 20 else { throw ComponentAdapterError.limit }

@@ -13,3 +13,16 @@ The normal Swift test job runs ComponentContractTests offline without a sibling 
 It verifies every digest and checks the install boundary against each expected error code and field.
 The Observations test uses a synthetic HTTPS transport. Storage, approval and script execution use
 the same implementation as the app.
+
+## Apple v1
+
+The Apple fixtures are separate from the ZIP corpus. Compare the following
+files byte-for-byte with a reviewed components checkout before updating them.
+Run `swift test --filter 'AppleRouteTests|AppleContractTests|HostContractTests'`
+to check the Swift route table, declared permissions, package validation and
+pre-0.8.1 compatibility. These tests never request macOS access.
+
+| Local fixture | Source in Aides-Project/components |
+| --- | --- |
+| apple-routes.json | specifications/v1/apple-routes.json |
+| apple.json | conformance/apple/vectors.json |

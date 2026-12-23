@@ -27,7 +27,9 @@ enum HostContract {
     static func permits(_ op: CJ, _ caller: String) -> Bool {
         guard let e = op["execution"], e["adapter"] == .string("host"),
               e["version"]?.intValue == HostCapability.version,
-              let capability = HostCapability(rawValue: e["capability"]?.text ?? ""),
+              let capability = HostCapability(rawValue: e["capability"]?.text ?? "") else { return false }
+        if capability == .apple { return AppleRoute.resolve(op, caller: caller) != nil }
+        guard e["profile"]?["id"]?.stringValue?.hasPrefix("apple.") != true,
               let expected = effects(capability, e["action"]?.text ?? ""),
               let actual = op["effects"]?.strings, actual.count == expected.count, Set(actual) == expected,
               op["availability"]?.strings.contains(caller) == true else { return false }
@@ -54,6 +56,9 @@ enum HostContract {
         let invalid = StorageError("operation: \(path)/execution")
         guard let e = op["execution"], let capability = HostCapability(rawValue:e["capability"]?.text ?? ""),
               op["verification"] == nil, op["output"]?["type"] == .string("object") else { throw invalid }
+        if capability == .apple, try PackageContract.precedes(minimum, AppleRoute.minimum) {
+            throw StorageError("version: \(path)/execution requires " + AppleRoute.minimum)
+        }
         if let profile = e["profile"] {
             guard profile.objectValue?.count == 1, let id = profile["id"]?.stringValue,
                   id.wholeMatch(of: /[a-z][a-z0-9.-]{0,63}/) != nil else { throw invalid }
