@@ -32,29 +32,6 @@ struct ContactDestination: Identifiable, Equatable {
 }
 
 extension ComponentClient {
-    private func contactLink(_ view: ComponentJSON) -> (ComponentJSON, String)? {
-        guard UUID(uuidString: view.fieldID) != nil, view["version"]?.intValue != nil,
-              let link = bindings.first(where: { $0["id"] == view["connector"] }),
-              UUID(uuidString: link.fieldID) != nil,
-              let package = installations.first(where: { $0["id"] == view["installation"] }),
-              package.canJoinArea, isMember(package),
-              let generation = package["generation"]?.stringValue, UUID(uuidString: generation) != nil,
-              package["manifest"]?.items("views").first(where: { $0.fieldID == view.text("entry") })?
-                .strings("requires") == ["connector:" + link.text("entry")] else { return nil }
-        return (link, generation)
-    }
-
-    private func contactDevice(_ view: ComponentJSON, _ link: ComponentJSON, profile: String, operation: String) -> UUID? {
-        let action = ComponentJSON.object(["operation": .string(operation)])
-        guard let op = nativeHostOperation(action, page: view),
-              AppleRoute.resolve(op, caller: "view")?.profile == profile,
-              link.strings("resources").contains("apple"), let apple = link["apple"],
-              apple.text("profile") == profile, apple["revision"] == link["version"],
-              !apple.text("label").trimmed.isEmpty, apple.strings("actions").contains(operation)
-        else { return nil }
-        return UUID(uuidString: apple.text("device"))
-    }
-
     private func localDraftAccount(_ view: ComponentJSON, _ link: ComponentJSON) -> ComponentJSON? {
         guard link["entry"] == view["entry"],
               let account = availableAccounts.first(where: {
@@ -74,13 +51,13 @@ extension ComponentClient {
     func contactDestinations(from source: ComponentJSON) -> [ContactDestination] {
         let views = pages("view")
         guard areaEnabled, project == nil, let workspace = UUID(uuidString: catalog?.text("workspaceID") ?? ""),
-              views.contains(source), let (origin, original) = contactLink(source),
-              contactDevice(source, origin, profile: "apple.contacts", operation: "get") != nil else { return [] }
+              views.contains(source), let (origin, original) = handoffLink(source),
+              handoffDevice(source, origin, profile: "apple.contacts", operation: "get") != nil else { return [] }
         return views.compactMap { view in
             guard view["installation"] != source["installation"],
-                  let (link, generation) = contactLink(view) else { return nil }
+                  let (link, generation) = handoffLink(view) else { return nil }
             let purpose: ContactDestination.Purpose
-            if let device = contactDevice(view, link, profile: "apple.calendar", operation: "create") {
+            if let device = handoffDevice(view, link, profile: "apple.calendar", operation: "create") {
                 purpose = .invitation(device)
             } else if let account = localDraftAccount(view, link) {
                 purpose = .draft(account)
