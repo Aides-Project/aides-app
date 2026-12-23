@@ -24,11 +24,15 @@ final class AppleServiceRegistry {
         self.permits = permits
     }
 
-    func disconnect() {
+    func suspend() {
         guard !disconnected else { return }
-        disconnected = true
         active.removeAll()
         adapters.values.forEach { $0.disconnect() }
+    }
+
+    func disconnect() {
+        suspend()
+        disconnected = true
     }
 
     var interaction: AppleSession { session() }
@@ -149,13 +153,16 @@ final class AppleServiceRegistry {
             guard let adapter = adapters[call.profile] else { throw AppleFailure.unsupported }
             let actions = try Self.actions(call)
             try reserve(call, expires: expires)
-            defer { active[call.profile] = nil }
+            defer {
+                if active[call.profile] == call.id { active[call.profile] = nil }
+            }
             let validate: @Sendable () async throws -> Void = { [weak self] in
                 guard let self else { throw AppleFailure.revoked }
                 try await self.check(call, expires: expires, lease: lease)
             }
             try await verifyAccess(call, actions: actions, expires: expires)
             try await validate()
+            try requireLive(call, expires: expires)
             let output: ComponentJSON
             entered = true
             if call.authorization {
@@ -170,6 +177,7 @@ final class AppleServiceRegistry {
             returned = true
             try await verifyAccess(call, actions: actions, expires: expires)
             try await validate()
+            try requireLive(call, expires: expires)
             guard output.objectValue != nil else { throw AppleFailure.invalid }
             guard try JSONEncoder().encode(output).count <= 1 << 20 else { throw AppleFailure.tooLarge }
             return AppleResult(value: output)
