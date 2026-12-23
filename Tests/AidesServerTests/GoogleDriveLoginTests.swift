@@ -108,6 +108,16 @@ struct GoogleDriveLoginTests {
                 #expect(!FileManager.default.fileExists(atPath:peer.root.appending(path:"googledrive.revoked").path))
                 #expect(throws:ComponentAdapterError.self) { try client.f.vault.read(chat) }
                 #expect(try human.accepts(client.f.vault.read(view),for:view))
+                // Once review is withdrawn, no sign-in or refresh may be
+                // attempted. The original grant must remain revocable.
+                let disabled = OAuthCoordinator(providers:[],transport:peer.transport)
+                try await OAuthCoordinator.$current.withValue(disabled) {
+                    #expect(try await client.discover(.view)["availability"] == .string("missingReview"))
+                    let outcome = try await client.f.manage("disconnect",["connection":.id(first),"workspaceID":.id(client.workspace)])
+                    #expect(outcome["provider"] == .string("accepted"))
+                    #expect(FileManager.default.fileExists(atPath:peer.root.appending(path:"googledrive.revoked").path))
+                    #expect(throws:ComponentAdapterError.self) { try client.f.vault.read(view) }
+                }
             }
         }
     }

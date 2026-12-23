@@ -10,7 +10,8 @@ extension ComponentJSON {
 
     var accountDetail: String {
         let title = NotionConnection.matches(self) ? "Notion" : ComponentMailProfile.account(self)?.title ?? ComponentStorageProfile.account(self)?.title
-        let service = title.map { [$0] } ?? [text("origin"), text("declaration")]
+        let purpose = GoogleDrivePurpose(rawValue:text("entry"))
+        let service = (purpose?.title ?? title).map { [$0] } ?? [text("origin"), text("declaration")]
         return (service + [strings("scopes").joined(separator:", ")])
             .filter { !$0.isEmpty }.joined(separator:" · ")
     }
@@ -104,6 +105,11 @@ struct ComponentAccountDraft {
                   GmailAgentPermissions.validSelection(scopes) else { return nil }
         }
         var payload = [String:ComponentJSON]()
+        if let drive = GoogleDrivePurpose(rawValue:entry) {
+            guard replacing == nil, !standard, verifiesIdentity, declaration == entry, choices.count == 1,
+                  choices.first?.text("origin") == drive.origin, drive.permits(Set(scopes)) else { return nil }
+            payload["drivePurpose"] = .string(entry)
+        }
         if let replacing {
             guard replacing.text("installation") == installation, replacing.text("entry") == entry,
                   replacing.allowsCredentialReplacement,
@@ -112,14 +118,16 @@ struct ComponentAccountDraft {
                 guard ComponentMailProfile.account(replacing) == mail, method == "appPassword",
                       mail.allows(scopes) else { return nil }
             }
-            if let profile = ComponentStorageProfile(rawValue:replacing.text("declaration")) {
+            if GoogleDrivePurpose(rawValue:entry) == nil, let profile = ComponentStorageProfile(rawValue:replacing.text("declaration")) {
                 guard profile == .webdav, ComponentStorageProfile.account(replacing) == profile,
                       method == profile.method, profile.allows(scopes) else { return nil }
             }
             payload["connection"] = .string(replacing.fieldID)
         } else {
             guard !name.trimmed.isEmpty else { return nil }
-            payload = ["installation":.string(installation),"entry":.string(entry),"name":.string(name.trimmed)]
+            payload["installation"] = .string(installation)
+            payload["entry"] = .string(entry)
+            payload["name"] = .string(name.trimmed)
             if choices.isEmpty {
                 guard origin.trimmed.hasPrefix("https://"), !browserRequired(entry:entry,choices:choices) else { return nil }
                 payload["origin"] = .string(origin.trimmed)
@@ -135,7 +143,7 @@ struct ComponentAccountDraft {
             if MailOAuthProvider.connector(entry:entry,choices:choices) != nil {
                 guard method == "oauth", MailWidgetCounter.validSelection(scopes) else { return nil }
             }
-            if let profile = ComponentStorageProfile(rawValue:declaration) {
+            if GoogleDrivePurpose(rawValue:entry) == nil, let profile = ComponentStorageProfile(rawValue:declaration) {
                 guard ComponentStorageProfile.connector(entry:entry,choices:choices) == profile else { return nil }
                 if verifiedSubject {
                     guard profile == .onedrive, profile.allows(scopes) else { return nil }
@@ -196,7 +204,10 @@ struct ComponentAccountEditor: View {
         if let replacing { return ComponentMailProfile.account(replacing) }
         return ComponentMailProfile.connector(entry:entry.fieldID,choices:choices)
     }
+    private var drive: GoogleDrivePurpose? { GoogleDrivePurpose(rawValue:entry.fieldID) }
+    private var driveDefault: String? { drive?.required.sorted().joined(separator:", ") }
     private var storage: ComponentStorageProfile? {
+        guard drive == nil else { return nil }
         if let replacing { return ComponentStorageProfile.account(replacing) }
         return ComponentStorageProfile.connector(entry:entry.fieldID,choices:choices)
     }
@@ -207,7 +218,7 @@ struct ComponentAccountEditor: View {
     private var validSecret: Bool { notion ? NotionConnection.validToken(secret) : !secret.isEmpty }
     private var dirty: Bool {
         !secret.isEmpty || !draft.name.isEmpty || !draft.origin.isEmpty || !draft.subject.isEmpty ||
-            !draft.endpoint.isEmpty || !draft.mailServer.host.isEmpty || draft.limited || draft.scopeText != (replacing?.strings("scopes").joined(separator:", ") ?? storage?.required ?? (notion ? NotionConnection.required : ""))
+            !draft.endpoint.isEmpty || !draft.mailServer.host.isEmpty || draft.limited || draft.scopeText != (replacing?.strings("scopes").joined(separator:", ") ?? driveDefault ?? storage?.required ?? (notion ? NotionConnection.required : ""))
     }
     private var oauthMail: MailOAuthProvider? {
         MailOAuthProvider.connector(entry:entry.fieldID,choices:choices)
@@ -222,7 +233,7 @@ struct ComponentAccountEditor: View {
         choices.count == 1 ? choices.first : choices.first { $0.fieldID == draft.declaration }
     }
     private var profile: ComponentJSON? {
-        guard !standard || item.isOfficial else { return nil }
+        guard (!standard && drive == nil) || item.isOfficial else { return nil }
         return access?.profile(entry:entry.fieldID,choice:choice,standard:standard)
     }
     private var browserRequired: Bool {
@@ -245,7 +256,7 @@ struct ComponentAccountEditor: View {
     }
     private var unavailable: Bool {
         guard access != nil else { return false }
-        if standard { return profile == nil }
+        if standard || drive != nil { return profile == nil }
         if replacing != nil { return browserRequired || blockedEndpoint }
         return browserRequired && choices.count == 1 && storage == nil && oauthScopes.isEmpty
     }
@@ -366,7 +377,9 @@ struct ComponentAccountEditor: View {
             } else if choices.count == 1 && draft.declaration.isEmpty {
                 draft.declaration = choices[0].fieldID
                 if browserRequired { draft.method = "oauth" }
-                if notion {
+                if let driveDefault {
+                    draft.scopeText = driveDefault
+                } else if notion {
                     draft.scopeText = NotionConnection.required
                 } else if let storage {
                     draft.method = storage.method
@@ -398,7 +411,7 @@ struct ComponentAccountEditor: View {
             if draft.name.isEmpty || draft.name == prior {
                 draft.name = identities.first { $0.id == new.id }?.name ?? ""
             }
-            draft.scopeText = storage?.required ?? ""
+            draft.scopeText = driveDefault ?? storage?.required ?? ""
             error = nil
         }
         .onChange(of:draft.declaration) { _,_ in selectedIdentity = .undecided }
@@ -440,7 +453,8 @@ struct ComponentAccountEditor: View {
     }
 
     private var signInUnavailable: some View {
-        Text(ComponentAccountAccess.Failure.unavailable(standard:standard,status:access?.availability ?? access?.profileStatus))
+        Text(drive?.unavailable(access?.availability) ??
+             ComponentAccountAccess.Failure.unavailable(standard:standard,status:access?.availability ?? access?.profileStatus))
             .desktopUIFont(.callout).foregroundStyle(DesktopWarning()).fixedSize(horizontal:false,vertical:true)
     }
 
@@ -490,7 +504,9 @@ struct ComponentAccountEditor: View {
         } else if browserRequired || draft.method == "oauth" {
             Text(L10n.text("Choose permissions, then sign in using the browser on this Mac."))
                 .desktopUIFont(.callout)
-            if oauthMail != nil {
+            if let drive {
+                GoogleDriveConsent(purpose:drive,draft:$draft)
+            } else if oauthMail != nil {
                 MailAccountPermissions(profile:nil,scopes:oauthScopes,draft:$draft)
             } else if entry.fieldID == GmailAgentPermissions.entry {
                 GmailAgentAccountPermissions(scopes:oauthScopes,draft:$draft)

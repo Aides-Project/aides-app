@@ -41,7 +41,7 @@ struct GoogleDriveContractTests {
     @Test func sdkFixtures() throws {
         let archive = try Self.archive()
         _ = try PackageContract(files:archive.files).validate()
-        let cases = try PackageJSON.decode(Self.fixture("invalid"),path:"invalid").list
+        let cases = try JSONDecoder().decode([CJ].self,from:Self.fixture("invalid"))
         #expect(cases.count >= 24)
         for row in cases {
             let entry = try row.field("entry")
