@@ -29,6 +29,37 @@ enable a different download or component installation channel.
 
 ## Production channel
 
+### Preparing the first transition
+
+The 0.8.1 release requires GitHub 0.8.0 (17) at both planning and delivery.
+Its build is the larger of 18 and the release workflow run number. Verify
+the production signing and notarization configuration, the existing Sparkle
+key pair, and the download domain and bucket before tagging. Missing
+credentials or unavailable infrastructure stop the release. Keep 0.8.0
+available while those checks are pending.
+
+1. Prepare `distribution/upcoming/0.8.1.json` with `version`, `en` and `zh`.
+   Follow the section names in [release history](../../../distribution/notes.json).
+   Omit the tag, SHA and publication date until observed. Merge reviewed
+   copy into the application default branch and reconcile the website's
+   corresponding preview using its normal protected workflow.
+2. Run this read-only check from the repository root. The workflow checks
+   both languages before signing and again before writing any release
+   objects. Each URL must serve HTML directly with the matching language,
+   canonical URL and version in the title.
+
+   ```sh
+   node --input-type=module -e "import {checkNotes} from './scripts/macos/deliver/downloads.mjs'; await checkNotes('https://aides.dev/changelog/0.8.1')"
+   ```
+
+3. After a successful first promotion, verify the GitHub transition release
+   and both public feeds. Verify the tags and UTC timestamp as above, move
+   the copy into release history and remove the upcoming entry together.
+   Check the English and Chinese pages again after reconciliation. The
+   production download channel and website history have separate controls.
+
+### Protected delivery
+
 The protected macOS release workflow calls `node scripts/macos/deliver/publish.mjs dist "$GITHUB_REF_NAME"` after validation of the tag source, Apple signature, notarization, staple, packaged executables and Sparkle signatures. The dist directory must contain only the final DMG, SHA256SUMS.txt, release.json and appcast.xml. The script rechecks the signatures using the trusted legacy Sparkle public key. The version-specific notes must already be public.
 
 Restrict R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY to object reads and writes in aides-downloads. Supply CLOUDFLARE_ACCOUNT_ID and the release repository token GH_TOKEN only during delivery. Optionally set CLOUDFLARE_ZONE_ID and a zone-scoped CACHE_PURGE_TOKEN for exact URL refreshes. The GitHub API uses GH_TOKEN. Public asset downloads and redirects receive no credentials.

@@ -158,9 +158,18 @@ package struct ComponentMessages: Sendable {
         let widgetLinks = linkedConnectors("widgets")
         var panelLabels = Set<String>()
         for connector in manifest?["connectors"]?.arrayValue ?? [] {
-            guard let id = connector["id"]?.stringValue, viewLinks.contains(id) || widgetLinks.contains(id),
-                  let path = connector["entry"]?.stringValue else { continue }
-            for op in definitions[path]?["operations"]?.arrayValue ?? [] {
+            guard let path = connector["entry"]?.stringValue, let definition = definitions[path] else { continue }
+            // Connector setup is independent of the selected View. Only direct
+            // field titles and help text go through ComponentConfiguration.
+            for (_, field) in definition["configuration"]?["properties"]?.objectValue ?? [:] {
+                for key in ["title", "description"] {
+                    if let value = field[key], value.stringValue?.hasPrefix(Self.marker) == true {
+                        try Self.walk(value, .message, signatures)
+                    }
+                }
+            }
+            guard let id = connector["id"]?.stringValue, viewLinks.contains(id) || widgetLinks.contains(id) else { continue }
+            for op in definition["operations"]?.arrayValue ?? [] {
                 if widgetLinks.contains(id), let route = AppleRoute.resolve(op, caller: "widget") {
                     panelLabels.formUnion(route.panelLabels(for: "widget"))
                 }

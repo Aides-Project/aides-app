@@ -4,7 +4,7 @@ import Testing
 @testable import AidesDesktop
 
 private actor TestReminderStore: SystemReminderStore {
-    enum Fault { case staleAtCommit, lostReadback, alteredReadback, revokedAtFetch }
+    enum Fault { case staleAtCommit, lostReadback, alteredReadback, revokedAtFetch, extraRule, listRemoved }
     var permission = AppleAccess.notDetermined
     var selections: [SystemReminderList]
     var records = [String: [SystemReminderRecord]]()
@@ -50,6 +50,8 @@ private actor TestReminderStore: SystemReminderStore {
         if fault == .lostReadback { throw AppleFailure.offline }
         var row = records[list.listID]?.first { $0.nativeID == nativeID }
         if fault == .alteredReadback { row?.values.title = "Different" }
+        if fault == .extraRule { row?.complex = true }
+        if fault == .listRemoved { selections.removeAll { $0 == list } }
         return row
     }
 }
@@ -109,6 +111,59 @@ struct RemindersExecutionTests {
         await #expect(throws: AppleFailure.cancelled) { try await choose() }
         await store.revoke()
         await #expect(throws: AppleFailure.unauthorized) { try await choose() }
+        #expect(await store.grants == 1)
+    }
+
+    @Test func titleOnlyHandoffCannotInheritAnAlarmOrReplay() async throws {
+        let registry = AppleServiceRegistry([adapter], session: { .interactive }, permits: { _, _ in true })
+        let grant = fixture.call("selectSource", ["actions": .array([.string("create")])])
+        let selection = await registry.invoke(grant, workspace: fixture.workspace, device: fixture.target,
+                                              expires: .now.addingTimeInterval(10), lease: {})
+        let list = try #require(selection.value?["resourceID"]?.stringValue)
+        #expect(list == fixture.cloud.resource(grant))
+        let create = fixture.call("create", ["title": .string("Follow up")], resource: list)
+        func execute(_ target: UUID) async -> AppleResult {
+            await registry.invoke(create, workspace: fixture.workspace, device: target,
+                                  expires: .now.addingTimeInterval(10), lease: {})
+        }
+        #expect(await execute(UUID()).failure == .unauthorized)
+        let result = await execute(fixture.target)
+        #expect(result.value?["notificationOwner"] == .string("system"))
+        let row = try #require(result.value?["items"]?.arrayValue?.first)
+        for field in ["date", "time", "zone", "alarm"] {
+            #expect(row[field] == .string(""))
+        }
+        #expect(row["minutesBefore"] == .number(-1))
+        #expect(row["frequency"] == .string("none"))
+        #expect(await execute(fixture.target).failure == .conflict)
+        #expect(await store.submissions == 1)
+        let records = await store.records
+        #expect(records[fixture.local.listID] == nil)
+        let item = try #require(records[fixture.cloud.listID]?.first)
+        #expect(item.values.makeAlarms() == nil)
+        #expect(try item.values.makeRules() == nil)
+    }
+
+    @Test func lockedAndHeadlessRegistryCannotPromptOrDispatch() async throws {
+        for session in [AppleSession.locked, .headless] {
+            let registry = AppleServiceRegistry([adapter], session: { session }, permits: { _, _ in true })
+            let call = fixture.call("selectSource", ["actions": .array([.string("create")])])
+            let result = await registry.invoke(call, workspace: fixture.workspace, device: fixture.target,
+                                               expires: .now.addingTimeInterval(10), lease: {})
+            #expect(result.failure == (session == .locked ? .locked : .headless))
+            #expect(await store.grants == 0)
+            #expect(picker.labels.isEmpty)
+        }
+        _ = try await choose()
+        for session in [AppleSession.locked, .headless] {
+            let registry = AppleServiceRegistry([adapter], session: { session }, permits: { _, _ in true })
+            let call = fixture.call("create", ["title": .string("Follow up")],
+                                    resource: fixture.cloud.resource(fixture.call("selectSource")))
+            let result = await registry.invoke(call, workspace: fixture.workspace, device: fixture.target,
+                                               expires: .now.addingTimeInterval(10), lease: {})
+            #expect(result.failure == (session == .locked ? .locked : .headless))
+        }
+        #expect(await store.submissions == 0)
         #expect(await store.grants == 1)
     }
 
@@ -198,6 +253,21 @@ struct RemindersExecutionTests {
         await store.fail(.alteredReadback)
         await #expect(throws: AppleFailure.unknown) { try await run("create", ["title": .string("Two")]) }
         #expect(await store.submissions == 2)
+    }
+
+    @Test func unexpectedRuleAndDisappearingListCannotVerifyAWrite() async throws {
+        _ = try await choose()
+        let draft: [String: ComponentJSON] = [
+            "title": .string("Repeat"), "date": .string("2028-02-29"), "frequency": .string("weekly")
+        ]
+        // For example, the store returned an end condition on what should
+        // have been an unbounded weekly series. All simple fields still match.
+        await store.fail(.extraRule)
+        await #expect(throws: AppleFailure.unknown) { try await run("create", draft) }
+        await store.fail(.listRemoved)
+        await #expect(throws: AppleFailure.unknown) { try await run("create", draft) }
+        #expect(await store.submissions == 2)
+        #expect(await store.records[fixture.local.listID] == nil)
     }
 
     @Test func duplicateTitlesAndPreviewMismatch() async throws {

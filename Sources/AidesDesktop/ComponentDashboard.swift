@@ -205,6 +205,9 @@ struct AreaDashboard: View {
         } else if client.usesLogs(item) {
             ComponentLogPanel(workspace: workspace, client: client, binding: item, alias: title, navigate: navigate)
                 .id(client.epoch.uuidString + item.fieldID)
+        } else if client.musicSource(for: item) != nil {
+            ComponentMusicPanel(workspace: workspace, client: client, binding: item, alias: title)
+                .id(client.epoch.uuidString + item.fieldID)
         } else if client.usesTranslation(item) {
             ComponentTranslationPanel(workspace:workspace,client:client,binding:item,alias:title)
                 .environment(\.selectionSource,item)

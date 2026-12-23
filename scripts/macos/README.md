@@ -27,8 +27,8 @@ workspace upgrade with external networking denied.
 
 ## Updating an installation
 
-Use **Settings → Application → Check for updates**. The existing 0.5.0
-build 9 checks GitHub for a signed Sparkle appcast. Installation still
+Use **Aides → Check for Updates…** or the same button in **About Aides**.
+Version 0.5.0 build 9 checks GitHub for a signed Sparkle appcast. Installation still
 requires confirmation. Older clients without Sparkle use the latest stable
 [GitHub Release](https://github.com/Aides-Project/aides-app/releases/latest)
 to download a matching DMG manually.
@@ -143,9 +143,10 @@ GitHub CLI stub and disposable signing keys. They need no release secrets.
 node --test scripts/macos/deliver/*.test.mjs
 ```
 
-On Apple silicon, CI builds two pairs of inert test applications in a temporary
-directory. Sparkle signs and verifies the test disk images and feeds. An
-independent Ed25519 check rejects the test releases under the production
+On Apple silicon, CI builds inert test applications in a temporary directory.
+They exercise GitHub 0.7.4 (16) and 0.8.0 (17), the production transition
+for 0.8.1 (18) and a simulated later release (19). Sparkle signs and verifies
+the test disk images and feeds. An independent Ed25519 check rejects the test releases under the production
 public key. The test never installs a package or writes to Keychain.
 
 ```sh
@@ -153,12 +154,12 @@ AIDES_ENABLE_SPARKLE=1 swift package --force-resolved-versions resolve
 node scripts/macos/deliver/sparkle-check.mjs
 ```
 
-## GitHub release for 0.8.0
+## Previous GitHub release (0.8.0)
 
-After macOS CI passes, push only one of `0.8.0` and `v0.8.0`. The workflow
-selects `AIDES_RELEASE_CHANNEL=github` only for those tags. It needs the
-two Sparkle settings in `macos-release` and the workflow token. It verifies
-the public 0.7.4 build 16 and uses at least build 17. The same CI restore,
+The workflow selects `AIDES_RELEASE_CHANNEL=github` only for `0.8.0` and
+`v0.8.0`. The published release is `0.8.0`, build 17. Keep that tag intact.
+The GitHub job uses the two Sparkle settings in `macos-release` and the
+workflow token. It verifies the public 0.7.4 build 16. The same CI restore,
 source fallback, MLX and runner checks apply. The GitHub release contains
 the DMG, signed appcast and checksum with [English notes](deliver/0.8.0.md).
 Write all GitHub release descriptions in English only.
@@ -166,6 +167,13 @@ The internal release record stays in the workflow artifact. If delivery
 fails, retry the delivery job with that artifact.
 
 ## Production releases after 0.8.0
+
+Both `0.8.1` and `v0.8.1` select production. The first transition requires
+the signed GitHub 0.8.0 (17) predecessor and build 18 or higher. The exact
+number comes from the protected release run. Preserve the historical
+GitHub feed while preparing the [transition](deliver/README.md).
+A local development image, including one with Sparkle linked for testing,
+does not qualify for publication.
 
 Only trusted tags from the default branch of `Aides-Project/aides-app` can
 run the production workflow. Protect release tags and both jobs with the
@@ -190,8 +198,9 @@ the bundle identifier `org.typogalaxy.aides`.
 
 1. Set the compiled product version in
    [AidesVersion.swift](../../Sources/AidesCore/AidesVersion.swift).
-   Prepare matching English and Chinese [release notes](../../distribution/notes.json)
-   and publish the version's changelog page on the website before promotion.
+   Prepare the [bilingual preview](deliver/README.md) and confirm both
+   public changelog pages before tagging. Append verified history only
+   after publication.
    Wait for **macOS CI** to pass on the exact commit.
 2. Push one stable tag, either `X.Y.Z` or `vX.Y.Z`. Both names identify
    the same version. The serialized workflow verifies the tag, both old
@@ -200,8 +209,8 @@ the bundle identifier `org.typogalaxy.aides`.
    verified build plus one.
 3. For seven days the workflow can reuse CI products from the same successful
    default-branch push. It verifies the run, commit, artifact digest, app
-   signature, bundled resources and server version. Otherwise it runs the
-   tests and builds the executables from the tagged source.
+   signature, desktop Sparkle linkage, bundled resources and server version.
+   Otherwise it runs the tests and builds the executables from the tagged source.
 4. The signing job imports the certificate into a temporary keychain, signs
    dependencies and the app with hardened runtime, notarizes and staples
    the app, then creates one final DMG and signs, notarizes and staples it.
