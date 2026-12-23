@@ -17,7 +17,7 @@ struct AppleNumbersAdapter: AppleServiceAdapter {
                   AppleRoute.resolve(profile: profile, operation: $0) != nil
               }) else { throw AppleFailure.unauthorized }
         try await request.check()
-        let status = try await AppleAutomation.authorize(.numbers)
+        let status = try await AppleAutomation.authorize(.numbers, request: request)
         try await request.check()
         guard status.access == .authorized, request.actions.allSatisfy(status.operations.contains) else {
             throw AppleFailure.unsupported

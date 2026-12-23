@@ -16,7 +16,7 @@ struct ApplePagesAdapter: AppleServiceAdapter {
               // Source operations require a prior, explicit version inspection.
               request.actions.contains("inspect") || request.actions.allSatisfy({ ["create", "templates"].contains($0) })
         else { throw AppleFailure.unauthorized }
-        let authorized = try await AppleAutomation.authorize(.pages)
+        let authorized = try await AppleAutomation.authorize(.pages, request: request)
         try await request.check()
         guard authorized.access == .authorized, Set(authorized.operations).isSuperset(of: request.actions)
         else { throw AppleFailure.unsupported }
