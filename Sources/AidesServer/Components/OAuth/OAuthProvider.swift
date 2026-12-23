@@ -204,15 +204,19 @@ struct OAuthProvider: Sendable {
             .replacingOccurrences(of:"=",with:"")
     }
 
-    private func post(_ endpoint: ServiceEndpoint, fields: [String:String],
-                      transport: ServiceTransport, beforeWrite: (@Sendable () async throws -> Void)? = nil) async throws -> ServiceResponse {
+    static func formBody(_ fields: [String:String]) -> Data {
         func encode(_ value: String) -> String {
             value.addingPercentEncoding(withAllowedCharacters:.alphanumerics.union(CharacterSet(charactersIn:"-._~")))!
         }
         let body = fields.map { encode($0.key) + "=" + encode($0.value) }.joined(separator:"&")
+        return Data(body.utf8)
+    }
+
+    private func post(_ endpoint: ServiceEndpoint, fields: [String:String],
+                      transport: ServiceTransport, beforeWrite: (@Sendable () async throws -> Void)? = nil) async throws -> ServiceResponse {
         return try await transport.send(endpoint,url:endpoint.url(),method:"POST",
             headers:["Content-Type":"application/x-www-form-urlencoded","Accept":"application/json"],
-            body:Data(body.utf8),limit:131_072,timeout:15,beforeWrite:beforeWrite)
+            body:Self.formBody(fields),limit:131_072,timeout:15,beforeWrite:beforeWrite)
     }
 
     enum Grant {
