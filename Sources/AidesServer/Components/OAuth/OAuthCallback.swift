@@ -13,6 +13,7 @@ struct OAuthCallback: Sendable {
     private struct Slot: Sendable {
         var listener: Channel?
         var response: Response?
+        var consumed = false
         var closed = false
     }
 
@@ -91,9 +92,15 @@ struct OAuthCallback: Sendable {
         listener?.close(promise:nil)
     }
 
+    /// A one-shot delivery can still be cancelled while the host is awaiting
+    /// the token endpoint or entering its account publication transaction.
+    func checkActive() throws {
+        guard slot.withLock({ !$0.closed }), ContinuousClock.now < expiry else { throw ComponentAdapterError.denied }
+    }
+
     func consume(_ target: String? = nil) throws -> Response? {
         try slot.withLock { value in
-            guard !value.closed, ContinuousClock.now < expiry else { throw ComponentAdapterError.denied }
+            guard !value.closed, !value.consumed, ContinuousClock.now < expiry else { throw ComponentAdapterError.denied }
             if let target {
                 guard onClient, let reply = Self.parse(target,path:path,state:state,issuer:issuer) else {
                     throw ComponentAdapterError.denied
@@ -101,7 +108,7 @@ struct OAuthCallback: Sendable {
                 value.response = reply
             }
             guard let response = value.response else { return nil }
-            value.closed = true
+            value.consumed = true
             value.response = nil
             return response
         }
