@@ -27,14 +27,21 @@ enum NotionService: ServiceAdapter {
 
     static let routes = [
         route("page"), route("schema"), route("blocks", ["search"]),
-        route("query", ["property", "name", "type", "value", "cursor"])
+        route("query", ["property", "name", "type", "value", "cursor"]),
+        route("createpage", ["version","title"], action:"create", scope:"content.insert"),
+        route("createrecord", ["version","title"], action:"create", scope:"content.insert"),
+        route("append", ["version","type","text"], action:"update", scope:"content.insert"),
+        route("editblock", ["id","version","type","old","text"], action:"update", scope:"content.update"),
+        route("editproperty", ["id","version","property","name","type","old","value"],
+              action:"update", scope:"content.update")
     ]
 
     static func execute(_ session: ServiceSession) async throws -> CJ {
         let api = try NotionAPI(session)
         do {
             try await api.verify()
-            return try await api.read()
+            if session.route.action == "read" { return try await api.read() }
+            return try await NotionWrites.shared.perform(api)
         } catch let error as ServiceTransportError where session.route.action == "read" && [.timeout, .connection].contains(error) {
             return api.result([], status: "unavailable")
         } catch let issue as NotionIssue {
@@ -74,10 +81,10 @@ struct NotionAPI: Sendable {
         guard parts.first == principal.subject, let id = parts.last, Self.valid(id)
         else { throw ComponentAdapterError.denied }
         switch session.route.operation {
-        case "page", "blocks":
+        case "page", "blocks", "createpage", "append", "editblock":
             guard parts.count == 3, parts[1] == "page" else { throw ComponentAdapterError.denied }
             database = nil
-        case "schema", "query":
+        case "schema", "query", "createrecord", "editproperty":
             guard parts.count == 4, parts[1] == "source", Self.valid(parts[2]) else { throw ComponentAdapterError.denied }
             database = parts[2]
         default: throw ComponentAdapterError.denied

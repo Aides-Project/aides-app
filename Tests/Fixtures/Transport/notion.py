@@ -110,6 +110,60 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.respond(200, dict(object="user", type="bot", bot=bot))
         if case in ("403", "404", "429"):
             return self.respond(int(case), {"message": "private"})
+        if url.path == "/v1/pages" and self.command == "POST":
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            parent = body["parent"]
+            assert set(body) == {"properties", "parent"}
+            assert list(body["properties"]) == ["title"]
+            name = body["properties"]["title"]["title"][0]["text"]["content"]
+            if parent["type"] == "page_id":
+                assert parent["page_id"] == page
+            else:
+                assert parent["data_source_id"] == source
+                parent["database_id"] = database
+            ident = uid(500 + len(pages))
+            pages[ident] = page_data(ident, parent, name)
+            return self.respond(200, pages[ident])
+        if url.path.startswith("/v1/pages/") and url.path.split("/")[-1] in pages:
+            ident = url.path.split("/")[-1]
+            item = pages[ident]
+            if case == "moved-record":
+                return self.respond(200, page_data(ident, dict(type="page_id", page_id=page), "Private"))
+            if self.command == "PATCH":
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                assert set(body) == {"properties"} and len(body["properties"]) == 1
+                key, data = next(iter(body["properties"].items()))
+                name, typ = {"done": ("Done", "checkbox"), "abc%23": ("Notes", "rich_text"),
+                             "title": ("Name", "title")}[key]
+                assert set(data) == {typ}
+                item["properties"][name][typ] = data[typ]
+            return self.respond(200, item)
+        if url.path == "/v1/blocks/" + page + "/children" and self.command == "PATCH":
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            assert list(body) == ["children"] and len(body["children"]) == 1
+            child = body["children"][0]
+            typ = child["type"]
+            ident = uid(600 + len(blocks))
+            appended = block(ident, typ, child[typ]["rich_text"][0]["text"]["content"])
+            if typ == "to_do":
+                assert child[typ]["checked"] is False
+                appended[typ]["checked"] = False
+            blocks[ident] = appended
+            if case == "lost":
+                self.close_connection = True
+                return
+            return self.respond(200, listing([appended]))
+        if url.path.startswith("/v1/blocks/") and url.path.split("/")[-1] in blocks:
+            ident = url.path.split("/")[-1]
+            item = blocks[ident]
+            if case == "concurrent":
+                return self.respond(200, dict(item, last_edited_time="2026-01-01T00:01:00.000Z"))
+            if self.command == "PATCH":
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                typ = item["type"]
+                assert list(body) == [typ] and list(body[typ]) == ["rich_text"]
+                item[typ]["rich_text"] = body[typ]["rich_text"]
+            return self.respond(200, item)
         if url.path == "/v1/pages/" + page:
             return self.respond(200, page_data(page, dict(type="page_id", page_id=uid(999)), "Same"))
         if url.path == "/v1/data_sources/" + source:
@@ -131,7 +185,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     blocks[uid(5)], block(uid(12), "child_page", "Private", children=True),
                     block(uid(13), "child_database", "Private", children=True),
                     block(uid(14), "synced_block", "Private", children=True), blocks[uid(8)],
-                    block(uid(15), "future_block", "Private", children=True)]))
+                    block(uid(15), "future_block", "Private", children=True)] +
+                    [item for key, item in blocks.items() if key >= uid(600)]))
             assert parent == uid(5)
             if cursor:
                 assert cursor == ["child-more"]
