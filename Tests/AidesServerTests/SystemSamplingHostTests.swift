@@ -2,6 +2,7 @@
 import AidesCore
 import Foundation
 import Testing
+import Vapor
 @testable import AidesServer
 
 private struct MonitorFixture: Sendable {
@@ -164,14 +165,20 @@ extension SystemSamplingHostTests {
         #expect(try await f.poll(f.peer.id) == nil)
         let sample = await SystemSampler().read(grant:f.grant)
         let delivery = SystemDelivery(probe:probe,sample:sample)
-        await #expect(throws:ComponentAdapterError.denied) { try await f.poll(f.owner.id,delivery:delivery) }
+        await #expect { try await f.poll(f.owner.id,delivery:delivery) } throws: {
+            ($0 as? Abort)?.status == .forbidden
+        }
         let fake = SystemDelivery(probe:SystemProbe(grant:f.grant,tickets:[UUID()]),sample:sample)
-        await #expect(throws:ComponentAdapterError.denied) { try await f.poll(f.peer.id,delivery:fake) }
+        await #expect { try await f.poll(f.peer.id,delivery:fake) } throws: {
+            ($0 as? Abort)?.status == .forbidden
+        }
         #expect(try await f.poll(f.peer.id,delivery:delivery) == nil)
         let row = try #require(try await result.value["items"]?.list.first)
         #expect(row["device"] == .string("paired"))
         #expect(row["timestamp"] == .string(sample.timestamp.ISO8601Format()))
-        await #expect(throws:ComponentAdapterError.denied) { try await f.poll(f.peer.id,delivery:delivery) }
+        await #expect { try await f.poll(f.peer.id,delivery:delivery) } throws: {
+            ($0 as? Abort)?.status == .forbidden
+        }
         #expect(try await f.poll(f.peer.id) == nil)
     }
 

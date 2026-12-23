@@ -55,7 +55,11 @@ extension AidesService {
                 }
             }
             var reply = DeviceReply(board)
-            reply.systemProbe = try await SystemSampleRelay.shared.poll(call, from:device, in:store, board:board)
+            do {
+                reply.systemProbe = try await SystemSampleRelay.shared.poll(call, from:device, in:store, board:board)
+            } catch ComponentAdapterError.denied {
+                throw Abort(.forbidden)
+            }
             return reply
         }
         guard call.systemDelivery == nil else { throw Abort(.badRequest) }
