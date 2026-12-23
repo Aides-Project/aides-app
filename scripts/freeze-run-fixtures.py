@@ -293,7 +293,7 @@ def rehearse_rollback(candidate, original, folder):
         def dump():
             with closing(sqlite3.connect(upgraded.data / "aides.sqlite3")) as db:
                 payload = db.execute("SELECT payload FROM state").fetchone()[0]
-                require(json.loads(payload).get("schemaVersion") == 3, "Upgrade missing")
+                require(json.loads(payload).get("schemaVersion") == 4, "Upgrade missing")
                 return sorted(db.iterdump())
 
         before = dump()
