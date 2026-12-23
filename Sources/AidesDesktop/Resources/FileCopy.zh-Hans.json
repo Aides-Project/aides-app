@@ -21,7 +21,7 @@
   "File copy cancelled.": "文件复制已取消。",
   "A name or version conflict stopped the copy. Refresh both locations or choose another name.": "名称或版本冲突，已停止复制。请刷新两个位置或另选名称。",
   "Check read, transfer and write access for both locations.": "请检查两个位置的读取、传输和写入权限。",
-  "Reconnect the selected device to copy files.": "请重新连接所选设备后再复制文件。",
+  "Check the selected device or service connection before copying.": "请检查所选设备或服务的连接后再复制。",
   "Unlock the selected Mac and try again.": "请解锁所选 Mac 后重试。",
   "This location cannot copy files right now.": "此位置暂时无法复制文件。",
   "Check free space and the 192 KiB copy limit.": "请检查可用空间，并确认文件未超过 192 KiB 的复制上限。",
