@@ -5,7 +5,9 @@ import Vapor
 func registerProjectOperations(_ api: RoutesBuilder, service: AidesService) {
     api.get("tasks", ":id", "operations") { req in
         let device = try await service.authenticatedDevice(req)
-        let details = try await service.operationDetails(id(req), device: device)
+        let details = try await service.operationDetails(id(req), device: device,
+            summaryOnly: req.query[String.self, at: "pending"] == "1",
+            explicitReview: req.query[String.self, at: "review"] == "1")
         _ = try await service.authenticatedDevice(req)
         return try json(details)
     }
