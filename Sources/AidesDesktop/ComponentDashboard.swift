@@ -277,7 +277,7 @@ struct PageReadBatch {
         var batch = Self()
         var unreachable = [String]()
         var connectionFailure: String?
-        for source in page.sources {
+        for (index, source) in page.sources.enumerated() {
             try Task.checkCancellation()
             let id = source.fieldID
             guard only?.contains(id) != false, files?.shouldRead(id,fields:fields) != false else { continue }
@@ -309,8 +309,16 @@ struct PageReadBatch {
             } catch {
                 try Task.checkCancellation()
                 if error is CancellationError { throw error }
+                // Localized packages can omit a name. Their internal source IDs
+                // are implementation details, not translated user-facing labels.
+                let displayName: String
+                if page.localized && source.text("name").trimmed.isEmpty {
+                    displayName = page.sources.count == 1 ? page.title : L10n.text("Source") + " \(index + 1)"
+                } else {
+                    displayName = page.localize(source.fieldName)
+                }
                 if let failure = connectionMessage(for: error) {
-                    unreachable.append(page.localize(source.fieldName))
+                    unreachable.append(displayName)
                     connectionFailure = failure
                     continue
                 }
@@ -322,7 +330,7 @@ struct PageReadBatch {
                         reason = L10n.text("Permission denied.")
                     }
                 }
-                batch.failures.append(page.localize(source.fieldName) + " · " + reason)
+                batch.failures.append(displayName + " · " + reason)
             }
         }
         try Task.checkCancellation()
