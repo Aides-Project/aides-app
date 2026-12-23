@@ -93,17 +93,40 @@ private struct AccountContent {
                 scopes.insert(scope)
             }
         }
-        let pages = Set((state.bindings ?? []).compactMap { binding -> UUID? in
-            guard binding.kind == .view, let connector = workspace.settings[binding.id]?["connector"]?.uuid,
-                  bindings.contains(connector) else { return nil }
-            return binding.id
-        })
+        // Only the paired IMAP-to-SMTP protocol may introduce a second
+        // grant. Never infer ownership from arbitrary strings in other
+        // providers' payloads, even if they resemble an old reply token.
+        var sources = [UUID:ComponentBinding]()
+        var receivers = [UUID:ComponentBinding]()
+        var senders = [UUID:ComponentBinding]()
+        var legacySenders = [String:UUID]()
+        for binding in state.bindings ?? [] {
+            if binding.kind == .connector, bindings.contains(binding.id), ["imap","icloud"].contains(binding.entry) {
+                receivers[binding.id] = binding
+            }
+            if binding.kind == .connector, ["smtp","icloudsmtp"].contains(binding.entry),
+               let account = state.mailPrincipal(binding), account.declaration == binding.entry {
+                senders[binding.id] = binding
+                if !ticketsOnly, let scope = try? MailStorage.scope(account,binding:binding) {
+                    legacySenders[scope] = binding.id
+                }
+            }
+        }
+        for page in state.bindings ?? [] where page.kind == .view {
+            if let id = workspace.settings[page.id]?["connector"]?.uuid { sources[page.id] = receivers[id] }
+        }
+        func replyToSource(_ source: String?, from id: UUID?) -> Bool {
+            guard let id, let sender = senders[id],
+                  let page = MailStorage.originalPage(source), let original = sources[page] else { return false }
+            return original.component == sender.component && original.area == sender.area &&
+                original.entry == (sender.entry == "smtp" ? "imap" : "icloud")
+        }
         for (id, raw) in workspace.rules where raw["binding"]?.uuid.map(bindings.contains) == true {
             rules.insert(id)
         }
         for (id, row) in workspace.receipts {
             if row["binding"]?.uuid.map(bindings.contains) == true || row["rule"]?.uuid.map(rules.contains) == true ||
-                MailStorage.originalPage(row["payload"]?["input"]?["source"]?.stringValue).map(pages.contains) == true {
+                replyToSource(row["payload"]?["input"]?["source"]?.stringValue,from:row["binding"]?.uuid) {
                 tickets.insert(id)
             }
         }
@@ -126,8 +149,10 @@ private struct AccountContent {
             return connections.contains(id) && scope.hasPrefix("gmail/" + id.uuidString + "/")
         }
         for (id,row) in mail.drafts {
-            let reply = row.original.map { connections.contains($0.connection) || detached.contains($0.binding) }
-                ?? (MailStorage.originalPage(row.fields["source"]).map(pages.contains) == true)
+            let reply = row.original.map { source in
+                connections.contains(source.connection) || (detached.contains(source.binding) &&
+                    workspace.settings[source.binding]?["connection"]?.uuid == source.connection)
+            } ?? replyToSource(row.fields["source"],from:legacySenders[row.scope])
             if matches(row.scope) || reply { drafts.insert(id) }
         }
         for (id,row) in mail.remote where matches(row.scope) { references.insert(id) }
