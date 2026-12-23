@@ -72,7 +72,7 @@ final class ComponentMapSession {
     let target, origin: UUID
     let operations: Set<String>
     private let epoch: UUID
-    private let connected: () -> Bool
+    private let connected: (UUID) -> Bool
     private var closed = false
     private var work: Task<Void,Never>?
     private(set) var pending: ComponentJSON?
@@ -83,7 +83,7 @@ final class ComponentMapSession {
     var draft = MapDraft()
 
     init(client: ComponentClient, binding: ComponentJSON, page: ComponentPage,
-         origin: UUID, connected: @escaping () -> Bool) throws {
+         origin: UUID, connected: @escaping (UUID) -> Bool) throws {
         guard MapControl.declared(page.content), let connector = client.mapConnector(for: binding),
               let apple = connector["apple"], apple["revision"] == connector["version"],
               !apple.text("label").trimmed.isEmpty, connector.strings("resources").contains("apple"),
@@ -113,7 +113,7 @@ final class ComponentMapSession {
     }
 
     var current: Bool {
-        !closed && connected() && client.epoch == epoch && client.areaEnabled &&
+        !closed && connected(target) && client.epoch == epoch && client.areaEnabled &&
             client.bindings.contains(binding) && client.mapConnector(for: binding) == source &&
             !client.pagePresentation(binding).needsReview
     }

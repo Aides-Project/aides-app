@@ -36,6 +36,7 @@ struct ComponentMapPanel: View {
         .frame(maxWidth:.infinity,alignment:.leading)
         .task(id:ChatSession(workspace)) { await load() }
         .id(restart)
+        .onChange(of:session?.current) { if $1 == false { session?.close() } }
         .onDisappear { session?.close(); session = nil }
     }
 
@@ -44,16 +45,20 @@ struct ComponentMapPanel: View {
         session = nil
         problem = nil
         guard let context = ChatSession(workspace), let device = context.device else { return }
+        let epoch = client.epoch
         do {
             let response = try await client.pageRequest("page",binding:binding)
             let item = client.installations.first(where:{ $0["id"] == binding["installation"] })
             let page = try ComponentPage(response["page"] ?? .null,tables:item?["locales"]?.objectValue ?? [:],
                                          preferences:client.componentPreferences)
             try Task.checkCancellation()
-            let next = try ComponentMapSession(client:client,binding:binding,page:page,origin:device) { [workspace] in
-                context == ChatSession(workspace)
+            guard epoch == client.epoch else { throw ComponentPagePresentation.ReviewRequired() }
+            let next = try ComponentMapSession(client:client,binding:binding,page:page,origin:device) { [workspace] target in
+                context == ChatSession(workspace) &&
+                    workspace.state.devices.contains { $0.id == device } &&
+                    workspace.state.devices.contains { $0.id == target }
             }
-            guard next.current, workspace.state.devices.contains(where: { $0.id == next.target }) else {
+            guard next.current else {
                 throw ComponentPagePresentation.ReviewRequired()
             }
             session = next
