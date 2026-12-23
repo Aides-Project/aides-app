@@ -96,7 +96,7 @@ struct ComponentInvocation: Sendable {
             guard !child, source.name == "view", payload["readOnly"] != .bool(true) else { throw invalid }
         }
         if execution["adapter"] == .string("host"), execution["capability"] == .string("service"),
-           execution["profile"]?["id"] == .string("webdav"), name == "download" {
+           execution["profile"]?["id"] == .string("webdav"), ["download","previewfile"].contains(name) {
             guard !child, source.name == "view", payload["readOnly"] != .bool(true) else { throw invalid }
         }
         _ = try gateway.policy.page(device,in:state)

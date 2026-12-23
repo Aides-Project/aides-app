@@ -36,10 +36,12 @@ extension ComponentClient {
     /// A host can return a preview synchronously or after the original
     /// approval. Never choose this route just from the shape of the output.
     func isDrivePreview(_ action: ComponentJSON, page: ComponentJSON) -> Bool {
-        guard let op = nativeHostOperation(action,page:page), op.fieldID == "preview",
-              op["execution"]?.text("capability") == "service",
-              op["execution"]?["profile"]?.fieldID == "onedrive" else { return false }
-        return true
+        guard let op = nativeHostOperation(action,page:page),
+              op["execution"]?.text("capability") == "service" else { return false }
+        switch (op["execution"]?["profile"]?.fieldID, op.fieldID) {
+        case ("onedrive","preview"), ("webdav","previewfile"): return true
+        default: return false
+        }
     }
 
     func consumeFilePreview(_ output: inout ComponentJSON, action: ComponentJSON, page: ComponentJSON,

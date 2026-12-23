@@ -7,6 +7,7 @@ enum WebDAVService: ServiceAdapter {
         route("capabilities", [], callers: ["view"]),
         route("browse", ["path","offset"]),
         route("inspect", ["path"]),
+        route("previewfile", ["path","etag","page"], scopes: ["dav.read"], callers: ["view"]),
         route("download", ["path","etag"], scopes: ["dav.read"], callers: ["view"]),
         route("upload", ["path","handle"], action: "create", scopes: ["dav.create","dav.read"], callers: ["view"]),
         route("replace", ["path","handle","etag"], action: "update", scopes: ["dav.replace","dav.read"], callers: ["view"]),
@@ -53,6 +54,7 @@ enum WebDAVService: ServiceAdapter {
             switch session.route.operation {
             case "capabilities": output = try await client.capabilities()
             case "browse", "inspect": output = try await client.list()
+            case "previewfile": return try await client.preview()
             case "download": output = try await client.download()
             case "upload","replace": output = try await client.upload()
             case "move","copy","mkdir": output = try await client.change()
@@ -60,6 +62,9 @@ enum WebDAVService: ServiceAdapter {
             default: throw ComponentAdapterError.denied
             }
         } catch let failure as WebDAVFailure where !session.possibleMutation && session.route.action == "read" {
+            if session.route.operation == "previewfile" {
+                throw failure.status == "restricted" ? ComponentAdapterError.denied : ComponentAdapterError.unavailable
+            }
             // A missing item is useful reconciliation evidence. A missing
             // collection must not masquerade as an empty successful listing.
             var fields = client.result(failure.code == 404 && session.route.operation == "inspect"
@@ -68,7 +73,14 @@ enum WebDAVService: ServiceAdapter {
             output = .object(fields)
         } catch let failure as ServiceTransportError where session.route.action == "read" &&
                      (failure == .timeout || failure == .connection) {
-            output = .object(client.result("unavailable"))
+            if session.route.operation == "previewfile" { throw ComponentAdapterError.unavailable }
+            // The original package declared a closed status enumeration.
+            // Negotiate the finer state only when both projections allow it.
+            let fields = session.request.operation["output"]?["properties"]
+            let canReportOffline = session.route.operation == "browse" &&
+                fields?["status"]?["enum"]?.strings.contains("offline") == true &&
+                fields?["summary"]?["items"]?["properties"]?["status"]?["enum"]?.strings.contains("offline") == true
+            output = .object(client.result(canReportOffline && failure == .connection ? "offline" : "unavailable"))
         }
         guard session.request.caller == "view", var fields = output.objectValue else { return output }
         // Render a status row even when the directory or the result is empty.
