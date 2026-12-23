@@ -97,6 +97,19 @@ struct ApplePhotosContractTests {
         #expect(!String(decoding: data, as: UTF8.self).contains("private"))
     }
 
+    @Test func approvalDoesNotExtendSelectionOrBypassRevocation() async throws {
+        let grant = try PhotosGrant(fixture.select(["pick", "import"]), album: nil, destination: nil, folder: nil, vision: false)
+        let ticket = PhotosTicket(grant: grant.grant, origin: fixture.origin, project: nil, source: .photos, asset: nil, image: nil)
+        let call = fixture.call("import", [:], resource: grant.grant.resource.uuidString)
+        let short = Date().addingTimeInterval(45)
+        for expiry in [Date.distantFuture, short] {
+            let request = ticket.limiting(.init(invocation: call, expires: expiry) { throw AppleFailure.revoked })
+            #expect(request.expires == min(ticket.expires, expiry))
+            #expect(request.invocation == call)
+            await #expect(throws: AppleFailure.revoked) { try await request.check() }
+        }
+    }
+
     @Test func pixelOnlyPreviewAndKeynoteHandoff() throws {
         let raw = try fixture.still()
         let jpeg = try PhotosImage(raw)

@@ -160,6 +160,39 @@ struct ApplePhotosAdapterTests {
         await #expect(throws: AppleFailure.conflict) { try await adapter.execute(get) }
     }
 
+    @Test func aReauthorizedLibraryCannotRestoreARevokedSelection() async throws {
+        let fake = FakePhotos(), adapter = fake.adapter
+        let resource = try await adapter.selectSource(fake.sample.select(["list", "get"])).resourceID
+        let page = try await adapter.execute(fake.list(resource))
+        let item = try #require(page["items"]?.arrayValue?.first)
+        let get = fake.request("get", resource, try fake.ref(item, ["mode": .string("preview")]))
+        fake.revokeAfterRead = true
+        await #expect(throws: AppleFailure.revoked) { try await adapter.execute(get) }
+        // Access may return before the next capability probe.
+        fake.revokeAfterRead = false
+        fake.state.withLock { $0 = .init(albums: .authorized, adding: .authorized) }
+        await #expect(throws: AppleFailure.conflict) { try await adapter.execute(get) }
+        let fresh = try await adapter.execute(fake.list(resource))
+        let newItem = try #require(fresh["items"]?.arrayValue?.first)
+        #expect(newItem["id"] != item["id"])
+    }
+
+    @Test func uncertainAlbumWritesCannotBeReissuedWithANewRequestID() async throws {
+        let fake = FakePhotos(), adapter = fake.adapter
+        let resource = try await adapter.selectSource(fake.sample.select(["pick", "import", "list", "removefromalbum"])).resourceID
+        let selected = try await adapter.execute(fake.pick(resource))
+        let page = try await adapter.execute(fake.list(resource))
+        let albumItem = try #require(page["items"]?.arrayValue?.first)
+        for (op, item) in [("import", selected), ("removefromalbum", albumItem)] {
+            let fields = try fake.ref(item)
+            fake.failure = .unknown
+            await #expect(throws: AppleFailure.unknown) { try await adapter.execute(fake.request(op, resource, fields)) }
+            fake.failure = nil
+            await #expect(throws: AppleFailure.conflict) { try await adapter.execute(fake.request(op, resource, fields)) }
+        }
+        #expect(fake.commits.isEmpty)
+    }
+
     @Test func albumOperationsUseSeparateDestinationAndConsumeHandle() async throws {
         let fake = FakePhotos(), adapter = fake.adapter
         let grant = try await adapter.selectSource(fake.sample.select(["list", "addtoalbum", "removefromalbum", "createalbum"]))
