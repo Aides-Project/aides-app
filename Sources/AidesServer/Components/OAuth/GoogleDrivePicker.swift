@@ -14,7 +14,21 @@ struct GoogleDrivePicker: Sendable {
     private let state = Host.token()
     private let verifier = Host.token()
     private let redirect: String
+    private let purpose: GoogleDrivePurpose
+    private var callback: String { Self.path(for:purpose) }
     let client: String
+
+    private static func path(for purpose: GoogleDrivePurpose) -> String {
+        purpose == .view ? path : "/oauth/googledriveagent-picker"
+    }
+
+    static func reviewedAgentClient() throws -> String {
+        guard let review = GoogleDriveAgentReview.installed, review.pickerEnabled else {
+            throw ComponentAdapterError.unavailable
+        }
+        try review.validate()
+        return review.clientID
+    }
 
     static func reviewedClient() throws -> String {
         guard let review = GoogleDriveOAuth.reviewed, review.pickerEnabled else {
@@ -24,10 +38,11 @@ struct GoogleDrivePicker: Sendable {
         return review.clientID
     }
 
-    init(port: Int) throws {
+    init(port: Int, purpose: GoogleDrivePurpose = .view) throws {
         guard (1024...65535).contains(port) else { throw ComponentAdapterError.invalid }
-        client = try Self.reviewedClient()
-        redirect = "http://127.0.0.1:\(port)" + Self.path
+        self.purpose = purpose
+        client = try purpose == .view ? Self.reviewedClient() : Self.reviewedAgentClient()
+        redirect = "http://127.0.0.1:\(port)" + Self.path(for:purpose)
     }
 
     func authorization() throws -> URL {
@@ -35,14 +50,14 @@ struct GoogleDrivePicker: Sendable {
             "client_id":client, "response_type":"code", "redirect_uri":redirect,
             "scope":Self.scope, "state":state, "code_challenge":OAuthProvider.challenge(verifier),
             "code_challenge_method":"S256", "access_type":"online", "include_granted_scopes":"false",
-            "prompt":"consent", "trigger_onepick":"true", "allow_folder_selection":"true", "allow_multiple":"false"
+            "prompt":"consent", "trigger_onepick":"true", "allow_folder_selection":purpose == .view ? "true" : "false", "allow_multiple":"false"
         ]
         let endpoint = try ServiceEndpoint(official:"https://accounts.google.com/o/oauth2/v2/auth")
         return try endpoint.url(query:fields.map { URLQueryItem(name:$0.key,value:$0.value) })
     }
 
     func parse(_ target: String) throws -> Response {
-        guard target.utf8.count <= 12_288, target.hasPrefix(Self.path + "?"), !target.contains("#"),
+        guard target.utf8.count <= 12_288, target.hasPrefix(callback + "?"), !target.contains("#"),
               let parts = URLComponents(string:target.replacingOccurrences(of:"+",with:"%20"),encodingInvalidCharacters:false),
               let pairs = parts.queryItems else { throw ComponentAdapterError.denied }
         var fields = [String:String]()
@@ -71,9 +86,31 @@ struct GoogleDrivePicker: Sendable {
     /// Revoking here could invalidate the user's existing Google connection.
     func verify(_ response: Response, existing: String, transport: ServiceTransport,
                 check: @escaping @Sendable () async throws -> Void) async throws -> String {
-        guard case let .selected(code,id) = response, client == (try Self.reviewedClient()) else {
+        guard purpose == .view, case let .selected(code,id) = response, client == (try Self.reviewedClient()) else {
             throw ComponentAdapterError.denied
         }
+        let (access,start,seconds) = try await exchange(code,transport:transport,check:check)
+        guard access != existing else { throw ComponentAdapterError.denied }
+        let recheck: @Sendable () async throws -> Void = {
+            try await check()
+            guard ContinuousClock.now < start + .seconds(seconds) else { throw ComponentAdapterError.denied }
+        }
+        return try await verifySelection(id,access:access,existing:existing,transport:transport,recheck:recheck)
+    }
+
+    /// Desktop Picker forbids openid. Neither its unverified account nor its
+    /// callback ID can identify an Aides connection or establish MCP access.
+    /// Discard the one-use grant. Only a separately authenticated, approved
+    /// search_files result can create an Agent reference.
+    func submitAgentGrant(_ response: Response, transport: ServiceTransport,
+                          check: @escaping @Sendable () async throws -> Void) async throws {
+        guard purpose == .agent, case let .selected(code,_) = response,
+              client == (try Self.reviewedAgentClient()) else { throw ComponentAdapterError.denied }
+        _ = try await exchange(code,transport:transport,check:check)
+    }
+
+    private func exchange(_ code: String, transport: ServiceTransport,
+                          check: @escaping @Sendable () async throws -> Void) async throws -> (String,ContinuousClock.Instant,Int) {
         let endpoint = try ServiceEndpoint(official:"https://oauth2.googleapis.com/token")
         let fields = ["client_id":client,"code":code,"code_verifier":verifier,
                       "redirect_uri":redirect,"grant_type":"authorization_code"]
@@ -86,16 +123,17 @@ struct GoogleDrivePicker: Sendable {
         let body = try Self.json(token)
         guard body["scope"] == .string(Self.scope), body["token_type"]?.text.lowercased() == "bearer",
               body["id_token"] == nil, body["refresh_token"] == nil,
-              let access = body["access_token"]?.stringValue, access != existing,
+              let access = body["access_token"]?.stringValue,
               let seconds = body["expires_in"]?.intValue, (1...86400).contains(seconds) else {
             throw ComponentAdapterError.denied
         }
         try HostAccount.validate(access,limit:32_768)
-        let recheck: @Sendable () async throws -> Void = {
-            try await check()
-            guard ContinuousClock.now < start + .seconds(seconds) else { throw ComponentAdapterError.denied }
-        }
+        guard ContinuousClock.now < start + .seconds(seconds) else { throw ComponentAdapterError.denied }
+        return (access,start,seconds)
+    }
 
+    private func verifySelection(_ id: String, access: String, existing: String, transport: ServiceTransport,
+                                 recheck: @escaping @Sendable () async throws -> Void) async throws -> String {
         let drive = try ServiceEndpoint(official:GoogleDriveOAuth.origin + "/drive/v3")
         func get(_ path: [String], _ query: [URLQueryItem], _ credential: String) async throws -> CJ {
             try await recheck()
