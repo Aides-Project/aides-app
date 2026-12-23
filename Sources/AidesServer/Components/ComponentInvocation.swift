@@ -37,6 +37,9 @@ struct ComponentInvocation: Sendable {
         let current = try state.activeBinding(binding.id)
         if let prior = state.components.receipts[id],
            prior["status"] == .string("waiting") || prior["status"] == .string("dispatching") {
+            if case .page(let page) = source, let pin = prior["pageGrant"] {
+                guard pin == .string(try state.pageGrant(page,binding)) else { throw invalid }
+            }
             if let approver = prior["approver"]?.uuid { try state.requirePairedDevice(approver) }
             for reviewer in prior["serviceApprovers"]?.list ?? [] {
                 guard let actor = reviewer.uuid else { throw invalid }
@@ -231,10 +234,11 @@ struct ComponentInvocation: Sendable {
         client.publicResources = settings["resources"] ?? .array([])
         client.check = { _ in _ = try resolve(await store.snapshot(),name:name,child:child) }
         client.credential = {
-            _ = try resolve(await store.snapshot(),name:name,child:child)
+            let current = await store.snapshot()
+            _ = try resolve(current,name:name,child:child)
             guard op["connection"] != nil else { return nil }
             guard let host, let key = settings["connection"]?.uuid else { throw ComponentAdapterError.denied }
-            return try host.apiKey(for:key)
+            return try HostAccountVault(host:host).httpKey(for:key,in:current)
         }
         if adapter == "javascript" {
             guard !child else { throw ComponentAdapterError.denied }
@@ -600,6 +604,9 @@ extension AidesService {
 
     func invokePage(_ p:CJ,device:UUID,delivery:ComponentDelivery = .init()) async throws -> CJ {
         let state = await store.snapshot()
+        guard p["workspaceID"] == nil || (state.workspaceID != nil && p["workspaceID"]?.uuid == state.workspaceID) else {
+            throw Abort(.conflict)
+        }
         let page = try state.activeBinding(p.identifier("binding"))
         let binding = try state.pageConnector(page)
         guard let definition = state.installed?[page.component]?.definition(page),

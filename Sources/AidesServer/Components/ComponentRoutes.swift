@@ -331,7 +331,7 @@ extension OperationGateway {
             let provider: OAuthProvider?
             if let row = state.components.connections[id], row["method"] == .string("oauth") {
                 let account = try HostAccount.decode(row)
-                provider = await OAuthCoordinator.current.profile(origin:account.origin,declaration:account.declaration)
+                provider = await OAuthCoordinator.current.profile(for:account,in:state)
             } else { provider = nil }
             return try await service.store.inspect { current,_ in
                 guard try policy.page(device,in:current) == principal, current.contextRevision == revision,
@@ -552,11 +552,14 @@ extension OperationGateway {
             old = nil
         }
         let secret: HostAccountSecret
+        let approvedProvider: OAuthProvider?
         if let oauth {
-            guard let provider = await OAuthCoordinator.current.profile(origin:account.origin,declaration:account.declaration),
+            guard let provider = await OAuthCoordinator.current.profile(for:account,in:state),
                   provider.accepts(oauth,for:account) else { throw ComponentAdapterError.denied }
+            approvedProvider = provider
             secret = oauth
         } else {
+            approvedProvider = nil
             guard p["expiresAt"] == nil || p["expiresAt"]?.intValue != nil else { throw ComponentAdapterError.invalid }
             secret = try HostAccountSecret(access:p.field("secret"),expiresAt:p["expiresAt"]?.intValue)
         }
@@ -567,6 +570,8 @@ extension OperationGateway {
                 let grant = ComponentAdministration(workspace:registry.workspace,identity:scope.workspace,device:device,expiry:expiry)
                 try grant.check(registry,in:current)
                 try account.validateOwner(in:current)
+                try account.validateAuthorization(in:current)
+                try approvedProvider?.requireCurrent(for:account,in:current)
                 try oauthCommit?(current)
                 try current.editContext(oauthCommit == nil ? revision : current.contextRevision ?? 0,device:device)
                 let key = account.installation.uuidString

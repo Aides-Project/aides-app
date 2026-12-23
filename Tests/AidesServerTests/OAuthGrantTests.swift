@@ -5,7 +5,7 @@ import Testing
 @testable import AidesServer
 
 struct OAuthGrantTests {
-    private func fixture(_ body: (URL, ServiceTransport) async throws -> Void) async throws {
+    func fixture(_ body: (URL, ServiceTransport) async throws -> Void) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
         try FileManager.default.createDirectory(at:root,withIntermediateDirectories:false)
         defer { try? FileManager.default.removeItem(at:root) }
@@ -54,7 +54,7 @@ struct OAuthGrantTests {
         }
     }
 
-    private struct Example {
+    struct Example {
         let workspace: UUID
         let installation: UUID
         let owner: UUID
@@ -143,7 +143,7 @@ struct OAuthGrantTests {
     @Test func rejectAmbiguousIdentityAndScope() async throws {
         try await fixture { root,transport in
             let f = Example()
-            for mode in ["extra","omitted","no-refresh","duplicate","nested","echo"] {
+            for mode in ["extra","omitted","no-refresh","no-access","duplicate","nested","echo"] {
                 await #expect(throws:ComponentAdapterError.denied) {
                     try await f.authorize(root,transport,mode)
                 }
@@ -152,6 +152,16 @@ struct OAuthGrantTests {
                 try FileManager.default.removeItem(at:revoke)
             }
             #expect(try String(contentsOf:root.appending(path:"identity"),encoding:.utf8) == "111")
+            await #expect(throws:ComponentAdapterError.invalid) {
+                try await f.authorize(root,transport,"blank-refresh")
+            }
+            let cleanup = root.appending(path:"revoke")
+            #expect(try String(contentsOf:cleanup,encoding:.utf8) == "old")
+            try FileManager.default.removeItem(at:cleanup)
+            await #expect(throws:ComponentAdapterError.unavailable) {
+                try await f.authorize(root,transport,"offline")
+            }
+            #expect(try String(contentsOf:cleanup,encoding:.utf8) == "old")
             let first = try await f.authorize(root,transport,"normal")
             try Data("standard-foreign".utf8).write(to:root.appending(path:"scenario"))
             await #expect(throws:ComponentAdapterError.denied) {
@@ -255,6 +265,38 @@ struct OAuthGrantTests {
             #expect(throws:ComponentAdapterError.self) { try vault.read(account) }
             await #expect(throws:(any Error).self) { try await credential() }
         }
+    }
+
+    @Test func requireUnambiguousJSONEncoding() {
+        func accepted(_ type: String) -> Bool {
+            OAuthStandardService.isJSON(ServiceResponse(status:200,headers:["content-type":type],body:Data("{}".utf8)))
+        }
+        #expect(accepted("application/json"))
+        #expect(accepted("Application/JSON; charset=UTF-8"))
+        #expect(accepted(#"application/json; charset="utf-8""#))
+        #expect(!accepted("application/json; charset=utf-16"))
+        #expect(!accepted("application/json; charset=utf-8; charset=utf-16"))
+        #expect(!accepted("application/json; profile=other"))
+    }
+
+    @Test func legacyGrantRequiresMatchingAuthority() throws {
+        let params = try TaskBasis.fingerprint([String:String]())
+        // Preserve the pre-snapshot registration format and fingerprint.
+        let pin = try TaskBasis.fingerprint(["demo","https://api.example.com","demo","registered","sample",
+            "https://origin.test/authorize","https://origin.test/token","","","true","read",params])
+        let bytes = try JSONEncoder().encode(["client":"sample","profile":pin])
+        let stored = try JSONDecoder().decode(OAuthRegistration.self,from:bytes)
+        let secret = try HostAccountSecret(access:"synthetic",oauth:stored)
+        let f = Example()
+        let account = try f.account("existing-reader")
+        func builtin(_ token: String) throws -> OAuthProvider {
+            try OAuthProvider(id:"demo",origin:"https://api.example.com",declaration:"demo",
+                authorize:"https://origin.test/authorize",token:token,client:.registered("sample"),
+                scopes:["read"]) { $0.subject }
+        }
+        #expect(try builtin("https://origin.test/token").accepts(secret,for:account))
+        #expect(try !builtin("https://origin.test/replaced").accepts(secret,for:account))
+        #expect(try !f.provider().accepts(secret,for:account))
     }
 
     @Test func decodeLegacyVault() throws {

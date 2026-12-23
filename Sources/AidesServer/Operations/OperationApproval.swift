@@ -75,7 +75,7 @@ extension AidesService {
                 result.decisionStatus = book.entries.last?.status.rawValue
                 return result
             }
-            if summaryOnly { return projectDetails([]) }
+            if summaryOnly || (!explicitReview && pin.deviceID != device) { return projectDetails([]) }
             let entries = try book.entries.map { entry -> OperationDetail in
                 let action = entry.operation.action
                 let target = try entry.operation.target(in: plan)

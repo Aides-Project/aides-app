@@ -122,6 +122,33 @@ struct HostAccount: Codable, Equatable, Sendable {
         }
         try package.requireClient(p)
         try validateOwner(in:state)
+        try validateAuthorization(in:state)
+    }
+
+    /// A standard service remains OAuth-only even before first sync and
+    /// after expiry or withdrawal. Recheck old rows as well as new grants.
+    func validateAuthorization(in state: ServerState) throws {
+        guard let package = state.installed?[installation.uuidString],
+              let connector = package.manifest.connectors?.first(where:{ $0.id == entry }),
+              let body = package.definitions?[connector.entry] else { throw ComponentAdapterError.denied }
+        if Self.referencesStandard(body) ||
+           OAuthProvider.requiresStandard(entry:entry,declaration:declaration,origin:origin,endpoint:endpoint,in:state) {
+            guard method == "oauth", endpoint == nil, !privateNetwork,
+                  let profile = OAuthProvider.standardProfile(installation:installation,entry:entry,in:state)?.standard,
+                  profile.declaration == declaration, profile.origin == origin,
+                  scopes == Set(profile.scopes.keys)
+            else { throw ComponentAdapterError.denied }
+        } else if ComponentOAuthService.required(entry:entry,declaration:declaration,origin:origin,endpoint:endpoint) {
+            // Built-in service adapters enforce their own methods. Keep the
+            // separate ban on aliasing a protected API via a custom endpoint.
+            guard endpoint == nil else { throw ComponentAdapterError.denied }
+        }
+    }
+
+    static func referencesStandard(_ definition: CJ) -> Bool {
+        definition["operations"]?.list.contains {
+            $0["execution"]?["profile"]?["id"]?.text.hasPrefix("oauth.") == true
+        } == true
     }
 
     static func custodian(in state: ServerState) throws -> UUID {

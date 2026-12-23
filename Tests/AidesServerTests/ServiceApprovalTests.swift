@@ -80,6 +80,10 @@ struct ServiceApprovalTests {
         #expect(await approvals.prompt(at:address) == card)
         await approvals.invalidate(service.store,device:device)
         #expect(try await revokedPeer.value == nil)
+        let expiring = ServiceApprovalPrompt(id:UUID(),operationID:UUID(),provider:"Test",account:"Synthetic",
+            tool:"read",message:"Preview",question:"Proceed?",choices:card.choices,expiresAt:.now.addingTimeInterval(0.2))
+        #expect(try await approvals.ask(expiring,at:address,check:{}) == nil)
+        #expect(await approvals.prompt(at:address) == nil)
         let third = Task { try await approvals.ask(card,at:address,check:{}) }
         try await wait()
         third.cancel()

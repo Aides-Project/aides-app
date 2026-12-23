@@ -233,3 +233,47 @@ extension ServiceSession {
         return try await deliver(plan,url:url,limit:32 << 10)
     }
 }
+
+extension ServiceSession {
+    /// The complete path is pinned by the signed profile. No caller headers,
+    /// query, pagination, body, redirect or credential fallback is available.
+    func readStandardService(_ provider: OAuthProvider) async throws -> CJ {
+        let account = try principal()
+        let target = try endpoint()
+        let url = try target.url()
+        guard let host = request.host, let profile = provider.standard,
+              route.profile == profile.profileID, route.operation == profile.read.operation,
+              route.scopes == [profile.read.scope], url.absoluteString == profile.origin + profile.read.path
+        else { throw ComponentAdapterError.denied }
+
+        let access = try await request.accountSecret(account, requiring: route.scopes)
+        let vault = HostAccountVault(host: host)
+        let secret = try vault.read(account)
+        guard secret.access == access, !secret.expired, secret.refreshPending != true,
+              provider.accepts(secret, for: account) else { throw ComponentAdapterError.denied }
+        let recheck: @Sendable () async throws -> Void = {
+            try await check()
+            let current = await request.store.snapshot()
+            try current.requirePairedDevice(request.device)
+            let active = try OAuthServiceRead.provider(for: account, binding: request.binding,
+                                                       operation: request.operation, in: current)
+            guard active.sameAuthorization(as: provider), !secret.expired,
+                  try vault.read(account).version == secret.version else { throw ComponentAdapterError.denied }
+        }
+        try await recheck()
+        let response: ServiceResponse
+        do {
+            response = try await transport.send(target, url: url, method: "GET",
+                headers: ["Accept": "application/json", "Authorization": "Bearer " + access],
+                limit: OAuthReadProjection.maximumResponse, timeout: 15, beforeWrite: recheck)
+        } catch ServiceTransportError.limit {
+            throw ComponentAdapterError.limit
+        } catch ServiceTransportError.connection, ServiceTransportError.timeout {
+            throw ComponentAdapterError.unavailable
+        }
+        try await recheck()
+        let output = try OAuthReadProjection.decode(response, fields: profile.read.fields, secret: secret)
+        try await recheck()
+        return output
+    }
+}

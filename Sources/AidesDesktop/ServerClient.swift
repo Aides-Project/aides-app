@@ -126,7 +126,15 @@ final class ConnectionRequests {
 }
 
 struct ServerClient: Sendable {
-    private static let session: URLSession = {
+    #if DEBUG
+    // An isolated integration test can trust its ephemeral CA for one task only.
+    @TaskLocal static var testSession: URLSession?
+    private static var session: URLSession { testSession ?? defaultSession }
+    #else
+    private static var session: URLSession { defaultSession }
+    #endif
+
+    private static let defaultSession: URLSession = {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 35
         configuration.timeoutIntervalForResource = 45

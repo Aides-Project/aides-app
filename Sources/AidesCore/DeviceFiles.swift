@@ -14,8 +14,8 @@ package enum FileAction: String, Codable, Sendable, CaseIterable {
     }
 
     package static func leaf(_ name: String) -> Bool {
-        !name.isEmpty && name.utf8.count <= 180 && !name.hasPrefix(".") &&
-        !name.contains(where: { "/:\\\0".contains($0) }) &&
+        !name.isEmpty && name.utf8.count <= 180 && name.unicodeScalars.first != "." &&
+        !name.unicodeScalars.contains(where: { "/:\\\0".unicodeScalars.contains($0) }) &&
         !name.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) ||
             $0.properties.isBidiControl }) && name == name.trimmingCharacters(in:.whitespacesAndNewlines)
     }
@@ -71,12 +71,14 @@ package struct DeviceProfile: Codable, Sendable, Identifiable {
     package var description: DeviceDescription?
     // Independent of file access. An older client advertises no sampling grant.
     package var systemGrant: UUID?
+    package var access: DeviceAccess?
+    package var online: Bool { version == 1 && abs(lastSeen.timeIntervalSinceNow) < 30 }
     package var systemAvailable: Bool {
-        systemGrant != nil && version == 1 && abs(lastSeen.timeIntervalSinceNow) < 30
+        systemGrant != nil && online
     }
     // Set by the server only, never trusted on input.
     package var verifiedHost: Bool?
-    package var available: Bool { enabled && version == 1 && abs(lastSeen.timeIntervalSinceNow) < 30 }
+    package var available: Bool { enabled && online }
     package init(_ id:UUID,alias:String,enabled:Bool,version:Int = 1,now:Date = .now,grant:FolderGrant? = nil,description:DeviceDescription? = nil) {
         self.id = id
         self.alias = alias
@@ -190,6 +192,7 @@ package struct FileTicket: Codable, Equatable, Sendable, Identifiable {
 }
 
 package struct DeviceBoard: Codable, Sendable {
+    package var accessSequence: UInt64?
     package var host: UUID?
     package var profiles: [DeviceProfile] = []
     package var turns: [DeviceTurn] = []
@@ -199,10 +202,12 @@ package struct DeviceBoard: Codable, Sendable {
 
 package struct DeviceCall: Codable, Sendable {
     package enum Action: String, Codable, Sendable {
-        case poll, register, plan, decide, claim, check, receipt, cancel, view
+        case poll, register, access, plan, decide, claim, check, receipt, cancel, view
     }
     package let action: Action
     package let workspace: UUID
+    package var accessVersion: Int?
+    package var edit: DeviceAccessEdit?
     package var profile: DeviceProfile?
     package var systemDelivery: SystemDelivery?
     package var localProof: String?

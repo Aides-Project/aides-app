@@ -31,6 +31,7 @@ struct WorkspaceDecisionTests {
         #expect(!String(decoding:try JSONEncoder().encode(shared),as:UTF8.self).contains("Welcome"))
         #expect(try await act(id,origin,pickup)["status"] == .string("waiting"))
         await #expect(throws:(any Error).self) { try await act(id,UUID(),explicit) }
+        await #expect(throws:(any Error).self) { try await act(id,peer,["workspaceID":.id(UUID()),"inspect":.bool(true)]) }
         await #expect(throws:(any Error).self) { try await act(id,peer,["allow":.bool(true)]) }
         let inspection = try await act(id,peer,explicit)
         #expect(inspection["review"] == question["review"])
