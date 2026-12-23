@@ -39,6 +39,10 @@ struct ComponentInvocation: Sendable {
 
     func resolve(_ state:ServerState, name:String, child:Bool = false) throws -> CJ {
         let invalid = ComponentAdapterError.denied
+        if payload["selectionSource"] != nil || payload["selectionGrant"] != nil {
+            guard case .page = source, !child else { throw invalid }
+            try SelectionSourceGrant.check(payload,in:state)
+        }
         if let fileLocationGrant {
             guard case .page(let page) = source, page.kind == .view,
                   try state.pageGrant(page, binding) == fileLocationGrant else { throw invalid }
@@ -682,7 +686,8 @@ extension AidesService {
 
     func invokePage(_ p:CJ,device:UUID,delivery:ComponentDelivery = .init()) async throws -> CJ {
         // These identifiers are derived exclusively from verified host state.
-        guard p["sendingPageID"] == nil, p["pageGrant"] == nil, p["hostGrant"] == nil,
+        guard p["selectionGrant"] == nil, p["selectionSource"] == nil || p["action"] == .string("invoke"),
+              p["sendingPageID"] == nil, p["pageGrant"] == nil, p["hostGrant"] == nil,
               p["reviewer"] == nil, p["approver"] == nil, p["serviceApprovers"] == nil
         else { throw Abort(.badRequest) }
         let state = await store.snapshot()
@@ -726,7 +731,8 @@ extension AidesService {
             }
             return result
         }
-        let result = try await invoke(p,from:.page(page),binding:binding,device:device,in:state,delivery:delivery)
+        let sealed = try SelectionSourceGrant.seal(p,in:state)
+        let result = try await invoke(sealed,from:.page(page),binding:binding,device:device,in:state,delivery:delivery)
         return try RecordEvidence.shared.issue(result,payload:p,device:device,page:page,connector:binding,state:state)
     }
 }
