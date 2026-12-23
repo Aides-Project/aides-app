@@ -72,7 +72,7 @@ extension OAuthCoordinator {
         let store = service.store
         // Pin concurrent single-use refreshes before suspending on the store.
         let flights = refreshing.filter { $0.key.store == ObjectIdentifier(store) }
-        let grants = try await store.update { state -> [RetiredOAuthGrant]? in
+        let commit = try await store.update { state -> ([RetiredOAuthGrant], Set<UUID>)? in
             guard try Policy().page(scope.device, in:state).workspace == scope.workspace
             else { throw ComponentAdapterError.denied }
             if let existing = state.accountRetirements?[id] {
@@ -86,7 +86,8 @@ extension OAuthCoordinator {
             guard stamp == plan.stamp else { throw ComponentAdapterError.conflict }
             return try state.commitRetirement(plan, scope:scope, id:id, vault:vault)
         }
-        if let grants {
+        if let (grants, revoked) = commit {
+            await ServiceApprovals.shared.invalidate(store, operations:revoked)
             // By now no old token is routable. Failed file deletion remains
             // journaled and cannot suppress the independent withdrawal attempt.
             _ = try? await store.update { state in try state.cleanRetirement(id, vault:vault) }
