@@ -508,6 +508,12 @@ struct ComponentPanel: View {
                         launch { await refresh() }
                     }.disabled(busy || waiting != nil || uncertain)
                 }
+                if form.actionID == "details", page.action("details")?.text("operation") == "get",
+                   let row = form.submittedRow, let detail = form.result,
+                   let selection = CalendarReminderSelection(detail: detail, row: row) {
+                    CalendarReminderHandoff(workspace: workspace, client: client, binding: binding, selection: selection)
+                        .disabled(!online || busy || waiting != nil || uncertain)
+                }
                 ComponentRenderer(page: page, data: displayData, state: Binding(get:{form.fields},set:{ updated in updateFields(updated) }),
                                   result: form.actionID == "thread" ? inbox?.labeled(form.result) ?? form.result : form.result,
                                   resultAction: form.actionID, fileReceipt:fileReceipt, perform: perform, navigate: open, binding: binding,
