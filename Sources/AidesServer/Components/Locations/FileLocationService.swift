@@ -19,7 +19,7 @@ extension AidesService {
     /// Invoke a real operation from its owning View. Clients supply neither
     /// page, connector, effect, caller, target nor fields for the adapter.
     func invokeLocation(_ resolved: ResolvedFileLocation, action: FileLocationAction,
-                        input: CJ, id: UUID, device: UUID) async throws -> CJ {
+                        input: CJ, id: UUID, device: UUID, delivery: ComponentDelivery) async throws -> CJ {
         let reference = resolved.location.reference
         let selector: FileLocationAction = resolved.provider == .webdav && action == .rename ? .move : action
         guard ![.read, .create, .select].contains(action), resolved.location.actions.contains(action),
@@ -37,7 +37,7 @@ extension AidesService {
         let registry = ComponentRegistry(workspace:host.directory)
         let invocation = ComponentInvocation(device:device, source:.page(page), binding:resolved.binding, payload:.object(payload),
             settings:resolved.settings, id:id, store:store, gateway:OperationGateway(registry:registry), host:host,
-            areaEpoch:state.components.areaEpochs?[page.area], fileLocationGrant:operation.grant)
+            areaEpoch:state.components.areaEpochs?[page.area], delivery:delivery, fileLocationGrant:operation.grant)
         guard try invocation.resolve(state,name:name) == operation.definition else { throw ComponentAdapterError.denied }
         return try await invocation.dispatch()
     }
