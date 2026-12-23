@@ -41,7 +41,10 @@ struct HostRequest: Sendable {
         case .account: try await AccountHost.execute(self)
         case .content: try await ContentHost.execute(self)
         case .sync: try await SyncHost.execute(self)
-        case .service: try await ServiceHost.execute(self)
+        case .service:
+            // Use one host-controlled transport for identity, refresh and API reads.
+            try await ServiceHost.execute(self, transport: profile?.hasPrefix("oauth.") == true
+                ? OAuthCoordinator.current.transport : .init())
         case .system: try await SystemHost.execute(self)
         case .command: try await CommandHost.execute(self)
         case .model: try await ModelHost.execute(self)
@@ -71,6 +74,14 @@ extension ComponentInvocation {
         var pins = [workspace.uuidString, generation.uuidString, package.manifest.version, package.digest ?? "",
                     state.devices?.host?.uuidString ?? "", device.uuidString, source.name, areaEpoch?.uuidString ?? "",
                     try TaskBasis.fingerprint(op), try TaskBasis.fingerprint(binding), try state.agentGrant(binding,settings)]
+        if execution["profile"]?["id"]?.stringValue?.hasPrefix("oauth.") == true {
+            guard let identity = state.oauthIdentity(binding.entry),
+                  identity.profile.matches(package), identity.profile.matches(operation: op),
+                  settings["resources"] == .array([.string(identity.profile.id)]) else {
+                throw ComponentAdapterError.denied
+            }
+            pins += [identity.profile.semanticDigest, String(identity.epoch)]
+        }
         if case .page(let page) = source {
             pins.append(try TaskBasis.fingerprint(page))
             pins.append(try TaskBasis.fingerprint(state.components.settings[page.id]))
