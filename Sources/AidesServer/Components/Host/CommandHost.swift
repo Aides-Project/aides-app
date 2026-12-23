@@ -4,7 +4,20 @@ import Foundation
 enum CommandHost {
     static func execute(_ request: HostRequest) async throws -> CJ {
         let context = try GitContext(request)
-        return try await context.read()
+        guard context.query.action.write else { return try await context.read() }
+        let plan = try await context.plan()
+        defer { plan.repo.snapshot.remove() }
+        try await GitReviews.shared.consume(request.id, plan.fingerprint)
+        return try await plan.apply(context)
+    }
+
+    static func review(_ request: HostRequest) async throws -> String {
+        let context = try GitContext(request)
+        let plan = try await context.plan()
+        defer { plan.repo.snapshot.remove() }
+        try await request.check()
+        try await GitReviews.shared.remember(request.id, plan.fingerprint)
+        return plan.review
     }
 }
 
@@ -29,6 +42,18 @@ struct GitContext: Sendable {
         query = try GitQuery(action: request.action, input: request.input)
         id = request.id
         check = request.check
+    }
+
+    func plan() async throws -> GitPlan {
+        guard query.action.write else { throw ComponentAdapterError.denied }
+        let snapshot = try await GitSnapshot.capture(folder, identity: identity, check: check)
+        do {
+            let repo = try await GitRead(snapshot: snapshot, alias: alias, check: check)
+            return try await GitPlan(repo: repo, query: query)
+        } catch {
+            snapshot.remove()
+            throw error
+        }
     }
 
     func read() async throws -> CJ {
