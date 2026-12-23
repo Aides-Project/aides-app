@@ -95,7 +95,7 @@ private struct AccountProbe: Sendable {
             return
         }
         let principal = try HostAccount.decode(row)
-        guard principal.method != "oauth", principal.entry == principal.declaration, !principal.expired,
+        guard principal.method != "oauth", !principal.expired,
               !ComponentOAuthService.required(entry:entry, declaration:principal.declaration,
                                                origin:principal.origin, endpoint:principal.endpoint),
               let op = operations.first(where:{

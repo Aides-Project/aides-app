@@ -177,3 +177,74 @@ extension WorkspaceDeviceAuthorizationTests {
         #expect(completed.chats.last?.archivedAt != nil)
     }
 }
+
+extension WorkspaceDeviceAuthorizationTests {
+    @Test func revocationRetiresOnlyPendingAuthorityAndPreservesCompletedHostAccounts() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let server = try await service(at: root)
+        let a = try await server.pair(code: server.host.createInvite(), name: "A").deviceID
+        let b = try await server.pair(code: server.host.createInvite(), name: "B").deviceID
+        let c = try await server.pair(code: server.host.createInvite(), name: "C").deviceID
+        let connection = UUID(), request = UUID(), inFlight = UUID(), independent = UUID()
+        let model = ModelProfile(name: "Fixture", kind: .mock, endpoint: "", model: "fixture")
+        let chat = Chat(title: "Active", role: .task)
+        try await server.store.update { state in
+            state.app.models = [model]
+            state.app.chats = [chat]
+            state.components.connections[connection] = .object(["owner": .id(a), "authorizedBy": .id(b)])
+            state.components.receipts[request] = .object(["device": .id(b), "status": .string("waiting"),
+                                                          "payload": .object([:])])
+            state.components.receipts[inFlight] = .object(["device": .id(a), "approver": .id(b),
+                                                           "status": .string("dispatching")])
+            state.components.receipts[independent] = .object(["device": .id(c), "status": .string("waiting")])
+            state.revise()
+        }
+        let message = NewMessage(text: "Fixture", modelID: model.id, approveCloud: nil,
+                                 cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
+                                 toolkitResourceID: nil, toolkitMailAccountID: nil)
+        _ = try await server.message(in: chat.id, input: message, deviceID: b)
+        _ = try await server.revoke(b, deviceID: c)
+        let snapshot = await server.store.snapshot()
+        #expect(snapshot.components.connections[connection]?["owner"] == .id(a))
+        #expect(snapshot.components.receipts[request]?["status"] == .string("denied"))
+        #expect(snapshot.components.receipts[request]?["payload"] == nil)
+        #expect(snapshot.components.receipts[inFlight]?["status"] == .string("unknown"))
+        #expect(snapshot.components.receipts[independent]?["status"] == .string("waiting"))
+        #expect(snapshot.runs.first?.status == .cancelled)
+        #expect(snapshot.context.replyRevision == snapshot.app.revision)
+    }
+}
+
+extension WorkspaceDeviceAuthorizationTests {
+    @Test func revocationEndsPendingResourceSelectionsAndServiceQuestions() async throws {
+        let fixture = try await OperationFixture()
+        defer { fixture.cleanup() }
+        try await fixture.registerResourceHost()
+        let request = try await fixture.projectChoice()
+        let ticket = try await fixture.chooseResource(request).identifier("id")
+        let service = fixture.service
+        let approvals = ServiceApprovals.shared
+        let address = ServiceApprovals.Address(service.store, task: UUID(), device: fixture.peer)
+        let prompt = ServiceApprovalPrompt(id: UUID(), operationID: UUID(), provider: "Fixture", account: "Synthetic",
+            tool: "read", message: "Preview", question: "Proceed?",
+            choices: [.init(id: "allow", label: "Once", persistent: false, denies: false)],
+            expiresAt: .now.addingTimeInterval(30))
+        let waiting = Task { try await approvals.ask(prompt, at: address, check: {}) }
+        let timeout = Task {
+            try await Task.sleep(for: .seconds(5))
+            waiting.cancel()
+        }
+        defer { waiting.cancel(); timeout.cancel() }
+        for _ in 0..<100 {
+            if await approvals.prompt(at: address) != nil { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await approvals.prompt(at: address) == prompt)
+        #expect(await service.store.snapshot().context.resourceChoices[ticket] != nil)
+        _ = try await service.revoke(fixture.peer, deviceID: fixture.owner)
+        #expect(try await waiting.value == nil)
+        #expect(!waiting.isCancelled)
+        #expect(await service.store.snapshot().context.resourceChoices[ticket] == nil)
+    }
+}

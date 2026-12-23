@@ -117,19 +117,18 @@ struct ServerState: Codable, Sendable {
         if pendingChatAttachments?.isEmpty == true { pendingChatAttachments = nil }
     }
 
-    mutating func revokeChatAttachments(from deviceID: UUID) -> [UUID] {
+    mutating func revokeReplies(from deviceID: UUID) {
         let affected = Set((pendingChatAttachments ?? [:]).compactMap { taskID, attachments in
             attachments.deviceID == deviceID ? taskID : nil
         }).union(context.requests.values.filter { $0.deviceID == deviceID }.map(\.taskID))
         for taskID in affected { discardChatAttachments(for: taskID) }
-        var running: [UUID] = []
         for index in runs.indices where affected.contains(runs[index].id) && !runs[index].status.isTerminal {
-            if runs[index].status == .running { running.append(runs[index].id) }
             transitionRun(at: index, to: .cancelled)
             runs[index].updatedAt = .now
-            runs[index].error = "The device that attached these files was revoked."
+            runs[index].approvedCloud = false
+            runs[index].error = "The device that requested this reply was revoked."
+            context.replyRevision = app.revision + 1
         }
-        return running
     }
 
     /// Runs are append-only. Capture changes to existing slots for this commit
