@@ -146,7 +146,11 @@ final class ComponentClient {
         } catch {
             guard id == refreshID, !Task.isCancelled else { return }
             invalidate()
-            message = L10n.error(error.localizedDescription)
+            // Losing the active session cancels the transport even when this
+            // view is still visible. Never expose Swift's cancellation text.
+            message = error is CancellationError
+                ? L10n.text("Reconnect in Settings → Server to manage components.")
+                : L10n.error(error.localizedDescription)
         }
     }
 

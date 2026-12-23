@@ -5,6 +5,21 @@ import Testing
 
 @MainActor
 struct ComponentClientTests {
+    @Test func changedSessionClearsCatalogAndOffersLocalizedRecovery() async {
+        let client = ComponentClient(area: UUID()) { payload in
+            if payload["action"] == .string("revision") { throw CancellationError() }
+            return .object(["revision": .number(1), "installations": .array([.object(["id": .string("fixture")])])])
+        }
+        await client.refresh()
+        #expect(client.installations.count == 1)
+        let initial = client.epoch
+        await client.refresh()
+        #expect(client.epoch != initial && client.catalog == nil)
+        #expect(client.message == L10n.text("Reconnect in Settings → Server to manage components."))
+        await client.refresh()
+        #expect(client.message == nil && client.installations.count == 1)
+    }
+
     @Test func staleResultCannotRepopulateWidgetAfterRevocation() async throws {
         let area = UUID()
         let binding = ComponentJSON.object(["id": .string(UUID().uuidString), "version": .number(1),
