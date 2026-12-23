@@ -84,7 +84,7 @@ extension ComponentInvocation {
         }
         if execution["adapter"] == .string("http") {
             var client = ComponentAdapterHost()
-            let allowed = settings["resources"]?.strings ?? []
+            let allowed = AppleSourceGrant.ordinaryResources(settings)
             let key = input["resource"]?.stringValue ?? (allowed.count == 1 ? allowed.first : nil)
             if let key { guard allowed.contains(key) else { throw ComponentAdapterError.denied } }
             else if op["resources"]?.list.isEmpty == false { throw ComponentAdapterError.denied }
@@ -97,6 +97,11 @@ extension ComponentInvocation {
             let operations = state.installed?[binding.component]?.definition(binding)?["operations"]?.list ?? []
             target = operations.filter { execution["reads"]?.strings.contains($0["id"]?.text ?? "") == true }
                 .compactMap { $0["execution"]?["url"]?.stringValue }.joined(separator: "\n")
+        }
+        if DriveUse.matches(execution), let basis = request.basis {
+            target += "\nOne-turn Google Drive access → Local · " + basis.target.identifier
+            target += "\n" + (op["id"] == .string("find") ? "Up to five file titles and single-use references" :
+                op["id"] == .string("extract") ? "Selected file excerpt" : "Selected file metadata")
         }
         if ContentUse.mail(execution), let basis = request.basis {
             let model = basis.target
@@ -137,6 +142,9 @@ extension OperationGateway {
         if let turn = state.context.mail[request.taskID] {
             guard turn.active(request.taskID,in:state),
                   turn.permits(binding.id,operation:operation,input:input) else { throw ComponentAdapterError.denied }
+        } else if DriveUse.matches(execution) {
+            guard local, binding.entry == DriveUse.agent, DriveTurn().permits(operation,input:input,evidence:[:])
+            else { throw ComponentAdapterError.denied }
         } else if ContentUse.mail(execution) {
             guard operation == "find" || (binding.entry == "gmailagent" &&
                 execution["profile"]?["id"] == .string("gmailagent") && operation == "draft" &&
@@ -154,8 +162,8 @@ extension OperationGateway {
             guard request.basis?.agentVersion == 1, request.projectWork == nil, requestKey != nil,
                   try JSONEncoder.sortedComponent(input).count <= 8192 else { throw ComponentAdapterError.denied }
         }
-        if !AppleHost.matches(execution), let resources = settings["resources"]?.strings,
-           resources.count > 1, item.descriptor["resources"]?.list.isEmpty == false {
+        let resources = AppleSourceGrant.ordinaryResources(settings)
+        if !AppleHost.matches(execution), resources.count > 1, item.descriptor["resources"]?.list.isEmpty == false {
             guard let resource = values["resource"]?.stringValue, resources.contains(resource) else { throw ComponentAdapterError.denied }
         }
         if execution["adapter"] == .string("storage"), review {

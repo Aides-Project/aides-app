@@ -65,7 +65,7 @@ struct ComponentContextRead: Sendable {
         let display = [label, settings["connection"]?.uuid.flatMap(state.connectionLabel), settings["dataset"]?.uuid.flatMap {
             state.components.datasets[$0]?.name
         }].compactMap { $0 }.joined(separator: " · ")
-        let component = local ? label : package.manifest.name
+        let component = local && binding.entry != DriveUse.agent ? label : package.manifest.name
         let entry = package.manifest.connectors?.first { $0.id == binding.entry }?.searchable ?? ""
         let allowed = declarations.filter { permitted.contains($0["id"]?.text ?? "") }
         func eligible(_ op: CJ, child: Bool) -> Bool {
