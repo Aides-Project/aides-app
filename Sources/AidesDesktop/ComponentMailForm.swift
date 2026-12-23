@@ -14,7 +14,7 @@ extension ComponentMailProfile {
         case "mail.attachment": sending ? L10n.text("Add attachments") : L10n.text("Access attachments")
         case "mail.organize": L10n.text("Organize messages and restore from Trash")
         case "mail.trash": L10n.text("Move messages to Trash")
-        case "mail.draft": sending ? L10n.text("Stage drafts on this host") : L10n.text("Save and reopen drafts")
+        case "mail.draft": sending ? L10n.text("Stage drafts on the workspace host") : L10n.text("Save and reopen drafts")
         case "mail.send": L10n.text("Send after review")
         case "mail.forward": L10n.text("Forward messages after review")
         case "mail.sync": L10n.text("Refresh selected counts in the background")
@@ -72,7 +72,7 @@ struct ComponentMailForm: View {
         }
         Section {
             Text(profile.sending ?
-                 L10n.text("Sending requires both permissions to stage and send. Review the draft on this host before each send.") :
+                 L10n.text("Allow both staging and sending. Review the draft before each send.") :
                  L10n.text("To send a reply, open a separate SMTP account and enter the recipients and text you approve. Attach files again."))
                 .desktopUIFont(.callout)
             MailAccountPermissions(profile:profile, scopes:profile.permissions.filter {
