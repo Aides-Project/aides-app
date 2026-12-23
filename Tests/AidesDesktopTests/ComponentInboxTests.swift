@@ -1,5 +1,6 @@
 import AidesCore
 import Foundation
+import SwiftUI
 import Testing
 @testable import AidesDesktop
 
@@ -210,5 +211,29 @@ extension ComponentInboxTests {
         }
         let legacy = changes.map { mark.updating("id",.string($0)).updating("input",mark["input"]?.updating("change",.string($0))) }
         #expect(InboxReview(epoch:epoch,account:account,rows:rows,actions:legacy)?.actions == legacy)
+    }
+}
+
+extension ComponentInboxTests {
+    @Test func exitingReviewDoesNotReopenOrChangeAnotherBatch() throws {
+        let epoch = UUID()
+        let account = InboxAccount(binding:.null,account:"a",label:"A",operations:["trash"])
+        let row = try json(#"{"id":"m","version":"1"}"#)
+        let action = try json(#"{"id":"trash","operation":"trash","input":{"id":"$row.id","version":"$row.version"}}"#)
+        func start() throws -> InboxReview {
+            try #require(InboxReview(epoch:epoch,account:account,rows:[row],actions:[action]))
+        }
+        let first = try start()
+        var current: InboxReview? = first
+        let menu = first.binding(in:Binding(get:{ current },set:{ current = $0 }))
+        menu.wrappedValue.selected = ["m"]
+        #expect(current?.selected == ["m"])
+        current = nil
+        _ = menu.wrappedValue
+        menu.wrappedValue.selected = ["m"]
+        #expect(current == nil)
+        current = try start()
+        menu.wrappedValue.selected = ["m"]
+        #expect(current?.selected.isEmpty == true)
     }
 }

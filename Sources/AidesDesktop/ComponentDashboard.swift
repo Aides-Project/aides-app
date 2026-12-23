@@ -361,8 +361,9 @@ struct ComponentPanel: View {
             ForEach(mailReads.failures.keys.sorted(),id:\.self) { id in
                 Text(mailReads.failures[id] ?? "").foregroundStyle(DesktopWarning()).textSelection(.enabled)
             }
-            if let page, let batch = Binding($review) {
-                InboxReviewView(review:batch,page:page,folders:mailReads.data["folders"]?.items("items") ?? [],
+            if let page, let batch = review {
+                InboxReviewView(review:batch.binding(in:$review),page:page,
+                    folders:mailReads.data["folders"]?.items("items") ?? [],
                     pending:busy || waiting != nil,submit:submitReviewed,close:closeReview)
                     .disabled(busy || waiting != nil)
             } else if let page, let mail = client.mailWidget(binding) {
