@@ -155,6 +155,30 @@ struct FileCopyGrantTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath:fixture.output.path).isEmpty)
     }
 
+    @Test func emptyFileCanStayLocalButCannotStartOneDriveUpload() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let f = try await FileSaveFixture.make(root,grants:["list","read","transfer"])
+        try Data().write(to:f.folder.appending(path:"a.txt"),options:.atomic)
+        let plan = try await f.copyPlan()
+        let source = try await f.service.resolveFileLocation(plan.source,item:plan.item,device:f.second)
+        let host = try await f.service.resolveFileLocation(plan.target,item:nil,device:f.second)
+        let state = await f.service.store.snapshot()
+        let local = try FileCopyScope(plan:plan,source:source,target:host,origin:f.second,state:state)
+        #expect(local.size == 0)
+        // At the same preflight boundary change only the resolved destination
+        // provider. A size violation must stop before inspection or dispatch.
+        let oneDrive = FileLocation(reference:plan.target,provider:.onedrive,name:"OneDrive",
+                                    root:"Output",status:.available,actions:[.browse,.create])
+        let target = ResolvedFileLocation(location:oneDrive,binding:host.binding,page:host.page,
+            settings:host.settings,resource:host.resource,packageKey:host.packageKey,
+            areaEpoch:host.areaEpoch,operations:host.operations)
+        #expect(throws:ComponentAdapterError.limit) {
+            try FileCopyScope(plan:plan,source:source,target:target,origin:f.second,state:state)
+        }
+        #expect(state.context.copyApprovals.isEmpty)
+    }
+
     @Test func limitsAndPrivateSessions() async throws {
         let queue = FileCopyQueue()
         for _ in 0..<4 { try await queue.begin() }
