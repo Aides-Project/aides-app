@@ -168,6 +168,13 @@ final class AutomationSession {
 
     private func encode(_ value: AEValue, for field: AEField) throws -> D {
         switch (field, value) {
+        case let (.value, .date(date)):
+            guard target == .numbers, operation == "cells",
+                  date.timeIntervalSince1970.isFinite, date.timeIntervalSince1970.rounded() == date.timeIntervalSince1970,
+                  (-2_082_844_800...253_402_300_799).contains(date.timeIntervalSince1970) else {
+                throw AppleFailure.invalid
+            }
+            return D(date: date)
         case let (.value, .formula(formula)):
             guard target == .numbers, operation == "formula" else { throw AppleFailure.unauthorized }
             return try Self.formula(formula)
@@ -177,6 +184,7 @@ final class AutomationSession {
             }
             return try D.aeText(text)
         case let (.format, .format(format)):
+            if operation == "cells", format != .text { throw AppleFailure.unauthorized }
             guard terms.contains(format.rawValue) else { throw AppleFailure.unsupported }
             return D(enumCode: automationCode(format.rawValue))
         case let (.file, .image(url)):
@@ -253,6 +261,7 @@ final class AutomationSession {
         case .font, .size: ["create", "style", "paragraph", "text"].contains(operation)
         case .name, .activeSheet: ["create", "sheet", "table"].contains(operation)
         case .value: ["create", "cells", "formula", "table"].contains(operation)
+        case .format where target == .numbers && operation == "cells": object.kind == .cell
         case .format, .fontName, .fontSize, .textWrap: ["create", "format", "table"].contains(operation)
         case .rowCount, .columnCount, .headerRowCount, .headerColumnCount: ["create", "table", "rows", "columns"].contains(operation)
         case .position, .width, .height, .description: ["create", "image", "table", "text", "format"].contains(operation)
