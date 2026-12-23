@@ -1,0 +1,9 @@
+{
+  "Copy event title to Reminders…": "将日程标题复制到提醒事项…",
+  "Copy event title to Reminders": "将日程标题复制到提醒事项",
+  "Review reminder": "复核提醒事项",
+  "Check Activity before copying this event again.": "再次复制此日程前，请先核对活动记录。",
+  "Reminder saved without a date or alert.": "已保存提醒事项，未设置日期或提醒。",
+  "Only the title will be copied. The reminder will have no date, repeat or alert. Calendar will keep its existing alerts. People sharing the list may see the title.": "只复制标题。新提醒事项不设置日期、重复规则或提醒。日历原有提醒保持不变。共享列表的成员可能看到标题。",
+  "Access changed. Check Activity and select the event again.": "访问权限已变化。请先查看活动记录，再重新选择日程。"
+}
