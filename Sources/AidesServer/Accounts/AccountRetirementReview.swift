@@ -1,0 +1,106 @@
+import AidesCore
+import Foundation
+
+/// A missing selection explicitly covers the whole identity. An empty,
+/// malformed or duplicate selection must never widen a single-connection edit.
+struct RetirementScope: Encodable, Sendable, Equatable {
+    let workspace: UUID
+    let device: UUID
+    let revision: Int
+    let identity: UUID
+    let selection: [UUID]?
+    let removing: Bool
+
+    init(_ p: CJ, device: UUID) throws {
+        let action = try p.field("action")
+        guard let revision = p["revision"]?.intValue else { throw ComponentAdapterError.invalid }
+        let fields = "action workspaceID revision hostCapabilities account connections "
+        switch action {
+        case "accountImpact":
+            try p.fields(fields + "remove", action)
+            guard let remove = p["remove"]?.boolValue else { throw ComponentAdapterError.invalid }
+            removing = remove
+        case "accountDisconnect", "accountRemove":
+            try p.fields(fields + "preview", action)
+            _ = try p.identifier("preview")
+            removing = action == "accountRemove"
+        default: throw ComponentAdapterError.invalid
+        }
+        workspace = try p.identifier("workspaceID")
+        identity = try p.identifier("account")
+        self.device = device
+        self.revision = revision
+        if let raw = p["connections"] {
+            let ids = raw.list.compactMap(\.uuid)
+            guard !ids.isEmpty, ids.count == raw.list.count, Set(ids).count == ids.count
+            else { throw ComponentAdapterError.invalid }
+            selection = ids.sorted()
+        } else { selection = nil }
+    }
+}
+
+/// Only the preview challenge and aggregate impact leave the host. The stamp
+/// includes the selected generations and the private content revision. A
+/// restart expires previews but never forgets a committed retirement receipt.
+actor RetirementReviews {
+    static let shared = RetirementReviews()
+    private struct Review {
+        let store: ObjectIdentifier
+        let scope: RetirementScope
+        let stamp: String
+        let expires: ContinuousClock.Instant
+    }
+    private var previews: [UUID:Review] = [:]
+
+    func present(_ scope: RetirementScope, stamp: String, store: ObjectIdentifier,
+                 now: ContinuousClock.Instant = .now) -> UUID {
+        previews = previews.filter { $0.value.expires > now }
+        let own = previews.filter { $0.value.store == store && $0.value.scope.device == scope.device }
+        let limit = own.count >= 16 ? own : previews.count >= 256 ? previews : [:]
+        if let oldest = limit.min(by: { $0.value.expires < $1.value.expires }) { previews[oldest.key] = nil }
+        let id = UUID()
+        previews[id] = Review(store:store, scope:scope, stamp:stamp, expires:now + .seconds(300))
+        return id
+    }
+
+    func stamp(_ id: UUID, scope: RetirementScope, store: ObjectIdentifier,
+               now: ContinuousClock.Instant = .now) -> String? {
+        guard let review = previews[id], review.store == store, review.scope == scope, now < review.expires
+        else { return nil }
+        return review.stamp
+    }
+}
+
+struct RetirementReceipt: Codable, Sendable {
+    struct Outcome: Codable, Sendable {
+        let connection: UUID
+        var provider: String
+    }
+
+    /// These are immutable file identifiers, never paths or credentials.
+    /// Retry can only unlink the retired generation in its original namespace.
+    struct Residue: Codable, Sendable, Hashable {
+        let generation: UUID
+        let legacy: Bool
+    }
+
+    let id: UUID
+    let scopeDigest: String
+    let revision: Int
+    let removing: Bool
+    var pending: [Residue]
+    var results: [Outcome]
+
+    var projection: CJ {
+        .object(["id":.id(id), "local":.string(removing ? "removed" : "disconnected"),
+                 "cleanupPending":.bool(!pending.isEmpty), "results":.array(results.map {
+                     .object(["connection":.id($0.connection), "provider":.string($0.provider)])
+                 })])
+    }
+
+    static func decode(_ row: CJ, id: UUID) throws -> Self {
+        let receipt = try JSONDecoder().decode(Self.self, from:JSONEncoder().encode(row))
+        guard receipt.id == id else { throw ComponentAdapterError.invalid }
+        return receipt
+    }
+}
