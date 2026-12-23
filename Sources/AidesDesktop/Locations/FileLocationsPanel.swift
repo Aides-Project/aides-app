@@ -26,7 +26,9 @@ struct FileLocationsPanel<Organizer: View>: View {
             } else if let session = ChatSession(workspace), let id = workspace.currentWorkspaceID,
                       let area = client.area, let device = session.device,
                       client.catalog?["workspaceID"] == .string(id.uuidString) {
-                let scope = LocationScope(workspace:id,area:area,project:client.project)
+                let scope = LocationScope(workspace:id,area:area,project:client.project,
+                                          grapher:page == .grapher ?
+                                            .init(page:binding.fieldID,connector:binding.text("connector")) : nil)
                 LocationsContent(workspace:workspace,title:client.entryTitle(binding),configure:configure,
                                  showSource:showSource) {
                     FileLocationSession(scope:scope,client:client,device:device,connected:{
@@ -35,7 +37,7 @@ struct FileLocationsPanel<Organizer: View>: View {
                     },send:{ call in
                         try await workspace.authenticated().post(["file-locations"],body:call)
                     })
-                }.id(session)
+                }.id(session).id(binding.fieldID)
             } else {
                 Text(L10n.text("Offline")).foregroundStyle(.secondary)
             }
