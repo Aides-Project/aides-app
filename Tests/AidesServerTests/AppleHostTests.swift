@@ -15,7 +15,7 @@ private struct AppleHostFixture: Sendable {
     let session = UUID()
     let grant = UUID()
 
-    init(_ root: URL, files: Bool = false) async throws {
+    init(_ root: URL, files: Bool = false, translation: Bool = false) async throws {
         let server = try Host(environment:["AIDES_DATA_DIR":root.path])
         service = try await AidesService(host:server)
         let manifest = #"""
@@ -23,11 +23,12 @@ private struct AppleHostFixture: Sendable {
          "connectors":[{"id":"source","name":"Source","entry":"connector/source.json"}],
          "views":[{"id":"panel","name":"Panel","entry":"views/panel.json","requires":["connector:source"]}]}
         """#
-        let profile = files ? "apple.files" : "apple.calendar"
-        let read = files ? "read" : "list"
+        let profile = translation ? "apple.translation" : files ? "apple.files" : "apple.calendar"
+        let read = translation ? "translate" : files ? "read" : "list"
+        let write = translation ? "download" : "create"
         func descriptor(_ operation:String, _ action:String, _ effects:String) -> String {
             #"""
-            {"id":"\#(operation)","name":"Example","resources":["apple"],"availability":["view"\#(files ? "" : ",\"agent\"")],
+            {"id":"\#(operation)","name":"Example","resources":["apple"],"availability":["view"\#(files || translation ? "" : ",\"agent\"")],
              "execution":{"adapter":"host","capability":"apple","version":1,"profile":{"id":"\#(profile)"},"action":"\#(action)"},
              "effects":[\#(effects)],"input":{"type":"object","additionalProperties":false,
                 "properties":{"name":{"type":"string"},"bytes":{"type":"string"},"resource":{"type":"string"}}},
@@ -35,13 +36,14 @@ private struct AppleHostFixture: Sendable {
             """#
         }
         let r = descriptor(read,"read",#""read""#)
-        let w = descriptor("create","create",files ? #""create""# : #""create","outbound""#)
+        let w = translation ? descriptor(write,"execute",#""execute","outbound""#) :
+            descriptor(write,"create",files ? #""create""# : #""create","outbound""#)
         let connector = #"""
         {"resources":[{"id":"apple","type":"resource"}],"operations":[\#(r),\#(w)]}
         """#
         let view = #"""
         {"title":"Panel","dataSources":[{"id":"rows","operation":"\#(read)"}],
-         "actions":[{"id":"load","operation":"\#(read)"},{"id":"save","operation":"create"}],
+         "actions":[{"id":"load","operation":"\#(read)"},{"id":"save","operation":"\#(write)"}],
          "layout":[{"type":"button","action":"save"}]}
         """#
         let files = ["component.json":Data(manifest.utf8), "connector/source.json":Data(connector.utf8),
@@ -63,7 +65,7 @@ private struct AppleHostFixture: Sendable {
             let key = try #require(state.installed?.keys.first)
             try state.bind(ComponentBinding(area:area.id,component:key,kind:.connector,entry:"source"))
             let binding = try #require(state.bindings?.last)
-            let operations = CJ.array([.string(read),.string("create")])
+            let operations = CJ.array([.string(read),.string(write)])
             state.components.settings[binding.id] = .object([
                 "operations":operations,"resources":.array([.string("apple"),.string("other")]),
                 "apple":.object(["profile":.string(profile),"actions":operations,"device":.id(executor.id),
@@ -85,8 +87,9 @@ private struct AppleHostFixture: Sendable {
             data["action"] = .string("invoke")
             data["requestID"] = .id(id)
             data["operation"] = .string(action)
-            data["source"] = .string(action == "create" ? "save" : "rows")
-            data["readOnly"] = .bool(action != "create")
+            let write = ["create","download"].contains(action)
+            data["source"] = .string(write ? "save" : "rows")
+            data["readOnly"] = .bool(!write)
             data["input"] = .object(["name":.string("Private test input")])
         }
         data.merge(fields) { _,value in value }
@@ -102,6 +105,7 @@ private struct AppleHostFixture: Sendable {
 
     func register(_ mode: AppleSession = .interactive) async throws {
         let profiles = [AppleServiceStatus(profile:"apple.calendar",access:.authorized,operations:["list","create"]),
+                        AppleServiceStatus(profile:"apple.translation",access:.authorized,operations:["translate","download"]),
                         AppleServiceStatus(profile:"apple.files",access:.authorized,operations:["read","create"])]
         _ = try await receive(.register,capabilities:AppleCapabilities(os:"fixture",version:"0.8.1",session:mode,services:profiles))
     }
@@ -423,6 +427,72 @@ extension AppleHostTests {
         #expect(finished.context.appleReviews[decision.id] != nil)
         finished.finishAgentReceipts(pin.taskID)
         #expect(finished.context.appleReviews[decision.id] == nil)
+    }
+}
+#endif
+
+#if DEBUG
+extension AppleHostTests {
+    @Test func closingTranslationRetiresOnlyItsReadEvenIfCancellationArrivesFirst() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let f = try await AppleHostFixture(root,translation:true)
+        try await f.register()
+        let cancel: [String:CJ] = ["cancel":.bool(true),"appleOperation":.string("translate")]
+        let early = UUID()
+        #expect(try await f.send("approve",id:early,fields:cancel) == AppleFailure.cancelled.response)
+        #expect(try await f.send("translate",id:early) == AppleFailure.cancelled.response)
+        #expect(try await f.receive(.poll).ticket == nil)
+
+        let key = UUID()
+        let read = Task { try await f.send("translate",id:key) }
+        defer { read.cancel() }
+        let lease = try await f.claim()
+        await #expect(throws:(any Error).self) {
+            try await f.send("approve",id:key,fields:cancel,device:f.host.id)
+        }
+        await #expect(throws:(any Error).self) {
+            try await f.send("approve",id:key,fields:["cancel":.bool(true),"appleOperation":.string("download")])
+        }
+        await #expect(throws:(any Error).self) {
+            try await f.send("approve",id:key,fields:cancel.merging(["allow":.bool(true)]) { _,new in new })
+        }
+        let other = Task { try await f.send("translate") }
+        defer { other.cancel() }
+        let unrelated = try await f.claim()
+        #expect(try await f.send("approve",id:key,fields:cancel) == AppleFailure.cancelled.response)
+        await #expect(throws:(any Error).self) { try await f.receive(.check,ticket:lease) }
+        await #expect(throws:(any Error).self) {
+            try await f.receive(.complete,ticket:lease,result:AppleResult(value:.object(["ok":.bool(true)])))
+        }
+        #expect(try await read.value == AppleFailure.cancelled.response)
+        _ = try await f.receive(.complete,ticket:unrelated,result:AppleResult(value:.object(["ok":.bool(true)])))
+        #expect(try await other.value["status"] == .string("ok"))
+    }
+
+    @Test(arguments:[false,true])
+    func cancellingDownloadRetiresLeaseAndCannotObscurePossibleEffects(_ started: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let f = try await AppleHostFixture(root,translation:true)
+        try await f.register()
+        let cancel: [String:CJ] = ["cancel":.bool(true),"appleOperation":.string("download")]
+        let key = UUID()
+        _ = try await f.send("download",id:key)
+        await #expect(throws:(any Error).self) { try await f.send("approve",id:key,fields:cancel) }
+        let approval = Task { try await f.send("approve",id:key,fields:["allow":.bool(true)]) }
+        defer { approval.cancel() }
+        let lease = try await f.claim(started:started)
+        await #expect(throws:(any Error).self) {
+            try await f.send("approve",id:key,fields:cancel,device:f.host.id)
+        }
+        let expected = started ? AppleFailure.unknown.response : AppleFailure.cancelled.response
+        #expect(try await f.send("approve",id:key,fields:cancel) == expected)
+        await #expect(throws:(any Error).self) { try await f.receive(.check,ticket:lease) }
+        #expect(try await approval.value == expected)
+        #expect(try await f.send("approve",id:key,fields:cancel) == expected)
+        #expect(try await f.send("download",id:key) == expected)
+        #expect(try await f.receive(.poll).ticket == nil)
     }
 }
 #endif
