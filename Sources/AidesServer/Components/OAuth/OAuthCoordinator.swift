@@ -99,6 +99,7 @@ actor OAuthCoordinator {
     private func presentation(_ provider: OAuthProvider) -> [String:CJ] {
         var row: [String:CJ] = ["id":.string(provider.id),"callbackPath":.string(provider.callbackPath)]
         row["issuer"] = provider.issuer.map(CJ.string)
+        row["authorizationURL"] = .string(provider.authorizationURL)
         return row
     }
 
@@ -221,7 +222,9 @@ actor OAuthCoordinator {
             else { throw ComponentAdapterError.denied }
             try gateway.registry.verifyContents(package)
             secret = try await flow.profile.exchange(.code(code,flow.callback),account:flow.account,
-                                                     registration:flow.registration,transport:transport)
+                                                     registration:flow.registration,transport:transport) {
+                try flow.check(await service.store.snapshot())
+            }
         } catch { throw ComponentAdapterError.unavailable }
         let result: CJ
         do {
@@ -229,11 +232,9 @@ actor OAuthCoordinator {
             result = try await gateway.registerHostAccount(flow.fields,device:flow.session.initiator,
                 service:service,oauth:secret,oauthCommit:{ try flow.check($0) })
         } catch {
-            // The request may itself have been cancelled. Give cleanup its
-            // own cancellation state and wait for the bounded revocation.
-            _ = await Task { [profile = flow.profile, account = flow.account, transport] in
-                await profile.withdraw(secret,for:account,transport:transport)
-            }.value
+            // Revoke against the pinned original provider, even if a new
+            // configuration has been installed while the exchange ran.
+            _ = await flow.profile.withdraw(secret,for:flow.account,transport:transport)
             throw error
         }
         // From here the account belongs to the workspace, even if delivery
