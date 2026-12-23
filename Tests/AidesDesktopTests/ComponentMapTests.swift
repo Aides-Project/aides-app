@@ -146,6 +146,44 @@ struct ComponentMapTests {
         #expect(session.pending == nil && session.message != nil)
     }
 
+    @Test func lostLocationCapabilityClearsTheOldFixWithoutBlockingManualHandoff() async throws {
+        let fixture = Fixture()
+        let session = try await fixture.open()
+        let previous = try #require(MapPoint.manual("10", "11"))
+        fixture.next = .object(["status":.string("ok"), "data":.object(["point":previous.json])])
+        session.perform("locate")
+        try await fixture.idle(session)
+        session.decide(try #require(session.pending),allow:true)
+        try await fixture.idle(session)
+        #expect(session.draft.to == previous && session.expires != nil)
+
+        // An authorization change can remove locate from the capabilities
+        // before the adapter itself is even entered.
+        fixture.next = .object(["status":.string("failed"), "appleFailure":.string("unsupported")])
+        session.perform("locate")
+        try await fixture.idle(session)
+        session.decide(try #require(session.pending),allow:true)
+        try await fixture.idle(session)
+        #expect(session.draft == MapDraft() && session.expires == nil)
+        session.perform("open")
+        try await fixture.idle(session)
+        #expect(fixture.requests.count == 4)
+
+        let manual = try #require(MapPoint.manual("20","22"))
+        session.draft.choose(manual)
+        session.perform("open")
+        try await fixture.idle(session)
+        #expect(fixture.requests.last?["input"] == .object(["to":manual.json]))
+        fixture.next = .object(["status":.string("unknown"), "appleFailure":.string("unknown")])
+        session.decide(try #require(session.pending),allow:true)
+        try await fixture.idle(session)
+        session.clear()
+        session.draft.choose(manual)
+        session.perform("open")
+        try await fixture.idle(session)
+        #expect(session.uncertain && fixture.requests.count == 6)
+    }
+
     @Test func routeInvalidationAndChatRestrictions() throws {
         var draft = MapDraft()
         for invalid in ["91","0x1",".","-","1e2","NaN","∞"] { #expect(MapPoint.manual(invalid,"8") == nil) }
