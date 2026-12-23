@@ -388,7 +388,7 @@ extension OperationGateway {
                     try package.requireClient(p)
                     try registry.verifyContents(package)
                 }
-                try current.saveBinding(raw,registry:registry)
+                try current.saveBinding(raw,registry:registry,device:device)
             case "removeRSS":
                 let generation = state.bindings?.first { $0.id == p["binding"]?.uuid }?.generation
                 try current.removeRSS(p, originalGeneration: generation)
