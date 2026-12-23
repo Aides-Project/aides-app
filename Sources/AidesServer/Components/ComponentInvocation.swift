@@ -514,9 +514,11 @@ struct ComponentInvocation: Sendable {
                 let display = CJ.string(summary.joined(separator: "\n"))
                 // Preserve the exact original summary for existing clients. Never
                 // split the text back into fields: paths and names can span lines.
-                let review = CJ.object(["operation": .string(name), "target": .string(target),
+                var reviewFields: [String:CJ] = ["operation": .string(name), "target": .string(target),
                     "effects": .array(effects.sorted().map(CJ.string)), "account": .string(account),
-                    "resources": .array(resources.map(CJ.string)), "arguments": .string(fields)])
+                    "resources": .array(resources.map(CJ.string)), "arguments": .string(fields)]
+                reviewFields["appleNotice"] = service?.appleNotice.map(CJ.string)
+                let review = CJ.object(reviewFields)
                 var pending = stamp.objectValue ?? [:]
                 if case .page(let page) = source {
                     pending["pageGrant"] = .string(try state.pageGrant(page,binding))
@@ -732,6 +734,7 @@ extension ServerState {
         try requirePairedDevice(device)
         try requireArea(area)
         let items = components.receipts.compactMap { id,raw -> CJ? in
+            guard raw["project"] == nil else { return nil }
             let row = appleReview(raw,id:id)
             guard let origin = row["device"]?.uuid, row["area"]?.uuid == area,
                   let pageID = row["page"]?.uuid, let page = try? activeBinding(pageID),

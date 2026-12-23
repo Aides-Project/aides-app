@@ -164,7 +164,32 @@ struct AppleHost: Sendable {
         if case .agent(let request) = invocation.source, let model = request.basis?.target {
             lines.append((model.provider.isLocal ? "Local" : model.provider.rawValue) + " · " + model.identifier)
         }
+        if let notice = appleNotice { lines.append(notice) }
         return lines.joined(separator:"\n")
+    }
+
+    /// System writes can leave the device even with a local model.
+    /// Include the exact English warning in the signed-off summary too.
+    var appleNotice: String? { Self.impact(route, input:invocation.input) }
+
+    static func impact(_ route: AppleRoute, input: CJ) -> String? {
+        guard route.requiresApproval else { return nil }
+        if route.profile == "apple.reminders" {
+            let warning = "Apple Reminders handles alerts. Changes may sync to other devices and be visible to anyone sharing the list."
+            switch route.operation {
+            case "complete": return warning + "\nCompleting a repeating reminder may create the next occurrence."
+            case "delete": return warning + "\nDeleting a repeating reminder may affect future occurrences."
+            default: return warning
+            }
+        }
+        guard route.profile == "apple.calendar" else { return nil }
+        let warning = "Changes may sync to other devices and notify people who share the calendar."
+        if route.operation == "create" { return warning }
+        switch input["span"] {
+        case .string("this"): return "This occurrence only\n" + warning
+        case .string("future"): return "This occurrence and all following occurrences\n" + warning
+        default: return warning
+        }
     }
 
     func review() throws -> String {
