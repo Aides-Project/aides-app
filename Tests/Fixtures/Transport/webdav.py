@@ -1,0 +1,109 @@
+"""Isolated synthetic API. The only listener is a loopback socket."""
+from urllib.parse import quote, unquote
+import http.server
+import pathlib
+import ssl
+import subprocess
+
+
+def openssl(*args):
+    subprocess.run(['/usr/bin/openssl', *args], check=True, stderr=subprocess.PIPE)
+
+
+pathlib.Path("config").write_text("""
+[req]
+distinguished_name = dn
+[dn]
+[root]
+basicConstraints = critical, CA:TRUE
+keyUsage = critical, keyCertSign, cRLSign
+[server]
+basicConstraints = critical, CA:FALSE
+keyUsage = critical, digitalSignature, keyEncipherment
+extendedKeyUsage = serverAuth
+subjectAltName = DNS:origin.test,DNS:download.test
+""")
+openssl("req", "-new", "-newkey", "rsa:2048", "-nodes", "-x509", "-days", "2",
+        "-config", "config", "-extensions", "root", "-subj", "/CN=Fixture CA",
+            "-keyout", "ca.key", "-out", "ca.pem")
+openssl("x509", "-in", "ca.pem", "-outform", "DER", "-out", "ca.der")
+openssl("req", "-new", "-newkey", "rsa:2048", "-nodes", "-config", "config",
+        "-subj", "/CN=origin.test", "-keyout", "server.key", "-out", "server.csr")
+openssl("x509", "-req", "-in", "server.csr", "-CA", "ca.pem", "-CAkey", "ca.key",
+        "-CAcreateserial", "-days", "2", "-extfile", "config", "-extensions", "server", "-out", "server.pem")
+tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+tls.load_cert_chain("server.pem", "server.key")
+
+
+root = "/remote.php/dav/files/test/Work%20Space/"
+host = "origin.test:8443"
+files = {"": None, "子目录": None, "子目录/图 100%.txt": b"example", "no-tag": b"old"}
+tag = '"version-1"'
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def respond(self, status, body=b"", **headers):
+        self.send_response(status)
+        for key, value in headers.items():
+            self.send_header(key, value)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    @staticmethod
+    def item(path):
+        data = files[path]
+        kind = "<d:collection/>" if data is None else ""
+        size = len(data or b"")
+        href = root + quote(path) + ("/" if path and data is None else "")
+        etag = "" if path == "no-tag" else f"<d:getetag>{tag}</d:getetag>"
+        return f"""<d:response><d:href>{href}</d:href><d:propstat><d:prop>
+        <d:resourcetype>{kind}</d:resourcetype>{etag}
+        <d:getlastmodified>Sun, 06 Nov 1994 08:49:37 GMT</d:getlastmodified>
+        <d:getcontentlength>{size}</d:getcontentlength></d:prop>
+        <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"""
+
+    def request(self):
+        if (self.headers.get("Host") != host or not self.path.startswith(root) or
+                self.headers.get("Authorization") != "Basic dGVzdDpmaXh0dXJl"):
+            pathlib.Path("leak").touch()
+            return self.respond(403)
+        path = unquote(self.path[len(root):])
+        data = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        with open("calls", "a") as f:
+            f.write(self.command + " " + path + "\n")
+        if self.command == "OPTIONS":
+            return self.respond(200, Allow="GET, PUT, PROPFIND, MKCOL, MOVE, COPY, DELETE")
+        if self.command == "PROPFIND":
+            depth = self.headers.get("Depth")
+            assert depth in ("0", "1") and b"getetag" in data
+            if path == "redirect":
+                return self.respond(302, Location="https://download.test/other")
+            if path == "busy":
+                return self.respond(429, **{"Retry-After": "17"})
+            if path == "forbidden":
+                return self.respond(403)
+            if path == "malice":
+                body = "<d:response><d:href>/forbidden</d:href><d:status>HTTP/1.1 200 OK</d:status></d:response>"
+            elif path in files:
+                body = self.item(path)
+                if depth == "1":
+                    body += "".join(self.item(key) for key in files if key and key.rpartition("/")[0] == path)
+                    if path == "子目录" or pathlib.Path("partial").exists():
+                        body += (f"<d:response><d:href>{root}{quote(path + '/' if path else '')}private</d:href>"
+                                 "<d:status>HTTP/1.1 403 Forbidden</d:status></d:response>")
+            else:
+                return self.respond(404)
+            return self.respond(207, ('<d:multistatus xmlns:d="DAV:">' + body + '</d:multistatus>').encode())
+        return self.respond(405)
+
+    do_OPTIONS = do_PROPFIND = request
+
+
+with http.server.HTTPServer(("127.0.0.1", 0), Handler) as server:
+    server.socket = tls.wrap_socket(server.socket, server_side=True)
+    print(server.server_address[1], flush=True)
+    server.serve_forever()
