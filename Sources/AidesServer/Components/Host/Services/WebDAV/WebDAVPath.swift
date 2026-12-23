@@ -60,8 +60,7 @@ struct WebDAVEntry: Sendable {
     var partial: Bool { !usable || code != 200 }
 
     static func strong(_ tag: String) -> Bool {
-        (2...512).contains(tag.utf8.count) && tag.first == "\"" && tag.last == "\"" &&
-            tag.utf8.dropFirst().dropLast().allSatisfy { $0 == 33 || (35...126).contains($0) }
+        WebDAVPreviewSupport.strong(tag)
     }
 
     init(_ item: ServiceDAVItem, path: WebDAVPath, formatter: DateFormatter, iso: ISO8601DateFormatter) {
