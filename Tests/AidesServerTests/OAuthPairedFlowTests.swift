@@ -19,6 +19,20 @@ private actor ProofGate {
     }
 }
 
+private actor RegistrationGate {
+    private(set) var listener: URL?
+    private var waiting = true
+
+    func register(_ redirect: String) async throws -> String {
+        listener = URL(string:redirect)
+        for _ in 0..<500 where waiting { try await Task.sleep(for:.milliseconds(10)) }
+        guard !waiting else { throw ComponentAdapterError.unavailable }
+        return "sample"
+    }
+
+    func resume() { waiting = false }
+}
+
 private struct PairedAttempt {
     let flow: CJ
     let target: String
@@ -190,6 +204,41 @@ struct OAuthPairedFlowTests {
             await #expect(throws:(any Error).self) { try await x.submit(c) }
             #expect(await x.gate.count == 0)
             #expect(await x.store.snapshot().components.connections.isEmpty)
+        }
+    }
+
+    @Test func revocationClosesLegacyListenerDuringDynamicRegistration() async throws {
+        try await fixture { x in
+            let gate = RegistrationGate()
+            let provider = try OAuthProvider(id:"demo",origin:"https://example.org",declaration:"main",
+                authorize:"https://origin.test/authorize",token:"https://origin.test/token",
+                client:.dynamic { redirect,_ in try await gate.register(redirect) },
+                scopes:["list","details"]) { _ in "unused" }
+            let coordinator = OAuthCoordinator(providers:[provider])
+            try await OAuthCoordinator.$current.withValue(coordinator) {
+                let task = Task {
+                    var fields = x.accounts.registration
+                    fields["method"] = .string("oauth")
+                    fields["revision"] = .int(await x.store.snapshot().contextRevision ?? 0)
+                    return try await x.request("oauthBegin",fields,device:x.host)
+                }
+                for _ in 0..<200 where await gate.listener == nil { try await Task.sleep(for:.milliseconds(10)) }
+                let listener = try #require(await gate.listener)
+                func status() async -> Int? {
+                    let session = URLSession(configuration:.ephemeral)
+                    defer { session.invalidateAndCancel() }
+                    let request = URLRequest(url:listener,timeoutInterval:0.5)
+                    let result = try? await session.data(for:request)
+                    return (result?.1 as? HTTPURLResponse)?.statusCode
+                }
+                #expect(await status() == 400)
+                await coordinator.invalidate(store:x.store,device:x.host)
+                for _ in 0..<30 where await status() != nil { try await Task.sleep(for:.milliseconds(10)) }
+                #expect(await status() == nil)
+                await gate.resume()
+                await #expect(throws:(any Error).self) { try await task.value }
+                #expect(await x.store.snapshot().components.connections.isEmpty)
+            }
         }
     }
 

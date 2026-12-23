@@ -2,10 +2,21 @@ import AidesCore
 import Foundation
 import Vapor
 
+extension ServerState {
+    /// A stale participant invalidates the operation, not the authenticated session.
+    func requireDeviceParticipant(_ id: UUID) throws {
+        guard app.devices.contains(where: { $0.id == id }) else { throw Abort(.conflict) }
+    }
+}
+
 extension DeviceBoard {
     mutating func revoke(_ id: UUID) {
         if host == id { host = profiles.first { $0.id != id && $0.verifiedHost == true }?.id }
         profiles.removeAll { $0.id == id }
+        for i in profiles.indices where profiles[i].access?.pending?.requester == id {
+            cancelFolder(at: i)
+        }
+        advanceAccess()
         invalidate(id)
     }
 
@@ -39,7 +50,7 @@ extension Policy {
                      in state:ServerState) throws -> DeviceTurn {
         let board = state.devices ?? DeviceBoard()
         let action = FileAction.intent(text)
-        if let selected { try state.requirePairedDevice(selected) }
+        if let selected { try state.requireDeviceParticipant(selected) }
         var matches = Set<UUID>()
         if let selected { matches.insert(selected) }
         let initiator = board.profiles.first { $0.id == request.deviceID }
@@ -77,9 +88,9 @@ extension Policy {
     }
 
     func validated(_ basis:FileBasis, in state:ServerState, board:DeviceBoard) throws -> FolderGrant {
-        try state.requirePairedDevice(basis.origin)
-        try state.requirePairedDevice(basis.caller)
-        try state.requirePairedDevice(basis.target)
+        try state.requireDeviceParticipant(basis.origin)
+        try state.requireDeviceParticipant(basis.caller)
+        try state.requireDeviceParticipant(basis.target)
         guard basis.workspace == state.workspaceID, basis.expires > .now,
               let run = state.runs.first(where:{ $0.id == basis.run }), run.status != .cancelled, run.status != .failed,
               let chat = state.app.chats.first(where:{ $0.id == run.chatID && $0.archivedAt == nil }),

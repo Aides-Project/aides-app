@@ -52,7 +52,7 @@ struct ComponentDataSettings: View {
                                 summary: dataset.fieldName + " · " + dataset.fieldID + "\n" +
                                     L10n.text("All records and imported copies will be lost."),
                                 button: L10n.text("Delete"), destructive: true) {
-                                try await client.change("deleteDataset", ["dataset": .string(dataset.fieldID)], at: revision)
+                                try await client.changeData("deleteDataset", ["dataset": .string(dataset.fieldID)], at: revision)
                             }
                         }
                     }
@@ -88,7 +88,7 @@ struct ComponentDataSettings: View {
         Task {
             defer { loading = false }
             do {
-                let preview = try await client.request("migrationPreview", request)
+                let preview = try await client.requestData("migrationPreview", request)
                 guard epoch == client.epoch else { return }
                 let migration = preview["migration"]
                 var lines = [dataset.fieldName,item.trustedPackageLabel]
@@ -106,7 +106,7 @@ struct ComponentDataSettings: View {
                     button:migration == nil ? L10n.text("Change manager") : L10n.text("Upgrade dataset")) {
                         var payload = request
                         payload["migration"] = migration
-                        try await client.change("transfer",payload,at:expected)
+                        try await client.changeData("transfer",payload,at:expected)
                     }
             } catch {
                 if epoch == client.epoch { self.error = L10n.error(error.localizedDescription) }
@@ -116,17 +116,36 @@ struct ComponentDataSettings: View {
 
     private func restore() {
         guard let area = client.area else { return }
+        let epoch = client.epoch
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.json]
         panel.resolvesAliases = false
         panel.begin { result in
-            guard result == .OK, let url = panel.url else { return }
-            confirmation = ComponentConfirmation(title: L10n.text("Restore this dataset?"),
-                summary: url.lastPathComponent, button: L10n.text("Restore")) {
-                let value = try await Task.detached {
-                    try JSONDecoder().decode(ComponentJSON.self, from: LocalImport.read(url, limit: 24_000_000))
-                }.value
-                try await client.change("restore", ["area": .string(area.uuidString), "data": value], at: revision)
+            guard result == .OK, let url = panel.url, client.epoch == epoch else { return }
+            let protected = workspace.files.protected
+            loading = true
+            Task {
+                defer { loading = false }
+                do {
+                    // Confirm the exact snapshot that will be sent, even if the
+                    // selected file changes while the alert is open.
+                    let value = try await Task.detached {
+                        try LocalImport.checkDocumentSource(url, protected: protected)
+                        return try JSONDecoder().decode(ComponentJSON.self, from: LocalImport.read(url, limit: 24_000_000))
+                    }.value
+                    guard client.epoch == epoch else { return }
+                    let destination = workspace.state.areas.first { $0.id == area }?.name ?? ""
+                    let host = workspace.state.devices.first { $0.id == workspace.files.board.host }?.name ?? L10n.text("Workspace host")
+                    let lines = [L10n.text("This Mac") + " → " + host + " · " + destination,
+                                 url.lastPathComponent + " · " + value.fieldName]
+                    confirmation = ComponentConfirmation(title: L10n.text("Restore this dataset?"),
+                        summary: lines.joined(separator: "\n"), button: L10n.text("Restore")) {
+                        guard client.epoch == epoch else { throw CancellationError() }
+                        try await client.changeData("restore", ["area": .string(area.uuidString), "data": value], at: revision)
+                    }
+                } catch {
+                    if client.epoch == epoch { self.error = L10n.error(error.localizedDescription) }
+                }
             }
         }
     }
@@ -136,7 +155,7 @@ struct ComponentDataSettings: View {
         Task {
             defer { loading = false }
             do {
-                let result = try await client.request("export", ["dataset": .string(dataset.fieldID), "format": .string(format)])
+                let result = try await client.requestData("export", ["dataset": .string(dataset.fieldID), "format": .string(format)])
                 guard let value = result["data"] else { throw ServerError.invalidResponse }
                 if preview {
                     let visible = value.updating("attachments", nil).updating("files", nil)
@@ -172,7 +191,7 @@ private extension ComponentDataSettings {
         guard let area = client.area else { return }
         Task {
             do {
-                try await client.change("createCollection",["area":.string(area.uuidString),"name":.string(name.trimmed)],at:revision)
+                try await client.changeData("createCollection",["area":.string(area.uuidString),"name":.string(name.trimmed)],at:revision)
                 name = ""
             } catch { self.error = L10n.error(error.localizedDescription) }
         }
@@ -180,7 +199,10 @@ private extension ComponentDataSettings {
 
     @ViewBuilder func copies(_ set:ComponentJSON) -> some View {
         let rows = client.catalog?.items("copies").filter { $0.text("binding") == set.fieldID } ?? []
-        Button(L10n.text("Import copies…")) { selectCopies(set,existing:rows) }.disabled(!workspace.isLocalMode)
+        Button(L10n.text("Import copies…")) {
+            workspace.chooseDocumentCopies(client: client, target: set, library: false, revision: revision,
+                existing: rows, confirmation: $confirmation, error: $error)
+        }
         ForEach(rows,id:\.fieldID) { row in
             HStack {
                 Text(verbatim:row.fieldName + " · v" + (row["version"]?.printable ?? "")).lineLimit(2)
@@ -203,7 +225,7 @@ private extension ComponentDataSettings {
         Task {
             do {
                 guard let version = row["version"] else { throw ServerError.invalidResponse }
-                let result = try await client.request("copyDetail",["dataset":.string(set.fieldID),"document":.string(row.fieldID),
+                let result = try await client.requestData("copyDetail",["dataset":.string(set.fieldID),"document":.string(row.fieldID),
                     "version":version,"export":.bool(save)])
                 guard epoch == client.epoch else { return }
                 if !save {
@@ -225,36 +247,30 @@ private extension ComponentDataSettings {
     }
 
     func edit(_ action:ComponentChange) async throws {
-        guard revision == client.revision else { throw ServerError.invalidResponse }
-        let _: ComponentCatalog = try await workspace.authenticated().post(["context","components"],body:ComponentEdit(revision,action))
-        await client.refresh(force:true)
+        try await workspace.editDocuments(action, client: client, revision: revision)
+    }
+}
+
+extension ComponentClient {
+    /// Older servers reject additional fields in the sharing protocol.
+    private func scopedData(_ fields: Payload) throws -> Payload {
+        guard let area, project == nil else { throw ServerError.invalidResponse }
+        var scoped = fields
+        if catalog?["copyImportVersion"]?.intValue == 1 {
+            guard let id = catalog?["workspaceID"], UUID(uuidString: id.stringValue ?? "") != nil else {
+                throw ServerError.invalidResponse
+            }
+            scoped["workspaceID"] = id
+            scoped["area"] = .string(area.uuidString)
+        }
+        return scoped
     }
 
-    func selectCopies(_ set:ComponentJSON,existing:[ComponentJSON]) {
-        guard let id = UUID(uuidString:set.fieldID) else { return }
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = true
-        panel.resolvesAliases = false
-        panel.begin { result in
-            guard result == .OK, let url = panel.url else { return }
-            Task {
-                do {
-                    let batch = try await Task.detached {
-                        if url.hasDirectoryPath { return try LocalImport(at:url,documents:true) }
-                        guard LocalImport.formats.contains(url.pathExtension.lowercased()) else { throw StorageError("Unsupported file.") }
-                        let bytes = try LocalImport.read(url,limit:2097152)
-                        return LocalImport(source:LocalImport.digest(bytes),files:[url.lastPathComponent:bytes])
-                    }.value
-                    confirmation = ComponentConfirmation(title:L10n.text("Import copies?"),
-                        summary:[set.fieldName,batch.summary,batch.copyImpact(existing:existing)].joined(separator:"\n"),button:L10n.text("Import")) {
-                        guard client.revision == revision else { throw ServerError.invalidResponse }
-                        let token = UUID(), directory = try await workspace.componentHandoff()
-                        try await Task.detached { try batch.stage(in:directory,id:token) }.value
-                        try await edit(.importCopies(id,token))
-                    }
-                } catch { self.error = L10n.error(error.localizedDescription) }
-            }
-        }
+    func requestData(_ action: String, _ fields: Payload) async throws -> ComponentJSON {
+        try await request(action, scopedData(fields))
+    }
+
+    func changeData(_ action: String, _ fields: Payload, at expected: Int) async throws {
+        try await change(action, scopedData(fields), at: expected)
     }
 }

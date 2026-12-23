@@ -16,7 +16,7 @@ final class DeviceSession {
     private(set) var folder: DeviceFolder?
     private(set) var enabled = false
     private(set) var systemGrant: UUID?
-    private(set) var updatingSystemGrant = false
+    private(set) var changingAccess = false
     private let sampler = SystemSampler()
     private var systemKey: String { "aides.systemMonitor." + key }
     private(set) var alias = ""
@@ -52,7 +52,7 @@ final class DeviceSession {
         folder = nil
         enabled = false
         systemGrant = nil
-        updatingSystemGrant = false
+        changingAccess = false
         scopedURL?.stopAccessingSecurityScopedResource()
         scopedURL = nil
     }
@@ -103,7 +103,15 @@ final class DeviceSession {
                         self.waitingForHostProof = false
                         last = .now
                     }
-                    if self.enabled, self.folder != nil { try await self.executeNext() }
+                    if self.enabled, !self.changingAccess {
+                        if self.folder != nil {
+                            try await self.executeNext()
+                        } else if let own = self.ownProfile, own.access?.managed == true, own.grant != nil {
+                            // The original bookmark could not be reopened on this Mac.
+                            try await self.edit(.clearFolder, profile:own)
+                            self.warning = "Select this folder again."
+                        }
+                    }
                 } catch ServerError.response(404,_) { break }
                 catch { if self.epoch == generation && self.enabled { self.warning = "Device unavailable. Check access and reconnect." } }
                 try? await Task.sleep(for:.seconds(4))
@@ -135,7 +143,11 @@ final class DeviceSession {
             guard !stale else { throw DeviceFolder.Failure.changed }
             if url.startAccessingSecurityScopedResource() { scopedURL = url }
             folder = try DeviceFolder(restoring:url,stamp:old.stamp,grant:grant,protected:protected)
-        } catch { warning = "Select this folder again." }
+        } catch {
+            scopedURL?.stopAccessingSecurityScopedResource()
+            scopedURL = nil
+            warning = "Select this folder again."
+        }
     }
 
     private func call(_ request:DeviceCall) async throws -> DeviceReply {
@@ -144,7 +156,22 @@ final class DeviceSession {
         let expected = epoch
         let reply:DeviceReply = try await workspace.authenticated().post(["device-files"],body:request)
         guard expected == epoch, !Task.isCancelled else { throw CancellationError() }
+        guard (reply.board.accessSequence ?? 0) >= (board.accessSequence ?? 0) else {
+            // An unrelated edit on a peer may advance the board while a folder
+            // publication is returning. Keep the newer snapshot and compare
+            // the exact published grant before saving our bookmark.
+            if request.action == .access { return DeviceReply(board) }
+            throw CancellationError()
+        }
         board = reply.board
+        if let own = ownProfile, own.access?.managed == true {
+            if own.systemGrant != systemGrant {
+                systemGrant = own.systemGrant
+                UserDefaults.standard.set(systemGrant?.uuidString, forKey:systemKey)
+            }
+            enabled = own.enabled
+            if let folder, folder.grant != own.grant { releaseFolder() }
+        }
         return reply
     }
 
@@ -153,13 +180,16 @@ final class DeviceSession {
         let expected = epoch
         if prove { request.localProof = try await LocalService.run("desktop-proof",arguments:[workspaceID.uuidString,device.uuidString]) }
         guard expected == epoch else { throw CancellationError() }
-        request.profile = DeviceProfile(device,alias:alias,enabled:enabled,grant:folder?.grant,description:.current)
-        request.profile?.systemGrant = systemGrant
+        request.accessVersion = 1
+        let managed = ownProfile?.access?.managed == true
+        request.profile = DeviceProfile(device,alias:alias,enabled:enabled,
+                                        grant:managed ? nil : folder?.grant,description:.current)
+        if !managed { request.profile?.systemGrant = systemGrant }
         _ = try await call(request)
     }
 
     private func answer(_ probe: SystemProbe) async throws {
-        // A remote registration cannot turn on this Mac's local permission.
+        // Answer only the current workspace grant for this exact device.
         guard probe.grant == systemGrant, (1...16).contains(probe.tickets.count),
               board.profiles.first(where:{ $0.id == device })?.systemGrant == probe.grant else { return }
         let expected = epoch
@@ -170,41 +200,84 @@ final class DeviceSession {
         _ = try await call(reply)
     }
 
-    func allowSystemSampling(_ enabled: Bool) async {
-        guard workspace != nil, !updatingSystemGrant, enabled != (systemGrant != nil) else { return }
+    private var ownProfile: DeviceProfile? { board.profiles.first { $0.id == device } }
+
+    private func releaseFolder() {
+        folder = nil
+        scopedURL?.stopAccessingSecurityScopedResource()
+        scopedURL = nil
+        try? keys.delete(account:key)
+    }
+
+    private func edit(_ action: DeviceAccessEdit.Action, profile: DeviceProfile,
+                      chat: Chat? = nil, folder: FolderGrant? = nil) async throws {
+        guard let access = profile.access else { throw ServerError.invalidResponse }
+        var request = DeviceCall(.access, workspace:workspaceID)
+        request.edit = .init(action, target:profile.id,
+            revision:action.monitoring ? access.monitorVersion : access.fileVersion, chat:chat, folder:folder)
+        _ = try await call(request)
+    }
+
+    func allowSystemSampling(_ enabled: Bool, on profile: DeviceProfile) async {
+        await change(enabled ? .monitorOn : .monitorOff, on:profile)
+    }
+
+    func change(_ action: DeviceAccessEdit.Action, on profile: DeviceProfile, chat: Chat? = nil) async {
+        guard workspace != nil, !changingAccess else { return }
         let generation = epoch
-        updatingSystemGrant = true
-        systemGrant = enabled ? UUID() : nil
-        UserDefaults.standard.set(systemGrant?.uuidString, forKey:systemKey)
-        defer { if generation == epoch { updatingSystemGrant = false } }
+        changingAccess = true
+        defer { if generation == epoch { changingAccess = false } }
+        do {
+            if profile.access == nil && profile.id == device {
+                // Local controls on earlier servers still use self-registration.
+                switch action {
+                case .monitorOn, .monitorOff:
+                    systemGrant = action == .monitorOn ? UUID() : nil
+                    UserDefaults.standard.set(systemGrant?.uuidString, forKey:systemKey)
+                case .filesOn: enabled = true
+                case .filesOff: enabled = false; releaseFolder()
+                case .clearFolder: releaseFolder()
+                default: throw ServerError.invalidResponse
+                }
+                try await register()
+            } else {
+                try await edit(action, profile:profile, chat:chat)
+            }
+            warning = nil
+        } catch {
+            guard generation == epoch else { return }
+            switch error {
+            case ServerError.response(409,_): warning = "Access changed or expired. Check the target device and try again."
+            case ServerError.response(426,_): warning = "Update Aides on the target Mac to manage its access."
+            case ServerError.response(503,_): warning = "The target Mac is offline. Reconnect it and try again."
+            default: warning = "Device unavailable. Check access and reconnect."
+            }
+        }
+    }
+
+    func rename(_ value:String) async {
+        let previous = alias
+        let generation = epoch
+        alias = value.trimmed
         do { try await register(); warning = nil }
         catch {
             guard generation == epoch else { return }
+            alias = previous
             warning = "Device unavailable. Check access and reconnect."
         }
     }
 
-    func configure(alias:String,enabled:Bool,clear:Bool = false) async {
-        let previous = self.alias
-        let generation = epoch
-        self.alias = alias.trimmed
-        self.enabled = enabled
-        if !enabled || clear {
-            folder = nil
-            scopedURL?.stopAccessingSecurityScopedResource()
-            scopedURL = nil
-            try? keys.delete(account:key)
+    func choose(_ chat:Chat, offset:Int? = nil, request:UUID? = nil) async {
+        guard let own = ownProfile, !changingAccess,
+              own.access == nil || own.access?.managed == true,
+              own.access?.pending?.matches(chat) != false,
+              (own.access?.pending == nil ? nil : own.access?.fileVersion) == request else {
+            warning = "Access changed or expired. Check the target device and try again."
+            return
         }
-        do { try await register(); warning = nil }
-        catch {
-            guard generation == epoch else { return }
-            self.alias = previous
-            warning = "Device unavailable. Check access and reconnect."
-        }
-    }
-
-    func choose(_ chat:Chat, offset:Int? = nil) async {
         let generation = epoch
+        changingAccess = true
+        defer { if generation == epoch { changingAccess = false } }
         let url:URL
         if offset != nil, let existing = folder?.url { url = existing }
         else {
@@ -217,14 +290,30 @@ final class DeviceSession {
             url = chosen
         }
         do {
-            let next = try DeviceFolder(url:url,workspace:workspaceID,device:device,chat:chat,protected:protected,offset:offset ?? 0)
+            guard ownProfile?.access?.fileVersion == own.access?.fileVersion else {
+                throw ServerError.response(status:409,message:"")
+            }
+            let next = try DeviceFolder(url:url,workspace:workspaceID,device:device,chat:chat,protected:protected,
+                                        offset:offset ?? 0,version:own.access?.fileVersion ?? UUID())
             let record = Bookmark(bookmark:try url.bookmarkData(),stamp:next.rootStamp,generation:next.grant.version)
+            if own.access != nil {
+                try await edit(.publishFolder, profile:own, chat:chat, folder:next.grant)
+                guard ownProfile?.grant == next.grant else { throw CancellationError() }
+            }
             try keys.save(JSONEncoder().encode(record),account:key)
+            if scopedURL == nil && url.startAccessingSecurityScopedResource() { scopedURL = url }
             folder = next
             enabled = true
-            try await register()
+            if own.access == nil { try await register() }
             warning = nil
-        } catch { warning = "Select a private folder outside Aides data." }
+        } catch {
+            guard generation == epoch else { return }
+            if error is ServerError || error is CancellationError {
+                warning = "Access changed or expired. Check the target device and try again."
+            } else {
+                warning = "Select a private folder outside Aides data."
+            }
+        }
     }
 
     func propose(_ turn:DeviceTurn, target:UUID, action:FileAction, source:String, name:String, artifact:UUID?) async {

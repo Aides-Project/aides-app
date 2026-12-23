@@ -59,7 +59,7 @@ enum OutlookOAuth {
                 headers["Authorization"] = "Bearer " + proof.access
                 let response = try await proof.transport.send(endpoint,
                     url:endpoint.url(segments:["me"], query:[.init(name:"$select",value:"id")]),
-                    method:"GET", headers:headers, limit:16384)
+                    method:"GET", headers:headers, limit:16384, beforeWrite:proof.check)
                 let user = try json(response).field("id")
                 guard user.wholeMatch(of:/[A-Za-z0-9-]{1,128}/) != nil else { throw ComponentAdapterError.denied }
                 return tenant + ":" + user
@@ -96,7 +96,8 @@ enum OutlookOAuth {
               Double(nbf) <= Date.now.timeIntervalSince1970, Double(exp) > Date.now.timeIntervalSince1970
         else { throw denied }
         let keys = try ServiceEndpoint(official:login + "/common/discovery/v2.0/keys")
-        let response = try await proof.transport.send(keys,url:keys.url(),method:"GET",headers:[:],limit:512 << 10)
+        let response = try await proof.transport.send(keys,url:keys.url(),method:"GET",headers:[:],limit:512 << 10,
+                                                     beforeWrite:proof.check)
         let matches = try json(response)["keys"]?.list.filter { $0["kid"] == .string(kid) }
         guard matches?.count == 1, let key = matches?.first, key["use"] == .string("sig"),
               key["kty"] == .string("RSA"), let issuer = key["issuer"]?.stringValue,

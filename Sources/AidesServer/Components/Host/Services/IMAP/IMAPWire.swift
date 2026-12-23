@@ -46,7 +46,8 @@ struct IMAPFrame {
 /// are read separately so mail text cannot fabricate tagged completions.
 final class IMAPWire {
     private let stream: ServiceMailStream
-    private let session: ServiceSession
+    private let session: ServiceSession?
+    private let check: () async throws -> Void
     private var sequence = 0
     private var capabilities = Set<String>()
     private var selected: UInt32?
@@ -55,6 +56,22 @@ final class IMAPWire {
     init(_ stream: ServiceMailStream, session: ServiceSession) {
         self.stream = stream
         self.session = session
+        check = {
+            try await session.check()
+            guard try !session.principal().expired else { throw ComponentAdapterError.denied }
+        }
+    }
+
+    private init(_ stream: ServiceMailStream, check: @escaping () async throws -> Void) {
+        self.stream = stream
+        session = nil
+        self.check = check
+    }
+
+    /// No mailbox or mutation handle escapes the management-only login.
+    static func probe(_ stream: ServiceMailStream, user: String, password: String,
+                      check: @escaping () async throws -> Void) async throws {
+        try await IMAPWire(stream, check: check).authenticate(user: user, password: password)
     }
 
     private func quote(_ string: String, utf8: Bool = false) throws -> String {
@@ -74,8 +91,7 @@ final class IMAPWire {
 
     private func command(_ text: String, literalLimit: Int = 0, continuations: [Data] = [],
                          lineLimit: Int = 8192) async throws -> [IMAPFrame] {
-        try await session.check()
-        guard try !session.principal().expired else { throw ComponentAdapterError.denied }
+        try await check()
         sequence += 1
         guard sequence <= 64, text.utf8.count <= 8000, !text.contains(where: \.isNewline)
         else { throw ComponentAdapterError.limit }
@@ -90,8 +106,7 @@ final class IMAPWire {
             guard bytes <= 2 << 20 else { throw ComponentAdapterError.limit }
             if head == "+" || head.hasPrefix("+ ") {
                 guard let data = pending.popFirst() else { throw ComponentAdapterError.invalid }
-                try await session.check()
-                guard try !session.principal().expired else { throw ComponentAdapterError.denied }
+                try await check()
                 try await stream.write(data + Data("\r\n".utf8))
                 continue
             }
@@ -100,7 +115,7 @@ final class IMAPWire {
             if let selected, let code = IMAPFrame(line: head, literal: nil, tail: "").code("UIDVALIDITY"),
                code != [String(selected)] { throw ComponentAdapterError.conflict }
             if words[0] == tag {
-                try await session.check()
+                try await check()
                 if ["NO", "BAD"].contains(words[1].uppercased()) {
                     if rows.contains(where: { $0.code("COPYUID") != nil || $0.code("APPENDUID") != nil }) {
                         throw ComponentAdapterError.unknown
@@ -139,6 +154,7 @@ final class IMAPWire {
     /// revocation. Preserve the connection for rotation or disconnection.
     /// Timeouts, temporary refusals and individual mailbox errors never enter.
     private func stopRejectedSyncs() async throws {
+        guard let session else { return }
         let principal = try session.principal()
         try await session.request.store.update { state in
             guard state.components.connections[principal.id] == (try CJ.encoding(principal)) else {
@@ -359,7 +375,7 @@ extension IMAPWire {
 
 extension IMAPWire {
     private func write(_ text: String, continuation: Data? = nil) async throws -> [IMAPFrame] {
-        guard SyncBudget.current == nil else { throw ComponentAdapterError.denied }
+        guard let session, SyncBudget.current == nil else { throw ComponentAdapterError.denied }
         try await session.beginSpecializedMutation()
         do {
             return try await command(text, continuations: continuation.map { [$0] } ?? [])

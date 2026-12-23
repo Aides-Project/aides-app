@@ -76,10 +76,14 @@ struct ComponentAccountDraft {
     }
 
     func fields(installation:String,entry:String,choices:[ComponentJSON],replacing:ComponentJSON?,
-                allowedOAuthScopes: [String] = [], standard: Bool = false) -> [String:ComponentJSON]? {
+                allowedOAuthScopes: [String] = [], standard: Bool = false,
+                verifiesIdentity: Bool = false) -> [String:ComponentJSON]? {
+        let verifiedSubject = standard || verifiesIdentity
+        if verifiedSubject {
+            guard replacing == nil, !choices.isEmpty, method == "oauth", subject.isEmpty else { return nil }
+        }
         if standard {
-            guard replacing == nil, choices.count == 1, declaration == entry, method == "oauth",
-                  subject.isEmpty, scopes == ["read"], allowedOAuthScopes == scopes else { return nil }
+            guard choices.count == 1, declaration == entry, scopes == ["read"], allowedOAuthScopes == scopes else { return nil }
         }
         if entry == NotionConnection.declaration || declaration == NotionConnection.declaration ||
             replacing?.text("declaration") == NotionConnection.declaration {
@@ -121,7 +125,7 @@ struct ComponentAccountDraft {
                 payload["origin"] = .string(origin.trimmed)
                 return payload
             }
-            guard let choice = choices.first(where:{ $0.fieldID == declaration }), standard || !subject.trimmed.isEmpty,
+            guard let choice = choices.first(where:{ $0.fieldID == declaration }), verifiedSubject || !subject.trimmed.isEmpty,
                   ["appPassword","token","oauth"].contains(method), choice.text("origin").hasPrefix("https://") else { return nil }
             if ComponentOAuthService.required(entry:entry,declaration:declaration,origin:choice.text("origin"),
                                               endpoint:endpoint.trimmed) {
@@ -138,8 +142,8 @@ struct ComponentAccountDraft {
             if method == "oauth" {
                 guard endpoint.isEmpty, !privateNetwork, !limited, Set(scopes).isSubset(of:allowedOAuthScopes) else { return nil }
             }
-            // Standard providers resolve the identity from their authenticated API.
-            payload["subject"] = .string(standard ? "oauth" : subject.trimmed)
+            // The host replaces the placeholder only after provider identity verification.
+            payload["subject"] = .string(verifiedSubject ? "oauth" : subject.trimmed)
             payload["method"] = .string(method)
             payload["origin"] = choice["origin"]
             payload["declaration"] = choice["id"]
@@ -171,7 +175,10 @@ struct ComponentAccountEditor: View {
     var replacing: ComponentJSON?
     @ViewState private var draft = ComponentAccountDraft()
     @ViewState private var secret = ""
-    @ViewState private var profiles: [ComponentJSON] = []
+    @ViewState private var access: ComponentAccountAccess?
+    @ViewState private var reload = UUID()
+    @ViewState private var verifying = false
+    @ViewState private var saving = false
     @ViewState private var signIn: Task<Void,Never>?
     @ViewState private var confirmDiscard = false
     @ViewState private var error: String?
@@ -203,27 +210,79 @@ struct ComponentAccountEditor: View {
     private var offered: [String] {
         MailWidgetCounter.offered(by:item["connectors"]?[entry.fieldID],provider:entry.fieldID)
     }
+    private var standard: Bool {
+        ComponentAccountAccess.requiresStandardProfile(item["connectors"]?[entry.fieldID])
+    }
+    private var choice: ComponentJSON? {
+        choices.count == 1 ? choices.first : choices.first { $0.fieldID == draft.declaration }
+    }
+    private var profile: ComponentJSON? {
+        guard !standard || item.isOfficial else { return nil }
+        return access?.profile(entry:entry.fieldID,choice:choice,standard:standard)
+    }
     private var browserRequired: Bool {
-        draft.browserRequired(entry:entry.fieldID,choices:choices,replacing:replacing)
+        let origin = replacing?.text("origin") ?? choice?.text("origin") ?? draft.origin.trimmed
+        let declaration = replacing?.text("declaration") ?? choice?.fieldID ?? draft.declaration
+        return standard || access?.reserves(origin,entry:entry.fieldID,declaration:declaration) == true ||
+            draft.browserRequired(entry:entry.fieldID,choices:choices,replacing:replacing)
+    }
+    private var verifiesIdentity: Bool {
+        standard || (draft.method == "oauth" && profile?.flag("verifiesIdentity") == true)
+    }
+    private var blockedEndpoint: Bool {
+        let endpoint = replacing?.text("endpoint") ?? draft.endpoint.trimmed
+        return access?.reserves(endpoint) == true ||
+            ComponentOAuthService.required(entry:"",declaration:"",origin:endpoint)
     }
     private var oauthScopes: [String] {
-        let scopes = draft.profileScopes(choices:choices,profiles:profiles)
+        let scopes = profile?.strings("scopes") ?? []
         return scopes.filter { !MailWidgetCounter.optionalScopes.contains($0) || (oauthMail != nil && offered.contains($0)) }
     }
     private var unavailable: Bool {
-        browserRequired && choices.count == 1 && storage == nil && oauthScopes.isEmpty
+        guard access != nil else { return false }
+        if standard { return profile == nil }
+        if replacing != nil { return browserRequired || blockedEndpoint }
+        return browserRequired && choices.count == 1 && storage == nil && oauthScopes.isEmpty
     }
     private var fields: [String:ComponentJSON]? {
-        draft.fields(installation:item.fieldID,entry:entry.fieldID,choices:choices,replacing:replacing,allowedOAuthScopes:oauthScopes)
+        guard access != nil, !unavailable, !blockedEndpoint, !browserRequired || draft.method == "oauth" else { return nil }
+        return draft.fields(installation:item.fieldID,entry:entry.fieldID,choices:choices,replacing:replacing,
+                            allowedOAuthScopes:oauthScopes,standard:standard,verifiesIdentity:verifiesIdentity)
+    }
+    private var busy: Bool { client.busy || signIn != nil || saving }
+    private var workspaceID: ComponentJSON? {
+        guard let channel = workspace.componentAccountChannel, let id = client.catalog?["workspaceID"],
+              let uuid = UUID(uuidString:id.stringValue ?? ""),
+              workspace.currentWorkspaceID == uuid || (channel == .local && workspace.currentWorkspaceID == nil),
+              channel == .local || access?.pairedCallbacks == true else { return nil }
+        return id
+    }
+    @ViewBuilder private var deviceDescription: some View {
+        if workspace.componentAccountChannel == .local {
+            Text(L10n.text("This Mac stores credentials for the workspace."))
+        } else {
+            let origin = workspace.deviceID.map { workspace.deviceLabel($0) } ?? L10n.text("This Mac")
+            let host = workspace.files.board.host.map { workspace.deviceLabel($0) } ?? L10n.text("Workspace host")
+            VStack(alignment:.leading,spacing:4) {
+                LabeledContent(L10n.text("Initiated on"),value:origin)
+                LabeledContent(L10n.text("Credentials stored on"),value:host)
+            }
+        }
     }
 
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
             Text(replacing == nil ? L10n.text("Connect account") : L10n.text("Replace credential")).desktopUIFont(.title2)
             Label(item.packageLabel, systemImage:item.componentSymbol).desktopUIFont(.caption).foregroundStyle(.secondary)
+            deviceDescription.desktopUIFont(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal:false,vertical:true)
             Form {
-                if unavailable {
-                    Text(verbatim:choices[0].text("origin")).desktopUIFont(.callout)
+                if access == nil {
+                    if error == nil {
+                        ProgressView(L10n.text("Checking account options…")).controlSize(.small)
+                    }
+                } else if unavailable {
+                    Text(verbatim:choice?.text("origin") ?? entry.fieldID).desktopUIFont(.callout)
                     signInUnavailable
                 } else if let mail {
                     ComponentMailForm(profile:mail,replacing:replacing,draft:$draft,secret:$secret,offered:offered)
@@ -237,31 +296,40 @@ struct ComponentAccountEditor: View {
                 } else {
                     genericAccount
                 }
-            }.formStyle(.grouped).disabled(client.busy)
+            }.formStyle(.grouped).disabled(busy)
             if signIn != nil {
                 HStack {
                     ProgressView().controlSize(.small)
-                    Text(L10n.text("Waiting for browser sign-in…")).desktopUIFont(.callout)
+                    Text(verifying ? L10n.text("Verifying sign-in on the workspace host…") :
+                         L10n.text("Waiting for browser sign-in…")).desktopUIFont(.callout)
                 }
             }
-            if let error { Text(error).foregroundStyle(DesktopWarning()) }
+            if let error { Text(error).desktopUIFont(.callout).foregroundStyle(DesktopWarning()) }
             HStack {
                 Button(L10n.text("Cancel")) {
                     if let signIn { signIn.cancel(); return }
                     if dirty { confirmDiscard = true } else { dismiss() }
-                }.keyboardShortcut(.cancelAction).disabled(client.busy && signIn == nil)
+                }.keyboardShortcut(.cancelAction).disabled(busy && signIn == nil)
                 Spacer()
-                if browserRequired || draft.method == "oauth" {
+                if (access == nil && error != nil) || unavailable {
+                    Button(L10n.text("Reload")) {
+                        secret = ""
+                        access = nil
+                        reload = UUID()
+                    }.disabled(busy)
+                } else if browserRequired || draft.method == "oauth" {
                     Button(L10n.text("Sign in with browser")) { startSignIn() }
-                        .disabled(client.busy || signIn != nil || !workspace.isLocalMode || fields == nil)
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(busy || workspaceID == nil || profile == nil || fields == nil)
                 } else {
                     Button(replacing == nil ? L10n.text("Connect") : L10n.text("Replace credential")) { connect() }
-                        .disabled(client.busy || !workspace.isLocalMode || !validSecret || fields == nil)
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(busy || workspaceID == nil || !validSecret || fields == nil)
                 }
             }
-        }.padding(20).frame(width:540,height:unavailable ? 300 :
-            (choices.isEmpty && replacing == nil ? 395 : (replacing == nil ? 605 : 555)))
-        .interactiveDismissDisabled(client.busy || dirty)
+        }.padding(20).frame(width:540,height:unavailable ? 380 :
+            (choices.isEmpty && replacing == nil ? 445 : (replacing == nil ? 620 : 570)))
+        .interactiveDismissDisabled(busy || dirty)
         .alert(L10n.text("Discard unsaved changes?"), isPresented:$confirmDiscard) {
             Button(L10n.text("Keep editing"), role:.cancel) {}
             Button(L10n.text("Discard changes"), role:.destructive) { dismiss() }
@@ -284,13 +352,51 @@ struct ComponentAccountEditor: View {
                 }
             }
         }
-        .task {
-            guard !notion, mail == nil, storage != .webdav, replacing == nil, !choices.isEmpty, workspace.isLocalMode,
-                  (try? workspace.authenticated().endpoint.isLoopback) == true, let id = client.catalog?["workspaceID"]
-            else { return }
-            profiles = (try? await client.request("oauthProfiles",["workspaceID":id]).items("profiles")) ?? []
+        .task(id:reload) { await loadOptions() }
+        .onChange(of:workspace.workspaceResetRevision) { _,_ in
+            signIn?.cancel()
+            secret = ""
+            dismiss()
         }
+        .onChange(of:workspace.componentAccountChannel) { _,_ in
+            signIn?.cancel()
+            secret = ""
+            access = nil
+            reload = UUID()
+        }
+        .onChange(of:verifiesIdentity) { _,verified in
+            if verified { draft.subject = ""; secret = "" }
+        }
+        .onChange(of:draft.subject) { _,_ in secret = "" }
         .onDisappear { signIn?.cancel(); secret = "" }
+    }
+
+    private func loadOptions() async {
+        guard access == nil else { return }
+        error = nil
+        #if DEBUG
+        if workspace.isPreview {
+            access = ComponentAccountAccess(pairedCallbacks:true,profiles:[])
+            return
+        }
+        #endif
+        do {
+            guard let channel = workspace.componentAccountChannel, let id = client.catalog?["workspaceID"]
+            else { throw ComponentAccountAccess.Failure.offline }
+            let options = try await ComponentAccountAccess.discover(client:client,installation:item.fieldID,
+                entry:entry.fieldID,workspace:id,local:channel == .local,standard:standard)
+            try Task.checkCancellation()
+            guard workspace.componentAccountChannel == channel else { throw ComponentAccountAccess.Failure.expired }
+            access = options
+        } catch {
+            guard !Task.isCancelled else { return }
+            switch error {
+            case ServerError.response(401,_), ServerError.response(403,_), ServerError.response(409,_),
+                 is ComponentAccountAccess.Failure, is URLError, is CancellationError:
+                self.error = ComponentAccountAccess.Failure.message(error,browser:true)
+            default: self.error = L10n.text("Unable to load account options. Reload and try again.")
+            }
+        }
     }
 
     @ViewBuilder private var expiration: some View {
@@ -299,7 +405,7 @@ struct ComponentAccountEditor: View {
     }
 
     private var signInUnavailable: some View {
-        Text(L10n.text("Browser sign-in is unavailable for this service on the host."))
+        Text(ComponentAccountAccess.Failure.unavailable(standard:standard,status:access?.availability ?? access?.profileStatus))
             .desktopUIFont(.callout).foregroundStyle(DesktopWarning()).fixedSize(horizontal:false,vertical:true)
     }
 
@@ -310,9 +416,27 @@ struct ComponentAccountEditor: View {
             Text(L10n.text("Use the same account and keep or reduce its scopes. Review bindings in every Area before using them again."))
                 .desktopUIFont(.callout)
         } else {
+            if verifiesIdentity, let profile {
+                if standard {
+                    Text(verbatim:ComponentAccountAccess.title(profile,language:DesktopLocalization.shared.language))
+                        .desktopUIFont(.headline)
+                }
+                if standard, let external = ComponentAccountAccess.externalScope(profile) {
+                    LabeledContent(L10n.text("Service permission")) {
+                        Text(verbatim:external).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
+                    }.desktopUIFont(.callout)
+                }
+                if standard, let notice = access?.refreshNotice {
+                    Text(notice).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                        .fixedSize(horizontal:false,vertical:true)
+                }
+                let issuer = profile.text("issuer")
+                Text(L10n.text("Sign in at \(issuer). Aides uses the account name only as a label."))
+                    .desktopUIFont(.callout)
+            }
             HStack {
                 TextField("",text:$draft.name).desktopInput(label:L10n.text("Account name"))
-                if !choices.isEmpty {
+                if !choices.isEmpty && !verifiesIdentity {
                     TextField("",text:$draft.subject).desktopInput(label:L10n.text("Account ID or username"))
                 }
             }
@@ -321,13 +445,15 @@ struct ComponentAccountEditor: View {
                     .desktopInput(label:L10n.text("Service origin"))
                     .onChange(of:draft.origin) { _,_ in secret = "" }
             } else if browserRequired, choices.count == 1 {
-                Text(verbatim:choices[0].text("origin")).desktopUIFont(.callout)
+                if !verifiesIdentity || choices[0]["origin"] != profile?["issuer"] {
+                    Text(verbatim:choices[0].text("origin")).desktopUIFont(.callout)
+                }
             } else { service }
         }
         if browserRequired && oauthScopes.isEmpty {
             signInUnavailable
         } else if browserRequired || draft.method == "oauth" {
-            Text(L10n.text("Choose permissions for this account. Sign in on the host Mac using your browser."))
+            Text(L10n.text("Choose permissions, then sign in using the browser on this Mac."))
                 .desktopUIFont(.callout)
             if oauthMail != nil {
                 MailAccountPermissions(profile:nil,scopes:oauthScopes,draft:$draft)
@@ -339,14 +465,16 @@ struct ComponentAccountEditor: View {
                         var selected = Set(draft.scopes)
                         if enabled { selected.insert(scope) } else { selected.remove(scope) }
                         draft.scopeText = selected.sorted().joined(separator:", ")
-                    })) { Text(verbatim:scope) }.toggleStyle(.switch)
+                    })) {
+                        Text(standard ? L10n.text("Read service data in this component’s view") : scope)
+                    }.toggleStyle(.switch)
                 }
             }
         } else if !choices.isEmpty || replacing != nil {
             TextField("",text:$draft.scopeText).desktopInput(label:L10n.text("Scopes, separated by commas"))
             expiration
         }
-        if ComponentOAuthService.required(entry:"",declaration:"",origin:draft.endpoint.trimmed) {
+        if blockedEndpoint {
             signInUnavailable
         } else if !browserRequired, draft.method != "oauth",
                   replacing != nil || choices.isEmpty || !draft.declaration.isEmpty {
@@ -405,38 +533,44 @@ struct ComponentAccountEditor: View {
     }
 
     private func startSignIn() {
+        guard !busy else { return }
         error = nil
         signIn = Task {
-            defer { signIn = nil }
+            defer { signIn = nil; verifying = false }
             do {
-                guard draft.method == "oauth", replacing == nil, workspace.isLocalMode,
-                      try workspace.authenticated().endpoint.isLoopback,
+                guard draft.method == "oauth", replacing == nil, let profile, let id = workspaceID,
                       var payload = fields, client.installations.contains(item) else { throw ServerError.invalidResponse }
-                payload["workspaceID"] = client.catalog?["workspaceID"]
-                let authorized = try await client.signIn(payload,at:revision) { NSWorkspace.shared.open($0) }
+                payload["workspaceID"] = id
+                let authorized = try await client.signIn(payload,at:revision,
+                    profile:access?.pairedCallbacks == true ? profile : nil,
+                    session:try ComponentOAuthSession.capture(workspace,id:id),
+                    exchanging:{ verifying = true }) { NSWorkspace.shared.open($0) }
+                try Task.checkCancellation()
                 if authorized { dismiss() }
                 else { error = L10n.text("Authorization denied.") }
             } catch {
-                if !Task.isCancelled {
-                    self.error = L10n.text("Sign-in failed or expired. Check the account and permissions, then try again.")
-                }
+                if !Task.isCancelled { self.error = ComponentAccountAccess.Failure.message(error,browser:true) }
             }
         }
     }
 
     private func connect() {
+        guard !busy else { return }
+        saving = true
+        error = nil
         Task {
-            defer { secret = "" }
+            defer { saving = false; secret = "" }
             do {
-                guard workspace.isLocalMode, try workspace.authenticated().endpoint.isLoopback else { throw ServerError.insecureAddress }
-                guard !browserRequired, draft.method != "oauth", validSecret,
+                guard !browserRequired, draft.method != "oauth", let id = workspaceID, validSecret,
                       var payload = fields, client.installations.contains(item),
                       replacing.map(client.connections.contains) ?? true else { throw ServerError.invalidResponse }
-                if !choices.isEmpty || replacing != nil { payload["workspaceID"] = client.catalog?["workspaceID"] }
+                // Only the original, local HTTP form predates workspaceID.
+                if access?.pairedCallbacks == true || !choices.isEmpty || replacing != nil { payload["workspaceID"] = id }
                 payload["secret"] = .string(secret)
+                secret = ""
                 try await client.change(replacing == nil ? "connect" : "rotateAccount",payload,at:revision)
                 dismiss()
-            } catch { self.error = L10n.error(error.localizedDescription) }
+            } catch { self.error = ComponentAccountAccess.Failure.message(error,browser:false) }
         }
     }
 }
@@ -447,7 +581,7 @@ extension ComponentAccountEditor {
          draft: ComponentAccountDraft, profiles: [ComponentJSON]) {
         self.init(workspace:workspace,client:client,revision:1,item:item,entry:entry)
         _draft = ViewState(initialValue:draft)
-        _profiles = ViewState(initialValue:profiles)
+        _access = ViewState(initialValue:ComponentAccountAccess(pairedCallbacks:true,profiles:profiles))
     }
 }
 #endif

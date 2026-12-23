@@ -1,0 +1,18 @@
+{
+  "Manage device access": "管理设备权限",
+  "Reconnect the selected Mac to register its capabilities.": "请让所选 Mac 重新连接，以登记设备能力。",
+  "Update the workspace server to manage other devices.": "请更新工作区服务器，以管理其他设备。",
+  "Update Aides on the target Mac to manage its access.": "请更新目标 Mac 上的 Aides，以管理其权限。",
+  "The target Mac is offline. Reconnect it and try again.": "目标 Mac 已离线，请在该设备重新连接后重试。",
+  "Access changed or expired. Check the target device and try again.": "权限已更改或过期，请核对目标设备后重试。",
+  "Allow system monitoring": "允许系统监测",
+  "Allow file actions": "允许文件操作",
+  "Choose a folder in Device files in a chat. Turning this off stops sharing and cancels unfinished file plans.": "在聊天的“设备文件”中选择文件夹。关闭后将停止共享并取消未完成的文件计划。",
+  "Folder requested by": "文件夹请求发起设备",
+  "Choose a folder here to enable file actions and share its file names. Reading or changing files still requires a separate plan.": "在本机选择文件夹即可启用文件操作并共享文件名。读取或更改文件仍需单独制定计划。",
+  "On the target Mac, open Settings → Devices and choose a folder. Its bookmark stays on that Mac.": "请在目标 Mac 上打开“设置 → 设备”并选择文件夹。访问书签只保存在该 Mac 上。",
+  "Cancel folder request": "取消文件夹请求",
+  "Request folder selection": "请求选择文件夹",
+  "Choosing another folder replaces the shared folder on this device and cancels its unfinished plans.": "选择其他文件夹将替换该设备的共享文件夹，并取消相关的未完成计划。",
+  "Open Settings → Devices, select the Mac to monitor and allow system monitoring. Then select it here.": "请打开“设置 → 设备”，选择要监测的 Mac 并允许系统监测，然后在此选择该设备。"
+}

@@ -11,7 +11,10 @@ struct ComponentAccountAccess {
     let pairedCallbacks: Bool
     let profiles: [ComponentJSON]
     var reservedOrigins: Set<String> = []
+    var reservedIDs: Set<String> = []
     var profileStatus = ""
+    var availability: String?
+    var refreshStatus = "idle"
 
     @MainActor
     static func discover(client: ComponentClient, installation: String, entry: String, workspace: ComponentJSON,
@@ -30,7 +33,9 @@ struct ComponentAccountAccess {
         guard result["profiles"]?.arrayValue != nil, current == result.flag("clientCallback"),
               client.revision == revision, workspace == client.catalog?["workspaceID"] else { throw Failure.invalidService }
         return Self(pairedCallbacks:current,profiles:result.items("profiles"),
-                    reservedOrigins:Set(result.strings("reservedOrigins")),profileStatus:result.text("profileStatus"))
+                    reservedOrigins:Set(result.strings("reservedOrigins")),reservedIDs:Set(result.strings("reservedIDs")),
+                    profileStatus:result.text("profileStatus"),
+                    availability:result["availability"]?.stringValue,refreshStatus:result.text("refreshStatus"))
     }
 
     static func requiresStandardProfile(_ connector: ComponentJSON?) -> Bool {
@@ -39,7 +44,8 @@ struct ComponentAccountAccess {
         } == true
     }
 
-    func reserves(_ address: String) -> Bool {
+    func reserves(_ address: String, entry: String = "", declaration: String = "") -> Bool {
+        if reservedIDs.contains(entry.lowercased()) || reservedIDs.contains(declaration.lowercased()) { return true }
         guard let host = URLComponents(string:address)?.host?.lowercased()
             .trimmingCharacters(in:CharacterSet(charactersIn:".")) else { return false }
         return reservedOrigins.contains("https://" + host)
@@ -51,14 +57,25 @@ struct ComponentAccountAccess {
         guard matches.count == 1, let profile = matches.first, profile.flag("standard") == standard,
               !profile.strings("scopes").isEmpty else { return nil }
         if standard {
-            guard pairedCallbacks, profile.fieldID == entry, choice.fieldID == entry,
+            guard pairedCallbacks, (availability ?? "available") == "available",
+                  profileStatus.isEmpty || profileStatus == "available",
+                  profile.fieldID == entry, choice.fieldID == entry,
                   profile.text("callbackPath") == "/oauth/" + entry,
                   let epoch = profile["profileEpoch"]?.intValue, epoch > 0, !profile.text("semanticDigest").isEmpty,
-                  !profile.text("name").trimmed.isEmpty, profile.strings("scopes") == ["read"],
+                  !profile.text("name").trimmed.isEmpty, profile["scopes"] == .array([.string("read")]),
+                  Self.externalScope(profile) != nil,
                   let issuer = profile["issuer"]?.stringValue, issuer.hasPrefix("https://"),
                   profile.text("authorizationURL").hasPrefix(issuer + "/") else { return nil }
         }
         return profile
+    }
+
+    /// The v1 service contract maps read to exactly one external permission.
+    static func externalScope(_ profile: ComponentJSON) -> String? {
+        let values = profile.items("externalScopes")
+        guard values.count == 1, let value = values.first?.stringValue,
+              value.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9._:\/-]{0,255}/) != nil else { return nil }
+        return value
     }
 
     static func title(_ profile: ComponentJSON, language: AppLanguage) -> String {
@@ -72,11 +89,17 @@ struct ComponentAccountAccess {
               url.fragment == nil else { throw Failure.invalidService }
         guard let profile else { return url } // Local pre-callback server.
         var endpoint = URLComponents(url:url,resolvingAgainstBaseURL:false)
+        if profile.flag("standard") {
+            let scopes = endpoint?.queryItems?.filter { $0.name == "scope" } ?? []
+            guard let scope = externalScope(profile), scope == externalScope(response),
+                  scopes.count == 1, scopes[0].value == scope else { throw Failure.invalidService }
+        }
         endpoint?.query = nil
         guard profile["authorizationURL"] == response["authorizationURL"],
               endpoint?.string == profile.text("authorizationURL"),
               profile["callbackPath"] == response["callbackPath"],
               profile.text("callbackPath").wholeMatch(of: /\/oauth\/[a-z][a-z0-9-]{0,62}/) != nil,
+              profile.flag("verifiesIdentity") == response.flag("verifiesIdentity"),
               profile["issuer"] == response["issuer"] else { throw Failure.invalidService }
         return url
     }

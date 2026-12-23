@@ -59,6 +59,7 @@ actor OAuthCoordinator {
             try callback.checkActive()
             guard let installed = state.installed?[account.installation.uuidString],
                   installed.generation == generation else { throw ComponentAdapterError.conflict }
+            try profile.requireCurrent(for:account,in:state)
         }
     }
 
@@ -69,7 +70,7 @@ actor OAuthCoordinator {
     }
 
     private var pending: [UUID:Pending] = [:]
-    private var starting: [UUID:Session] = [:]
+    private var starting: [UUID:(session: Session, callback: OAuthCallback?)] = [:]
     private var receipts: [UUID:Receipt] = [:]
     private let providers: [OAuthProvider]
     let transport: ServiceTransport
@@ -92,7 +93,9 @@ actor OAuthCoordinator {
 
     func invalidate(store: StateStore<ServerState>, device: UUID) {
         for (id,flow) in pending where flow.session.revoked(device,in:store) { discard(id) }
-        starting = starting.filter { !$0.value.revoked(device,in:store) }
+        for (id,attempt) in starting where attempt.session.revoked(device,in:store) {
+            starting.removeValue(forKey:id)?.callback?.close()
+        }
         receipts = receipts.filter { !$0.value.session.revoked(device,in:store) }
     }
 
@@ -100,27 +103,53 @@ actor OAuthCoordinator {
         var row: [String:CJ] = ["id":.string(provider.id),"callbackPath":.string(provider.callbackPath)]
         row["issuer"] = provider.issuer.map(CJ.string)
         row["authorizationURL"] = .string(provider.authorizationURL)
+        row["verifiesIdentity"] = .bool(provider.verifiesIdentity)
+        if let service = provider.standard {
+            // The UI reviews the exact provider scope, not only the local
+            // permission name. The signed v1 contract has one read mapping.
+            row["externalScopes"] = .array(service.scopes.values.sorted().map(CJ.string))
+        }
         return row
     }
 
     private func discover(_ p: CJ, state: ServerState) throws -> CJ {
         try p.fields("action workspaceID installation entry","oauthProfiles")
-        let available = providers.filter { profile(origin:$0.origin,declaration:$0.declaration) != nil }
+        var availability: String?
+        var available = providers.filter { profile(origin:$0.origin,declaration:$0.declaration) != nil }
         if p["installation"] != nil || p["entry"] != nil {
             let id = try p.identifier("installation")
             let entry = try p.field("entry")
             guard let package = state.installed?[id.uuidString],
                   package.manifest.connectors?.contains(where:{ $0.id == entry }) == true
             else { throw ComponentAdapterError.denied }
+            availability = state.oauthAvailability(installation:id,entry:entry)
+            if let standard = OAuthProvider.standardProfile(installation:id,entry:entry,in:state) {
+                available.append(standard)
+            }
         }
-        let rows: [CJ] = available.map { provider in
+        let rows: [CJ] = available.compactMap { provider in
             var row = presentation(provider)
+            if let standard = provider.standard {
+                guard let epoch = provider.profileEpoch else { return nil }
+                row["standard"] = .bool(true)
+                row["name"] = .string(standard.name)
+                row["nameZh"] = standard.nameZh.map(CJ.string)
+                row["profileEpoch"] = .int(epoch)
+                row["semanticDigest"] = .string(standard.semanticDigest)
+            }
             row["origin"] = .string(provider.origin)
             row["declaration"] = .string(provider.declaration)
             row["scopes"] = .array(provider.scopes.sorted().map(CJ.string))
             return .object(row)
         }
-        return .object(["profiles":.array(rows),"clientCallback":.bool(true)])
+        var response: [String:CJ] = [
+            "profiles":.array(rows),"clientCallback":.bool(true),
+            "reservedIDs":.array(state.oauthReservedIDs.sorted().map(CJ.string)),
+            "reservedOrigins":.array(state.oauthReservedOrigins.sorted().map(CJ.string)),
+            "profileStatus":.string(state.oauthProfileStatus),"refreshStatus":.string(state.oauthRefreshStatus)
+        ]
+        response["availability"] = availability.map(CJ.string)
+        return .object(response)
     }
 
     func manage(_ p: CJ, gateway: OperationGateway, device: UUID, service: AidesService) async throws -> CJ {
@@ -145,7 +174,12 @@ actor OAuthCoordinator {
             guard let flow = pending[id], flow.session.matches(service,device,principal.workspace)
             else { throw ComponentAdapterError.denied }
             if cancel { discard(id); return .object([:]) }
-            do { try flow.check(state) } catch { discard(id); throw error }
+            do { try flow.check(state) }
+            catch is CancellationError {
+                // The client cancels its status poll when its listener wins.
+                // This must not cancel the callback about to be submitted.
+                throw CancellationError()
+            } catch { discard(id); throw error }
             let waiting: CJ = .object(["pending":.bool(true)])
             if flow.exchanging {
                 guard p["response"] == nil else { throw ComponentAdapterError.denied }
@@ -163,26 +197,36 @@ actor OAuthCoordinator {
 
     private func begin(_ p: CJ, gateway: OperationGateway, device: UUID, service: AidesService,
                        state: ServerState) async throws -> CJ {
-        try p.fields("action revision workspaceID hostCapabilities installation entry name origin declaration method subject scopes port","oauthBegin")
+        try p.fields("action revision workspaceID hostCapabilities installation entry name origin declaration method subject scopes port profileEpoch semanticDigest","oauthBegin")
         let owner = try HostAccount.custodian(in:state)
         guard let revision = p["revision"]?.intValue, revision == state.contextRevision,
               p["port"] == nil ? device == owner : p["port"]?.intValue != nil
         else { throw ComponentAdapterError.denied }
         var fields = p.objectValue ?? [:]
         fields["port"] = nil
+        fields["profileEpoch"] = nil
+        fields["semanticDigest"] = nil
         let registration = CJ.object(fields)
         let account = try HostAccount(registration:registration,id:UUID(),generation:UUID(),owner:owner,state:state,
                                       oauth:true,authorizedBy:device)
-        guard let provider = profile(origin:account.origin,declaration:account.declaration),
+        guard let provider = profile(for:account,in:state),
               let package = state.installed?[account.installation.uuidString], let generation = package.generation
         else { throw ComponentAdapterError.denied }
+        if let standard = provider.standard {
+            guard account.subject == "oauth", let epoch = provider.profileEpoch,
+                  p["profileEpoch"]?.intValue == epoch,
+                  p["semanticDigest"] == .string(standard.semanticDigest)
+            else { throw ComponentAdapterError.conflict }
+        } else if p["profileEpoch"] != nil || p["semanticDigest"] != nil {
+            throw ComponentAdapterError.denied
+        }
         let session = Session(account,device:device,state:state,store:service.store)
-        let sessions = Array(starting.values) + pending.values.map(\.session)
+        let sessions = starting.values.map { $0.session } + pending.values.map(\.session)
         guard sessions.filter({ $0.matches(service,device,account.workspace) }).count < 8,
               sessions.filter({ $0.store === service.store }).count < 64 else { throw ComponentAdapterError.conflict }
         try gateway.registry.verifyContents(package)
         let id = UUID()
-        starting[id] = session
+        starting[id] = (session,nil)
         defer { starting[id] = nil }
         let expiry = ContinuousClock.now + .seconds(300)
         let callback: OAuthCallback
@@ -192,6 +236,10 @@ actor OAuthCoordinator {
             callback = try await OAuthCallback(provider:provider,expiry:expiry)
         }
         do {
+            // Dynamic registration can suspend before a flow ID is issued.
+            // Revocation must close even that still-unadvertised listener.
+            guard starting[id] != nil else { throw ComponentAdapterError.denied }
+            starting[id]?.callback = callback
             let (url,client) = try await provider.begin(account,callback:callback,transport:transport)
             let flow = Pending(session:session,account:account,fields:registration,generation:generation,
                                profile:provider,registration:client,callback:callback)
@@ -229,7 +277,14 @@ actor OAuthCoordinator {
         let result: CJ
         do {
             try flow.check(await service.store.snapshot())
-            result = try await gateway.registerHostAccount(flow.fields,device:flow.session.initiator,
+            var fields = flow.fields
+            if flow.profile.verifiesIdentity, flow.account.subject == "oauth" {
+                guard let subject = secret.oauth?.verifiedSubject, var values = fields.objectValue
+                else { throw ComponentAdapterError.denied }
+                values["subject"] = .string(subject)
+                fields = .object(values)
+            }
+            result = try await gateway.registerHostAccount(fields,device:flow.session.initiator,
                 service:service,oauth:secret,oauthCommit:{ try flow.check($0) })
         } catch {
             // Revoke against the pinned original provider, even if a new

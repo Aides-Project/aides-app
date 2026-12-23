@@ -219,6 +219,15 @@ func registerComponentRoutes(_ api: RoutesBuilder, service: AidesService) {
         let edit = try decode(ComponentEdit.self, request)
         do {
             let (removed, retired) = try await service.store.update { state in
+                // Only a desktop proven local can redeem a workspace-local
+                // staging token. Paired devices submit explicit copies instead.
+                switch edit.change {
+                case .importFiles,.importCopies:
+                    guard state.devices?.profiles.contains(where:{
+                        $0.id == device && $0.verifiedHost == true
+                    }) == true else { throw Abort(.forbidden) }
+                default: break
+                }
                 let prior = state.components.connections
                 let files = try gateway.apply(edit, device: device, state: &state)
                 return (files, prior.filter { state.components.connections[$0.key] == nil })
@@ -268,6 +277,7 @@ extension OperationGateway {
                 return try state.componentCatalog(p,invalid:Set(invalid), iconRegistry: registry, device:device)
             }
             return try state.componentCatalog(p, iconRegistry: p["includeIcons"] == .bool(true) ? registry : nil, device:device)
+        case "importDocuments": return try await importDocuments(p,device:device,service:service)
         case "share","unshare","shares": return try await manageShares(p,device:device,service:service)
         case "activity": return try state.projectedActivity(area:p.identifier("area"),device:device)
         case "receipts": return try state.projectedReceipts(area:p.identifier("area"),device:device)
@@ -324,6 +334,7 @@ extension OperationGateway {
             guard account.id == id else { throw ComponentAdapterError.denied }
             return try await OAuthCoordinator.current.disconnect(account,device:device,service:service,revision:revision)
         }
+        if action == "probeAccount" { return try await probeAccount(p,device:device,service:service) }
         if action == "accountStatus" {
             try p.fields("action revision workspaceID connection hostCapabilities","accountStatus")
             guard p["workspaceID"]?.uuid == principal.workspace else { throw Abort(.conflict) }
@@ -331,7 +342,7 @@ extension OperationGateway {
             let provider: OAuthProvider?
             if let row = state.components.connections[id], row["method"] == .string("oauth") {
                 let account = try HostAccount.decode(row)
-                provider = await OAuthCoordinator.current.profile(origin:account.origin,declaration:account.declaration)
+                provider = await OAuthCoordinator.current.profile(for:account,in:state)
             } else { provider = nil }
             return try await service.store.inspect { current,_ in
                 guard try policy.page(device,in:current) == principal, current.contextRevision == revision,
@@ -552,11 +563,14 @@ extension OperationGateway {
             old = nil
         }
         let secret: HostAccountSecret
+        let approvedProvider: OAuthProvider?
         if let oauth {
-            guard let provider = await OAuthCoordinator.current.profile(origin:account.origin,declaration:account.declaration),
+            guard let provider = await OAuthCoordinator.current.profile(for:account,in:state),
                   provider.accepts(oauth,for:account) else { throw ComponentAdapterError.denied }
+            approvedProvider = provider
             secret = oauth
         } else {
+            approvedProvider = nil
             guard p["expiresAt"] == nil || p["expiresAt"]?.intValue != nil else { throw ComponentAdapterError.invalid }
             secret = try HostAccountSecret(access:p.field("secret"),expiresAt:p["expiresAt"]?.intValue)
         }
@@ -567,6 +581,8 @@ extension OperationGateway {
                 let grant = ComponentAdministration(workspace:registry.workspace,identity:scope.workspace,device:device,expiry:expiry)
                 try grant.check(registry,in:current)
                 try account.validateOwner(in:current)
+                try account.validateAuthorization(in:current)
+                try approvedProvider?.requireCurrent(for:account,in:current)
                 try oauthCommit?(current)
                 try current.editContext(oauthCommit == nil ? revision : current.contextRevision ?? 0,device:device)
                 let key = account.installation.uuidString

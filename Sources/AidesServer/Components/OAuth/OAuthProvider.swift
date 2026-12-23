@@ -45,6 +45,8 @@ struct OAuthProvider: Sendable {
     private let service: OAuthStandardService?
     var standard: OAuthServiceProfile? { service?.profile }
     var profileEpoch: Int? { service?.epoch }
+    /// These interactive flows can start without a user-supplied identifier.
+    var verifiesIdentity: Bool { standard != nil || id == "fastmail" }
     private let authorization: ServiceEndpoint
     private let token: ServiceEndpoint
     private let revoke: ServiceEndpoint?
@@ -150,14 +152,20 @@ struct OAuthProvider: Sendable {
                        service.profile.semanticDigest,String(service.epoch)]
         }
         return try OAuthRegistration(client:value,profile:TaskBasis.fingerprint(fields),standard:trusted,
-                                     verifiedSubject:service == nil ? nil : prior?.verifiedSubject)
+                                     verifiedSubject:verifiesIdentity ? prior?.verifiedSubject : nil)
     }
 
     func accepts(_ secret: HostAccountSecret, for account: HostAccount) -> Bool {
         guard let stored = secret.oauth,
               let actual = try? registration(stored.client,account:account,preserving:stored), actual == stored
         else { return false }
-        return service == nil || stored.verifiedSubject?.utf8.elementsEqual(account.subject.utf8) == true
+        return matchesSubject(stored,account:account)
+    }
+
+    private func matchesSubject(_ stored: OAuthRegistration, account: HostAccount) -> Bool {
+        // Pre-existing adapter accounts pin the verified subject in the vault envelope.
+        guard let subject = stored.verifiedSubject else { return service == nil }
+        return subject.utf8.elementsEqual(account.subject.utf8)
     }
 
     func begin(_ account: HostAccount, callback: OAuthCallback,
@@ -221,8 +229,7 @@ struct OAuthProvider: Sendable {
             fields["code_verifier"] = callback.verifier
             fields["redirect_uri"] = callback.redirect
         case .refresh(let old):
-            guard service == nil || registration.verifiedSubject?.utf8.elementsEqual(account.subject.utf8) == true
-            else { throw ComponentAdapterError.denied }
+            guard matchesSubject(registration,account:account) else { throw ComponentAdapterError.denied }
             fields["grant_type"] = "refresh_token"
             fields["refresh_token"] = old
         }
@@ -244,11 +251,13 @@ struct OAuthProvider: Sendable {
         } catch {
             // The issuer may have minted a grant even when its principal,
             // scope, or local authorization no longer passes validation.
-            if let access = body["access_token"]?.stringValue {
-                let outcome = await revokeGrant(access:access,refresh:body["refresh_token"]?.stringValue,
-                                                registration:registration,transport:transport)
-                if error is OAuthInterruptedRotation { throw OAuthInterruptedRotation(outcome:outcome) }
+            var refresh = body["refresh_token"]?.stringValue
+            if case .refresh(let previous) = grant, !rotating, body["refresh_token"] == nil {
+                refresh = previous
             }
+            let outcome = await revokeGrant(access:body["access_token"]?.stringValue,refresh:refresh,
+                                            registration:registration,transport:transport)
+            if error is OAuthInterruptedRotation { throw OAuthInterruptedRotation(outcome:outcome) }
             throw error
         }
     }
@@ -272,7 +281,10 @@ struct OAuthProvider: Sendable {
                                requested:remote,response:body,transport:transport,check:check)
         let subject = try await verify(proof)
         var verified = registration
-        if service != nil, case .code = grant {
+        if verifiesIdentity, case .code = grant, account.subject == "oauth" {
+            guard ![access,refresh,body["id_token"]?.stringValue].compactMap({ $0 }).contains(where:{
+                !$0.isEmpty && subject.contains($0)
+            }) else { throw ComponentAdapterError.denied }
             verified.verifiedSubject = subject
         } else if !subject.utf8.elementsEqual(account.subject.utf8) {
             throw ComponentAdapterError.denied
@@ -290,13 +302,15 @@ struct OAuthProvider: Sendable {
         return await revokeGrant(access:secret.access,refresh:secret.refresh,registration:registration,transport:transport)
     }
 
-    private func revokeGrant(access: String, refresh: String?, registration: OAuthRegistration,
+    private func revokeGrant(access: String?, refresh: String?, registration: OAuthRegistration,
                              transport: ServiceTransport) async -> String {
         guard let revoke else { return "unsupported" }
-        let token = refresh ?? access
-        guard (try? HostAccount.validate(token,limit:32768)) != nil else { return "unconfirmed" }
+        // Even a malformed success response can contain one usable token.
+        let validRefresh = refresh.flatMap { (try? HostAccount.validate($0,limit:32768)) != nil ? $0 : nil }
+        guard let token = validRefresh ?? access,
+              (try? HostAccount.validate(token,limit:32768)) != nil else { return "unconfirmed" }
         let fields = ["client_id":registration.client,"token":token,
-                      "token_type_hint":refresh == nil ? "access_token" : "refresh_token"]
+                      "token_type_hint":validRefresh == nil ? "access_token" : "refresh_token"]
         // Local cancellation must not suppress cleanup of an issued credential.
         return await Task {
             let response = try? await post(revoke,fields:fields,transport:transport)

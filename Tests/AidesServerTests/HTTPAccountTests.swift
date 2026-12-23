@@ -8,14 +8,17 @@ struct HTTPAccountTests {
     private func install(_ f: AccountFixture) async throws -> UUID {
         let manifest = #"""
         {"id":"legacy","name":"Legacy","schemaVersion":1,"minAidesVersion":"0.8.0","version":"1.0.0",
-         "connectors":[{"id":"web","name":"Web","entry":"connector/web.json"}]}
+         "connectors":[{"id":"web","name":"Web","entry":"connector/web.json"}],
+         "views":[{"id":"results","name":"Results","entry":"views/results.json","requires":["connector:web"]}]}
         """#
         let connector = #"""
         {"connections":[{"id":"account","origin":"https://example.org"}],
          "operations":[{"id":"list","connection":"account","name":"List","input":{"type":"object"},"output":{"type":"object"},
-             "availability":["agent"],"effects":["read","outbound"],"execution":{"adapter":"http","method":"GET","url":"https://example.org/list"}}]}
+             "availability":["agent","view"],"effects":["read","outbound"],"execution":{"adapter":"http","method":"GET","url":"https://example.org/list"}}]}
         """#
-        let files = ["component.json":Data(manifest.utf8),"connector/web.json":Data(connector.utf8)]
+        let view = #"{"title":"Results","dataSources":[{"id":"items","operation":"list"}],"layout":[{"type":"text","text":"Results"}]}"#
+        let files = ["component.json":Data(manifest.utf8),"connector/web.json":Data(connector.utf8),
+                     "views/results.json":Data(view.utf8)]
         return try await f.service.store.update { state in
             try ComponentRegistry(workspace:f.service.host.directory).install(LocalImport(source:"test",files:files),state:&state)
             return try #require(state.installed?.values.first { $0.manifest.id == "legacy" }?.installation)
@@ -72,6 +75,43 @@ struct HTTPAccountTests {
         #expect(throws:ComponentAdapterError.self) { try f.vault.httpKey(for:id,in:latest) }
     }
 
+    @Test func remoteRegistrationSupportsBoundReadsAndInvalidatesBeforeSecondUse() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let f = try await AccountFixture(root)
+        let component = try await install(f)
+        let fields: [String:CJ] = ["installation":.id(component),"entry":.string("web"),"origin":.string("https://example.org"),
+            "name":.string("Example"),"secret":.string("private-key")]
+        let id = try await f.manage("connect",fields,as:f.remote.id).identifier("connection")
+        try await f.service.store.update { state in
+            state.components.areaMembers?[f.area.id,default:[]].append(component.uuidString)
+        }
+        let source = CJ.object(["installation":.id(component),"entry":.string("web"),"kind":.string("connector"),
+            "connection":.id(id),"area":.id(f.area.id),"operations":.array([.string("list")])])
+        _ = try await f.manage("bind",["binding":source],as:f.remote.id)
+        let connector = try #require(await f.service.store.snapshot().bindings?.last)
+        let view = CJ.object(["installation":.id(component),"kind":.string("view"),"area":.id(f.area.id),
+            "entry":.string("results"),"connector":.id(connector.id)])
+        _ = try await f.manage("bind",["binding":view],as:f.remote.id)
+        let page = try #require(await f.service.store.snapshot().bindings?.last)
+        let transport = ComponentDelivery(transport:{ request in
+            let url = try #require(request.url)
+            #expect(url.absoluteString == "https://example.org/list")
+            #expect(request.value(forHTTPHeaderField:"Authorization") == "Bearer private-key")
+            let response = try #require(HTTPURLResponse(url:url,statusCode:200,httpVersion:"HTTP/1.1",
+                headerFields:["Content-Type":"application/json"]))
+            return (Data("{}".utf8),response)
+        })
+        let result = try await f.call(page,"list",using:transport)
+        #expect(result["status"] == .string("ok"))
+        #expect(try JSONEncoder().encode(result).range(of:Data("private-key".utf8)) == nil)
+        let catalog = try await f.manage("catalog",[:],as:f.remote.id)
+        let visible = try #require(catalog["connections"]?.list.first { $0["id"]?.uuid == id })
+        #expect(Set(visible.objectValue?.keys.map { $0 } ?? []) == ["name","entry","origin","installation","id"])
+        _ = try await f.manage("rotateAccount",["connection":.id(id),"secret":.string("new-key")])
+        await #expect(throws:(any Error).self) { try await f.call(page,"list",using:transport) }
+    }
+
     @Test func legacyFilesCannotRedirectReadsOrRemoval() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }
@@ -108,6 +148,9 @@ struct HTTPAccountTests {
         let f = try await AccountFixture(root)
         let account = try await f.connect(as:f.remote.id)
         let query: [String:CJ] = ["connection":.id(account.id),"workspaceID":.id(account.workspace)]
+        let unsupported = try await f.manage("probeAccount",query,as:f.remote.id)
+        #expect(unsupported == .object(["status":.string("unavailable")]))
+        await #expect(throws:(any Error).self) { try await f.manage("probeAccount",query,as:UUID()) }
         let status = try await f.manage("accountStatus",query,as:f.remote.id)
         #expect(status == .object(["status":.string("connected"),"canRotate":.bool(true)]))
         await #expect(throws:(any Error).self) { try await f.manage("accountStatus",query,as:UUID()) }

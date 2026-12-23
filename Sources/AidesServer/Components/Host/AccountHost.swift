@@ -12,9 +12,9 @@ enum AccountHost {
         else { throw ComponentAdapterError.invalid }
         let account = try await request.account()
         var secret = try? HostAccountVault(host:host).read(account)
-        if ComponentOAuthService.required(entry:account.entry,declaration:account.declaration,
-                                          origin:account.origin,endpoint:account.endpoint) {
-            let provider = await OAuthCoordinator.current.profile(origin:account.origin,declaration:account.declaration)
+        if account.method == "oauth" || ComponentOAuthService.required(entry:account.entry,
+            declaration:account.declaration,origin:account.origin,endpoint:account.endpoint) {
+            let provider = await OAuthCoordinator.current.profile(for:account,in:request.store.snapshot())
             secret = secret.flatMap { provider?.accepts($0,for:account) == true ? $0 : nil }
         }
         try await request.check()
@@ -35,6 +35,7 @@ extension HostRequest {
         else { throw ComponentAdapterError.denied }
         let account = try HostAccount.decode(row)
         try account.validateOwner(in:state)
+        try account.validateAuthorization(in:state)
         guard target == account.owner, id == account.id, .string(account.declaration) == declaration,
               account.installation.uuidString == binding.component, account.entry == binding.entry
         else { throw ComponentAdapterError.denied }
@@ -86,7 +87,8 @@ extension ServerState {
             let account = try HostAccount.decode(row)
             let fields = CJ.object(["scopes":row["permissions"] ?? .null,"hostCapabilities":HostCapability.advertisement])
             canRotate = (try? account.rotating(fields,device:device,generation:UUID(),in:self)) != nil
-            if account.method == "oauth", let provider, (try? account.validateOwner(in:self)) != nil,
+            if account.method == "oauth", let provider, (try? provider.requireCurrent(for:account,in:self)) != nil,
+               (try? account.validateAuthorization(in:self)) != nil,
                let secret = try? vault.read(account), provider.accepts(secret,for:account) {
                 status = AccountHost.status(secret)
             } else if canRotate {
@@ -106,11 +108,16 @@ extension ServerState {
         }
         let key = try row.identifier("installation"), entry = try row.field("entry"), origin = try row.field("origin")
         guard !ComponentOAuthService.required(entry:entry,declaration:"",origin:origin),
+              !OAuthProvider.requiresStandard(entry:entry,declaration:"",origin:origin,in:self),
               let package = installed?[key.uuidString],
               let connector = package.manifest.connectors?.first(where:{ $0.id == entry }),
-              let body = package.definitions?[connector.entry],
+              let body = package.definitions?[connector.entry], !HostAccount.referencesStandard(body),
               body["operations"]?.list.contains(where: {
-                  $0["connection"] != nil && $0["execution"]?["url"]?.text.hasPrefix(origin+"/") == true
+                  guard let declaration = $0["connection"]?.stringValue,
+                        !ComponentOAuthService.required(entry:entry,declaration:declaration,origin:origin),
+                        !OAuthProvider.requiresStandard(entry:entry,declaration:declaration,origin:origin,in:self)
+                  else { return false }
+                  return $0["execution"]?["url"]?.text.hasPrefix(origin+"/") == true
               }) == true, let domain = URL(string:origin)?.host, origin == "https://"+domain
         else { throw ComponentAdapterError.denied }
     }
@@ -122,20 +129,17 @@ extension ServerState {
             // Existing legacy HTTP accounts remain removable, but cannot
             // supply a raw API key to an OAuth-only host.
             guard !ComponentOAuthService.required(entry:row["entry"]?.text ?? "",declaration:declaration.text,
-                                                   origin:row["origin"]?.text ?? "")
+                                                   origin:row["origin"]?.text ?? ""),
+                  !OAuthProvider.requiresStandard(entry:row["entry"]?.text ?? "",declaration:declaration.text,
+                                                  origin:row["origin"]?.text ?? "",in:self),
+                  !HostAccount.referencesStandard(definition)
             else { throw ComponentAdapterError.denied }
             if row["owner"] != nil { try checkHTTPAccount(row) }
             return
         }
         let account = try HostAccount.decode(row)
         try account.validateOwner(in:self)
-        // Official routes already enforce their authentication method. A
-        // custom endpoint on an older WebDAV / mail grant must not alias one.
-        if let endpoint = account.endpoint,
-           ComponentOAuthService.required(entry:account.entry,declaration:account.declaration,
-                                          origin:account.origin,endpoint:endpoint) {
-            throw ComponentAdapterError.denied
-        }
+        try account.validateAuthorization(in:self)
         guard host, account.id == id, declaration == .string(account.declaration),
               !account.expired || operation["execution"]?["capability"] == .string("account"),
               definition["connections"]?.list.first(where:{ $0["id"] == declaration })?["origin"] == .string(account.origin)

@@ -178,10 +178,31 @@ struct SharedTaskApprovalTests {
                     window.orderBack(nil)
                     try await Task.sleep(for: .milliseconds(100))
                     view.layoutSubtreeIfNeeded()
-                    let image = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
-                    view.cacheDisplay(in: view.bounds, to: image)
-                    let bytes = try #require(image.representation(using: .png, properties: [:]))
-                    try bytes.write(to: folder.appending(path: name + (dark ? "-zh-dark.png" : "-en-light.png")))
+                    @MainActor func capture(_ suffix: String) throws {
+                        let image = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+                        view.cacheDisplay(in: view.bounds, to: image)
+                        let bytes = try #require(image.representation(using: .png, properties: [:]))
+                        try bytes.write(to: folder.appending(path: name + suffix + ".png"))
+                    }
+                    try capture(dark ? "-zh-dark" : "-en-light")
+                    if dark && name == "service" {
+                        @MainActor func scrollView(in parent: NSView) -> NSScrollView? {
+                            if let scroll = parent as? NSScrollView { return scroll }
+                            for child in parent.subviews {
+                                if let scroll = scrollView(in: child) { return scroll }
+                            }
+                            return nil
+                        }
+                        let scroll = try #require(scrollView(in: view))
+                        let document = try #require(scroll.documentView)
+                        let clip = scroll.contentView
+                        let offset = document.bounds.height - clip.bounds.height
+                        #expect(offset > 0)
+                        clip.scroll(to: NSPoint(x: 0, y: document.isFlipped ? offset : 0))
+                        scroll.reflectScrolledClipView(clip)
+                        try await Task.sleep(for: .milliseconds(100))
+                        try capture("-zh-dark-end")
+                    }
                 }
             }
         }

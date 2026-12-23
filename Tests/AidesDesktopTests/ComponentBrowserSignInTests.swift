@@ -17,7 +17,7 @@ struct ComponentBrowserSignInTests {
         let state = String(repeating:"x",count:64)
         let issuer = "https://login.example"
         let path = "/oauth/atlas"
-        let profile = ComponentJSON.object(["standard":.bool(true),"profileEpoch":.number(2),
+        let profile = ComponentJSON.object(["standard":.bool(true),"externalScopes":.array([.string("items.read")]),"profileEpoch":.number(2),
             "semanticDigest":.string("fixture"),"issuer":.string(issuer),"callbackPath":.string(path),
             "authorizationURL":.string(issuer + "/authorize"),"declaration":.string("atlas"),
             "origin":.string("https://api.example")])
@@ -44,6 +44,7 @@ struct ComponentBrowserSignInTests {
                 var url = URLComponents(string:mode == .invalidDestination ? "https://attacker.example" : issuer + "/authorize")!
                 url.queryItems = [
                     .init(name:"redirect_uri",value:"http://127.0.0.1:\(port)" + path),
+                    .init(name:"scope",value:"items.read"),
                     .init(name:"state",value:state),.init(name:"client_id",value:"fixture"),
                     .init(name:"response_type",value:"code"),.init(name:"code_challenge_method",value:"S256"),
                     .init(name:"code_challenge",value:String(repeating:"a",count:43))
@@ -134,5 +135,40 @@ extension ComponentBrowserSignInTests {
             return .object([:])
         }
         _ = try await client.request("probeAccount")
+    }
+}
+
+extension ComponentBrowserSignInTests {
+    @Test(arguments:[true,false])
+    func switchingWorkspacesOnlyCancelsOnTheOriginalHost(duringBegin: Bool) async throws {
+        let original = ComponentJSON.string(UUID().uuidString)
+        let flow = ComponentJSON.string(UUID().uuidString)
+        var active = true
+        var cancels = [ComponentJSON]()
+        var opened = false
+        let client = ComponentClient(area:nil) { input in
+            guard input["action"] == .string("catalog") else {
+                Issue.record("An old authorization reached the replacement transport.")
+                throw CancellationError()
+            }
+            return .object(["workspaceID":original,"revision":.number(1),"installations":.array([])])
+        }
+        await client.refresh(force:true)
+        let session = ComponentOAuthSession(current:{ active },begin:{ fields in
+            #expect(fields["workspaceID"] == original)
+            if duringBegin { active = false }
+            return .object(["flow":flow,"authorization":.string("https://login.example/authorize")])
+        },cancel:{ cancels.append($0) })
+        let fields = ["workspaceID":original,"method":ComponentJSON.string("oauth")]
+        await #expect(throws:CancellationError.self) {
+            try await client.signIn(fields,at:1,session:session) { _ in
+                opened = true
+                active = false
+                return true
+            }
+        }
+        #expect(opened == !duringBegin)
+        #expect(cancels == [flow])
+        #expect(!client.busy)
     }
 }

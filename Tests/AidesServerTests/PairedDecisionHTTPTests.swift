@@ -142,5 +142,45 @@ struct PairedDecisionHTTPTests {
             #expect(try await right.send(service,reply)["status"] == .int(401))
         }
     }
+    @Test func onlyInitiatorCollectsPeerApprovedTranslation() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let f = try await ModelHostTests.Fixture(root)
+        let model = ModelProfile(name:"Demo",kind:.mock,endpoint:"",model:"translation-fixture")
+        try await f.service.store.update { $0.app.models.append(model) }
+        try await exchange(f.service) { left,right,first,second in
+            let path = "components/manage", key = UUID()
+            let common: [String:CJ] = ["area":.id(f.page.area),"binding":.id(f.page.id),
+                "version":.int(f.page.version),"hostCapabilities":HostCapability.advertisement]
+            let input: CJ = .object(["model":.id(model.id),"destination":.string("local"),
+                "source":.string("en"),"target":.string("zh-Hans"),"tone":.string("neutral"),"maxOutputTokens":.int(256),
+                "text":.string("Welcome {{person}}"),"selection":.array([.string("t0")]),
+                "glossary":.array([.object(["source":.string("Welcome"),"target":.string("欢迎")])])])
+            let invoke = common.merging(["action":.string("invoke"),"requestID":.id(key),
+                 "operation":.string("translate"),"readOnly":.bool(false),"input":input]) { _,v in v }
+            let pending = try await left.send(path,.object(invoke))
+            #expect(pending["value"]?["status"] == .string("waiting"))
+            func action(_ fields:[String:CJ]) -> CJ {
+                var message = common
+                message["action"] = .string("approve")
+                message["approval"] = .id(key)
+                return .object(message.merging(fields) { _,v in v })
+            }
+            let pickup = action(["pickup":.bool(true)])
+            let details = try await right.send(path,action(["inspect":.bool(true)]))
+            let digest = try #require(details["value"]?["reviewDigest"])
+            let approved = try await right.send(path,action(["allow":.bool(true),"reviewDigest":digest]))
+            #expect(approved["value"]?["status"] == .string("ok") && approved["value"]?["data"] == nil)
+            #expect(try await right.send(path,pickup)["status"] == .int(403))
+            let collected = try await left.send(path,pickup)
+            #expect(collected["value"]?["data"]?["items"]?.list.first?["text"] == .string("欢迎 {{person}}"))
+            #expect(try await left.send(path,pickup)["value"]?["data"] == nil)
+            let state = await f.service.store.snapshot()
+            #expect(state.components.receipts[key]?["device"]?.uuid == first)
+            #expect(state.components.receipts[key]?["approver"]?.uuid == second)
+            #expect(state.app.metrics.requests == 1)
+        }
+    }
+
 }
 #endif

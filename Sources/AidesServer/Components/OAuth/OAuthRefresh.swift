@@ -118,7 +118,10 @@ extension OAuthCoordinator {
             status = outcome
         } else if let prior, let provider = profile(for:account,in:await service.store.snapshot()),
                   provider.accepts(prior,for:account) {
-            status = await provider.withdraw(prior,for:account,transport:transport)
+            let cleanup = await provider.withdraw(prior,for:account,transport:transport)
+            // A lost rotation response may have left a different credential
+            // outstanding. Acceptance of the previous token is not a receipt for it.
+            status = prior.refreshPending == true ? "unconfirmed" : cleanup
         } else { status = "unconfirmed" }
         try await service.store.snapshot().requirePairedDevice(device)
         return .object(["local":.string("disconnected"),"provider":.string(status)])

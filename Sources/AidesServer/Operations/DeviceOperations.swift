@@ -47,7 +47,7 @@ extension AidesService {
         let current = snapshot.devices ?? DeviceBoard()
         if call.action == .poll {
             var board = current
-            if current.tickets.contains(where:{
+            if current.needsAccessRefresh(in:snapshot) || current.tickets.contains(where:{
                 [.pending,.approved,.dispatched].contains($0.status) && $0.basis.expires <= .now
             }) {
                 board = try await store.update { state in
@@ -59,6 +59,15 @@ extension AidesService {
                 reply.systemProbe = try await SystemSampleRelay.shared.poll(call, from:device, in:store, board:board)
             } catch ComponentAdapterError.denied {
                 throw Abort(.forbidden)
+            }
+            let latest = await store.snapshot()
+            try latest.requirePairedDevice(device)
+            guard latest.workspaceID == call.workspace else { throw Abort(.forbidden) }
+            reply.board = latest.devices ?? DeviceBoard()
+            if let grant = reply.systemProbe?.grant ?? call.systemDelivery?.probe.grant {
+                guard reply.board.host != device, reply.board.profiles.contains(where:{
+                    $0.id == device && $0.systemAvailable && $0.systemGrant == grant
+                }) else { throw Abort(.forbidden) }
             }
             return reply
         }
@@ -84,7 +93,13 @@ extension AidesService {
         }
         if let id = call.decision?.id {
             if call.action == .receipt, let bytes = call.data { await fileViews.put(bytes,for:id) }
-            if call.action == .view { return DeviceReply(reply.board,data:await fileViews.take(id)) }
+            if call.action == .view, let data = await fileViews.take(id) {
+                // The one-shot payload lives in another actor. Recheck the
+                // grant after retrieving it, including any intervening revoke.
+                var latest = await store.snapshot()
+                let checked = try gateway.fileAction(call,device:device,local:false,payload:nil,state:&latest)
+                return DeviceReply(checked.board,data:data)
+            }
         }
         return reply
     }
@@ -95,27 +110,21 @@ extension OperationGateway {
         let scope = try policy.page(device,in:state)
         guard scope.workspace == input.workspace else { throw Abort(.forbidden) }
         var board = state.devices ?? DeviceBoard()
+        board.refreshAccess(in:state)
         for i in board.tickets.indices where board.tickets[i].basis.expires <= .now &&
             [.pending,.approved,.dispatched].contains(board.tickets[i].status) { board.tickets[i].stop() }
         switch input.action {
         case .register:
             guard var p = input.profile, p.id == device, p.version == 1, p.alias.utf8.count <= 80,
                   p.alias.isEmpty || FileAction.leaf(p.alias) else { throw Abort(.badRequest) }
-            if let grant = p.grant {
-                guard p.enabled, grant.device == device, grant.workspace == input.workspace,
-                      FileAction.leaf(grant.label), grant.listing.count <= 64,
-                      (0...4096).contains(grant.offset), grant.offset.isMultiple(of:64),
-                      try JSONEncoder().encode(grant).count < 80_000,
-                      grant.listing.allSatisfy({ entry in
-                          guard let names = entry.conflicts else { return true }
-                          return entry.directory && names.count <= 64 && names.allSatisfy(FileAction.leaf)
-                      }),
-                      Set(grant.listing.map(\.name)).count == grant.listing.count,
-                      grant.listing.allSatisfy({ FileAction.leaf($0.name) && $0.stamp.utf8.count == 64 }),
-                      state.app.chats.contains(where:{ grant.matches($0) && $0.archivedAt == nil })
-                else { throw Abort(.forbidden) }
-            }
             let previous = board.profiles.first { $0.id == device }
+            guard input.accessVersion == nil || input.accessVersion == 1 else { throw Abort(.upgradeRequired) }
+            board.registerAccess(&p, previous:previous, managed:input.accessVersion == 1)
+            if let grant = p.grant, previous?.grant != grant {
+                guard p.enabled else { throw Abort(.forbidden) }
+                try policy.validateInventory(grant, workspace:input.workspace, device:device, in:state)
+            }
+            guard p.enabled || p.grant == nil else { throw Abort(.forbidden) }
             p.verifiedHost = local || previous?.verifiedHost == true || board.host == device
             p.description = p.description ?? previous?.description
             if local { board.host = device }
@@ -126,6 +135,8 @@ extension OperationGateway {
             p.lastSeen = .now
             board.profiles.removeAll { $0.id == device }
             board.profiles.append(p)
+        case .access:
+            try policy.editAccess(input, device:device, board:&board, state:state)
         case .plan:
             guard let run = input.run, let pin = state.context.requests[run],
                   let chat = state.app.chats.first(where:{ $0.id == pin.scope.chatID }),
@@ -158,7 +169,7 @@ extension OperationGateway {
                 t.stop()
             } else {
                 _ = try policy.validated(b,in:state,board:board)
-                if let approver = t.approver { try state.requirePairedDevice(approver) }
+                if let approver = t.approver { try state.requireDeviceParticipant(approver) }
                 switch input.action {
                 case .decide:
                     guard t.status == .pending else { throw Abort(.conflict) }

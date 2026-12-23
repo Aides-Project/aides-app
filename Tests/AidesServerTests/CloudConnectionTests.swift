@@ -191,6 +191,11 @@ import Vapor
         try await fixture(oauth: oauth) { service, device in
             let api = try await add(.openAIKey, service: service, device: device)
             _ = try await service.enableCloudConnection(api.id, deviceID: device)
+            let workspace = try #require(await service.store.snapshot().workspaceID)
+            var registration = DeviceCall(.register, workspace: workspace)
+            registration.profile = .init(device, alias: "Local", enabled: false)
+            registration.localProof = try service.host.createDesktopProof(workspace: workspace, device: device)
+            _ = try await service.deviceCall(registration, device: device)
             let url = try await service.chatGPT.start(deviceID: device, replace: false)
             let token = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "state" }?.value)
             try await service.chatGPT.finish(state: token, code: "approved", issuedClient: "preview-id", denied: false)

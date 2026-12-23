@@ -90,7 +90,7 @@ struct ComponentEntrySettings: View {
                 }
                 if documents && client.project == nil && binding["slots"] == nil {
                     Button(L10n.text("Import library folder…")) { importCopies(binding) }
-                        .disabled(!binding.flag("enabled") || !workspace.isLocalMode)
+                        .disabled(!binding.flag("enabled") || !client.areaEnabled)
                     ForEach(client.documents.filter { $0.text("binding") == binding.fieldID }, id: \.fieldID) { doc in
                         HStack {
                             Text(doc.fieldName).lineLimit(2)
@@ -129,35 +129,13 @@ struct ComponentEntrySettings: View {
     }
 
     private func libraryEdit(_ change: ComponentChange) async throws {
-        guard revision == client.revision else { throw ServerError.invalidResponse }
-        let _: ComponentCatalog = try await workspace.authenticated().post(["context","components"],
-            body: ComponentEdit(revision, change))
-        await client.refresh(force: true)
+        try await workspace.editDocuments(change, client: client, revision: revision)
     }
 
     private func importCopies(_ binding: ComponentJSON) {
-        guard let id = UUID(uuidString: binding.fieldID) else { return }
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.resolvesAliases = false
-        panel.begin { result in
-            guard result == .OK, let url = panel.url else { return }
-            Task {
-                do {
-                    let batch = try await Task.detached { try LocalImport(at: url, documents: true) }.value
-                    confirmation = ComponentConfirmation(title: L10n.text("Import selected folder?"),
-                        summary: binding.fieldName + " · " + url.lastPathComponent + "\n" + batch.summary + "\n" +
-                            batch.copyImpact(existing:client.documents.filter { $0.text("binding") == binding.fieldID }),
-                        button: L10n.text("Import")) {
-                        let token = UUID()
-                        let directory = try await workspace.componentHandoff()
-                        try await Task.detached { try batch.stage(in: directory, id: token) }.value
-                        try await libraryEdit(.importFiles(id, token))
-                    }
-                } catch { self.error = L10n.error(error.localizedDescription) }
-            }
-        }
+        workspace.chooseDocumentCopies(client: client, target: binding, library: true, revision: revision,
+            existing: client.documents.filter { $0.text("binding") == binding.fieldID },
+            confirmation: $confirmation, error: $error)
     }
 }
 

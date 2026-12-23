@@ -31,10 +31,12 @@ struct JMAPSession: Sendable {
     let blobGet: Bool
     let limits: CJ
 
-    static func discover(access: String, transport: ServiceTransport, submission required: Bool) async throws -> Self {
+    static func discover(access: String, transport: ServiceTransport, submission required: Bool,
+                         check: @escaping @Sendable () async throws -> Void) async throws -> Self {
         let endpoint = try ServiceEndpoint(official: origin + "/jmap")
         let response = try await transport.send(endpoint, url: endpoint.url(segments: ["session"]),
-            method: "GET", headers: ["Authorization": "Bearer " + access, "Accept": "application/json"])
+            method: "GET", headers: ["Authorization": "Bearer " + access, "Accept": "application/json"],
+            beforeWrite: check)
         let doc = try json(response)
         guard let capabilities = doc["capabilities"], let limits = capabilities[core], limits.objectValue != nil,
               capabilities[mail]?.objectValue != nil, let id = doc["primaryAccounts"]?[mail]?.stringValue,
@@ -97,8 +99,9 @@ struct JMAPClient: Sendable {
     let check: @Sendable () async throws -> Void
     private let credential: @Sendable () async throws -> String
 
-    static func verify(access: String, transport: ServiceTransport, submission: Bool) async throws -> String {
-        try await JMAPSession.discover(access: access, transport: transport, submission: submission).accountID
+    static func verify(access: String, transport: ServiceTransport, submission: Bool,
+                       check: @escaping @Sendable () async throws -> Void = {}) async throws -> String {
+        try await JMAPSession.discover(access: access, transport: transport, submission: submission, check: check).accountID
     }
 
     static func open(_ session: ServiceSession) async throws -> Self {
@@ -117,7 +120,7 @@ struct JMAPClient: Sendable {
                  credential: @escaping @Sendable () async throws -> String) async throws {
         try await check()
         let discovery = try await JMAPSession.discover(access: credential(), transport: transport,
-                                                       submission: scopes.contains("mail.send"))
+                                                       submission: scopes.contains("mail.send"), check: check)
         try await check()
         guard discovery.accountID == subject else { throw ComponentAdapterError.denied }
         self.service = discovery
