@@ -38,7 +38,17 @@ struct AccountRetirementOAuthTests {
                     "revision":.int(state.contextRevision ?? 0), "account":.id(identity),
                     "preview":try #require(preview["preview"])])
                 let gateway = OperationGateway(registry:ComponentRegistry(workspace:f.service.host.directory))
-                let result = try await gateway.manage(action, device:f.remote.id, service:f.service)
+                let receipts = try await withThrowingTaskGroup(of:CJ.self, returning:[CJ].self) { group in
+                    for _ in 0..<12 {
+                        group.addTask { try await gateway.manage(action, device:f.remote.id, service:f.service) }
+                    }
+                    var replies: [CJ] = []
+                    for try await reply in group { replies.append(reply) }
+                    return replies
+                }
+                let result = try #require(receipts.first)
+                #expect(receipts.count == 12 && receipts.allSatisfy { $0 == result })
+                #expect(try await f.service.store.snapshot().retirementReceipts().count == 1)
                 #expect(result["local"] == .string("disconnected"))
                 #expect(result["cleanupPending"] == .bool(false))
                 #expect(result["results"]?.list.first?["provider"] == .string(expected))

@@ -39,6 +39,40 @@ struct AccountRetirementReviewTests {
         #expect(await reviews.stamp(id, scope:confirm, store:store, now:now + .seconds(300)) == nil)
     }
 
+    @Test func duplicatesJoinWithoutSharingAcrossDevices() async throws {
+        let reviews = RetirementReviews()
+        let request = CJ.object(["action":.string("accountImpact"), "revision":.int(4),
+                                 "workspaceID":.id(UUID()), "account":.id(UUID()), "remove":.bool(false)])
+        let scope = try RetirementScope(request, device:UUID())
+        let other = try RetirementScope(request, device:UUID())
+        let store = ObjectIdentifier(reviews)
+        let id = await reviews.present(scope, stamp:"same", store:store)
+        let (began, signal) = AsyncStream.makeStream(of:Void.self)
+        let (finish, release) = AsyncStream.makeStream(of:Void.self)
+        let task = Task {
+            try await reviews.confirm(id, scope:scope, store:store) { stamp in
+                #expect(stamp == "same")
+                signal.yield()
+                for await _ in finish { break }
+                return RetirementReceipt(id:id, scopeDigest:"scope", revision:4, removing:false, pending:[], results:[])
+            }
+        }
+        for await _ in began { break }
+        await #expect(throws:ComponentAdapterError.conflict) {
+            try await reviews.confirm(id, scope:other, store:store) { _ in throw ComponentAdapterError.failed }
+        }
+        let join = Task {
+            try await reviews.confirm(id, scope:scope, store:store) { _ in throw ComponentAdapterError.failed }
+        }
+        defer { signal.finish(); release.finish() }
+        for _ in 0..<1_000 where await !reviews.hasWaiter(id) { await Task.yield() }
+        let joined = await reviews.hasWaiter(id)
+        release.yield()
+        #expect(joined)
+        let duplicate = try await join.value
+        #expect(try await task.value.projection == duplicate.projection)
+    }
+
     @Test func residueDoesNotLeakToClients() throws {
         let id = UUID(), generation = UUID()
         let receipt = RetirementReceipt(id:id, scopeDigest:"private", revision:1, removing:true,

@@ -51,6 +51,35 @@ actor RetirementReviews {
         let expires: ContinuousClock.Instant
     }
     private var previews: [UUID:Review] = [:]
+    private struct InFlight {
+        let store: ObjectIdentifier
+        let scope: RetirementScope
+        var waiters: [CheckedContinuation<RetirementReceipt, any Error>] = []
+    }
+    private var active: [UUID:InFlight] = [:]
+
+    #if DEBUG
+    func hasWaiter(_ id: UUID) -> Bool { active[id]?.waiters.isEmpty == false }
+    #endif
+
+    /// Join a duplicate confirmation while its platform result is pending.
+    /// Concurrent callers get the same final receipt, not the provisional
+    /// cleanup state committed just before the first network request.
+    func confirm(_ id: UUID, scope: RetirementScope, store: ObjectIdentifier,
+                 perform: @Sendable (String?) async throws -> RetirementReceipt) async throws -> RetirementReceipt {
+        if let running = active[id] {
+            guard running.scope == scope, running.store == store, running.waiters.count < 32
+            else { throw ComponentAdapterError.conflict }
+            return try await withCheckedThrowingContinuation { active[id]?.waiters.append($0) }
+        }
+        active[id] = InFlight(store:store, scope:scope)
+        let result: Result<RetirementReceipt,any Error>
+        do { result = .success(try await perform(stamp(id, scope:scope, store:store))) }
+        catch { result = .failure(error) }
+        let waiters = active.removeValue(forKey:id)?.waiters ?? []
+        for waiter in waiters { waiter.resume(with:result) }
+        return try result.get()
+    }
 
     func present(_ scope: RetirementScope, stamp: String, store: ObjectIdentifier,
                  now: ContinuousClock.Instant = .now) -> UUID {

@@ -114,3 +114,95 @@ struct AccountContentTests {
         #expect(try state.accountCleanupImpact(ids,removing:true)["drafts"] == .int(0))
     }
 }
+
+extension AccountContentTests {
+    @Test func uninstallAndDetachDoNotCrossInstallationsOrAreas() throws {
+        var state = ServerState()
+        let first = try Fixture(&state,service:"outlook")
+        let shared = try Fixture(&state,service:"outlook",installation:first.installation)
+        let surviving = try Fixture(&state,service:"outlook")
+        let set = ComponentDataset(area:first.binding.area,name:"Saved copy",definition:ComponentDataset.documents,
+                                   manager:first.installation)
+        state.components.datasets[set.id] = set
+        // Two Areas use the same connection. Their mail is separately owned.
+        let principal = try HostAccount.decode(#require(state.components.connections[first.connection]))
+        let scope = try MailStorage.scope(principal,binding:shared.binding)
+        state.components.settings[shared.binding.id] = .object(["connection":.id(first.connection)])
+        state.components.mail?.drafts[shared.draft] = .init(scope:scope,revision:UUID(),modified:.now,fields:["body":"other Area"])
+        state.indexLegacyMailScopes()
+        var detached = state
+        detached.detach([first.binding.id])
+        first.expectPurged(detached)
+        #expect(detached.components.mail?.drafts[shared.draft]?.scope == scope)
+        #expect(detached.components.connections[first.connection] != nil)
+        surviving.expectRetained(detached)
+        state.uninstallComponent(first.installation.uuidString)
+        first.expectPurged(state)
+        #expect(state.components.mail?.drafts[shared.draft] == nil)
+        #expect(state.components.connections[first.connection] == nil)
+        #expect(state.components.connections[shared.connection] == nil)
+        #expect(state.components.connections[surviving.connection] != nil)
+        #expect(state.components.datasets[set.id]?.manager == nil)
+        #expect(state.components.datasets[set.id]?.name == "Saved copy")
+        surviving.expectRetained(state)
+    }
+
+    @Test func rotationAndProviderRevocationForgetRestrictedSelections() throws {
+        var state = ServerState()
+        let drive = try Fixture(&state,service:"googledrive")
+        let other = try Fixture(&state,service:"onedrive")
+        let settings = CJ.object(["connection":.id(drive.connection),"resources":.array([.string("restricted folder")]),
+                                  "configuration":.object(["root":.string("restricted folder")])])
+        state.components.settings[drive.binding.id] = settings
+        state.retireAccount(drive.connection)
+        drive.expectPurged(state)
+        #expect(state.components.settings[drive.binding.id] == .object(["connection":.id(drive.connection)]))
+        #expect(state.bindings?.first?.enabled == false)
+        #expect(state.bindings?.first?.generation != drive.binding.generation)
+        other.expectRetained(state)
+    }
+
+    @Test func imapReplyLosesReviewAndDerivedDraftOnly() throws {
+        var state = ServerState()
+        let inbox = try Fixture(&state,service:"imap")
+        let sender = try Fixture(&state,service:"smtp",installation:inbox.installation)
+        let page = ComponentBinding(area:inbox.binding.area,component:inbox.installation.uuidString,kind:.view,entry:"imap")
+        state.bindings?.append(page)
+        state.components.settings[page.id] = .object(["connector":.id(inbox.binding.id)])
+        let source = "imap1." + page.id.uuidString + ".opaque.opaque"
+        let reply = UUID(), ticket = UUID()
+        state.components.mail?.drafts[reply] = .init(scope:sender.scope,revision:UUID(),modified:.now,fields:["source":source])
+        state.components.receipts[ticket] = .object(["binding":.id(sender.binding.id),"status":.string("waiting"),
+            "payload":.object(["input":.object(["source":.string(source)])])])
+        let preview = try state.accountCleanupImpact([inbox.connection],removing:false)
+        #expect(preview["drafts"] == .int(2))
+        #expect(preview["reviews"] == .int(2))
+        state.retireAccount(inbox.connection)
+        #expect(state.components.mail?.drafts[reply] == nil)
+        #expect(state.components.receipts[ticket]?["status"] == .string("denied"))
+        #expect(state.components.receipts[sender.review]?["status"] == .string("waiting"))
+        sender.expectRetained(state)
+    }
+
+    @Test func abortedTransactionPreservesOriginalAndRetryPersists() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        var state = ServerState()
+        let first = try Fixture(&state,service:"gmail")
+        let other = try Fixture(&state,service:"fastmail")
+        let store = try StateStore<ServerState>(directory:root,defaultState:state)
+        await #expect(throws:ComponentAdapterError.conflict) {
+            try await store.update { candidate in
+                candidate.retireAccount(first.connection)
+                throw ComponentAdapterError.conflict
+            }
+        }
+        first.expectRetained(await store.snapshot())
+        let rollback = try #require(try StateStore<ServerState>.readExisting(directory:root))
+        first.expectRetained(rollback)
+        try await store.update { candidate in candidate.retireAccount(first.connection) }
+        let reopened = try #require(try StateStore<ServerState>.readExisting(directory:root))
+        first.expectPurged(reopened)
+        other.expectRetained(reopened)
+    }
+}

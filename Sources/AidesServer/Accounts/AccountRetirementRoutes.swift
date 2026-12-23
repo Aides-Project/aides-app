@@ -34,8 +34,12 @@ extension OperationGateway {
         case "accountRemove", "accountDisconnect":
             let id = try p.identifier("preview")
             let scope = try RetirementScope(p, device:device)
-            let stamp = await RetirementReviews.shared.stamp(id, scope:scope, store:store)
-            return try await OAuthCoordinator.current.retire(scope, id:id, stamp:stamp, service:service).projection
+            let receipt = try await RetirementReviews.shared.confirm(id, scope:scope, store:store) { stamp in
+                try await OAuthCoordinator.current.retire(scope, id:id, stamp:stamp, service:service)
+            }
+            guard try policy.page(device, in:await service.store.snapshot()) == principal
+            else { throw ComponentAdapterError.denied }
+            return receipt.projection
         default: throw ComponentAdapterError.invalid
         }
     }
