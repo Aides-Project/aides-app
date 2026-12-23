@@ -96,6 +96,9 @@ struct AppleHost: Sendable {
         // and the device must see the exact same unmodified operands.
         fields["resource"] = nil
         executionInput = .object(fields)
+        if route.profile == "apple.translation" {
+            try AppleTranslationBoundary.checkInput(executionInput, operation: route.operation, automatic: readOnly && call.source.name == "view")
+        }
         self.invocation = call
         self.grant = grant
         self.project = project
@@ -168,6 +171,9 @@ struct AppleHost: Sendable {
             guard let output = op["output"], result.objectValue != nil,
                   try JSONEncoder.sortedComponent(result).count <= 1 << 20 else { throw ComponentAdapterError.limit }
             try ComponentSchema.check(result,output)
+            if route.profile == "apple.translation" {
+                try AppleTranslationBoundary.checkResult(result, input: executionInput, operation: route.operation)
+            }
             if route.profile == MapControl.profile, MapProjection(operation: route.operation, data: result) == nil {
                 throw ComponentAdapterError.invalid
             }

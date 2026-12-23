@@ -27,8 +27,17 @@ private struct AppleHostFixture: Sendable {
         let read = pages ? "templates" : translation ? "translate" : files ? "read" : "list"
         let write = translation ? "download" : "create"
         func descriptor(_ operation:String, _ action:String, _ effects:String) -> String {
-            #"""
-            {"id":"\#(operation)","name":"Example","resources":["apple"],"availability":["view"\#(files || translation ? "" : ",\"agent\"")],
+            if translation {
+                return #"""
+                {"id":"\#(operation)","name":"Example","resources":["apple"],"availability":["view"],
+                 "execution":{"adapter":"host","capability":"apple","version":1,"profile":{"id":"apple.translation"},"action":"\#(action)"},
+                 "effects":[\#(effects)],"input":{"type":"object","additionalProperties":false,
+                    "properties":{"source":{"type":"string"},"target":{"type":"string"},"text":{"type":"string"}}},
+                 "output":{"type":"object"}}
+                """#
+            }
+            return #"""
+            {"id":"\#(operation)","name":"Example","resources":["apple"],"availability":["view"\#(files ? "" : ",\"agent\"")],
              "execution":{"adapter":"host","capability":"apple","version":1,"profile":{"id":"\#(profile)"},"action":"\#(action)"},
              "effects":[\#(effects)],"input":{"type":"object","additionalProperties":false,
                 "properties":{"name":{"type":"string"},"text":{"type":"string"},"bytes":{"type":"string"},"resource":{"type":"string"}}},
@@ -100,7 +109,17 @@ private struct AppleHostFixture: Sendable {
             let write = ["create","download"].contains(action)
             data["source"] = .string(write ? "save" : "rows")
             data["readOnly"] = .bool(!write)
-            data["input"] = .object(["name":.string("Private test input")])
+            if action == "translate" || action == "download" {
+                var input: [String:CJ] = ["source":.string("en"),"target":.string("zh-Hans")]
+                if action == "translate" {
+                    input["text"] = .string("Good morning!")
+                    data["readOnly"] = .bool(false)
+                    data["source"] = .string("load")
+                }
+                data["input"] = .object(input)
+            } else {
+                data["input"] = .object(["name":.string("Private test input")])
+            }
         }
         data.merge(fields) { _,value in value }
         return try await service.invokePage(.object(data),device:device ?? origin.id)
@@ -478,6 +497,40 @@ extension AppleHostTests {
 
 #if DEBUG
 extension AppleHostTests {
+    @Test func translationRejectsInvalidSelectionsBeforeDispatchAndChecksEveryReply() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let f = try await AppleHostFixture(root,translation:true)
+        try await f.register()
+        let pair: [String:CJ] = ["source":.string("en"),"target":.string("zh-Hans")]
+        func passage(_ value:String) -> CJ { .object(pair.merging(["text":.string(value)]) { _,v in v }) }
+        let limit = String(repeating:"选",count:4096)
+        for invalid in [passage(limit + "a"), passage(" "), passage("a\0b"),
+                        .object(["source":.string("auto"),"target":.string("fr"),"text":.string("Hello")])] {
+            await #expect(throws:(any Error).self) { try await f.send("translate",fields:["input":invalid]) }
+        }
+        await #expect(throws:(any Error).self) { try await f.send("download",fields:["input":passage("secret")]) }
+        await #expect(throws:(any Error).self) {
+            try await f.send("translate",fields:["readOnly":.bool(true),"source":.string("rows")])
+        }
+        #expect(try await f.receive(.poll).ticket == nil)
+        let input = passage(limit)
+        for (target,text,accepted) in [("fr","Bonjour",false),("zh-Hans"," ",false),
+            ("zh-Hans",String(repeating:"选",count:21846),false),("zh-Hans","早上好！",true)] {
+            let read = Task { try? await f.send("translate",fields:["input":input]) }
+            defer { read.cancel() }
+            let lease = try await f.claim()
+            #expect(lease.invocation?.input == input)
+            let result = CJ.object(["source":.string("en"),"target":.string(target),"engine":.string("apple"),
+                "status":.string("installed"),"text":.string(text)])
+            _ = try await f.receive(.complete,ticket:lease,result:AppleResult(value:result))
+            let reply = await read.value
+            #expect((reply?["status"] == .string("ok")) == accepted)
+            #expect(reply?["data"] == (accepted ? result : nil))
+        }
+        #expect(try await f.receive(.poll).ticket == nil)
+    }
+
     @Test func closingTranslationRetiresOnlyItsReadEvenIfCancellationArrivesFirst() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }
@@ -511,7 +564,9 @@ extension AppleHostTests {
             try await f.receive(.complete,ticket:lease,result:AppleResult(value:.object(["ok":.bool(true)])))
         }
         #expect(try await read.value == AppleFailure.cancelled.response)
-        _ = try await f.receive(.complete,ticket:unrelated,result:AppleResult(value:.object(["ok":.bool(true)])))
+        _ = try await f.receive(.complete,ticket:unrelated,result:AppleResult(value:.object([
+            "source":.string("en"),"target":.string("zh-Hans"),"engine":.string("apple"),
+            "status":.string("installed"),"text":.string("早上好！")])))
         #expect(try await other.value["status"] == .string("ok"))
     }
 
