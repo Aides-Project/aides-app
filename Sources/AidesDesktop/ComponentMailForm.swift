@@ -7,7 +7,7 @@ extension ComponentMailProfile {
         return preset ? "iCloud · " + direction : direction
     }
 
-    func permissionLabel(_ scope: String) -> String {
+    static func permissionLabel(_ scope: String, sending: Bool) -> String {
         switch scope {
         case "mail.list": L10n.text("List folders and message headers")
         case "mail.body": L10n.text("Read message bodies")
@@ -16,7 +16,9 @@ extension ComponentMailProfile {
         case "mail.trash": L10n.text("Move messages to Trash")
         case "mail.draft": sending ? L10n.text("Stage drafts on this host") : L10n.text("Save and reopen drafts")
         case "mail.send": L10n.text("Send after review")
-        case "mail.sync": L10n.text("Refresh unread count in the background")
+        case "mail.sync": L10n.text("Refresh selected counts in the background")
+        case "mail.folderRename": L10n.text("Rename mail folders")
+        case "mail.folderDelete": L10n.text("Delete mail folders")
         case "mail.agent": L10n.text("Allow selected mail actions in Chat")
         case "mail.local": L10n.text("Share approved excerpts with local models")
         case "mail.cloud": L10n.text("Share approved excerpts with cloud models")
@@ -30,6 +32,7 @@ struct ComponentMailForm: View {
     let replacing: ComponentJSON?
     @Binding var draft: ComponentAccountDraft
     @Binding var secret: String
+    let offered: [String]
 
     private var endpoint: String? {
         profile.endpoint(draft.mailServer, privateNetwork:draft.privateNetwork)
@@ -71,13 +74,10 @@ struct ComponentMailForm: View {
                  L10n.text("Sending requires both permissions to stage and send. Review the draft on this host before each send.") :
                  L10n.text("To send a reply, open a separate SMTP account and enter the recipients and text you approve. Attach files again."))
                 .desktopUIFont(.callout)
-            ForEach(profile.permissions.filter { replacing?.strings("scopes").contains($0) ?? true },id:\.self) { scope in
-                Toggle(profile.permissionLabel(scope),isOn:Binding(get:{ draft.scopes.contains(scope) },set:{ enabled in
-                    var values = Set(draft.scopes)
-                    if enabled { values.insert(scope) } else { values.remove(scope) }
-                    draft.scopeText = values.sorted().joined(separator:", ")
-                })).toggleStyle(.switch).help(scope)
-            }
+            MailAccountPermissions(profile:profile, scopes:profile.permissions.filter {
+                if let replacing { return replacing.strings("scopes").contains($0) }
+                return !MailWidgetCounter.optionalScopes.contains($0) || offered.contains($0)
+            },draft:$draft)
             if profile.sending && !draft.scopes.contains("mail.send") {
                 Text(L10n.text("An SMTP connection requires permission to send."))
                     .desktopUIFont(.caption).foregroundStyle(.secondary)

@@ -19,7 +19,6 @@ extension ComponentMailProfile {
         let scopes = Set(account.strings("scopes"))
         var result = InboxAccount.authorized(Set(operations.map(\.fieldID)),scopes:Array(scopes))
         if !scopes.contains("mail.draft") { result.remove("send") }
-        if !scopes.isSuperset(of:["mail.list","mail.sync"]) { result.subtract(["refresh","snapshot"]) }
         if !scopes.contains("mail.agent") || scopes.isDisjoint(with:["mail.local","mail.cloud"]) {
             result.subtract(["find","extract"])
         }

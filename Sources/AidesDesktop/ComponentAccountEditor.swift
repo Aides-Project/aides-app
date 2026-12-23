@@ -73,6 +73,9 @@ struct ComponentAccountDraft {
             }
             guard let choice = choices.first(where:{ $0.fieldID == declaration }), !subject.trimmed.isEmpty,
                   ["appPassword","token","oauth"].contains(method), choice.text("origin").hasPrefix("https://") else { return nil }
+            if MailOAuthProvider.connector(entry:entry,choices:choices) != nil {
+                guard method == "oauth", MailWidgetCounter.validSelection(scopes) else { return nil }
+            }
             if method == "oauth" {
                 guard endpoint.isEmpty, !privateNetwork, !limited, Set(scopes).isSubset(of:allowedOAuthScopes) else { return nil }
             }
@@ -124,9 +127,16 @@ struct ComponentAccountEditor: View {
         !secret.isEmpty || !draft.name.isEmpty || !draft.origin.isEmpty || !draft.subject.isEmpty ||
             !draft.endpoint.isEmpty || !draft.mailServer.host.isEmpty || draft.limited || draft.scopeText != (replacing?.strings("scopes").joined(separator:", ") ?? "")
     }
+    private var oauthMail: MailOAuthProvider? {
+        MailOAuthProvider.connector(entry:entry.fieldID,choices:choices)
+    }
+    private var offered: [String] {
+        MailWidgetCounter.offered(by:item["connectors"]?[entry.fieldID],provider:entry.fieldID)
+    }
     private var oauthScopes: [String] {
         guard let choice = choices.first(where:{ $0.fieldID == draft.declaration }) else { return [] }
-        return profiles.first { $0["origin"] == choice["origin"] && $0["declaration"] == choice["id"] }?.strings("scopes") ?? []
+        let scopes = profiles.first { $0["origin"] == choice["origin"] && $0["declaration"] == choice["id"] }?.strings("scopes") ?? []
+        return scopes.filter { !MailWidgetCounter.optionalScopes.contains($0) || (oauthMail != nil && offered.contains($0)) }
     }
     private var fields: [String:ComponentJSON]? {
         draft.fields(installation:item.fieldID,entry:entry.fieldID,choices:choices,replacing:replacing,allowedOAuthScopes:oauthScopes)
@@ -138,7 +148,7 @@ struct ComponentAccountEditor: View {
             Label(item.packageLabel, systemImage:item.componentSymbol).desktopUIFont(.caption).foregroundStyle(.secondary)
             Form {
                 if let mail {
-                    ComponentMailForm(profile:mail,replacing:replacing,draft:$draft,secret:$secret)
+                    ComponentMailForm(profile:mail,replacing:replacing,draft:$draft,secret:$secret,offered:offered)
                     expiration
                 } else {
                     genericAccount
@@ -177,6 +187,7 @@ struct ComponentAccountEditor: View {
                 draft.method = replacing.text("method")
             } else if choices.count == 1 && draft.declaration.isEmpty {
                 draft.declaration = choices[0].fieldID
+                if oauthMail != nil { draft.method = "oauth" }
                 if let mail {
                     draft.method = "appPassword"
                     if !mail.preset { draft.mailServer.port = mail.sending ? "465" : "993" }
@@ -213,17 +224,27 @@ struct ComponentAccountEditor: View {
             if choices.isEmpty {
                 TextField("", text:$draft.origin, prompt:Text(verbatim:"https://api.example.com"))
                     .desktopInput(label:L10n.text("Service origin"))
+            } else if let oauthMail {
+                Text(verbatim:oauthMail.origin).desktopUIFont(.callout)
+                if oauthScopes.isEmpty {
+                    Text(L10n.text("Browser sign-in is unavailable for this service on the host."))
+                        .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                }
             } else { service }
         }
         if draft.method == "oauth" {
             Text(L10n.text("Choose permissions for this account. Sign in on the host Mac using your browser."))
                 .desktopUIFont(.callout)
-            ForEach(oauthScopes,id:\.self) { scope in
-                Toggle(isOn:Binding(get:{ draft.scopes.contains(scope) },set:{ enabled in
-                    var selected = Set(draft.scopes)
-                    if enabled { selected.insert(scope) } else { selected.remove(scope) }
-                    draft.scopeText = selected.sorted().joined(separator:", ")
-                })) { Text(verbatim:scope) }.toggleStyle(.switch)
+            if oauthMail != nil {
+                MailAccountPermissions(profile:nil,scopes:oauthScopes,draft:$draft)
+            } else {
+                ForEach(oauthScopes,id:\.self) { scope in
+                    Toggle(isOn:Binding(get:{ draft.scopes.contains(scope) },set:{ enabled in
+                        var selected = Set(draft.scopes)
+                        if enabled { selected.insert(scope) } else { selected.remove(scope) }
+                        draft.scopeText = selected.sorted().joined(separator:", ")
+                    })) { Text(verbatim:scope) }.toggleStyle(.switch)
+                }
             }
         } else if !choices.isEmpty || replacing != nil {
             TextField("",text:$draft.scopeText).desktopInput(label:L10n.text("Scopes, separated by commas"))

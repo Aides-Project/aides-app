@@ -216,19 +216,29 @@ private struct ComponentBindingEditor: View {
         guard kind == "connector" else { return nil }
         return ComponentMailProfile.connector(entry:entry.fieldID,choices:ComponentAccountDraft.declarations(connector))
     }
+    private var oauthMail: MailOAuthProvider? {
+        guard kind == "connector" else { return nil }
+        return MailOAuthProvider.connector(entry:entry.fieldID, choices:ComponentAccountDraft.declarations(connector))
+    }
     private var accounts: [ComponentJSON] {
         if let mail { return mail.accounts(in:client.connections,installation:item.fieldID) }
-        return client.connections.filter { $0.text("installation") == item.fieldID && $0.text("entry") == entry.fieldID }
+        return client.connections.filter { $0.text("installation") == item.fieldID && $0.text("entry") == entry.fieldID && (oauthMail?.matches($0) ?? true) }
     }
     private var selectedAccount: ComponentJSON? {
         accounts.first { $0.fieldID == draft.value.text("connection") }
     }
     private var permitted: Set<String>? {
-        mail?.permitted(connector?.items("operations") ?? [],account:selectedAccount)
+        let operations = connector?.items("operations") ?? []
+        if let oauthMail {
+            guard let selectedAccount, oauthMail.matches(selectedAccount) else { return [] }
+            return InboxAccount.authorized(Set(operations.map(\.fieldID)),scopes:selectedAccount.strings("scopes"))
+        }
+        return mail?.permitted(operations,account:selectedAccount)
     }
     private var invalidMailSelection: Bool {
         guard let permitted else { return false }
-        return selectedAccount == nil || !Set(draft.value.strings("operations")).isSubset(of:permitted)
+        let operations = Set(draft.value.strings("operations"))
+        return selectedAccount == nil || !operations.isSubset(of:permitted) || !MailWidgetCounter.validBinding(operations)
     }
     private var requiresConnector: Bool { entry.strings("requires").contains { $0.hasPrefix("connector:") } }
     private var dependencies: [ComponentJSON] { draft.candidates(for: entry, in: client.bindings) }
@@ -313,8 +323,8 @@ private struct ComponentBindingEditor: View {
         Section {
             if !connector.items("connections").isEmpty {
                 link("connection", L10n.text("Account"), accounts)
-                if let mail {
-                    Text(mail.title).desktopUIFont(.headline)
+                if mail != nil || oauthMail != nil {
+                    if let mail { Text(mail.title).desktopUIFont(.headline) }
                     Text(L10n.text("Changing accounts clears operation, file and cloud approval choices for this binding."))
                         .desktopUIFont(.caption).foregroundStyle(.secondary)
                     if invalidMailSelection {
@@ -376,8 +386,13 @@ private struct ComponentBindingEditor: View {
         }
         Section {
             let allowed = permitted
+            if allowed != nil && !MailWidgetCounter.offered(by:connector,provider:entry.fieldID).isEmpty {
+                Text(L10n.text("Select background refresh and each count separately. Add a schedule in Automations, then bind each widget to this connector."))
+                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+            }
             ForEach(connector.items("operations"), id: \.fieldID) { operation in
-                Toggle(operation.permissionLabel, isOn: includes("operations", operation.fieldID)).toggleStyle(.switch)
+                let label = allowed == nil ? nil : MailWidgetCounter(rawValue:operation.fieldID)?.label
+                Toggle(label.map { $0 + " · " + operation.permissionLabel } ?? operation.permissionLabel, isOn: includes("operations", operation.fieldID)).toggleStyle(.switch)
                     .disabled(allowed?.contains(operation.fieldID) == false && !draft.value.strings("operations").contains(operation.fieldID))
             }
         } header: {
@@ -413,7 +428,7 @@ private struct ComponentBindingEditor: View {
     }
     private func string(_ key: String, fallback: String = "", optional: Bool = false) -> Binding<String> {
         Binding(get: { draft.value[key]?.stringValue ?? fallback }, set: { value in
-            if key == "connection", mail != nil {
+            if key == "connection", mail != nil || oauthMail != nil {
                 draft.selectMailAccount(value,files:&fileChoices)
                 return
             }
