@@ -11,11 +11,11 @@ struct AccountContentTests {
         var binding: ComponentBinding
         let scope: String
 
-        init(_ state: inout ServerState, service: String, installation: UUID = UUID()) throws {
+        init(_ state: inout ServerState, service: String, installation: UUID = UUID(), area: UUID = UUID()) throws {
             self.installation = installation
             if state.workspaceID == nil { state.workspaceID = UUID() }
             let id = try #require(state.workspaceID)
-            binding = ComponentBinding(area:UUID(),component:installation.uuidString,kind:.connector,entry:service)
+            binding = ComponentBinding(area:area,component:installation.uuidString,kind:.connector,entry:service)
             binding.generation = UUID()
             let row = CJ.object(["id":.id(connection),"workspace":.id(id),"owner":.id(UUID()),
                 "installation":.id(installation),"entry":.string(service),"declaration":.string(service),
@@ -169,7 +169,7 @@ extension AccountContentTests {
     @Test func imapReplyLosesReviewAndDerivedDraftOnly() throws {
         var state = ServerState()
         let inbox = try Fixture(&state,service:"imap")
-        let sender = try Fixture(&state,service:"smtp",installation:inbox.installation)
+        let sender = try Fixture(&state,service:"smtp",installation:inbox.installation,area:inbox.binding.area)
         let page = ComponentBinding(area:inbox.binding.area,component:inbox.installation.uuidString,kind:.view,entry:"imap")
         state.bindings?.append(page)
         state.components.settings[page.id] = .object(["connector":.id(inbox.binding.id)])
@@ -178,6 +178,9 @@ extension AccountContentTests {
         state.components.mail?.drafts[reply] = .init(scope:sender.scope,revision:UUID(),modified:.now,fields:["source":source])
         state.components.receipts[ticket] = .object(["binding":.id(sender.binding.id),"status":.string("waiting"),
             "payload":.object(["input":.object(["source":.string(source)])])])
+        let unrelated = try Fixture(&state,service:"outlook",installation:inbox.installation,area:inbox.binding.area)
+        state.components.mail?.drafts[unrelated.draft] = .init(scope:unrelated.scope,revision:UUID(),modified:.now,
+                                                            fields:["source":source])
         let preview = try state.accountCleanupImpact([inbox.connection],removing:false)
         #expect(preview["drafts"] == .int(2))
         #expect(preview["reviews"] == .int(2))
@@ -186,6 +189,7 @@ extension AccountContentTests {
         #expect(state.components.receipts[ticket]?["status"] == .string("denied"))
         #expect(state.components.receipts[sender.review]?["status"] == .string("waiting"))
         sender.expectRetained(state)
+        unrelated.expectRetained(state)
     }
 
     @Test func abortedTransactionPreservesOriginalAndRetryPersists() async throws {

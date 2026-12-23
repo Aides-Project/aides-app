@@ -154,6 +154,9 @@ struct MailStorage: Codable, Sendable {
             let current = await request.store.snapshot()
             _ = try validateGrant(session,in:current)
             var storage = current.components.mail ?? Self()
+            guard ["smtp","icloudsmtp"].contains(session.route.profile) else {
+                return try storage.read(request.input, scope:scope, list:session.route.operation == "localdrafts")
+            }
             // A sender's list must not reveal the subject of a reply
             // withdrawn with a separately authorized receiving connection.
             storage.drafts = storage.drafts.filter { _, draft in
