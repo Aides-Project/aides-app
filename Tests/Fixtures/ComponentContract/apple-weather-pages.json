@@ -1,0 +1,12 @@
+[
+  {"name":"native forecast","valid":true,"page":{"title":"Forecast","dataSources":[{"id":"forecast","operation":"forecast","input":{}}],"actions":[],"layout":[{"type":"text","text":"Select a source"}]}},
+  {"name":"action instead of a display","valid":false,"page":{"title":"Forecast","dataSources":[],"actions":[{"id":"forecast","operation":"forecast","input":{}}],"layout":[{"type":"text","text":"Select a source"}]}},
+  {"name":"secondary action","valid":false,"page":{"title":"Forecast","dataSources":[{"id":"forecast","operation":"forecast","input":{}}],"actions":[{"id":"other","operation":"forecast","input":{}}],"layout":[{"type":"text","text":"Select a source"}]}},
+  {"name":"missing input","valid":false,"page":{"title":"Forecast","dataSources":[{"id":"forecast","operation":"forecast"}],"actions":[],"layout":[{"type":"text","text":"Select a source"}]}},
+  {"name":"other source id","valid":false,"page":{"title":"Forecast","dataSources":[{"id":"other","operation":"forecast","input":{}}],"actions":[],"layout":[{"type":"text","text":"Select a source"}]}},
+  {"name":"custom location","valid":false,"page":{"title":"Forecast","dataSources":[{"id":"forecast","operation":"forecast","input":{"latitude":10}}],"actions":[],"layout":[{"type":"text","text":"Select a source"}]}},
+  {"name":"duplicate read","valid":false,"page":{"title":"Forecast","dataSources":[{"id":"forecast","operation":"forecast","input":{}},{"id":"other","operation":"forecast","input":{}}],"actions":[],"layout":[{"type":"text","text":"Select a source"}]}},
+  {"name":"package refresh","valid":false,"page":{"title":"Forecast","dataSources":[{"id":"forecast","operation":"forecast","input":{}}],"actions":[],"layout":[{"type":"text","text":"Select a source"}],"refresh":60}},
+  {"name":"generic data binding","valid":false,"page":{"title":"Forecast","dataSources":[{"id":"forecast","operation":"forecast","input":{}}],"actions":[],"layout":[{"type":"text","source":"forecast","fields":["temp"]}]}},
+  {"name":"nested binding","valid":false,"page":{"title":"Forecast","dataSources":[{"id":"forecast","operation":"forecast","input":{}}],"actions":[],"layout":[{"type":"stack","children":[{"type":"text","source":"forecast","fields":["temp"]}]}]}}
+]

@@ -119,6 +119,24 @@ package struct AppleRoute: Sendable, Hashable {
         return route
     }
 
+    /// Only native WeatherKit surfaces can attach the mark, legal link and
+    /// unmodified alerts. Page layouts may explain the binding, never access
+    /// forecast values directly, initiate a second action or schedule polling.
+    package static func acceptsWeatherPage(_ page: ComponentJSON) -> Bool {
+        guard let sources = page["dataSources"]?.arrayValue, sources.count == 1,
+              sources[0]["id"] == .string("forecast"), sources[0]["operation"] == .string("forecast"),
+              sources[0]["input"] == .object([:]), page["refresh"] == nil,
+              page["actions"] == nil || page["actions"] == .array([]) else { return false }
+        func staticLayout(_ value: ComponentJSON?, depth: Int) -> Bool {
+            guard depth <= 8, let nodes = value?.arrayValue else { return false }
+            return nodes.allSatisfy { node in
+                node.objectValue != nil && node["source"] == nil && node["action"] == nil &&
+                node["createAction"] == nil && (node["children"] == nil || staticLayout(node["children"], depth: depth + 1))
+            }
+        }
+        return staticLayout(page["layout"], depth: 0)
+    }
+
     private static func uniqueStrings(_ value: ComponentJSON?) -> Set<String>? {
         guard let array = value?.arrayValue else { return nil }
         let values = Set(array.compactMap(\.stringValue))

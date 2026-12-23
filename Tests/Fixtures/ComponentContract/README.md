@@ -26,3 +26,8 @@ pre-0.8.1 compatibility. These tests never request macOS access.
 | --- | --- |
 | apple-routes.json | specifications/v1/apple-routes.json |
 | apple.json | conformance/apple/vectors.json |
+| apple-weather-pages.json | conformance/apple/weather-pages.json |
+
+The earlier mixed Agent/View/Widget forecast descriptor remains a rejection
+case. Apple forecasts require a dedicated native data source. The separate
+Open-Meteo operation uses its own connector and caller rules.
