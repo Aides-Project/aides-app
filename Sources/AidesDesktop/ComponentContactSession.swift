@@ -17,7 +17,11 @@ final class ComponentContactSession {
     private(set) var creating = false
     private(set) var query = ""
     private(set) var draft = [String: String]()
-    private(set) var contact: ComponentJSON?
+    private(set) var contact: ComponentJSON? {
+        didSet { if contact == nil { matches = nil; position = nil } }
+    }
+    private(set) var position: Int?
+    private var matches: ComponentActionForm?
     private(set) var field: ContactField?
     private(set) var selected: ComponentJSON?
     private(set) var editing: Action?
@@ -113,9 +117,22 @@ final class ComponentContactSession {
         }
     }
 
+    func back() {
+        guard !locked, contact != nil else { return }
+        let previous = matches
+        reset(creating: previous == nil || !permits(.search))
+        if let previous {
+            form = previous
+            query = previous.fields.text("query")
+        }
+    }
+
     func choose(_ row: ComponentJSON) {
-        guard !locked, rows.contains(row) else { return }
+        guard !locked, let index = rows.firstIndex(of: row) else { return }
         if field == nil, permits(.get) {
+            // Distinguish identical names without exposing raw identifiers.
+            position = offset + index + 1
+            if !creating { matches = form }
             clearDetails()
             creating = false
             contact = row
@@ -295,7 +312,8 @@ final class ComponentContactSession {
 
     private func handleFailure(_ response: ComponentJSON, action: Action) {
         let failure = response.text("appleFailure")
-        if ["unauthorized", "revoked", "offline", "locked", "headless"].contains(failure) {
+        if ["unauthorized", "revoked", "offline", "locked", "headless"].contains(failure) ||
+            (response.text("status") == "denied" && !action.writes) {
             clearDetails()
             query = ""
             contact = nil

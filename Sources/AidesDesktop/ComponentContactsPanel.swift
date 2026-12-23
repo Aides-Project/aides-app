@@ -1,4 +1,5 @@
 import AidesCore
+import AppKit
 import SwiftUI
 
 struct ComponentContactsPanel: View {
@@ -113,7 +114,7 @@ struct ComponentContactsForm: View {
                         set: { session.reset(creating: $0) })) {
                         Text(label("search")).tag(false)
                         Text(label("newContact")).tag(true)
-                    }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 350)
+                    }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 350, alignment: .leading)
                         .accessibilityLabel(session.page.title)
                 }
                 if session.creating { creation } else { search }
@@ -190,9 +191,12 @@ struct ComponentContactsForm: View {
         Button(label("duplicates")) { session.readPage() }.disabled(!session.validDraft)
     }
 
-    private func identity(_ row: ComponentJSON) -> some View {
+    private func identity(_ row: ComponentJSON, position: Int?) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(verbatim: row.text("name")).desktopUIFont(.headline)
+            HStack(alignment: .firstTextBaseline) {
+                if let position { Text(verbatim: "#\(position)").desktopUIFont(.callout).foregroundStyle(.secondary) }
+                Text(verbatim: row.text("name")).desktopUIFont(.headline)
+            }
             if !row.text("organization").isEmpty, row["name"] != row["organization"] {
                 Text(verbatim: row.text("organization")).foregroundStyle(.secondary)
             }
@@ -201,10 +205,10 @@ struct ComponentContactsForm: View {
 
     @ViewBuilder private var matches: some View {
         Text(label(session.rows.isEmpty ? "noMatches" : "matches")).desktopUIFont(.headline)
-        ForEach(session.rows, id: \.fieldID) { row in
+        ForEach(Array(session.rows.enumerated()), id: \.element.fieldID) { index, row in
             Divider()
             HStack {
-                identity(row)
+                identity(row, position: session.offset + index + 1)
                 if session.permits(.get) {
                     Button(label("select")) { session.choose(row) }
                 }
@@ -224,21 +228,16 @@ struct ComponentContactsForm: View {
     }
 
     @ViewBuilder private func details(_ row: ComponentJSON) -> some View {
-        Button { session.reset(creating: !session.permits(.search)) } label: {
+        Button { session.back() } label: {
             Label(label("back"), systemImage: "chevron.backward")
         }
-        identity(row)
+        identity(row, position: session.position)
         if let editing = session.editing {
             editor(editing)
         } else {
-            columns {
-                ForEach([ContactField.name, .phone, .email], id: \.rawValue) { field in
-                    Button(label(field.rawValue)) { session.read(field) }
-                        .accessibilityAddTraits(session.field == field ? .isSelected : [])
-                }
-                if let field = session.field {
-                    Button { session.read(field) } label: { Label(label("refresh"), systemImage: "arrow.clockwise") }
-                }
+            ViewThatFits(in: .horizontal) {
+                HStack { selectors }.fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading) { selectors }
             }
             if let field = session.field, session.result != nil {
                 Divider()
@@ -266,6 +265,18 @@ struct ComponentContactsForm: View {
         }
     }
 
+    @ViewBuilder private var selectors: some View {
+        ForEach([ContactField.name, .phone, .email], id: \.rawValue) { field in
+            Button(label(field.rawValue)) { session.read(field) }
+                .accessibilityAddTraits(session.field == field ? .isSelected : [])
+        }
+        if let field = session.field {
+            Button { session.read(field) } label: {
+                Label(label("refresh"), systemImage: "arrow.clockwise")
+            }.labelStyle(.iconOnly).help(label("refresh"))
+        }
+    }
+
     @ViewBuilder private var values: some View {
         if session.rows.isEmpty { Text(label("noValues")).foregroundStyle(.secondary) }
         ForEach(session.rows, id: \.fieldID) { entry in
@@ -283,6 +294,15 @@ struct ComponentContactsForm: View {
             }
             .buttonStyle(.plain)
             .accessibilityAddTraits(selected ? .isSelected : [])
+            if selected {
+                Button {
+                    guard session.current, session.selected == entry else { return }
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(entry.text("value"), forType: .string)
+                } label: {
+                    Label(L10n.text("Copy"), systemImage: "doc.on.doc")
+                }.labelStyle(.iconOnly).help(L10n.text("Copy"))
+            }
         }
     }
 

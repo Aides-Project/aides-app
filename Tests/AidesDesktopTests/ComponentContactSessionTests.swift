@@ -14,6 +14,7 @@ struct ComponentContactSessionTests {
         let device = JSON.string(UUID().uuidString)
         var enabled = ["search", "get", "duplicates", "create", "update"]
         var connected = true
+        var pageReads = 0
         var requests = [ComponentClient.Payload]()
         var next: JSON = .null
         var version = 1
@@ -60,7 +61,10 @@ struct ComponentContactSessionTests {
                     "locales": .object(page.copy.tables), "presentations": .object(["view.people": .number(4)])])
                 return .object(["revision": .number(1), "installations": .array([item]), "bindings": .array([binding, grant])])
             }
-            if body["action"] == .string("page") { return .object(["page": page.content]) }
+            if body["action"] == .string("page") {
+                pageReads += 1
+                return .object(["page": page.content])
+            }
             requests.append(body)
             if let op = body["operation"], ["update", "create"].contains(op.stringValue) {
                 return .object(["status": .string("waiting"), "summary": .string("Review"),
@@ -112,7 +116,10 @@ struct ComponentContactSessionTests {
         s.choose(f.person.updating("id", .string("other")))
         #expect(s.contact == nil)
         s.choose(f.person)
-        #expect(f.requests.count == 1)
+        #expect(f.requests.count == 1 && s.position == 2)
+        s.back()
+        #expect(s.contact == nil && s.rows.count == 2 && s.position == nil && s.query == "Alex")
+        s.choose(f.person)
         try await f.get(s)
         #expect(f.requests.last?["input"] == .object(["id": .string("B"), "field": .string("email"), "offset": .number(0)]))
         #expect(s.address == nil)
@@ -213,5 +220,53 @@ struct ComponentContactSessionTests {
         f.client.invalidate()
         s.close()
         #expect(!s.current && s.contact == nil && s.result == nil)
+    }
+
+    @Test func paginatedCheckDoesNotReuseAChangedReviewOrSaveEarly() async throws {
+        let f = try Fixture()
+        let s = try await f.open()
+        s.reset(creating: true)
+        s.type("organization", "Lab")
+        let items = (0..<20).map { f.person.updating("id", .string("id-\($0)")) }
+        f.reply(.object(["items": .array(items), "next": .number(20), "hasMore": .bool(true),
+                         "hasDuplicates": .bool(true), "review": .string("one")]))
+        s.readPage()
+        try await f.idle(s)
+        #expect(s.creation == nil && s.next == 20)
+        s.readPage(60)
+        s.create(.separate)
+        #expect(f.requests.count == 1)
+        f.list([f.person], extra: ["next": .number(21), "hasDuplicates": .bool(true), "review": .string("two")])
+        s.readPage(20)
+        try await f.idle(s)
+        #expect(f.requests.last?["input"]?["offset"] == .number(20))
+        #expect(s.result == nil && s.creation == nil && s.message != nil)
+        #expect(s.draft["organization"] == "Lab")
+    }
+
+    @Test func singlePhoneReplacementAndRevocationEraseCachedMatches() async throws {
+        let f = try Fixture()
+        let s = try await f.open()
+        try await f.search(s)
+        s.choose(f.person)
+        let first = f.one.updating("value", .string("+1 202 555 0100"))
+        let second = f.two.updating("value", .string("+1 202 555 0199"))
+        f.list([first, second], extra: ["contact": f.person, "field": .string("phone"), "revision": .string("v")])
+        s.read(.phone)
+        try await f.idle(s)
+        s.edit(.replace)
+        #expect(s.editing == nil)
+        s.choose(first)
+        #expect(s.address == nil)
+        s.edit(.replace)
+        s.type("value", "+1 202 555 0123")
+        #expect(s.update?["entry"] == first["id"] && s.update?["previous"] == first["value"])
+        s.edit(nil)
+        f.next = .object(["status": .string("failed"), "appleFailure": .string("revoked")])
+        s.read(.phone)
+        try await f.idle(s)
+        s.back()
+        #expect(s.contact == nil && s.selected == nil && s.query.isEmpty && s.rows.isEmpty && s.position == nil)
+        #expect(s.message != nil && f.requests.count == 3)
     }
 }
