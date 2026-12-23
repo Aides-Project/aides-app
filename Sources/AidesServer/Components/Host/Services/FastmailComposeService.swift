@@ -87,4 +87,5 @@ struct MailOrigin: Codable, Sendable {
     let id: String
     let mode: String
     let digest: String
+    var imap: IMAPOriginalProof?
 }

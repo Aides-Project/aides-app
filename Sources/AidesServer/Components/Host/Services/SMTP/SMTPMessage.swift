@@ -16,8 +16,8 @@ struct SMTPMessage: Sendable {
     let messageID: String
     let data: Data
 
-    init(mail: MailCompose, sender: String, files: [SMTPAttachment]) throws {
-        try self.init(mail:mail,sender:sender,files:files,draft:nil)
+    init(mail: MailCompose, sender: String, files: [SMTPAttachment], parent:String? = nil) throws {
+        try self.init(mail:mail,sender:sender,files:files,draft:nil,parent:parent)
     }
 
     // Separate constructor returns bytes only, never a submittable message.
@@ -25,7 +25,7 @@ struct SMTPMessage: Sendable {
         try Self(mail:mail,sender:mail.fields["from"] ?? "",files:files,draft:id).data
     }
 
-    private init(mail: MailCompose, sender: String, files: [SMTPAttachment], draft:UUID?) throws {
+    private init(mail: MailCompose, sender: String, files: [SMTPAttachment], draft:UUID?, parent:String? = nil) throws {
         guard mail.fields["from"] == sender, files.map(\.token) == mail.attachments else {
             throw ComponentAdapterError.conflict
         }
@@ -39,6 +39,12 @@ struct SMTPMessage: Sendable {
         stamp.dateFormat = "EEE, dd MMM yyyy HH:mm:ss Z"
         messageID = (draft ?? UUID()).uuidString.lowercased() + "@aides.invalid"
         var headers = ["Date: " + stamp.string(from: Date()), "Message-ID: <\(messageID)>", "From: " + sender]
+        if let parent {
+            guard draft == nil, IMAPMessage.messageID(Data(("Message-ID: " + parent).utf8)) == parent else {
+                throw ComponentAdapterError.invalid
+            }
+            headers += ["In-Reply-To: " + parent, "References: " + parent]
+        }
         for (key, name) in [("replyTo", "Reply-To"), ("to", "To"), ("cc", "Cc")] {
             if let list = mail.recipients[key], !list.isEmpty {
                 headers.append(name + ": " + list.joined(separator: ",\r\n "))

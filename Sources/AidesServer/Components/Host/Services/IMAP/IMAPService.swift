@@ -10,8 +10,12 @@ struct MailPins: Sendable {
 
     init(_ session:ServiceSession) throws {
         let purpose = session.request.caller == "agent" ? try TaskBasis.fingerprint(session.request.mailBasis) : "view"
-        let context = try JSONEncoder().encode(["imap-smtp-v1",MailStorage.scope(session),purpose,
-            session.request.device.uuidString,session.request.caller])
+        try self.init(scope:MailStorage.scope(session),device:session.request.device,
+                      purpose:purpose,caller:session.request.caller)
+    }
+
+    init(scope:String,device:UUID,purpose:String = "view",caller:String = "view") throws {
+        let context = try JSONEncoder().encode(["imap-smtp-v1",scope,purpose,device.uuidString,caller])
         key = HKDF<SHA256>.deriveKey(inputKeyMaterial:Self.master,info:context,outputByteCount:32)
     }
 
