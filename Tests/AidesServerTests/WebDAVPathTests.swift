@@ -66,6 +66,21 @@ struct WebDAVPathTests {
         }
     }
 
+    @Test func missingSizeAndWeakTagsCannotOfferTransfers() throws {
+        func actions(_ size:Int, _ type:String, _ tag:String) throws -> Set<FileLocationAction> {
+            let row = CJ.object(["name":.string("doc.txt"),"path":.string("doc.txt"),"kind":.string(type),
+                                 "code":.int(200),"size":.int(size),"etag":.string(tag)])
+            return try ResolvedLocationItem(row:row,provider:.webdav,folder:"",
+                                            allowed:[.read,.preview,.create,.details,.browse]).actions
+        }
+        let version = "\"v1\""
+        #expect(try actions(-1,"file",version) == [.details])
+        #expect(try actions(0,"file",version) == [.details,.read,.preview])
+        #expect(try !actions(FileCopyPlan.maximumBytes + 1,"file",version).contains(.read))
+        #expect(try actions(1,"file","W/" + version) == [.details])
+        #expect(try actions(0,"folder","") == [.details,.browse])
+    }
+
     @Test func approvedRoutesAreClosed() throws {
         let routes = WebDAVService.routes
         #expect(ServiceHost.adapters.contains { $0 == WebDAVService.self })

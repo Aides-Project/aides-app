@@ -35,7 +35,7 @@ struct WebDAVTests {
         let area = Area(name:"Area",icon:.book,sortOrder:0)
         let second = Area(name:"Second",icon:.book,sortOrder:1)
         let manifest = #"""
-        {"id":"demo","name":"Demo","schemaVersion":1,"minAidesVersion":"0.8.0","version":"1.0.0",
+        {"id":"davdemo","name":"Demo","schemaVersion":1,"minAidesVersion":"0.8.0","version":"1.0.0",
          "connectors":[{"id":"source","name":"Source","entry":"connector/source.json"}],
          "widgets":[{"id":"recent","name":"Recent","entry":"widgets/recent.json","requires":["connector:source"]}],
          "views":[{"id":"panel","name":"Panel","entry":"views/panel.json","requires":["connector:source"]}]}
@@ -476,6 +476,9 @@ struct WebDAVTests {
         await #expect(throws:(any Error).self) { try await call("snapshot",on:restarted) }
         #expect(try !String(contentsOf:calls,encoding:.utf8).contains("MKCOL later"))
         #expect(!FileManager.default.fileExists(atPath:root.appending(path:"leak").path))
+        try await FileCopyEndpoint.$transport.withValue(transport) {
+            try await roundTrip(archive,entry:entry,endpoint:endpoint,root:root,transport:transport)
+        }
     }
 }
 #endif

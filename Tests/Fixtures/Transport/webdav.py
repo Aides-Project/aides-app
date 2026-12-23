@@ -61,6 +61,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         size = len(data or b"")
         href = root + quote(path) + ("/" if path and data is None else "")
         etag = "" if path == "no-tag" else f"<d:getetag>{tag}</d:getetag>"
+        if path == "fresh.txt" and pathlib.Path("changed").exists():
+            etag = '<d:getetag>"changed"</d:getetag>'
         return f"""<d:response><d:href>{href}</d:href><d:propstat><d:prop>
         <d:resourcetype>{kind}</d:resourcetype>{etag}
         <d:getlastmodified>Sun, 06 Nov 1994 08:49:37 GMT</d:getlastmodified>
@@ -129,13 +131,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 assert self.headers.get("If-Match") == tag
             else:
                 assert self.headers.get("If-None-Match") == "*"
-            if path == "race.bin":
+            if path in ("race.bin", "race.txt"):
                 return self.respond(412)
             status = 204 if path in files else 201
             files[path] = data
-            if path == "lost.bin":
+            if path in ("lost.bin", "lost.txt"):
                 return
-            if path == "different.bin":
+            if path in ("different.bin", "different.txt"):
                 files[path] = b"corrupted"
             return self.respond(status)
         if self.command in ("MOVE", "COPY"):
