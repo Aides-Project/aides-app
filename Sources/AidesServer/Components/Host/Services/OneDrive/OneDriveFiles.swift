@@ -135,6 +135,11 @@ extension OneDrive {
         }
         let row = try await selected()
         guard !row.directory else { throw ComponentAdapterError.denied }
+        if operation == "preview" {
+            // Reject unsupported metadata before requesting any signed download URL.
+            guard let limit = FilePreviewSupport.maximumBytes(for:row.name) else { throw ComponentAdapterError.unavailable }
+            guard row.size <= limit else { throw ComponentAdapterError.limit }
+        }
         if operation == "download" {
             guard try input.field("name").utf8.elementsEqual(row.name.utf8) else { throw ComponentAdapterError.conflict }
             _ = try await output()
