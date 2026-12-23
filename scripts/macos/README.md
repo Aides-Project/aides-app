@@ -110,6 +110,29 @@ to turn off this HTTPS proxy when done. A reverse proxy you already manage
 also works if it exposes trusted HTTPS only on your private network and
 forwards requests to the same loopback listener.
 
+## Apple silicon CI
+
+The public workflow uses GitHub-hosted ARM64 macOS for pull requests, full
+reruns and pushes without a Studio acknowledgement within three minutes.
+Only a first-attempt owner push to this repository's `main` can request a
+Studio build. Set the repository variable `STUDIO_ENABLED` to `false` to use
+hosted macOS for future runs. A failed Studio build fails CI. After resolving
+the cause, use **Re-run all jobs** to run the hosted suites on the same commit.
+
+The private controller checks the exact commit and runs both Swift test
+configurations, server fixtures, development packaging, MLX Metal checks and
+Sparkle fixtures. A Linux job in the main-only `studio-import` environment
+accepts a short-lived read URL for one archive. It checks the request ID,
+source SHA, archive digest, size and single development DMG before uploading
+`macOS-development`. The release workflow can reuse that artifact only after
+the complete push workflow succeeds. Neither Studio nor the import job needs
+a release key. Final signing and mounted image checks run on hosted macOS.
+Linux restores those exact bytes, validates metadata, checksums and Sparkle
+signatures again, and publishes them.
+
+Only a diff confined to `distribution/notes.json` skips macOS jobs. This
+still checks release history on Linux and produces no reusable DMG.
+
 ## Isolated delivery tests
 
 Run the transport, release record, credential guard and artifact recovery
@@ -178,7 +201,7 @@ the bundle identifier `org.typogalaxy.aides`.
 3. For seven days the workflow can reuse CI products from the same successful
    default-branch push. It verifies the run, commit, artifact digest, app
    signature, bundled resources and server version. Otherwise it runs the
-   tests and builds all three executables from the tagged source.
+   tests and builds the executables from the tagged source.
 4. The signing job imports the certificate into a temporary keychain, signs
    dependencies and the app with hardened runtime, notarizes and staples
    the app, then creates one final DMG and signs, notarizes and staples it.

@@ -13,10 +13,74 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  route:
+    name: Validate release history and choose builder
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    permissions:
+      contents: read
+      statuses: read
+    outputs:
+      target: ${{ steps.builder.outputs.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: changes
+        env:
+          BASE: ${{ github.event.before || github.event.pull_request.base.sha }}
+        run: |
+          result=$(python3 scripts/macos/ci-route.py)
+          echo "changes=$result" >> "$GITHUB_OUTPUT"
+      - name: Test CI routing and artifact validation
+        run: python3 -I scripts/macos/test-studio.py
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        if: steps.changes.outputs.changes == 'code'
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Check release recovery and publishing on Linux with isolated fixtures
+        if: steps.changes.outputs.changes == 'code'
+        run: |
+          node --test scripts/macos/deliver/publish.test.mjs
+          node --test --test-name-pattern='a delivery-only retry' scripts/macos/deliver/packaging.test.mjs
+      - id: builder
+        name: Request verified Studio build or hosted fallback
+        if: steps.changes.outputs.changes == 'code'
+        env:
+          STUDIO_ENABLED: ${{ vars.STUDIO_ENABLED }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/macos/studio-route.sh
+
+  studio-import:
+    if: needs.route.outputs.target == 'studio' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository_id == '1467282281' && github.actor_id == '136544101'
+    name: Verify Studio artifact
+    needs: route
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: studio-import
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify source, archive digest and single DMG
+        env:
+          STUDIO_TICKET: ${{ secrets[format('STUDIO_{0}', github.run_id)] }}
+        run: python3 -I scripts/macos/studio-import.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: macOS-development
+          path: studio-dist/*-development.dmg
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
   tests:
+    needs: route
+    if: needs.route.outputs.target == 'hosted'
     name: Swift tests and server fixtures
-    runs-on: macos-26-intel
-    # A cold Intel build can take 25 minutes before the serial tests begin.
+    runs-on: macos-26
     timeout-minutes: 60
     env:
       AIDES_ENABLE_MLX: '0'
@@ -55,6 +119,8 @@ jobs:
           python3 -u scripts/test-context.py "$smoke_dir/AidesServer"
 
   arm64-tests:
+    needs: route
+    if: needs.route.outputs.target == 'hosted'
     name: Apple Silicon tests with MLX
     runs-on: macos-26
     timeout-minutes: 45
@@ -75,6 +141,8 @@ jobs:
           swift test --no-parallel
 
   arm64-dmg:
+    needs: route
+    if: needs.route.outputs.target == 'hosted'
     name: Apple Silicon build and DMG
     runs-on: macos-26
     timeout-minutes: 60
