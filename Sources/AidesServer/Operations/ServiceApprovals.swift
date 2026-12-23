@@ -51,6 +51,12 @@ actor ServiceApprovals {
         }
     }
 
+    func invalidate(_ store: StateStore<ServerState>, operations: Set<UUID>) {
+        for (key, item) in pending where key.store == ObjectIdentifier(store) && operations.contains(item.prompt.operationID) {
+            pending.removeValue(forKey: key)?.channel.finish()
+        }
+    }
+
     private func expire(_ key: Key, nonce: UUID) {
         guard pending[key]?.nonce == nonce else { return }
         pending.removeValue(forKey: key)?.channel.finish()
