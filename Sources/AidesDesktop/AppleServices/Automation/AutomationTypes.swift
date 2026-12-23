@@ -170,11 +170,15 @@ struct AutomationFiles {
               !url.lastPathComponent.isEmpty, url.lastPathComponent != "/",
               url.query == nil, url.fragment == nil, url.path == url.standardizedFileURL.path,
               url.path == url.resolvingSymlinksInPath().path else { throw AppleFailure.invalid }
+        let temporary = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+        let parent = url.deletingLastPathComponent()
+        guard parent.path.hasPrefix(temporary.path + "/"), !url.path.utf8.contains(0) else {
+            throw AppleFailure.unauthorized
+        }
         let ext = url.pathExtension.lowercased()
         var meta = stat()
         switch item {
         case .output:
-            let parent = url.deletingLastPathComponent()
             guard lstat(url.path, &meta) != 0, errno == ENOENT, lstat(parent.path, &meta) == 0,
                   meta.st_mode & S_IFMT == S_IFDIR, parent.resolvingSymlinksInPath().path == parent.path else {
                 throw AppleFailure.conflict

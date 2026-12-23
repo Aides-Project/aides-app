@@ -1,0 +1,431 @@
+import AidesCore
+import Foundation
+
+enum AutomationCommand: String {
+    case get = "coregetd", count = "corecnte", make = "corecrel", set = "coresetd"
+    case open = "aevtodoc", save = "coresave"
+    case pagesExport = "Pgstexpo", numbersExport = "Nmstexpo", keynoteExport = "Knstexpo"
+    case duplicate = "coreclon", move = "coremove", sort = "NmTbSORT", chart = "KntcAddc"
+    case rowAbove = "NMTbARab", rowBelow = "NMTbARaf", columnBefore = "NMTbACbf"
+    case columnAfter = "NMTbACaf", remove = "NmTbDLT "
+    case start = "KnstplaY", stop = "KnststoP", next = "KntcsteF", previous = "KntcsteB", show = "noteshow"
+
+    var changesState: Bool { self != .get && self != .count }
+}
+
+/// One non-Sendable transaction, tied to a single verified process and a
+/// single operation. Adapters can only assemble approved, typed requests.
+final class AutomationSession {
+    typealias D = AutomationDescriptor
+    typealias Transport = (AutomationCommand, [String: D]) throws -> D
+    let target: AutomationTarget
+    let operation: String
+    private let files: AutomationFiles
+    private let notes: AutomationNotes?
+    private let transport: Transport
+    private let preflight: (Bool) throws -> Void
+    private let terms: Set<String>
+    private var document: AEObject?
+    private var unconfirmed = false
+    private var readBack = false
+    private var sentMutation = false
+    private var finished = false
+    private(set) var presenting: AEObject?
+
+    init(target: AutomationTarget, operation: String, files: [AutomationFile], notes: AutomationNotes?,
+         terms: Set<String>, presenting: AEObject? = nil, preflight: @escaping (Bool) throws -> Void,
+         transport: @escaping Transport) throws {
+        if case .selection = notes {
+            guard target == .notes, operation == "selection" else { throw AppleFailure.unauthorized }
+        } else {
+            guard (target == .notes) == (notes != nil), target != .shortcuts,
+                  AppleRoute.resolve(profile: target.profile, operation: operation) != nil else {
+                throw AppleFailure.unsupported
+            }
+        }
+        self.target = target
+        self.operation = operation
+        self.notes = notes
+        self.terms = terms
+        self.presenting = presenting
+        self.preflight = preflight
+        self.files = try AutomationFiles(files, target: target)
+        self.transport = transport
+    }
+
+    func run<T>(_ body: (AutomationSession) throws -> T) throws -> T {
+        guard !finished else { throw AppleFailure.revoked }
+        defer { finished = true }
+        do {
+            let result = try body(self)
+            guard !unconfirmed else { throw AppleFailure.unknown }
+            try preflight(true)
+            return result
+        } catch {
+            if sentMutation { throw AppleFailure.unknown }
+            throw error
+        }
+    }
+
+    func confirm(_ verified: Bool) throws {
+        guard verified, readBack, unconfirmed else { throw AppleFailure.unknown }
+        unconfirmed = false
+    }
+
+    @discardableResult
+    private func send(_ command: AutomationCommand, _ parameters: [String: D], evidence: Bool = true) throws -> AEReply {
+        guard !finished else { throw AppleFailure.revoked }
+        try preflight(command.changesState || (unconfirmed && !readBack))
+        if command.changesState {
+            unconfirmed = true
+            readBack = false
+            sentMutation = true
+        }
+        let result = try transport(command, parameters)
+        guard result.data.count <= 4_194_304 else { throw AppleFailure.tooLarge }
+        if evidence && !command.changesState && unconfirmed { readBack = true }
+        return AEReply(descriptor: result)
+    }
+
+    private func requireScope(_ object: AEObject, counting: AEKind? = nil) throws {
+        if let notes {
+            guard notes.permits(object, counting: counting) else { throw AppleFailure.unauthorized }
+            return
+        }
+        if counting == .document { throw AppleFailure.unauthorized }
+        if let counting, !terms.contains(counting.rawValue) { throw AppleFailure.unsupported }
+        guard let first = object.steps.first else {
+            guard counting == .template || counting == .theme || counting == nil else {
+                throw AppleFailure.unauthorized
+            }
+            return
+        }
+        switch first {
+        case .child(.document, _):
+            guard let document, object.steps.starts(with: document.steps) else { throw AppleFailure.unauthorized }
+        case .child(.template, _), .child(.theme, _):
+            guard object.steps.count <= 2, counting == nil else { throw AppleFailure.unauthorized }
+        case .property(.playing) where target == .keynote && object.steps.count == 1: break
+        default: throw AppleFailure.unauthorized
+        }
+        for step in object.steps.dropFirst() {
+            switch step {
+            case let .child(kind, _):
+                guard terms.contains(kind.rawValue), kind != .document else { throw AppleFailure.unsupported }
+            case let .property(field):
+                guard field != .container else { throw AppleFailure.unauthorized }
+            }
+        }
+    }
+
+    private func checkedNote(_ note: AEObject, writing: Bool) throws {
+        guard note.kind == .note, let id = note.id else { throw AppleFailure.invalid }
+        let folder = note.parent
+        guard try metadata(.id, note).text() == id,
+              try metadata(.container, note).selector(.folder) == .id(folder.id ?? ""),
+              try !metadata(.passwordProtected, note).bool() else { throw AppleFailure.unauthorized }
+        if writing {
+            guard try !metadata(.shared, note).bool(), try !metadata(.shared, folder).bool(),
+                  try send(.count, ["----": D.aeReference(note), "kocl": D(typeCode: automationCode("atts"))],
+                           evidence: false).int() == 0 else { throw AppleFailure.unauthorized }
+        }
+    }
+
+    private func metadata(_ field: AEField, _ object: AEObject) throws -> AEReply {
+        try send(.get, ["----": D.aeReference(object.property(field))], evidence: false)
+    }
+
+    func count(_ type: AEKind, of object: AEObject = .application) throws -> Int {
+        try requireScope(object, counting: type)
+        if object.kind == .note { try checkedNote(object, writing: false) }
+        let result = try send(.count, ["----": D.aeReference(object), "kocl": D(typeCode: automationCode(type.rawValue))]).int()
+        guard result >= 0 else { throw AppleFailure.invalid }
+        return result
+    }
+
+    func get(_ field: AEField, of object: AEObject) throws -> AEReply { try read(object.property(field)) }
+
+    func read(_ object: AEObject) throws -> AEReply {
+        try requireScope(object)
+        if target == .notes {
+            guard case let .property(field) = object.steps.last else { throw AppleFailure.unauthorized }
+            if object.parent.kind == .note && field != .id && field != .passwordProtected {
+                try checkedNote(object.parent, writing: false)
+            }
+        } else if object == .application { throw AppleFailure.invalid }
+        return try send(.get, ["----": D.aeReference(object)])
+    }
+
+    private func mutable(_ object: AEObject, kinds: Set<AEKind> = []) throws {
+        try requireScope(object)
+        guard let document, object.steps.starts(with: document.steps),
+              !["templates", "open", "inspect", "export", "savecopy", "present", "next", "previous", "stop"].contains(operation),
+              kinds.isEmpty || object.kind.map(kinds.contains) == true else { throw AppleFailure.unauthorized }
+    }
+
+    private func encode(_ value: AEValue, for field: AEField) throws -> D {
+        switch (field, value) {
+        case let (.value, .formula(formula)):
+            guard target == .numbers, operation == "formula", formula.hasPrefix("="),
+                  !formula.contains(where: { $0.isNewline }) else { throw AppleFailure.invalid }
+            return try D.aeText(formula, limit: 2048)
+        case let (.value, .text(text)):
+            guard !["=", "-", "+", "@"].contains(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1)) else {
+                throw AppleFailure.invalid
+            }
+            return try D.aeText(text)
+        case let (.format, .format(format)):
+            guard terms.contains(format.rawValue) else { throw AppleFailure.unsupported }
+            return D(enumCode: automationCode(format.rawValue))
+        case let (.file, .image(url)):
+            try files.require(.image(url), target: target)
+            return D(fileURL: url)
+        case let (.position, .point(x, y)):
+            return try D.aeList([D.aeInteger(x), D.aeInteger(y)])
+        case let (.documentTemplate, .reference(ref)), let (.documentTheme, .reference(ref)),
+             let (.baseLayout, .reference(ref)), let (.activeSheet, .reference(ref)):
+            let expected: [AEField: AEKind] = [.documentTemplate: .template, .documentTheme: .theme,
+                                                .baseLayout: .layout, .activeSheet: .sheet]
+            try requireScope(ref)
+            guard ref.kind == expected[field] else { throw AppleFailure.invalid }
+            return try D.aeReference(ref)
+        case let (.name, .text(text)), let (.font, .text(text)), let (.fontName, .text(text)),
+             let (.bodyText, .text(text)), let (.body, .text(text)), let (.presenterNotes, .text(text)),
+             let (.objectText, .text(text)), let (.description, .text(text)):
+            return try D.aeText(text)
+        case let (.height, .integer(n)), let (.width, .integer(n)), let (.rowCount, .integer(n)),
+             let (.columnCount, .integer(n)), let (.headerRowCount, .integer(n)), let (.headerColumnCount, .integer(n)),
+             let (.fontSize, .integer(n)), let (.size, .integer(n)), let (.value, .integer(n)):
+            guard field == .value || (0...10000).contains(n) else { throw AppleFailure.invalid }
+            return try D.aeInteger(n)
+        case let (.value, .number(n)), let (.size, .number(n)), let (.fontSize, .number(n)):
+            return try D.aeNumber(n)
+        case let (.titleShowing, .boolean(flag)), let (.bodyShowing, .boolean(flag)),
+             let (.skipped, .boolean(flag)), let (.textWrap, .boolean(flag)), let (.value, .boolean(flag)):
+            return D(boolean: flag)
+        default: throw AppleFailure.invalid
+        }
+    }
+
+    private func allowsWrite(_ field: AEField) -> Bool {
+        switch field {
+        case .file, .documentTheme, .documentTemplate: false
+        case .bodyText, .objectText: ["create", "replace", "paragraph", "text", "page", "section", "addslide"].contains(operation)
+        case .font, .size: ["create", "style", "paragraph", "text"].contains(operation)
+        case .name, .activeSheet: ["create", "sheet", "table"].contains(operation)
+        case .value: ["create", "cells", "formula", "table"].contains(operation)
+        case .format, .fontName, .fontSize, .textWrap: ["create", "format", "table"].contains(operation)
+        case .rowCount, .columnCount, .headerRowCount, .headerColumnCount: ["create", "table", "rows", "columns"].contains(operation)
+        case .position, .width, .height, .description: ["create", "image", "table", "text", "format"].contains(operation)
+        case .presenterNotes: ["create", "notes", "addslide"].contains(operation)
+        case .baseLayout, .titleShowing, .bodyShowing, .skipped: ["create", "layout", "text", "addslide"].contains(operation)
+        default: false
+        }
+    }
+
+    func set(_ field: AEField, of object: AEObject, to value: AEValue) throws {
+        if target == .notes {
+            try requireScope(object)
+            guard ["append", "update"].contains(operation), field == .body else { throw AppleFailure.unauthorized }
+            try checkedNote(object, writing: true)
+        } else {
+            try mutable(object)
+            guard allowsWrite(field) else { throw AppleFailure.unauthorized }
+        }
+        try send(.set, ["----": D.aeReference(object.property(field)), "data": encode(value, for: field)])
+    }
+
+    func write(_ object: AEObject, to text: String) throws {
+        guard target == .pages, ["paragraph", "replace", "create"].contains(operation) else { throw AppleFailure.unauthorized }
+        try mutable(object, kinds: [.paragraph, .placeholder])
+        try send(.set, ["----": D.aeReference(object), "data": D.aeText(text)])
+    }
+
+    @discardableResult
+    func make(_ type: AEKind, in parent: AEObject = .application, properties: [AEField: AEValue] = [:]) throws -> AEObject {
+        var fields = ["kocl": D(typeCode: automationCode(type.rawValue))]
+        let allowed: Set<AEField>
+        switch type {
+        case .document:
+            guard operation == "create", parent == .application, target.nativeExtension != nil, document == nil else {
+                throw AppleFailure.unauthorized
+            }
+            allowed = target == .keynote ? [.documentTheme, .width, .height] : [.documentTemplate]
+        case .note:
+            try requireScope(parent, counting: .note)
+            guard operation == "create", parent.kind == .folder, try !metadata(.shared, parent).bool() else {
+                throw AppleFailure.unauthorized
+            }
+            allowed = [.name, .body]
+        case .slide, .sheet, .table, .image, .textItem, .page, .section:
+            try mutable(parent, kinds: [.document, .slide, .sheet, .page, .section])
+            guard terms.contains(type.rawValue) else { throw AppleFailure.unsupported }
+            let action: [AEKind: String] = [.slide: "addslide", .sheet: "sheet", .table: "table",
+                                            .image: "image", .textItem: "text", .page: "page", .section: "section"]
+            guard operation == "create" || action[type] == operation else { throw AppleFailure.unauthorized }
+            switch type {
+            case .slide: allowed = [.baseLayout, .titleShowing, .bodyShowing, .presenterNotes]
+            case .sheet: allowed = [.name]
+            case .table: allowed = [.name, .rowCount, .columnCount, .headerRowCount, .headerColumnCount, .position]
+            case .image: allowed = [.file, .position, .width, .height, .description]
+            case .textItem: allowed = [.objectText, .position, .width, .height]
+            default: allowed = []
+            }
+        default: throw AppleFailure.unsupported
+        }
+        if type != .document { fields["insh"] = try D.aeInsertion(parent, after: false) }
+        guard allowed.isSuperset(of: properties.keys) else { throw AppleFailure.invalid }
+        if !properties.isEmpty {
+            var encoded = [String: D]()
+            for (field, value) in properties { encoded[field.rawValue] = try encode(value, for: field) }
+            fields["prdt"] = try D.aeRecord(encoded)
+        }
+        let reply = try send(.make, fields)
+        let object = try parent.child(type, reply.selector(type))
+        if type == .document {
+            guard object.id != nil else { throw AppleFailure.unknown }
+            document = object
+        }
+        if type == .note { try checkedNote(object, writing: false) }
+        return object
+    }
+
+    func open(_ copy: URL) throws -> AEObject {
+        guard target.nativeExtension != nil, document == nil,
+              !["templates", "next", "previous", "stop"].contains(operation) else { throw AppleFailure.unauthorized }
+        try files.require(.document(copy), target: target)
+        let result = try send(.open, ["----": D.aeList([D(fileURL: copy)])])
+        let object = try AEObject.application.child(.document, result.selector(.document))
+        guard let id = object.id, try metadata(.id, object).text() == id,
+              try metadata(.file, object).url().standardizedFileURL.path == copy.standardizedFileURL.path,
+              try !metadata(.modified, object).bool(), try !metadata(.protectedDocument, object).bool() else {
+            throw AppleFailure.conflict
+        }
+        document = object
+        return object
+    }
+
+    func save(_ document: AEObject, to output: URL) throws {
+        guard document == self.document, output.pathExtension.lowercased() == target.nativeExtension,
+              !["open", "inspect", "export", "present", "next", "previous", "stop"].contains(operation) else {
+            throw AppleFailure.unauthorized
+        }
+        try files.require(.output(output), target: target)
+        try send(.save, ["----": D.aeReference(document), "kfil": D(fileURL: output)])
+        guard try metadata(.file, document).url().standardizedFileURL.path == output.standardizedFileURL.path,
+              try !metadata(.modified, document).bool() else { throw AppleFailure.unknown }
+    }
+
+    func export(_ document: AEObject, to output: URL, as format: AEExport) throws {
+        guard operation == "export", document == self.document else { throw AppleFailure.unauthorized }
+        let details = try format.details(target)
+        guard terms.contains(details.code),
+              (details.suffix ?? "") == output.pathExtension.lowercased() else { throw AppleFailure.unsupported }
+        try files.require(.output(output), target: target)
+        let command: AutomationCommand
+        var options: [String: D]
+        switch target {
+        case .pages:
+            command = .pagesExport
+            options = ["PxRC": D(boolean: false), "PxRA": D(boolean: false)]
+        case .numbers:
+            command = .numbersExport
+            options = ["NxRC": D(boolean: false)]
+        case .keynote:
+            command = .keynoteExport
+            options = ["KxRC": D(boolean: false), "Kxps": D(boolean: false)]
+            if format == .pdf { options["Kxpw"] = D(enumCode: automationCode("Kpwi")) }
+            if format == .images { options["Kxif"] = D(enumCode: automationCode("Kifp")) }
+        default: throw AppleFailure.unsupported
+        }
+        guard terms.isSuperset(of: options.keys) else { throw AppleFailure.unsupported }
+        try send(command, ["----": D.aeReference(document), target == .keynote ? "kfil" : "pfil": D(fileURL: output),
+                           "exft": D(enumCode: automationCode(details.code)), "expr": D.aeRecord(options)])
+    }
+
+    func show(_ note: AEObject) throws {
+        guard target == .notes, operation == "open" else { throw AppleFailure.unauthorized }
+        try requireScope(note)
+        try checkedNote(note, writing: false)
+        try send(.show, ["----": D.aeReference(note)])
+    }
+}
+
+extension AutomationSession {
+    func edit(_ action: AETableEdit, _ object: AEObject) throws {
+        let isRow = object.kind == .row
+        guard target == .numbers, (isRow && operation == "rows" || !isRow && operation == "columns"),
+              action == .remove || (isRow ? [.rowAbove, .rowBelow] : [.columnBefore, .columnAfter]).contains(action),
+              let command = AutomationCommand(rawValue: action.rawValue) else { throw AppleFailure.unauthorized }
+        try mutable(object, kinds: [.row, .column])
+        try send(command, ["----": D.aeReference(object)])
+    }
+
+    func sort(_ table: AEObject, column: Int, ascending: Bool) throws {
+        guard target == .numbers, operation == "sort" else { throw AppleFailure.unauthorized }
+        try mutable(table, kinds: [.table])
+        try send(.sort, ["----": D.aeReference(table), "NMsb": D.aeReference(table.child(.column, .index(column))),
+                         "NMsd": D(enumCode: automationCode(ascending ? "ascn" : "dscn"))])
+    }
+
+    func duplicate(_ slide: AEObject, after anchor: AEObject) throws {
+        try rearrange(.duplicate, slide, after: anchor)
+    }
+
+    func move(_ slide: AEObject, after anchor: AEObject) throws {
+        try rearrange(.move, slide, after: anchor)
+    }
+
+    private func rearrange(_ command: AutomationCommand, _ slide: AEObject, after anchor: AEObject) throws {
+        guard target == .keynote, operation == (command == .move ? "reorder" : "duplicate"),
+              slide.parent == document, anchor.parent == document else { throw AppleFailure.unauthorized }
+        try mutable(slide, kinds: [.slide])
+        try mutable(anchor, kinds: [.slide])
+        try send(command, ["----": D.aeReference(slide), "insh": D.aeInsertion(anchor, after: true)])
+    }
+
+    func chart(_ slide: AEObject, rows: [String], columns: [String], values: [[Double]], type: AEChart) throws {
+        guard target == .keynote, operation == "chart", terms.contains(type.rawValue) else { throw AppleFailure.unauthorized }
+        guard (1...128).contains(rows.count), (1...128).contains(columns.count),
+              values.count == rows.count, values.allSatisfy({ $0.count == columns.count }) else { throw AppleFailure.invalid }
+        try mutable(slide, kinds: [.slide])
+        try send(.chart, ["----": D.aeReference(slide), "KCrn": D.aeList(rows.map { try D.aeText($0, limit: 256) }),
+                          "KCcn": D.aeList(columns.map { try D.aeText($0, limit: 256) }),
+                          "KCdt": D.aeList(values.map { try D.aeList($0.map(D.aeNumber)) }),
+                          "KCct": D(enumCode: automationCode(type.rawValue)),
+                          "KCgb": D(enumCode: automationCode("KCgr"))])
+    }
+
+    func present(_ document: AEObject, from slide: AEObject) throws {
+        guard target == .keynote, operation == "present", document == self.document, slide.kind == .slide,
+              slide.parent == document, presenting == nil, try !metadata(.playing, .application).bool() else {
+            throw AppleFailure.conflict
+        }
+        try send(.start, ["----": D.aeReference(document), "kfro": D.aeReference(slide)])
+        guard try metadata(.playing, .application).bool() else { throw AppleFailure.unknown }
+        presenting = document
+    }
+
+    func presentation() throws -> AEObject {
+        guard target == .keynote, ["next", "previous", "stop"].contains(operation),
+              let presenting, let id = presenting.id, try metadata(.playing, .application).bool(),
+              try metadata(.id, presenting).text() == id else { throw AppleFailure.conflict }
+        // next/previous are application-global in the Keynote dictionary.
+        // Only issue them if there is no other possible presentation target.
+        guard try send(.count, ["----": D.null(), "kocl": D(typeCode: automationCode("docu"))],
+                       evidence: false).int() == 1 else { throw AppleFailure.conflict }
+        document = presenting
+        return presenting
+    }
+
+    func control(_ action: AEShow, document: AEObject) throws {
+        guard action.rawValue == operation, document == (try presentation()) else { throw AppleFailure.unauthorized }
+        switch action {
+        case .next: try send(.next, [:])
+        case .previous: try send(.previous, [:])
+        case .stop:
+            try send(.stop, ["----": D.aeReference(document)])
+            presenting = nil
+        }
+    }
+}
