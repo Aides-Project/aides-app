@@ -19,6 +19,23 @@ struct ComponentSignInIdentity: Identifiable, Equatable {
         }
     }
 
+    enum Target: Hashable {
+        case undecided, another, existing(UUID)
+
+        var id: UUID? {
+            guard case let .existing(id) = self else { return nil }
+            return id
+        }
+
+        func permits(_ choices: [ComponentSignInIdentity]) -> Bool {
+            switch self {
+            case .undecided: choices.isEmpty
+            case .another: true
+            case .existing(let id): choices.contains { $0.id == id }
+            }
+        }
+    }
+
     struct Mismatch: Error {}
 
     /// Bind only a host-issued, in-scope workspace identifier to this
@@ -42,19 +59,20 @@ struct ComponentSignInIdentity: Identifiable, Equatable {
 
 struct ComponentSignInIdentityPicker: View {
     let choices: [ComponentSignInIdentity]
-    @Binding var selected: UUID?
+    @Binding var selected: ComponentSignInIdentity.Target
 
     var body: some View {
         Section {
             Picker(L10n.text("Workspace account"),selection:$selected) {
+                Text(L10n.text("Choose an account")).tag(ComponentSignInIdentity.Target.undecided)
                 ForEach(choices) { account in
                     Text(verbatim:account.name + " · " + String(account.id.uuidString.prefix(8)))
-                        .tag(Optional(account.id))
+                        .tag(ComponentSignInIdentity.Target.existing(account.id))
                 }
                 Divider()
-                Text(L10n.text("Add another account")).tag(UUID?.none)
+                Text(L10n.text("Add another account")).tag(ComponentSignInIdentity.Target.another)
             }.desktopSelectionControl()
-            if selected != nil {
+            if selected.id != nil {
                 Text(L10n.text("Sign in with the selected account. This service gets only the permissions you choose below."))
                     .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             }
