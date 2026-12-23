@@ -7,6 +7,12 @@ enum DriveUse {
     static let agent = "googledriveagent"
     static let view = "googledrive"
 
+    static func saveJournal(_ items: [CJ]) -> CJ {
+        .object(["items":.array(items.map { item in
+            .object(["index":item["index"] ?? .null, "status":item["status"] ?? .null])
+        })])
+    }
+
     static func matches(_ execution: CJ, account: CJ? = nil) -> Bool {
         let profiles: [CJ] = [.string(agent), .string(view)]
         if profiles.contains(execution["profile"]?["id"] ?? .null) ||
@@ -21,6 +27,22 @@ enum DriveUse {
             }
         }
         return false
+    }
+
+    /// The View also has two local, read-only host file operations for
+    /// choosing a file to upload. Neither may request a service connection.
+    static func allowsRoute(_ op: CJ, entry: String, caller: String, automatic: Bool) -> Bool {
+        let expected = caller == "view" ? view : agent
+        guard ["view","agent"].contains(caller), entry == expected,
+              let execution = op["execution"], execution["adapter"] == .string("host"),
+              op["availability"] == .array([.string(caller)]), let name = op["id"]?.stringValue else { return false }
+        if execution["capability"] == .string("file") {
+            return caller == "view" && op["connection"] == nil && execution["profile"] == nil &&
+                ["list","read"].contains(name) && execution["action"] == .string(name) &&
+                op["effects"] == .array([.string("read")])
+        }
+        return execution["profile"]?["id"] == .string(expected) && execution["capability"] == .string("service") &&
+            op["connection"] == .string(expected) && (!automatic || (caller == "view" && ["browse","details"].contains(name)))
     }
 
     static func permits(_ op: CJ, account: CJ?, basis: TaskBasis?, explicit: Bool) -> Bool {
@@ -102,10 +124,27 @@ struct DriveTurn: Sendable {
     private var next: UUID?
     private var finished = false
 
+    // The deadline is fixed before the first access. Pagination, approvals
+    // and retries cannot extend it. Capture no user data in the cleanup task.
+    static func scheduleExpiry(_ task: UUID, store: StateStore<ServerState>) {
+        Task { [weak store] in
+            guard let deadline = await store?.snapshot().context.mail[task]?.deadline else { return }
+            do { try await Task.sleep(until:deadline,clock:.continuous) } catch { return }
+            while let store, await store.snapshot().context.mail[task]?.deadline == deadline {
+                do {
+                    try await store.update { $0.expireDriveTurn(task,deadline:deadline) }
+                    return
+                } catch {
+                    do { try await Task.sleep(for:.seconds(30)) } catch { return }
+                }
+            }
+        }
+    }
+
     func permits(_ operation: String, input: CJ, evidence: [UUID:CJ]) -> Bool {
         guard !finished, let fields = input.objectValue else { return false }
         if operation == "find" {
-            guard let text = input["query"]?.stringValue, (1...255).contains(text.utf8.count),
+            guard let text = input["query"]?.stringValue, (1...255).contains(text.count), text.utf8.count <= 1020,
                   text.trimmingCharacters(in:.whitespacesAndNewlines) == text,
                   (try? ContentUse.screen(text)) != nil else { return false }
             if let query {
@@ -134,5 +173,20 @@ struct DriveTurn: Sendable {
             query = nil
             next = nil
         }
+    }
+}
+
+extension ServerState {
+    mutating func expireDriveTurn(_ task: UUID, deadline: ContinuousClock.Instant) {
+        guard let turn = context.mail[task], turn.driveUse != nil, turn.deadline == deadline,
+              turn.deadline <= .now || turn.expires <= .now else { return }
+        context.mail[task] = nil
+        if let index = runs.firstIndex(where:{ $0.id == task && !$0.status.isTerminal }) {
+            transitionRun(at:index,to:.cancelled)
+            runs[index].updatedAt = .now
+            runs[index].error = "Private review expired. Start a new request."
+            discardChatAttachments(for:task)
+        }
+        revise()
     }
 }

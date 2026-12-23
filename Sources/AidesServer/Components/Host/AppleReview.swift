@@ -2,6 +2,8 @@ import AidesCore
 import Foundation
 
 /// Approval input, human-readable details and agent evidence are ephemeral.
+/// Human Drive operations reuse the same installation/device-bound
+/// approval, without acquiring Apple capabilities or using the Apple broker.
 /// A restart or expiry cannot recreate a user's decision or replay the action.
 struct AppleReview: Sendable {
     let fields: [String:CJ]
@@ -10,10 +12,18 @@ struct AppleReview: Sendable {
 
     static func scheduleExpiry(_ id: UUID, store: StateStore<ServerState>) {
         Task { [weak store] in
-            try? await Task.sleep(for:.seconds(300))
-            guard let store, let item = await store.snapshot().context.appleReviews[id],
-                  item.expires <= .now else { return }
-            try? await store.update { $0.pruneAppleReviews() }
+            guard let expiry = await store?.snapshot().context.appleReviews[id]?.expires else { return }
+            do { try await Task.sleep(for:.seconds(max(0,min(300,expiry.timeIntervalSinceNow)))) } catch { return }
+            while let store, await store.snapshot().context.appleReviews[id]?.expires == expiry {
+                do {
+                    try await store.update { state in
+                        if state.context.appleReviews[id]?.expires == expiry { state.pruneAppleReviews(expiring:id) }
+                    }
+                    return
+                } catch {
+                    do { try await Task.sleep(for:.seconds(30)) } catch { return }
+                }
+            }
         }
     }
 }
@@ -56,7 +66,7 @@ extension ServerState {
     }
 
     func appleReview(_ row: CJ, id: UUID) -> CJ {
-        guard row["apple"] == .bool(true), let review = context.appleReviews[id],
+        guard row["apple"] == .bool(true) || row["driveView"] == .bool(true), let review = context.appleReviews[id],
               review.expires > .now, review.pin == (try? appleReviewPin(row)),
               var fields = row.objectValue else { return row }
         if row["status"] == .string("waiting") {
@@ -67,17 +77,17 @@ extension ServerState {
         return .object(fields)
     }
 
-    mutating func pruneAppleReviews(restarting: Bool = false) {
+    mutating func pruneAppleReviews(restarting: Bool = false, expiring: UUID? = nil) {
         let keys = restarting ? Array(components.receipts.keys) : Array(context.appleReviews.keys)
         for key in keys {
-            guard let row = components.receipts[key], row["apple"] == .bool(true),
+            guard let row = components.receipts[key], row["apple"] == .bool(true) || row["driveView"] == .bool(true),
                   var fields = row.objectValue else {
                 context.appleReviews[key] = nil
                 continue
             }
             let waiting = row["status"] == .string("waiting")
             let evidence = row["status"] == .string("ok") && row["source"] == .string("agent")
-            if !restarting, waiting || evidence,
+            if !restarting, expiring != key, waiting || evidence,
                let review = context.appleReviews[key], review.expires > .now,
                review.pin == (try? appleReviewPin(row)) { continue }
             context.appleReviews[key] = nil

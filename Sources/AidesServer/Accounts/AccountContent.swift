@@ -230,6 +230,7 @@ private struct AccountContent {
         for (task, turn) in state.context.mail where bindings.contains(turn.binding) { state.context.mail[task] = nil }
         for id in tickets {
             state.context.pageResults[id] = nil
+            state.context.appleReviews[id] = nil
             state.context.modelApprovals[id] = nil
             guard var row = state.components.receipts[id]?.objectValue else { continue }
             if row["status"] == .string("excerpt") {
