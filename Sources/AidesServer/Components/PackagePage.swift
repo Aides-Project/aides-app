@@ -116,7 +116,18 @@ private struct PageContract {
                 } else { rows = output["properties"]?["items"] ?? output }
                 let row = rows["type"]?.text == "array" ? rows["items"] ?? any : rows
                 if ["list","table","calendar"].contains(type) { scope = row }
-                for key in node["fields"]?.strings ?? [] where property(row,key) == nil { throw error("layout/fields/"+key) }
+                // ComponentRenderer checks the response before the first row for
+                // single-value displays. Never merge the header into row scope.
+                let fields = node["fields"]?.strings ?? []
+                let header = page["presentationVersion"]?.intValue == NativePresentation.interactiveVersion &&
+                    output["properties"]?["items"]?["type"]?.text == "array" &&
+                    ["text","stat","badge","tag","code","diff"].contains(type)
+                for key in fields {
+                    if header, let top = property(output,key) {
+                        guard fields.count == 1, ["string","integer","number","boolean"].contains(top["type"]?.text ?? "")
+                        else { throw error("layout/fields/"+key) }
+                    } else if property(row,key) == nil { throw error("layout/fields/"+key) }
+                }
             }
             if type != "result", let id = node["action"]?.stringValue { origins[id,default:[]].append(scope ?? .null) }
             if let id = node["createAction"]?.stringValue {

@@ -1,0 +1,39 @@
+{
+  "output":{"type":"object","additionalProperties":false,"properties":{
+    "reason":{"type":"string"},"head":{"type":"string"},"count":{"type":"integer"},
+    "clean":{"type":"boolean"},"ratio":{"type":"number"},"metadata":{"type":"object"},
+    "items":{"type":"array","items":{"type":"object","additionalProperties":false,"properties":{
+      "path":{"type":"string"},"label":{"type":"string"}
+    }}}
+  }},
+  "cases":[
+    {"name":"header over a table","ok":true,"layout":[
+      {"type":"text","source":"rows","fields":["reason"]},
+      {"type":"stat","source":"rows","fields":["count"]},
+      {"type":"badge","source":"rows","fields":["clean"]},
+      {"type":"tag","source":"rows","fields":["ratio"]},
+      {"type":"code","source":"rows","fields":["head"]},
+      {"type":"diff","source":"rows","fields":["head"]},
+      {"type":"table","source":"rows","fields":["path","label"],"reference":["path"]}
+    ]},
+    {"name":"first row fallback","ok":true,"layout":[{"type":"text","source":"rows","fields":["label"]}]},
+    {"name":"legacy presentation","version":3,"ok":false,"layout":[{"type":"text","source":"rows","fields":["reason"]}]},
+    {"name":"undeclared header","ok":false,"layout":[{"type":"stat","source":"rows","fields":["total"]}]},
+    {"name":"object as header","ok":false,"layout":[{"type":"text","source":"rows","fields":["metadata"]}]},
+    {"name":"array as header","ok":false,"layout":[{"type":"code","source":"rows","fields":["items"]}]},
+    {"name":"extra header field","ok":false,"layout":[{"type":"text","source":"rows","fields":["reason","label"]}]},
+    {"name":"header as list field","ok":false,"layout":[{"type":"list","source":"rows","fields":["reason"]}]},
+    {"name":"header as table reference","ok":false,"layout":[{"type":"table","source":"rows","fields":["reason"],"reference":["reason"]}]},
+    {"name":"header as picker label","ok":false,"layout":[{"type":"picker","id":"file","title":"File","source":"rows","fields":["path","reason"]}]},
+    {"name":"header as chart field","ok":false,"layout":[{"type":"chart","source":"rows","fields":["label","count"]}]},
+    {"name":"row editor initialization","ok":false,"layout":[{"type":"table","source":"rows","fields":["path"],"children":[{"type":"input","id":"edit","title":"Edit","initialField":"reason"}]}]},
+    {"name":"explicit source and row inputs","ok":true,"layout":[{"type":"table","source":"rows","fields":["path"],"action":"inspect"}],
+     "actions":[{"id":"inspect","operation":"read","input":{"value":"$row.path"}},{"id":"details","operation":"read","input":{"value":"$data.rows.reason"}}]},
+    {"name":"header as row input","ok":false,"layout":[{"type":"table","source":"rows","fields":["path"],"action":"inspect"}],
+     "actions":[{"id":"inspect","operation":"read","input":{"value":"$row.reason"}}]},
+    {"name":"header as result column","ok":false,"layout":[{"type":"result","action":"inspect","itemsKey":"items","fields":["reason"]}],
+     "actions":[{"id":"inspect","operation":"read","input":{"value":"test"}}]},
+    {"name":"result row field","ok":true,"layout":[{"type":"result","action":"inspect","itemsKey":"items","fields":["path"]}],
+     "actions":[{"id":"inspect","operation":"read","input":{"value":"test"}}]}
+  ]
+}
