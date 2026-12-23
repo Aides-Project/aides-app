@@ -17,6 +17,27 @@ struct MailStorage: Codable, Sendable {
 
     var drafts: [UUID:Local] = [:]
 
+    /// The scope itself remains byte-for-byte compatible with old sealed pins.
+    /// Only local references are indexed. A stale binding must never make
+    /// the next account its owner, even if its label and address match.
+    struct Owner: Codable, Sendable, Equatable {
+        let installation: UUID
+        let connection: UUID
+        let binding: UUID
+
+        init(_ account: HostAccount, binding: ComponentBinding) {
+            self.installation = account.installation
+            self.connection = account.id
+            self.binding = binding.id
+        }
+    }
+
+    mutating func associate(_ scope: String, with owner: Owner) {
+        if owners == nil { owners = [:] }
+        owners?[scope] = owner
+    }
+    var owners: [String:Owner]?
+
     struct Remote: Codable, Sendable {
         let scope: String
         let origin: MailOrigin?
@@ -44,6 +65,7 @@ struct MailStorage: Codable, Sendable {
 
     mutating func forgetGmail(_ connection: UUID) {
         let prefix = Self.gmailPrefix(connection)
+        owners = owners?.filter { !$0.key.hasPrefix(prefix) }
         drafts = drafts.filter { !$0.value.scope.hasPrefix(prefix) }
         remote = remote.filter { !$0.value.scope.hasPrefix(prefix) }
         submissions = submissions.filter { !$0.value.scope.hasPrefix(prefix) }
