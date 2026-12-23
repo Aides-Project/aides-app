@@ -122,10 +122,10 @@ extension ResourceChoice {
 }
 
 extension ServerState {
-    mutating func consumeResource(_ key: UUID, role: String, device: UUID?, binding: ComponentBinding,
-                                  raw: CJ) throws -> (ResourceChoice, ComponentFilePin)? {
+    mutating func consumeResource(_ key: UUID, role: String, device: UUID, binding: ComponentBinding,
+                                  raw: CJ, registry: ComponentRegistry) throws -> (ResourceChoice, ComponentFilePin)? {
         if let choice = context.resourceChoices[key] {
-            guard let device, choice.matches(binding, connection: raw["connection"]?.uuid),
+            guard choice.matches(binding, connection: raw["connection"]?.uuid),
                   choice.request["binding"]?.uuid == raw["id"]?.uuid,
                   choice.request["version"]?.intValue == raw["version"]?.intValue
             else { throw Abort(.forbidden) }
@@ -133,9 +133,15 @@ extension ServerState {
             context.resourceChoices[key] = nil
             return (choice, value)
         }
-        // Legacy opaque grants are physical picker handoffs, never a second
-        // chance to redeem a remote request with a different device identity.
-        if let device, let host = devices?.host, host != device { throw Abort(.forbidden) }
+        // Legacy files contain no authenticated selector. Verify the current
+        // host before looking up the UUID, including during startup/revocation.
+        try ResourceChoice.host(device, in: self)
+        let suffix = role == "directory" ? ".directory" : ".file-grant"
+        let handoff = registry.data.appending(path: key.uuidString + suffix)
+        guard let paired = app.devices.first(where: { $0.id == device }),
+              let created = try? handoff.resourceValues(forKeys: [.creationDateKey]).creationDate,
+              created >= paired.createdAt, (0..<120).contains(-created.timeIntervalSinceNow)
+        else { throw Abort(.forbidden) }
         return nil
     }
 }
