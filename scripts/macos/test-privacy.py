@@ -36,6 +36,12 @@ class ServiceConfiguration(unittest.TestCase):
                 "ExpirationDate": datetime.datetime.utcnow() + datetime.timedelta(days=1),
                 "Entitlements": dict(grants, unused=True)}
         self.assertEqual(get_grants(data, team, b"fixture"), grants)
+        development = {**data, "ProvisionsAllDevices": False, "ProvisionedDevices": ["fixture-device"]}
+        self.assertEqual(get_grants(development, team, b"fixture", development=True), grants)
+        with self.assertRaises(ValueError):
+            get_grants(development, team, b"fixture")
+        with self.assertRaises(ValueError):
+            get_grants(data, team, b"fixture", development=True)
         for changed in [{"Platform": ["iOS"]}, {"ProvisionsAllDevices": False},
                         {"ExpirationDate": datetime.datetime(2000, 1, 1)},
                         {"TeamIdentifier": ["DEF1234567"]}, {"DeveloperCertificates": [b"other"]},
@@ -51,7 +57,15 @@ class ServiceConfiguration(unittest.TestCase):
             with patch.dict(os.environ, options, clear=True), self.assertRaises(ValueError):
                 configuration()
         with patch.dict(os.environ, {}, clear=True):
-            self.assertEqual(configuration(), (False, False, ""))
+            self.assertEqual(configuration(), (False, False, "", False))
+        settings = {"AIDES_ENABLE_WEATHERKIT": "1", "AIDES_WEATHERKIT_PROFILE": "fixture",
+                    "AIDES_CODESIGN_IDENTITY": "Apple Development: Fixture"}
+        with patch.dict(os.environ, settings, clear=True):
+            self.assertEqual(configuration(), (True, False, "fixture", True))
+        for changed in ({"AIDES_NOTARIZE": "1"}, {"AIDES_UPDATE_FEED_URL": "test"},
+                        {"AIDES_UPDATE_PUBLIC_KEY": "fixture"}):
+            with patch.dict(os.environ, {**settings, **changed}, clear=True), self.assertRaises(ValueError):
+                configuration()
 
 
 class DesktopSignature(unittest.TestCase):
