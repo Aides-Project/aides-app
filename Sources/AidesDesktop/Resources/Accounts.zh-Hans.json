@@ -72,6 +72,6 @@
   "Retry credential cleanup": "重试清理凭据",
   "The provider does not support automatic revocation. Revoke access with the provider.": "服务商不支持自动撤销。请前往服务商处撤销访问权限。",
   "Revocation is unconfirmed. Check access with the provider.": "撤销结果尚未确认。请前往服务商处核对授权状态。",
-  "Already disconnected. No new request sent.": "此前已断开，未发送新请求。",
+  "No revocation request was sent to the provider.": "未向服务商发起撤销请求。",
   "Revoke manually entered credentials with the provider.": "请前往服务商处撤销手动填写的凭据。"
 }

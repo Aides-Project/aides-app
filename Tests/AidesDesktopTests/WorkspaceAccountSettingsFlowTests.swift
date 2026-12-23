@@ -55,6 +55,38 @@ import Testing
         #expect(snapshot.account(at: .init(workspace: workspace, destination: .connection(id))) == nil)
     }
 
+    @Test func malformedImpactAndUnrelatedReceiptsNeverConfirmOrRetry() async throws {
+        let workspace = UUID(), account = UUID(), preview = UUID(), connection = UUID()
+        let scope = AccountActionScope(workspace: workspace, revision: 4, account: account, connections: [connection])
+        let valid = ComponentJSON.object([
+            "preview": .string(preview.uuidString), "connections": .number(1), "components": .array([.string("Drive")]),
+            "areas": .array([]), "bindings": .number(1), "plans": .number(0), "drafts": .number(0),
+            "remoteReferences": .number(0), "submissions": .number(0), "reviews": .number(0),
+            "checkpoints": .number(0), "resourceSelections": .number(1), "oauth": .number(1), "manual": .number(0)])
+        var previews = [valid.updating("connections", .number(2)), valid.updating("resourceSelections", .number(-1)), valid]
+        var sent = [String]()
+        let client = ComponentClient(area: nil) { fields in
+            let action = try #require(fields["action"]?.stringValue)
+            if action == "catalog" {
+                return .object(["workspaceID": .string(workspace.uuidString), "revision": .number(4), "installations": .array([])])
+            }
+            sent.append(action)
+            if action == "accountImpact" { return previews.removeFirst() }
+            guard action == "accountDisconnect" else { throw ServerError.invalidResponse }
+            let row = ComponentJSON.object(["connection": .string(UUID().uuidString), "provider": .string("accepted")])
+            return .object(["id": .string(preview.uuidString), "local": .string("disconnected"),
+                            "cleanupPending": .bool(false), "results": .array([row])])
+        }
+        await client.refresh()
+        for _ in 0..<2 {
+            await #expect(throws: ServerError.self) { try await client.impact(for: scope, remove: false) }
+        }
+        let review = try await client.impact(for: scope, remove: false)
+        #expect(review.impact.resourceSelections == 1)
+        await #expect(throws: ServerError.self) { try await client.confirm(review) }
+        #expect(sent == ["accountImpact", "accountImpact", "accountImpact", "accountDisconnect"])
+    }
+
     #if DEBUG
     @Test func chineseStatusAndDistinctProviderReceipts() throws {
         let suite = "aides.test.accounts.labels." + UUID().uuidString
@@ -69,6 +101,7 @@ import Testing
             let results: [AccountActionReceipt.Provider] = [.accepted, .unconfirmed, .manual, .unsupported, .notRequested]
             #expect(Set(results.map(\.managementLabel)).count == results.count)
             #expect(AccountActionReceipt.Provider.unconfirmed.managementLabel.contains("尚未确认"))
+            #expect(AccountActionReceipt.Provider.notRequested.managementLabel == "未向服务商发起撤销请求。")
         }
     }
     #endif
