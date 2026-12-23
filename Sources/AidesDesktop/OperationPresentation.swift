@@ -100,18 +100,40 @@ struct OperationReview {
         guard let detail else { return nil }
         operation = detail.text("operation")
         effects = detail.strings("effects")
-        destination = detail.text("target")
+        let target = detail.text("target")
         account = detail.text("account")
         resources = detail.strings("resources")
         arguments = detail.text("arguments")
-        let lines = [operation, effects.joined(separator: ", "), destination,
+        let lines = [operation, effects.joined(separator: ", "), target,
                      account, resources.joined(separator: ", "), arguments]
-        guard !operation.isEmpty, !effects.isEmpty, !destination.isEmpty, !arguments.isEmpty,
+        guard !operation.isEmpty, !effects.isEmpty, !target.isEmpty, !arguments.isEmpty,
               lines.joined(separator: "\n").utf8.elementsEqual(summary.utf8) else { return nil }
+        if let notice = detail["appleNotice"]?.stringValue,
+           target.hasSuffix("\n" + notice) {
+            // Localize only exact, host-authored warning lines already in
+            // the validated summary. Never translate user-supplied text.
+            let localized = notice.components(separatedBy:"\n").map { line -> String in
+                switch line {
+                case "This occurrence only": L10n.text("This occurrence only")
+                case "This occurrence and all following occurrences": L10n.text("This occurrence and all following occurrences")
+                case "Changes may sync to other devices and notify people who share the calendar.":
+                    L10n.text("Changes may sync to other devices and notify people who share the calendar.")
+                case "Apple Reminders handles alerts. Changes may sync to other devices and be visible to anyone sharing the list.":
+                    L10n.text("Apple Reminders handles alerts. Changes may sync to other devices and be visible to anyone sharing the list.")
+                case "Completing a repeating reminder may create the next occurrence.":
+                    L10n.text("Completing a repeating reminder may create the next occurrence.")
+                case "Deleting a repeating reminder may affect future occurrences.":
+                    L10n.text("Deleting a repeating reminder may affect future occurrences.")
+                default: line
+                }
+            }
+            destination = String(target.dropLast(notice.count)) + localized.joined(separator:"\n")
+        } else { destination = target }
     }
 
     static func label(_ effect: String) -> String {
         switch effect {
+        case "create": L10n.text("Create")
         case "update": L10n.text("Update")
         case "execute": L10n.text("Run a program")
         case "read": L10n.text("Read data")

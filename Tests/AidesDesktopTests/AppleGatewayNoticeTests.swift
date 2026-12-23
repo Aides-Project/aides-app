@@ -29,6 +29,36 @@ import Testing
         }
     }
 
+    @Test func calendarApprovalWarnsAboutRepetitionAndSharingOnPageAndChat() throws {
+        let suite = UUID().uuidString
+        let preferences = try #require(UserDefaults(suiteName:suite))
+        defer { preferences.removePersistentDomain(forName:suite) }
+        let localization = DesktopLocalization(preferences:preferences)
+        DesktopLocalization.$shared.withValue(localization) {
+            let warning = "Changes may sync to other devices and notify people who share the calendar."
+            for scope in ["this","future","create"] {
+                let notice = (scope == "this" ? "This occurrence only\n" :
+                    scope == "future" ? "This occurrence and all following occurrences\n" : "") + warning
+                let target = "Target\n" + notice
+                let summary = "delete\ndelete, outbound\n" + target + "\n\nSelected source\n{}"
+                let review = ComponentJSON.object(["operation":.string("delete"),"arguments":.string("{}"),
+                    "effects":.array([.string("delete"),.string("outbound")]),"target":.string(target),
+                    "resources":.array([.string("Selected source")]),"appleNotice":.string(notice)])
+                localization.language = .english
+                let en = OperationReview(summary:summary,detail:review)?.destination ?? ""
+                #expect(en.contains("notify people"))
+                #expect(en.contains("following occurrences") == (scope == "future"))
+                #expect(en.contains("occurrence only") == (scope == "this"))
+                localization.language = .simplifiedChinese
+                let zh = OperationReview(summary:summary,detail:review)?.destination ?? ""
+                #expect(zh.contains("共享此日历"))
+                #expect(zh.contains("之后") == (scope == "future"))
+                #expect(zh.contains("仅本次") == (scope == "this"))
+                #expect(OperationReview(summary:"tampered",detail:review) == nil)
+            }
+        }
+    }
+
     @Test func distinctFailuresAndLocalizedPickupUseTheSameDisplayPath() throws {
         let suite = UUID().uuidString
         let preferences = try #require(UserDefaults(suiteName:suite))

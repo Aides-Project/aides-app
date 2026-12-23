@@ -7,7 +7,7 @@ extension ServerState {
     func projectedActivity(area: UUID, device: UUID) throws -> CJ {
         let pending = try projectedReceipts(area: area, device: device)["items"]?.list ?? []
         let history = components.receipts.compactMap { id, entry -> CJ? in
-            guard let origin = entry["device"]?.uuid, entry["area"]?.uuid == area,
+            guard entry["project"] == nil, let origin = entry["device"]?.uuid, entry["area"]?.uuid == area,
                   let status = entry["status"]?.text, ["ok", "failed", "denied", "cancelled"].contains(status),
                   let pageID = entry["page"]?.uuid, let page = try? activeBinding(pageID),
                   page.area == area, page.projects.isEmpty, page.generation == entry["pageGeneration"]?.uuid,
