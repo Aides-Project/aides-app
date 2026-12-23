@@ -71,4 +71,48 @@ struct OptionalMigrationTests {
         let replacement = try JSONDecoder().decode(CJ.self, from:Data(changed.utf8))
         #expect(throws:StorageError.self) { try PackageSchema.checkReplacement(from:prior,to:replacement) }
     }
+
+    @Test func onlyReviewedRequiredFieldsMayChange() throws {
+        let package = try validate(schema)
+        let original = try sourceSchema()
+        let row = CJ.object(["id":.string("old"),"title":.string("Study"),"deck":.string("a"),"document":.id(UUID()),
+                             "source":.string("Quotation"),"version":.int(5)])
+        var dataset = ComponentDataset(area:UUID(),name:"Example",definition:original,manager:UUID())
+        dataset.records = ["cards":[row],"decks":[.object(["id":.string("a")])]]
+        func preview(_ raw:String, source:ComponentDataset) throws -> DatasetMigration {
+            let target = try JSONDecoder().decode(CJ.self, from:Data(raw.utf8))
+            return try DatasetMigration(source:source,target:target,package:package)
+        }
+
+        let upgrade = try preview(schema,source:dataset)
+        #expect(upgrade.candidate.records == dataset.records)
+        #expect(upgrade.candidate.revision == dataset.revision+1)
+        #expect(upgrade.ticket["changes"]?.strings == ["cards.document: required → optional","cards.source: required → optional"])
+        for (old,new) in [
+            (#"["document","source"]"#,#"["document"]"#),
+            (#"["document","source"]"#,#"["document","source","date"]"#),
+            (#""maxLength":80"#,#""maxLength":81"#),
+            (#""unique":["id","title"]"#,#""unique":["id"]"#),
+            (#""references":{"deck":"decks"}"#,#""references":{}"#),
+            (#""version":2"#,#""version":1"#)
+        ] {
+            let target = schema.replacingOccurrences(of:old,with:new)
+            #expect(target != schema)
+            #expect(throws:(any Error).self) { try preview(target,source:dataset) }
+        }
+        var corrupt = dataset
+        corrupt.records["decks"] = []
+        #expect(throws:(any Error).self) { try preview(schema,source:corrupt) }
+        corrupt = dataset
+        var duplicate = try #require(row.objectValue)
+        duplicate["id"] = .string("another")
+        corrupt.records["cards"]?.append(.object(duplicate))
+        #expect(throws:(any Error).self) { try preview(schema,source:corrupt) }
+        corrupt = dataset
+        var partial = try #require(row.objectValue)
+        partial["source"] = nil
+        corrupt.records["cards"] = [.object(partial)]
+        #expect(throws:(any Error).self) { try preview(schema,source:corrupt) }
+        #expect(dataset.definition == original && dataset.records["cards"] == [row])
+    }
 }

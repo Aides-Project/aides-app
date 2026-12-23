@@ -20,8 +20,12 @@ struct DatasetMigration {
               let migration = target["migration"], migration["from"]?.intValue == from
         else { throw conflict }
         try migration.fields("from changes","migration")
-        for declaration in [source.definition,target] {
-            try PackageSchema.datasets(.object(["datasets":.array([declaration])]),path:"migration")
+        try PackageSchema.datasets(.object(["datasets":.array([source.definition])]),path:"migration/source")
+        try PackageSchema.datasets(.object(["datasets":.array([target])]),path:"migration/target",
+            minimum:package.manifest.minAidesVersion ?? "0.0.0")
+        // Do not allow a change to civil-time rules to bypass protected fields.
+        if steps.contains(where:{ $0["optional"] != nil }), source.definition["civilTimes"] != target["civilTimes"] {
+            throw conflict
         }
         try source.validate()
         let before = try source.definition.entries("collections","dataset")
@@ -39,7 +43,7 @@ struct DatasetMigration {
         var addedBytes = 0
         for step in steps {
             try Task.checkCancellation()
-            try step.fields("collection rename add","migration/change")
+            try step.fields("collection rename add optional","migration/change")
             let name = try step.field("collection")
             guard changed.insert(name).inserted,
                   let index = before.firstIndex(where: { $0["id"] == .string(name) }),
@@ -48,8 +52,8 @@ struct DatasetMigration {
                   old["id"] != nil, old["version"] == nil, new["version"] == nil else { throw conflict }
             let rename = step["rename"] ?? .object([:])
             let add = step["add"] ?? .array([])
-            guard let renamed = rename.objectValue, let additions = add.arrayValue,
-                  !(renamed.isEmpty && additions.isEmpty), renamed.count + additions.count <= 16 else { throw conflict }
+            let optional = step["optional"]?.strings ?? []
+            guard let renamed = rename.objectValue, let additions = add.arrayValue else { throw conflict }
             var defaults = [String:CJ]()
             var mapped = old
             for field in renamed.keys.sorted() {
@@ -73,16 +77,18 @@ struct DatasetMigration {
                 mapped[key] = descriptor
                 summary.append("+ \(name).\(key) = " + String(decoding:bytes,as:UTF8.self))
             }
+            for field in optional { summary.append("\(name).\(field): required → optional") }
             guard mapped == new, summary.count <= 16 else { throw conflict }
-            // Preserve required fields, uniqueness, references and all other
-            // collection metadata. A rename also renames the constraint key.
+            // Only the explicitly reviewed fields may leave the required set.
+            // Preserve every descriptor, reference and uniqueness constraint.
             func key(_ s:String) -> String { renamed[s]?.text ?? s }
             var expected = before[index].objectValue ?? [:]
             var schema = oldSchema.objectValue ?? [:]
             schema["properties"] = .object(mapped)
             let previous = Set((oldSchema["required"]?.strings ?? []).map(key))
             let required = Set(newSchema["required"]?.strings ?? [])
-            guard previous.isSubset(of:required), required.subtracting(previous).isSubset(of:defaults.keys) else { throw conflict }
+            guard previous.subtracting(required) == Set(optional),
+                  required.subtracting(previous).isSubset(of:defaults.keys) else { throw conflict }
             schema["required"] = newSchema["required"]
             expected["schema"] = .object(schema)
             if let unique = expected["unique"] {
@@ -98,7 +104,7 @@ struct DatasetMigration {
                 expected["references"] = .object(updated)
             }
             guard .object(expected) == after[index] else { throw conflict }
-            if let rows = source.records[name] {
+            if !renamed.isEmpty || !defaults.isEmpty, let rows = source.records[name] {
                 copy.records[name] = try rows.map { row in
                     try Task.checkCancellation()
                     guard var fields = row.objectValue else { throw conflict }
