@@ -17,7 +17,7 @@ extension EnvironmentValues {
 }
 
 enum SelectionCommand: String {
-    case lookup, translate, ask, card
+    case lookup, translate, ask, card, note
 
     var title: String {
         switch self {
@@ -25,6 +25,7 @@ enum SelectionCommand: String {
         case .translate: L10n.text("Translate")
         case .ask: L10n.text("Ask Aides")
         case .card: L10n.text("Add to Flashcards")
+        case .note: L10n.text("Save selection to Apple Notes")
         }
     }
 }
@@ -77,6 +78,10 @@ struct SelectionRequest: Identifiable {
         case .lookup: return excerpt.canLookUp
         case .translate: return excerpt.text.utf8.count <= 12288 && !targets(.translator).isEmpty
         case .ask: return session != nil && context?.ask != nil && (source == nil || targetsAllowed)
+        case .note:
+            guard AppleNoteText.accepts(excerpt.text), let client = context?.client,
+                  source.map({ client.selectionCanSaveNote(from: $0) }) ?? true else { return false }
+            return !targets(.notes).isEmpty
         case .card: return excerpt.text.unicodeScalars.count <= 1200 && !targets(.flashcards).isEmpty
         }
     }
@@ -129,7 +134,7 @@ struct SelectionMenu {
             menu.insertItem(copy,at:0)
         }
         var index = (menu.items.firstIndex { $0.action == #selector(NSText.copy(_:)) } ?? 0) + 1
-        for command in [SelectionCommand.lookup,.translate,.ask,.card] {
+        for command in [SelectionCommand.lookup,.translate,.ask,.card,.note] {
             let request = SelectionRequest(excerpt,command:command,source:source,context:context)
             guard request.allowed else { continue }
             let item = SelectionMenuItem(command) { [weak view] in

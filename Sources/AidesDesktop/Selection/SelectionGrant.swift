@@ -22,7 +22,7 @@ struct SelectionExcerpt: Equatable {
 }
 
 enum SelectionDestination: String {
-    case dictionary, translator, flashcards
+    case dictionary, translator, flashcards, notes
 }
 
 struct SelectionTarget: Equatable, Identifiable {
@@ -67,6 +67,16 @@ extension ComponentClient {
         guard selectionMayRetain(from:page), let connector = selectionConnector(for:page),
               connector.flag("eligible"), connector["apple"] == nil || connector["apple"]?.flag("cloud") == true
         else { return false }
+        return selectionAllowsDocumentExport(connector)
+    }
+
+    func selectionCanSaveNote(from page: ComponentJSON) -> Bool {
+        guard selectionMayRetain(from: page), let connector = selectionConnector(for: page),
+              selectionAllowsDocumentExport(connector) else { return false }
+        return noteSource(for: page) == nil || ComponentNoteAction.get.enabled(self, binding: page)
+    }
+
+    private func selectionAllowsDocumentExport(_ connector: ComponentJSON) -> Bool {
         if connector["slots"] == nil, let legacy = connector["dataset"] {
             guard let set = datasets.first(where:{ $0["id"] == legacy }), !set.flag("documents") else { return false }
         }
@@ -100,6 +110,9 @@ extension ComponentClient {
             var revision: Int?
             var label = pagePresentation(page).label
             switch destination {
+            case .notes:
+                guard catalog?.flag("selectionHandoffs") == true,
+                      ComponentNoteAction.create.enabled(self, binding: page) else { return nil }
             case .dictionary:
                 guard connector.text("entry") == "dictionary", page.text("entry") == "panel", apple("lookup") else { return nil }
             case .translator:
