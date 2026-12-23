@@ -35,7 +35,8 @@ enum GmailOAuth {
         else { throw ComponentAdapterError.unavailable }
         return try OAuthProvider(id:"gmail",origin:origin,declaration:"gmail",
             authorize:"https://accounts.google.com/o/oauth2/v2/auth",token:"https://oauth2.googleapis.com/token",
-            revoke:"https://oauth2.googleapis.com/revoke",client:.registered(client),
+            revoke:"https://oauth2.googleapis.com/revoke",issuer:"https://accounts.google.com",
+            client:.registered(client),
             scopes:permissions,rotating:false,
             parameters:["access_type":"offline","prompt":"select_account consent","include_granted_scopes":"false"],
             requested:requested,granted:{ body,_ in
@@ -45,7 +46,7 @@ enum GmailOAuth {
                 guard Set(scopes).count == scopes.count else { throw ComponentAdapterError.denied }
                 return Set(scopes)
             },verify:{ proof in
-                let info = try await userInfo(proof.access,transport:proof.transport)
+                let info = try await userInfo(proof.access,transport:proof.transport,beforeWrite:proof.check)
                 if proof.requested.contains(prefix + "userinfo.email") { _ = try address(info) }
                 return try info.field("sub")
             })
@@ -59,10 +60,11 @@ enum GmailOAuth {
         return body
     }
 
-    static func userInfo(_ access: String, transport: ServiceTransport) async throws -> CJ {
+    static func userInfo(_ access: String, transport: ServiceTransport,
+                         beforeWrite: @escaping @Sendable () async throws -> Void) async throws -> CJ {
         let endpoint = try ServiceEndpoint(official:"https://openidconnect.googleapis.com/v1/userinfo")
         let result = try await transport.send(endpoint,url:endpoint.url(),method:"GET",
-            headers:["Authorization":"Bearer " + access],limit:16384)
+            headers:["Authorization":"Bearer " + access],limit:16384,beforeWrite:beforeWrite)
         let info = try json(result)
         guard try info.field("sub").wholeMatch(of:/[A-Za-z0-9_-]{1,255}/) != nil else { throw ComponentAdapterError.denied }
         return info

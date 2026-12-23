@@ -38,7 +38,7 @@ extension GmailAgentReader {
         try await session.check()
         let account = try session.principal()
         let access = try await session.request.accountSecret(account,requiring:session.route.scopes)
-        let info = try await GmailAgentOAuth.identity(access,transport:session.transport)
+        let info = try await GmailAgentOAuth.identity(access,transport:session.transport,beforeWrite:session.check)
         try await session.check()
         guard info["sub"] == .string(account.subject) else { throw ComponentAdapterError.denied }
         return try GmailAgentOAuth.address(info)

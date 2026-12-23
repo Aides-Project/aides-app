@@ -112,7 +112,8 @@ extension GmailMCPTests {
         let items = try #require(URLComponents(string:start.field("authorization"))?.queryItems)
         let redirect = try #require(items.first(where: { $0.name == "redirect_uri" })?.value)
         let nonce = try #require(items.first(where: { $0.name == "state" })?.value)
-        let callback = try #require(URL(string: redirect + "?code=synthetic&state=" + nonce))
+        let callback = try #require(URL(string: redirect + "?code=synthetic&state=" + nonce
+            + "&iss=https%3A%2F%2Faccounts.google.com"))
         let (_, response) = try await URLSession(configuration:.ephemeral).data(from:callback)
         #expect((response as? HTTPURLResponse)?.statusCode == 200)
         let linked = try await gateway.manage(.object(["action":.string("oauthPoll"),

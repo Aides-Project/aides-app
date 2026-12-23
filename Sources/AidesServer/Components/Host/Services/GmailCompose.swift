@@ -75,7 +75,7 @@ extension GmailMail {
     func identity() async throws -> MailIdentity {
         let access = try await session.request.accountSecret(account,requiring:session.route.scopes)
         try await session.check()
-        let info = try await GmailOAuth.userInfo(access,transport:session.transport)
+        let info = try await GmailOAuth.userInfo(access,transport:session.transport,beforeWrite:session.check)
         try await session.check()
         guard info["sub"] == .string(account.subject) else { throw ComponentAdapterError.denied }
         let address = try GmailOAuth.address(info)
