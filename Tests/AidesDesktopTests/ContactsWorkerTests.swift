@@ -161,6 +161,27 @@ struct ContactsWorkerTests {
         #expect(run.store.saves == 1)
     }
 
+    @Test func appendAndRenamePreserveOtherFields() async throws {
+        let run = ContactsRun()
+        run.store.add("Sample", "sample@example.org")
+        let search = try await run.run("search", ["query": .string("Sample")])
+        let id = try #require(search["items"]?.arrayValue?.first?["id"])
+        let phone = try await run.run("get", ["id": id, "field": .string("phone")])
+        let phoneRevision = try #require(phone["revision"])
+        let appended = try await run.run("update", ["id": id, "field": .string("phone"), "revision": phoneRevision,
+            "selectedName": .string("Sample"), "value": .string("555-0111")])
+        #expect(appended["verified"] == .bool(true))
+        let name = try await run.run("get", ["id": id, "field": .string("name")])
+        let nameRevision = try #require(name["revision"])
+        let renamed = try await run.run("update", ["id": id, "field": .string("name"), "revision": nameRevision,
+            "selectedName": .string("Sample"), "givenName": .string("Renamed"),
+            "familyName": .string(""), "organization": .string("")])
+        #expect(renamed["contact"]?["name"] == .string("Renamed"))
+        #expect(run.store.records[0].organizationName == "Synthetic Group")
+        #expect(run.store.records[0].emailAddresses.count == 2)
+        #expect(run.store.records[0].phoneNumbers.map { $0.value.stringValue } == ["555-0100", "555-0111"])
+    }
+
     @Test func lateRevocationAndUncertainWritesNeverClaimSuccess() async throws {
         for mode in [AppleFailure.unknown, .partial] {
             let run = ContactsRun()
