@@ -463,6 +463,9 @@ private struct ComponentBindingEditor: View {
             }
             if !connector.items("connections").isEmpty {
                 link("connection", L10n.text("Account"), accounts)
+                if driveAgent, let scope = DriveAgentPickerScope(client:client,installation:item.fieldID,revision:revision) {
+                    DriveAgentPicker(workspace:workspace,client:client,scope:scope).id(scope.epoch)
+                }
                 if let standard {
                     Text(verbatim: standard.origin + " · " + standard.entry).desktopUIFont(.callout).textSelection(.enabled)
                     Text(L10n.text("Only the selected account’s read operation is available in this view."))
