@@ -206,7 +206,8 @@ actor SystemPhotosLibrary: PhotosLibrary {
                 } else if case .save(let image) = change {
                     let request = PHAssetCreationRequest.forAsset()
                     request.addResource(with: .photo, data: image.jpeg, options: nil)
-                    receipt.withLock { $0 = request.placeholderForCreatedAsset?.localIdentifier }
+                    // Add-only access does not entitle us to an identifier.
+                    receipt.withLock { $0 = "submitted" }
                 }
             }
             try await request.check()
