@@ -233,4 +233,42 @@ struct AppleWeatherAdapterTests {
         #expect(result["cacheState"] == .string("fresh"))
         #expect(source.fetches == 3)
     }
+
+    @Test func registrationRequiresInteractiveSessionAndEachLiveGrant() async throws {
+        let source = SyntheticWeatherSource()
+        var interaction = AppleSession.headless
+        let registry = AppleServiceRegistry([source.adapter()], session: { interaction },
+            permits: { $0 == "apple.weather" && $1 == "forecast" })
+        var binding = WeatherBinding()
+        func deliver(_ call: AppleInvocation) async -> AppleResult {
+            await registry.invoke(call, workspace: binding.workspace, device: binding.target,
+                                  expires: .now.addingTimeInterval(30), lease: {})
+        }
+        #expect(await deliver(binding.invocation(select: true)).failure == .headless)
+        interaction = .locked
+        #expect(await deliver(binding.invocation(select: true)).failure == .locked)
+        #expect(source.selections == 0)
+        interaction = .interactive
+        let selection = await deliver(binding.invocation(select: true))
+        binding.resource = try #require(selection.value?["resourceID"]?.stringValue)
+        let request = binding.invocation()
+        let first = await deliver(request)
+        #expect(first.value?["cacheState"] == .string("fresh"))
+        #expect(await deliver(request).failure == .conflict)
+        #expect(await deliver(binding.invocation(caller: "agent")).failure == .invalid)
+        #expect(await deliver(binding.invocation(caller: "widget")).value?["cacheState"] == .string("cached"))
+        let revoked = await registry.invoke(binding.invocation(), workspace: binding.workspace, device: binding.target,
+                                            expires: .now.addingTimeInterval(30), lease: { throw AppleFailure.revoked })
+        #expect(revoked.failure == .revoked)
+        interaction = .locked
+        #expect(await deliver(binding.invocation()).failure == .locked)
+        registry.suspend()
+        interaction = .interactive
+        #expect(await deliver(binding.invocation()).failure == .busy)
+        source.now.addTimeInterval(60)
+        #expect(await deliver(binding.invocation()).value?["cacheState"] == .string("fresh"))
+        registry.disconnect()
+        #expect(await deliver(binding.invocation()).failure == .revoked)
+        #expect(source.fetches == 2)
+    }
 }
