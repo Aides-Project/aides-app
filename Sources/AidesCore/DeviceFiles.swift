@@ -69,6 +69,11 @@ package struct DeviceProfile: Codable, Sendable, Identifiable {
     package var lastSeen: Date
     package var grant: FolderGrant?
     package var description: DeviceDescription?
+    // Independent of file access. An older client advertises no sampling grant.
+    package var systemGrant: UUID?
+    package var systemAvailable: Bool {
+        systemGrant != nil && version == 1 && abs(lastSeen.timeIntervalSinceNow) < 30
+    }
     // Set by the server only, never trusted on input.
     package var verifiedHost: Bool?
     package var available: Bool { enabled && version == 1 && abs(lastSeen.timeIntervalSinceNow) < 30 }
@@ -220,4 +225,30 @@ package struct DeviceReply: Codable, Sendable {
     package var board: DeviceBoard
     package var data: Data?
     package init(_ board:DeviceBoard,data:Data? = nil) { self.board = board; self.data = data }
+}
+
+/// A binding selects exactly one startup data volume and one device grant.
+/// This is private binding metadata. Never place it in a model prompt.
+package struct SystemSelection: Equatable, Sendable {
+    package let device: UUID
+    package let grant: UUID
+    package let cloud: Bool
+
+    package init(device: UUID, grant: UUID, cloud: Bool) {
+        self.device = device
+        self.grant = grant
+        self.cloud = cloud
+    }
+
+    package var selector: String {
+        (cloud ? "startup-cloud:" : "startup:") + device.uuidString + ":" + grant.uuidString
+    }
+
+    package init?(_ value: String) {
+        let parts = value.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count == 3, let device = UUID(uuidString:String(parts[1])),
+              let grant = UUID(uuidString:String(parts[2])) else { return nil }
+        self.init(device:device, grant:grant, cloud:parts[0] == "startup-cloud")
+        guard value == selector else { return nil }
+    }
 }
