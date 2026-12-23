@@ -240,6 +240,13 @@ extension ServerState {
                 if let plan = rule.notification {
                     result["delivery"] = .string(plan.summary)
                     result["target"] = .id(rule.device)
+                    // Show the receiving device when a rolling schedule needs
+                    // attention without exposing a title, date or record key.
+                    if device == rule.device, rule.spent < rule.budget,
+                       let revision = plan.revision, plan.next == nil,
+                       try grantedDataset(activeBinding(rule.binding),execution:plan.execution).revision == revision {
+                        result["noUpcomingRecords"] = .bool(true)
+                    }
                 }
             }
             catch { result["status"] = .string("revoked"); result["enabled"] = .bool(false) }
