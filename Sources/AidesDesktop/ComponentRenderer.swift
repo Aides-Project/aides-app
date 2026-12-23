@@ -43,6 +43,7 @@ struct ComponentRenderer: View {
     var resetReceived: (() -> Void)?
     var selectMessages: (() -> Void)?
     var highlightedRecord: (source:String, record:String)?
+    var openDay: ((ComponentJSON) -> Void)?
     var clearReceipt: (() -> Void)?
     var scroll: ScrollViewProxy?
     private struct Replacement {
@@ -305,7 +306,8 @@ struct ComponentRenderer: View {
             let entry = page.action(action)
             return AnyView(PresentationRows(table:kind == "table",title:title,columns:columns,rows:rows,
                 action:entry.map { page.localize($0.fieldName) },perform:{submit(action,row:$0)},
-                reference:useReference(node), highlightedRecord:highlightedRecord?.source == node.text("source") ? highlightedRecord?.record : nil, reset:{ item in
+                reference:useReference(node), highlightedRecord:highlightedRecord?.source == node.text("source") ? highlightedRecord?.record : nil,
+                openRow:openDay, scroll:scroll, reset:{ item in
                     if node.text("source") == "inbox" { resetReceived?() }
                     if page.editor == nil || submittedRow != .null { submittedRow = nil }
                     state = ComponentPage.reset(children, in:state, defaults:page.content["state"],row:item)

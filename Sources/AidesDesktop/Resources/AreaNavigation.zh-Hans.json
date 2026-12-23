@@ -17,6 +17,7 @@
   "Include record title in notifications": "通知中显示记录标题",
   "Allow background network reads": "允许后台联网读取",
   "A scheduled record is due.": "有一项记录已到期。",
+  "This record is no longer available. Reload to see the latest items.": "此记录已失效。请重新加载以查看最新项目。",
   "This reminder is no longer available.": "此提醒已失效。",
   "Delivered": "已提交到系统通知中心",
   "Claimed": "已领取，尚未确认",

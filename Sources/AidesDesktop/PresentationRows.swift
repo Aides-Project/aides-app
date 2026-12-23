@@ -14,6 +14,13 @@ struct PresentationRows: View {
     let perform: (ComponentJSON) -> Void
     let reference: ((ComponentJSON) -> (() -> Void)?)?
     var highlightedRecord: String? = nil
+    var openRow: ((ComponentJSON) -> Void)?
+    var scroll: ScrollViewProxy?
+    private struct Anchor: Hashable {
+        let list: UUID
+        let index: Int
+    }
+    @ViewState private var list = UUID()
     let reset: (ComponentJSON?) -> Void
     let editor: (ComponentJSON) -> AnyView
     @ViewState private var search = ""
@@ -106,7 +113,10 @@ struct PresentationRows: View {
                     let expanded = selection == index
                     VStack(alignment:.leading,spacing:10) {
                         HStack(spacing:10) {
-                            Button { choose(expanded ? nil : index) } label: {
+                            Button {
+                                if let openRow { openRow(item) }
+                                else { choose(expanded ? nil : index) }
+                            } label: {
                                 HStack(spacing:10) {
                                     cells(item)
                                     Image(systemName:"chevron.right")
@@ -115,7 +125,8 @@ struct PresentationRows: View {
                                 }.contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .accessibilityValue(expanded ? L10n.text("Expanded") : L10n.text("Collapsed"))
+                            .accessibilityValue(openRow == nil ? (expanded ? L10n.text("Expanded") : L10n.text("Collapsed")) : L10n.text("Open view"))
+                            .accessibilityIdentifier(openRow == nil ? "component-record" : "component-widget-open-record")
                             if let action { Button(action) { perform(item) }.buttonStyle(.desktopFlat) }
                         }
                         if expanded {
@@ -139,13 +150,19 @@ struct PresentationRows: View {
                     .padding(8)
                     .frame(maxWidth:.infinity,alignment:.leading)
                     .background(.primary.opacity(expanded ? 0.045 : 0),in:RoundedRectangle(cornerRadius:8))
-                    if index != matches.last { Divider() }
+                    .overlay(alignment:.bottom) { if index != matches.last { Divider() } }
+                    .id(Anchor(list:list,index:index))
                 }
             }
         }
         .onGeometryChange(for:CGFloat.self) { $0.size.width } action:{ width = $0 }
         .onChange(of:rows,initial:true) { page = 0; choose(nil); highlight() }
         .onChange(of:highlightedRecord) { highlight() }
+        .task(id:selection) {
+            guard let selection, rows.indices.contains(selection),
+                  rows[selection].fieldID == highlightedRecord else { return }
+            scroll?.scrollTo(Anchor(list:list,index:selection),anchor:.center)
+        }
     }
 
     private func highlight() {
