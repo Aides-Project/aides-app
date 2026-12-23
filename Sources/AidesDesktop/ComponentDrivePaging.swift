@@ -160,3 +160,26 @@ struct ComponentDrivePager: View {
             .accessibilityIdentifier("component-drive-" + page.source + "-" + direction.rawValue)
     }
 }
+
+extension ComponentDriveListing {
+    /// Do not publish rows, references or local grants after a failed browse
+    /// or if the server response does not match the selected root and folder.
+    func validate(_ batch: inout PageReadBatch, fields: ComponentJSON) -> Bool {
+        let result = batch.data[remote]
+        if folders(fields,data:batch.data) != nil, result?.text("version").isEmpty == false { return true }
+        batch.offers = [:]
+        batch.data = [:]
+        if let result {
+            if ["restricted","unavailable","rateLimited","offline"].contains(result.text("status")) {
+                var status = ComponentJSON.object(["status":.string(result.text("status")),"items":.array([])])
+                if let retry = result["retryAfter"]?.intValue, retry >= 0 {
+                    status = status.updating("retryAfter",.number(Double(retry)))
+                }
+                batch.data[remote] = status
+            } else {
+                batch.failures.append(L10n.text("This record is no longer available. Reload to see the latest items."))
+            }
+        }
+        return false
+    }
+}
