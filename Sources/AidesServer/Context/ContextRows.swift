@@ -27,6 +27,7 @@ struct ContextRows: Sendable {
     var finalCoverage: (task: UUID, verified: Int, missing: Int)?
     var operationChange: (revision: Int, run: UUID, action: ProjectAction)?
     var checkpointFailure: UUID?
+    var appleChoices = [UUID:AppleSourceChoice]()
     var resourceChoices = [UUID:ResourceChoice]()
     // The old picker protocol has no issuer identity, so reject staging
     // files created before this process or the last host transition.
