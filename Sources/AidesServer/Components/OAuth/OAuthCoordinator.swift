@@ -110,6 +110,7 @@ actor OAuthCoordinator {
         }
         receipts = receipts.filter { !$0.value.session.revoked(device,in:store) }
         await GoogleDrivePickerFlows.shared.invalidate(in:store,device:device)
+        await DriveAgentConsent.shared.invalidate(in:store,device:device)
     }
 
     /// Close the listener immediately after a pause. A delayed event from

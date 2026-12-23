@@ -52,6 +52,12 @@ actor DriveAgentConsent {
         ticket?.exchange?.cancel()
     }
 
+    func invalidate(in store: StateStore<ServerState>, device: UUID) {
+        for (id,ticket) in pending where ticket.store === store && (ticket.device == device || ticket.owner == device) {
+            discard(id)
+        }
+    }
+
     func manage(_ request: CJ, gateway: OperationGateway, device: UUID, service: AidesService) async throws -> CJ {
         let state = await service.store.snapshot()
         let principal = try gateway.policy.page(device,in:state)
