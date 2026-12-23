@@ -129,7 +129,7 @@ final class DeviceSession {
                 throw CancellationError()
             }
             let payload = ComponentJSON.object(["action": .string("appleGrants"), "workspaceID": .string(id.uuidString),
-                                                "profiles": .array([.string("apple.files")])])
+                                                "profiles": .array(AppleFileVault.profiles.map(ComponentJSON.string))])
             return try await workspace.authenticated().post(["components", "manage"], body: payload)
         }
     }
