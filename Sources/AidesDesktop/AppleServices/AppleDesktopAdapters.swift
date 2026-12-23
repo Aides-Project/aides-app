@@ -3,6 +3,14 @@
 @MainActor
 enum AppleDesktopAdapters {
     static func make() -> [any AppleServiceAdapter] {
-        []
+        [
+            AppleCalendarAdapter(),
+            AppleRemindersAdapter(),
+            AppleContactsAdapter(),
+            AppleDictionaryAdapter(),
+            AppleTranslationAdapter(),
+            AppleWeatherAdapter(),
+            AppleFilesAdapter()
+        ]
     }
 }
