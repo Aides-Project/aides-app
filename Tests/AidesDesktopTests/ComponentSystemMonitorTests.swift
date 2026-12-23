@@ -176,6 +176,58 @@ extension ComponentSystemMonitorTests {
         override var occlusionState: NSWindow.OcclusionState { exposed ? [.visible] : [] }
     }
 
+    @MainActor @Observable fileprivate final class Position {
+        var offset: CGFloat = 0
+    }
+
+    private struct ScrollFixture: View {
+        let position: Position
+        let monitor: ComponentSystemMonitor
+        var body: some View {
+            ScrollView {
+                VStack {
+                    Color.clear.frame(height: position.offset)
+                    monitor
+                }
+            }.frame(width: 340, height: 240)
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_MONITOR_EVIDENCE"] != nil))
+    func nativeViewportStopsReadsEvenIfTheWindowStaysVisible() async throws {
+        let fixture = Fixture()
+        await fixture.client.refresh()
+        let workspace = Workspace(preview: true)
+        workspace.files.board.profiles = fixture.profiles
+        let window = Window(contentRect: NSRect(x: 0, y: 0, width: 340, height: 240),
+                            styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let position = Position()
+        let monitor = ComponentSystemMonitor(workspace: workspace, client: fixture.client, binding: fixture.binding,
+                                             alias: "Monitor", navigate: { _ in false })
+        let view = NSHostingView(rootView: ScrollFixture(position: position, monitor: monitor))
+        window.contentView = view
+        window.exposed = true
+        func move(_ offset: CGFloat, expected: Int? = nil) async throws {
+            position.offset = offset
+            view.layoutSubtreeIfNeeded()
+            // Other offscreen snapshot suites may occupy the main actor during first layout.
+            for _ in 0..<60 {
+                try await Task.sleep(for: .milliseconds(50))
+                if let expected, fixture.requests.count >= expected { return }
+                if expected == nil { return }
+            }
+        }
+        try await move(0, expected: 1)
+        try #require(fixture.requests.count == 1)
+        try await move(800)
+        try await Task.sleep(for: .seconds(5))
+        #expect(fixture.requests.count == 1)
+        try await move(0, expected: 2)
+        #expect(fixture.requests.count == 2)
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_MONITOR_EVIDENCE"] != nil))
     func nativeVisibilityLifecycle() async throws {
         let fixture = Fixture()
@@ -195,9 +247,15 @@ extension ComponentSystemMonitorTests {
                                           alias: "Widget", navigate: { _ in false })
         let view = NSHostingView(rootView: ScrollView { panel; card }.frame(width: size.width, height: size.height))
         window.contentView = view
-        func settle() async throws {
+        func settle(expected: (Int, Int)? = nil) async throws {
             view.layoutSubtreeIfNeeded()
             try await Task.sleep(for: .milliseconds(400))
+            if let (pages, cards) = expected {
+                for _ in 0..<60 {
+                    if fixture.requests.count >= pages && widget.requests.count >= cards { return }
+                    try await Task.sleep(for: .milliseconds(50))
+                }
+            }
         }
         func observe(_ state: String, seconds: Int) async throws {
             let start = clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID)
@@ -210,7 +268,7 @@ extension ComponentSystemMonitorTests {
         try await settle()
         #expect(fixture.requests.isEmpty && widget.requests.isEmpty)
         window.exposed = true
-        try await settle()
+        try await settle(expected: (1, 1))
         try #require(fixture.requests.count == 1 && widget.requests.count == 1)
         try await observe("visible", seconds: 16)
         #expect(fixture.requests.count == 4 && widget.requests.count == 2)
@@ -222,7 +280,7 @@ extension ComponentSystemMonitorTests {
             workspace.files.board.profiles[index].lastSeen = .now
         }
         window.exposed = true
-        try await settle()
+        try await settle(expected: (5, 3))
         #expect(fixture.requests.count == 5 && widget.requests.count == 3)
         workspace.files.board.profiles = []
         try await settle()
