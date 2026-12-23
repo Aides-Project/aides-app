@@ -1,6 +1,8 @@
 import AidesCore
 import Foundation
 
+enum DriveMCPError: Error { case restricted }
+
 /// The only Drive operations that can cross the MCP boundary. Tool names,
 /// search syntax, fields and page size are chosen here, never by a manifest.
 enum DriveMCPCommand: Sendable {
