@@ -172,6 +172,19 @@ def exercise(server):
 
     client = Client(server.port, owner["token"])
     anonymous.post("/models/chatgpt/sign-in", {}, status=401)
+    # Even an exact loopback Host header is insufficient for the old server-side callback.
+    client.post("/models/chatgpt/sign-in", {}, status=403)
+    workspace = client.request("GET", "/sync/bootstrap")["cursor"]["workspaceID"]
+    proof = subprocess.run(
+        [str(server.binary), "desktop-proof", workspace, owner["deviceID"]],
+        env=server.environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=10,
+    )
+    require(proof.returncode == 0, "Could not create a local desktop proof")
+    client.post("/device-files", {
+        "action": "register", "workspace": workspace, "localProof": proof.stdout.strip(),
+        "profile": {"id": owner["deviceID"], "alias": "Local", "enabled": False, "version": 1,
+                    "lastSeen": "2025-01-01T00:00:00Z"},
+    })
     address = urlsplit(client.post("/models/chatgpt/sign-in", {})["url"])
     auth = parse_qs(address.query)
     require(address.hostname == "auth.openai.com" and address.path == "/api/accounts/authorize",
@@ -194,6 +207,7 @@ def exercise(server):
     guest = anonymous.post("/pair", {"code": guest_invite, "name": "Smoke guest"})
     guest_client = Client(server.port, guest["token"])
     guest_client.request("GET", "/state")
+    guest_client.post("/models/chatgpt/sign-in", {}, status=403)
     client.request("DELETE", "/devices/" + guest["deviceID"])
     guest_client.request("GET", "/state", status=401)
     for route in ("/toolkit/catalog", "/device-files", "/memory"):

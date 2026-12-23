@@ -178,6 +178,33 @@ import Vapor
         }
     }
 
+    @Test func legacySignInRequiresVerifiedCurrentHostAtStartAndExchange() async throws {
+        try await fixture { service, oauth, first, second in
+            let chat = service.chatGPT
+            let workspace = try #require(await service.store.snapshot().workspaceID)
+            func register(_ device: UUID, prove: Bool) async throws {
+                var registration = DeviceCall(.register, workspace: workspace)
+                registration.profile = .init(device, alias: "Local", enabled: false)
+                registration.profile?.verifiedHost = true
+                if prove { registration.localProof = try service.host.createDesktopProof(workspace: workspace, device: device) }
+                _ = try await service.deviceCall(registration, device: device)
+            }
+            try await register(first.deviceID, prove: false)
+            await #expect(throws: Abort.self) { try await chat.start(deviceID: first.deviceID, replace: false) }
+            try await register(first.deviceID, prove: true)
+            let url = try await chat.start(deviceID: first.deviceID, replace: false)
+            let state = try query(url, "state")
+            try await register(second.deviceID, prove: true)
+            await #expect(throws: Abort.self) { try await chat.start(deviceID: first.deviceID, replace: false) }
+            await #expect(throws: Abort.self) {
+                try await chat.finish(state: state, code: "success", issuedClient: "client", denied: false)
+            }
+            #expect(await oauth.exchanges == 0)
+            let flow = try await chat.begin(deviceID: first.deviceID, port: 52001, replace: false)
+            #expect(try await chat.status(flow.id, deviceID: first.deviceID) == .pending)
+        }
+    }
+
     @Test func separateAttemptsAreOwnedSingleUseAndBoundToOneConnectionGeneration() async throws {
         try await fixture { service, oauth, first, second in
             let chat = service.chatGPT

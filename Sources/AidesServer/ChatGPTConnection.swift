@@ -4,6 +4,16 @@ import CryptoKit
 import Foundation
 import Vapor
 
+private extension ServerState {
+    // HTTP authority and forwarding headers cannot establish which paired Mac received the host callback.
+    func requireLegacyChatGPTHost(_ deviceID: UUID) throws {
+        guard devices?.host == deviceID,
+              devices?.profiles.contains(where: { $0.id == deviceID && $0.verifiedHost == true }) == true else {
+            throw Abort(.forbidden, reason: "Update Aides on this device to sign in to ChatGPT.")
+        }
+    }
+}
+
 actor ChatGPTConnection {
     struct Provider: Sendable {
         var exchange: @Sendable (String, String, String, String) async throws -> ChatGPTPlan.Tokens = ChatGPTPlan.exchangeCode
@@ -42,6 +52,7 @@ actor ChatGPTConnection {
 
         func check(_ state: ServerState) throws {
             try state.requirePairedDevice(deviceID)
+            if legacy { try state.requireLegacyChatGPTHost(deviceID) }
             let current = state.app.cloudConnections?.first { $0.method == .chatGPTSubscription }
             guard workspace == state.workspaceID, connection == current?.id, revision == current?.credentialRevision,
                   expiresAt > .now else {
@@ -96,6 +107,7 @@ actor ChatGPTConnection {
         guard (1024...65535).contains(port) else { throw Abort(.badRequest) }
         let snapshot = try await stableSnapshot()
         try snapshot.requirePairedDevice(deviceID)
+        if legacy { try snapshot.requireLegacyChatGPTHost(deviceID) }
         guard let workspace = snapshot.workspaceID else { throw Abort(.conflict) }
         let connection = snapshot.app.cloudConnections?.first { $0.method == .chatGPTSubscription }
         try expected?.validate(connection)
