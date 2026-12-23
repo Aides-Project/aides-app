@@ -185,7 +185,9 @@ extension ComponentInvocation {
                 // Host adapters must request explicit scopes via accountSecret.
                 throw ComponentAdapterError.denied
             }, apple:apple, mailBasis:basis, modelGateway:kind == .model ? modelGateway : nil)
-        if source.name == "view", kind == .service, MailComposeService.providers[request.profile ?? ""] != nil {
+        if source.name == "view", kind == .service,
+           MailComposeService.providers[request.profile ?? ""] != nil ||
+            (name == "localdraft" && ContentUse.mail(execution) && payload["selectionSource"] != nil) {
             request.mailInvocation = self
         }
         request.accountLease = try settings["connection"]?.uuid.map { try state.connectionEpoch($0) }

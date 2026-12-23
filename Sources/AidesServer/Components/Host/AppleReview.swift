@@ -10,6 +10,12 @@ struct AppleReview: Sendable {
         row["apple"] == .bool(true) || row["driveView"] == .bool(true) || row["draftView"] == .bool(true)
     }
 
+    func validSource(in state: ServerState) -> Bool {
+        guard let payload = fields["payload"], payload["operation"] == .string("localdraft"),
+              payload["selectionSource"] != nil else { return true }
+        return (try? SelectionSourceGrant.check(payload, in: state)) != nil
+    }
+
     static let mapReceipt = CJ.object(["status":.string("Completed. View the temporary Apple Maps card in task operation details.")])
     let fields: [String:CJ]
     let expires: Date
@@ -90,7 +96,7 @@ extension ServerState {
 
     func appleReview(_ row: CJ, id: UUID) -> CJ {
         guard AppleReview.isPrivate(row), let review = context.appleReviews[id],
-              review.expires > .now, review.pin == (try? appleReviewPin(row)),
+              review.expires > .now, review.validSource(in: self), review.pin == (try? appleReviewPin(row)),
               var fields = row.objectValue else { return row }
         if row["status"] == .string("waiting") {
             fields.merge(review.fields) { old,_ in old }
@@ -138,7 +144,7 @@ extension ServerState {
             let waiting = row["status"] == .string("waiting")
             let evidence = row["status"] == .string("ok") && row["source"] == .string("agent")
             if !restarting, expiring != key, waiting || evidence,
-               let review = context.appleReviews[key], review.expires > .now,
+               let review = context.appleReviews[key], review.expires > .now, review.validSource(in: self),
                review.pin == (try? appleReviewPin(row)) { continue }
             context.appleReviews[key] = nil
             if restarting && row["status"] == .string("dispatching") {
