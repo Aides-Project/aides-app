@@ -50,6 +50,22 @@ struct WebDAVPathTests {
         #expect(throws: ComponentAdapterError.invalid) { try checked("reports/child",depth:0) }
     }
 
+    @Test func neverTreatUnknownDAVTypesAsRegularFiles() throws {
+        let endpoint = try ServiceEndpoint(official:root)
+        let path = try WebDAVPath("test")
+        for marker in ["<redirectref/>","<collection/><redirectref/>","<collection xmlns='urn:spoof'/>",
+                       "<collection><link/></collection>","<collection/><collection/>","unsupported"] {
+            let xml = """
+            <multistatus xmlns="DAV:"><response><href>\(base)test</href>
+            <propstat><prop><resourcetype>\(marker)</resourcetype><getetag>"v"</getetag></prop>
+            <status>HTTP/1.1 200 OK</status></propstat></response></multistatus>
+            """
+            let response = ServiceResponse(status:207,headers:[:],body:Data(xml.utf8))
+            let row = try path.checked(response.multistatus(on:endpoint),on:endpoint,depth:0).selfItem
+            #expect(!row.usable && row.partial && row.code != 200)
+        }
+    }
+
     @Test func approvedRoutesAreClosed() throws {
         let routes = WebDAVService.routes
         #expect(ServiceHost.adapters.contains { $0 == WebDAVService.self })

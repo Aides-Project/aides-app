@@ -68,14 +68,18 @@ struct WebDAVEntry: Sendable {
         self.path = path
         let props = item.properties
         let type = props["resourcetype"]
-        kind = type == nil || item.status != nil ? "error" : type == "collection" ? "folder" : "file"
+        if item.status != nil { kind = "error" }
+        else if type == "collection" { kind = "folder" }
+        else if type == "", !item.url.hasDirectoryPath { kind = "file" }
+        else { kind = "error" }
         size = props["getcontentlength"].flatMap(Int.init).flatMap { $0 >= 0 ? $0 : nil } ?? -1
         etag = props["getetag"].flatMap { Self.strong($0) ? $0 : nil } ?? ""
         modified = props["getlastmodified"].flatMap(formatter.date).map(iso.string) ?? ""
         // Missing optional properties (common on collections) are different
         // from an unreadable item or an explicit refusal of a property.
         let failures = item.failures.filter { $0.key == "resourcetype" || $0.value != 404 }
-        code = item.status ?? failures["resourcetype"] ?? failures.values.max() ?? (kind == "error" ? 500 : 200)
+        let status = item.status ?? failures["resourcetype"] ?? failures.values.max()
+        code = kind == "error" && (status ?? 0) < 400 ? 500 : (status ?? 200)
         detail = failures.keys.sorted().map { "\($0) \(failures[$0]!)" }.joined(separator: ", ")
     }
 

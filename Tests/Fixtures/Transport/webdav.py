@@ -99,6 +99,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.respond(403)
             if path == "malice":
                 body = "<d:response><d:href>/forbidden</d:href><d:status>HTTP/1.1 200 OK</d:status></d:response>"
+            elif path == "alias":
+                body = self.item("").replace(root, root + "alias/").replace(
+                    "<d:collection/>", "<d:collection/><d:redirectref/>")
             elif path == "paged":
                 assert depth == "1"
                 body = self.item("").replace(root, root + "paged/")
