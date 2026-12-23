@@ -17,6 +17,7 @@ final class DeviceSession {
     private(set) var enabled = false
     private(set) var systemGrant: UUID?
     private(set) var changingAccess = false
+    @ObservationIgnored private var apple: AppleDesktopBridge?
     private let sampler = SystemSampler()
     private var systemKey: String { "aides.systemMonitor." + key }
     private(set) var alias = ""
@@ -40,6 +41,8 @@ final class DeviceSession {
     private var ledger: URL { support.appending(path:"Aides Desktop/Receipts/" + key) }
 
     func stop() {
+        apple?.stop()
+        apple = nil
         worker?.cancel()
         worker = nil
         epoch = UUID()
@@ -62,6 +65,7 @@ final class DeviceSession {
         self.workspace = workspace
         self.workspaceID = id
         self.device = device
+        startAppleServices(workspace, id: id, device: device)
         systemGrant = UserDefaults.standard.string(forKey:systemKey).flatMap(UUID.init(uuidString:))
         waitingForHostProof = workspace.isLocalMode
         let generation = epoch
@@ -117,6 +121,26 @@ final class DeviceSession {
                 try? await Task.sleep(for:.seconds(4))
             }
         }
+    }
+
+    private func startAppleServices(_ workspace: Workspace, id: UUID, device: UUID) {
+        guard let client = try? workspace.authenticated(), client.credential?.deviceID == device,
+              client.requests != nil else { return }
+        apple = AppleDesktopBridge(workspace: id, device: device,
+            registry: AppleServiceRegistry(AppleDesktopAdapters.make()),
+            connected: { [weak workspace] in
+                guard let workspace, !workspace.isConnectionBusy, workspace.currentWorkspaceID == id,
+                      workspace.deviceID == device, let active = try? workspace.authenticated() else { return false }
+                return client.belongsToSameLease(as: active)
+            }, send: { request in
+                do { return try await client.post(["apple-bridge"], body: request) }
+                catch ServerError.response(404, _), ServerError.response(426, _) {
+                    throw AppleDesktopBridge.TransportFailure.incompatible
+                } catch ServerError.response(409, _) {
+                    throw AppleDesktopBridge.TransportFailure.staleSession
+                }
+            })
+        apple?.start()
     }
 
     // Give a cold local registration a bounded head start. The message itself carries
