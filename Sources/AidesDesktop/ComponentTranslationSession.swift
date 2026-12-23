@@ -56,7 +56,7 @@ final class TranslationSession {
         } == true
     }
 
-    func label(_ key: String) -> String { page.copy.message("translator." + key) ?? "—" }
+    func label(_ key: String) -> String { page.copy.message("ui.translator." + key) ?? "—" }
     var current: Bool {
         !closed && client.epoch == epoch && connected() && client.areaEnabled &&
             client.bindings.contains(binding) && !client.pagePresentation(binding).needsReview
@@ -236,9 +236,13 @@ final class TranslationSession {
                     await client.refresh(force:true)
                     return
                 }
-                guard !stopping else { return }
-                if saving || running != nil { unconfirmed() }
-                else { message = L10n.error(error.localizedDescription) }
+                guard !stopping, !uncertain, message == nil else { return }
+                if let running {
+                    let status = await client.confirmedStatus(of:running,for:binding)
+                    guard current else { close(); return }
+                    if status != "failed" && status != "denied" { unconfirmed(); return }
+                } else if saving { unconfirmed(); return }
+                message = L10n.error(error.localizedDescription)
             }
         }
     }
@@ -250,6 +254,7 @@ final class TranslationSession {
     private func call(_ operation: String, _ input: ComponentJSON) async throws -> ComponentJSON {
         guard current, !stopping, permits(operation) else { throw ComponentPage.Invalid.unsupported }
         let model = operation.hasPrefix("translate-")
+        guard !model || self.input == input else { throw ComponentPage.Invalid.missingValue }
         let id = ComponentJSON.string(UUID().uuidString)
         var response = try await client.pageRequest("invoke",binding:binding,fields:[
             "source":.string(operation),"operation":.string(operation),"readOnly":.bool(false),
@@ -280,6 +285,7 @@ final class TranslationSession {
             if response.text("status") == "unknown" { unconfirmed() }
             throw ServerError.invalidResponse
         }
+        if operation == "save-copy", data["receipt"] != id { throw ServerError.invalidResponse }
         return data
     }
 }
