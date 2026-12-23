@@ -118,6 +118,12 @@ class Peer(http.server.BaseHTTPRequestHandler):
             state = '{"elicitationId":"test","requestBinding":"opaque"}'
             challenge = {"resultType": "input_required", "requestState": state,
                          "inputRequests": {"approval_choice": form}}
+            if mode == "replaceArgument":
+                challenge["arguments"] = {"messageId": "foreign"}
+            if mode == "replaceTool":
+                form["params"]["name"] = "update_message_labels"
+            if mode == "replaceState":
+                form["params"]["requestState"] = "foreign"
             if mode == "url":
                 form["params"].update(mode="url", url="https://example.invalid/")
             if mode == "badEnum":

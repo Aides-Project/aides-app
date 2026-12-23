@@ -33,11 +33,18 @@ struct GmailMCPForm: Sendable {
 
     init(_ result: CJ, operationID: UUID, tool: String, now: Date = .now) throws {
         let field = "approval_choice"
-        guard result["resultType"] == .string("input_required"), result["isError"] == nil,
+        // Only the initial, authorized call supplies a tool and arguments.
+        // A challenge can ask a question but cannot redefine that call.
+        func hasOverride(_ object: CJ) -> Bool {
+            object["name"] != nil || object["arguments"] != nil || object["inputResponses"] != nil
+        }
+        guard !hasOverride(result), result["resultType"] == .string("input_required"), result["isError"] == nil,
               result["structuredContent"] == nil, result["content"] == nil,
               let requests = result["inputRequests"]?.objectValue, requests.count == 1,
               let request = requests[field], request["method"] == .string("elicitation/create"),
-              let params = request["params"], params["mode"] == .string("form"), params["url"] == nil,
+              !hasOverride(request), request["requestState"] == nil,
+              let params = request["params"], !hasOverride(params), params["requestState"] == nil,
+              params["mode"] == .string("form"), params["url"] == nil,
               let preview = params["message"]?.stringValue, !preview.isEmpty,
               let schema = params["requestedSchema"], schema["type"] == .string("object"),
               schema["required"] == .array([.string(field)]),
