@@ -12,6 +12,7 @@ final class AppleServiceRegistry {
     private var active: [String: UUID] = [:]
     private var delivered: [UUID: Date] = [:]
     private var recent: [String: [ContinuousClock.Instant]] = [:]
+    private var probing = Set<String>()
     private var disconnected = false
 
     init(_ services: [any AppleServiceAdapter],
@@ -38,13 +39,38 @@ final class AppleServiceRegistry {
     var interaction: AppleSession { session() }
 
     func capabilities() async throws -> AppleCapabilities {
-        var services: [AppleServiceStatus] = []
-        for key in adapters.keys.sorted() {
-            try Task.checkCancellation()
-            guard !disconnected else { throw AppleFailure.revoked }
-            services.append(await status(key))
-        }
         guard !disconnected else { throw AppleFailure.revoked }
+        // Application discovery can cross process boundaries. One stalled app
+        // must not starve registration or the other services on this Mac.
+        let (stream, sink) = AsyncStream.makeStream(of: AppleServiceStatus.self)
+        var reports = [String: AppleServiceStatus]()
+        var tasks = [Task<Void, Never>]()
+        for key in adapters.keys.sorted() where probing.insert(key).inserted {
+            tasks.append(Task { [weak self] in
+                guard let self else { return }
+                defer { self.probing.remove(key) }
+                guard !Task.isCancelled, !self.disconnected else { return }
+                sink.yield(await self.status(key))
+            })
+        }
+        let timeout = Task {
+            try? await Task.sleep(for: .seconds(2))
+            sink.finish()
+        }
+        defer {
+            sink.finish()
+            timeout.cancel()
+            tasks.forEach { $0.cancel() }
+        }
+        if !tasks.isEmpty {
+            for await report in stream {
+                reports[report.profile] = report
+                if reports.count == tasks.count { break }
+            }
+        }
+        try Task.checkCancellation()
+        guard !disconnected else { throw AppleFailure.revoked }
+        let services = adapters.keys.sorted().map { reports[$0] ?? AppleServiceStatus(profile: $0, access: .unavailable) }
         let os = ProcessInfo.processInfo.operatingSystemVersion
         return AppleCapabilities(os: "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)",
                                  version: AidesVersion.current, session: session(), services: services)

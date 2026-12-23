@@ -9,6 +9,7 @@ final class AppleAdapterProbe: AppleServiceAdapter {
     var access: AppleAccess = .authorized
     var operations: [String] = ["get", "create", "list"]
     var probes = 0
+    var delay: Duration?
     var selections = [[String]]()
     var calls = [AppleServiceRequest]()
     var selection = AppleSourceSelection(resourceID: "opaque", label: "Sample")
@@ -18,6 +19,7 @@ final class AppleAdapterProbe: AppleServiceAdapter {
     init(_ profile: String = "apple.calendar") { self.profile = profile }
     func status() async -> AppleServiceStatus {
         probes += 1
+        if let delay { try? await Task.sleep(for: delay) }
         return AppleServiceStatus(profile: profile, access: access, version: "3.0", operations: operations)
     }
     func selectSource(_ request: AppleSourceRequest) async throws -> AppleSourceSelection {
@@ -56,6 +58,24 @@ struct AppleServiceRegistryTests {
         await adapter.invoke(call, workspace: workspace, device: device, expires: .now.addingTimeInterval(30)) {}
     }
 
+    /// Exercise the actual WindowServer session without requesting TCC or
+    /// opening any user resource. Set the expected state before the run.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_APPLE_EXPECT_SESSION"] != nil))
+    func nativeWindowServerStateGatesTheSyntheticService() async throws {
+        let expected = try #require(AppleSession(rawValue:
+            ProcessInfo.processInfo.environment["AIDES_APPLE_EXPECT_SESSION"] ?? ""))
+        let native = AppleServiceRegistry([probe], permits: { _, _ in true })
+        #expect(try await native.capabilities().session == expected)
+        let result = await run(native, make())
+        switch expected {
+        case .interactive: #expect(result.value == .object([:]))
+        case .locked: #expect(result.failure == .locked)
+        case .headless: #expect(result.failure == .headless)
+        }
+        #expect(probe.calls.count == (expected == .interactive ? 1 : 0))
+        #expect(probe.selections.isEmpty)
+    }
+
     @Test func reportsOnlySupportedAndSignedOperationsWithoutPromptingOrReading() async throws {
         probe.operations = ["list", "create", "create", "forged"]
         let services = AppleServiceRegistry([probe, AppleAdapterProbe("apple.forged")],
@@ -71,6 +91,17 @@ struct AppleServiceRegistryTests {
         let duplicate = AppleServiceRegistry([probe, probe])
         #expect(try await duplicate.capabilities().services.isEmpty)
         #expect(probe.probes == 1 && probe.calls.isEmpty && probe.selections.isEmpty)
+    }
+
+    @Test func stalledDiscoveryCannotBlockUnrelatedServices() async throws {
+        let slow = AppleAdapterProbe("apple.dictionary")
+        slow.operations = ["lookup"]
+        slow.delay = .seconds(15)
+        let registry = AppleServiceRegistry([slow, probe], session: { .interactive }, permits: { _, _ in true })
+        let caps = try await registry.capabilities()
+        #expect(caps.services.first { $0.profile == slow.profile }?.access == .unavailable)
+        #expect(caps.services.first { $0.profile == probe.profile }?.access == .authorized)
+        #expect(await run(registry, make()).value == .object([:]))
     }
 
     @Test func rejectsReplaysCrossDeviceAndUnscopedWork() async throws {
