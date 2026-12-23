@@ -1,6 +1,25 @@
 import AidesCore
 import Foundation
 
+extension ComponentPage {
+    /// Use only the current host-projected source and operation. Never derive
+    /// a profile from a page name, a result field or an untrusted response.
+    func resultLabels(for node: ComponentJSON, actionID: String?, connector: ComponentJSON?) -> [String:[String]] {
+        guard localized, node.text("type") == "result", let actionID, node.text("action") == actionID,
+              let operation = action(actionID)?["operation"]?.stringValue,
+              let connector, connector.flag("enabled"), connector.strings("resources").contains("apple"),
+              connector.strings("operations").contains(operation), let source = connector["apple"],
+              let revision = source["revision"]?.intValue, connector["version"]?.intValue == revision,
+              source.strings("actions").contains(operation),
+              let route = AppleRoute.resolve(profile:source.text("profile"), operation:operation),
+              route.callers.contains("view") else { return [:] }
+        if route.profile == "apple.numbers" {
+            guard node.text("itemsKey") == "cells" else { return [:] }
+        } else if node["itemsKey"] != nil { return [:] }
+        return route.resultLabels
+    }
+}
+
 struct PageColumn {
     let key: String
     let spec: ComponentJSON
@@ -14,7 +33,8 @@ struct PageColumn {
     var format: String { spec.text("format") }
     var numeric: Bool { ["decimal","currency","percent"].contains(format) }
 
-    init(_ key: String, in node: ComponentJSON, page: ComponentPage, drive: ComponentDriveActions? = nil) {
+    init(_ key: String, in node: ComponentJSON, page: ComponentPage, drive: ComponentDriveActions? = nil,
+         resultLabels: [String:[String]] = [:]) {
         self.key = key
         spec = node["columns"]?[key] ?? .null
         label = page.localize(spec["label"]?.stringValue ?? key)
@@ -22,6 +42,11 @@ struct PageColumn {
         // An explicit editor mapping translates only fixed option labels.
         // Identifiers and raw data remain unchanged for operations and review.
         var lookup = drive?.labels(for:key,copy:page.copy) ?? [:]
+        if let entries = resultLabels[key], let messages {
+            for entry in entries {
+                lookup[entry] = messages.message("ui." + key + "." + entry)
+            }
+        }
         if let editor = node.items("children").first(where:{ $0.text("initialField") == key }) {
             for (value, label) in zip(editor.strings("options"),editor.strings("optionLabels")) {
                 lookup[value] = page.localize(label)
@@ -79,7 +104,11 @@ struct PageColumn {
             formatter.timeStyle = .short
             return formatter.string(from: date) + (utc ? " UTC" : "")
         }
-        if case let .bool(flag) = value { return flag ? L10n.text("Yes") : L10n.text("No") }
+        if case let .bool(flag) = value {
+            let fallback = flag ? "Yes" : "No"
+            if let messages { return messages.message(flag ? "ui.bool.true" : "ui.bool.false") ?? fallback }
+            return flag ? L10n.text("Yes") : L10n.text("No")
+        }
         return text
     }
 }
