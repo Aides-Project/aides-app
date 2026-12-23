@@ -45,7 +45,8 @@ package enum NativePresentation {
         func visit(_ node: ComponentJSON, _ depth: Int) throws {
             count += 1
             guard depth <= 8, count <= 200, let body = node.objectValue, Set(body.keys).isSubset(of: allowed),
-                  let type = node["type"]?.stringValue, controls.contains(type) || (interactive && (inputs.contains(type) || ["badge","tag","progress"].contains(type))) || (modern && ["result","sheet","binding"].contains(type)) else { throw invalid }
+                  let type = node["type"]?.stringValue, controls.contains(type) || type == "map" || (interactive && (inputs.contains(type) || ["badge","tag","progress"].contains(type))) || (modern && ["result","sheet","binding"].contains(type)) else { throw invalid }
+            if type == "map" { try MapControl.validate(node, page: page) }
             if let children = node["children"] {
                 guard let items = children.arrayValue else { throw invalid }
                 for item in items { try visit(item, depth + 1) }
