@@ -172,7 +172,7 @@ struct AutomationRule: Codable, Sendable {
     }
 
     func due(in state: ServerState, now: Int) -> Bool {
-        guard enabled, state.componentsEnabled(area), current == nil, spent < budget else { return false }
+        guard enabled, state.componentsEnabled(area), state.connectionEnabled(for: binding), current == nil, spent < budget else { return false }
         if trigger == .record { return false }
         if let retryAfter, now < retryAfter { return false }
         if let throttle = syncThrottle(in: state), now < throttle { return false }
@@ -278,7 +278,7 @@ extension ServerState {
             result["target"] = .id(rule.notificationDevice)
             result["preview"] = rule.notification.map { .bool($0.preview) }
         }
-        if rule.enabled && !componentsEnabled(rule.area) {
+        if rule.enabled && (!componentsEnabled(rule.area) || !connectionEnabled(for: rule.binding)) {
             result["enabled"] = .bool(false)
             result["status"] = .string("paused")
         } else if rule.enabled {

@@ -68,6 +68,31 @@ private struct ResourceFixture {
 }
 
 struct ComponentResourceChoiceTests {
+    @Test func connectionPauseStopsNewAndPendingChoicesAcrossResume() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let fixture = try await ResourceFixture(f, directory: true)
+        var state = await f.service.store.snapshot()
+        let id = UUID()
+        state.components.connections[id] = .object(["id":.id(id), "installation":try #require(fixture.binding["installation"]),
+                                                   "entry":.string("source"), "name":.string("Test")])
+        state.reconcileAccounts()
+        let payload = CJ.object(fixture.start.merging(["connection":.id(id)]) { _,new in new })
+        let choice = try ResourceChoice(payload, device:f.peer, state:state)
+        try choice.check(state)
+        state.context.resourceChoices[choice.id] = choice
+        let account = try #require(state.accounts.links[id]?.account)
+        _ = try state.setAccountPaused(true,account:account,connection:nil,host:f.service.host,providers:[:])
+        #expect(state.context.resourceChoices[choice.id] == nil)
+        #expect(throws: (any Error).self) { try choice.check(state) }
+        #expect(throws: (any Error).self) { try ResourceChoice(payload,device:f.peer,state:state) }
+        // Simulate a successful revalidation of this synthetic connection.
+        state.accounts.identities[account]?.paused = false
+        let fresh = try ResourceChoice(payload,device:f.peer,state:state)
+        try fresh.check(state)
+        #expect(throws: (any Error).self) { try choice.check(state) }
+    }
+
     @Test(arguments: [true, false])
     func legacyHandoffRequiresCurrentProvedHost(directory: Bool) async throws {
         let f = try await OperationFixture()

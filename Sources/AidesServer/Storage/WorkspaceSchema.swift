@@ -80,17 +80,26 @@ extension ServerState: WorkspaceMigration {
     static func migrate(_ payload: Data, rows: [String: Data]) throws -> Data? {
         let old: Data
         if let version = try AppJSON.decoder().decode(Header.self, from: payload).schemaVersion {
-            if version == 3 { return nil }
-            guard version == 2 else { throw StorageError("Unsupported Aides workspace version.") }
+            if version == Self.currentSchema { return nil }
+            guard version == 2 || version == 3 else { throw StorageError("Unsupported Aides workspace version.") }
             old = payload
         } else { old = try V1Upgrade(payload, rows: rows).encoded() }
-        guard var root = try JSONSerialization.jsonObject(with:old) as? [String:Any], root["components"] == nil else {
-            throw StorageError("Invalid prototype workspace.")
+        guard var root = try JSONSerialization.jsonObject(with:old) as? [String:Any],
+              root["accounts"] == nil, root["accountRetirements"] == nil else {
+            throw StorageError("Invalid legacy workspace.")
         }
-        root["components"] = try JSONSerialization.jsonObject(with:AppJSON.encoder().encode(ComponentWorkspace()))
+        let prototype = root["schemaVersion"] as? Int == 2
+        if prototype {
+            guard root["components"] == nil else { throw StorageError("Invalid prototype workspace.") }
+            root["components"] = try JSONSerialization.jsonObject(with:AppJSON.encoder().encode(ComponentWorkspace()))
+        }
+        root["accounts"] = try JSONSerialization.jsonObject(with:AppJSON.encoder().encode(WorkspaceAccounts()))
         var result = try AppJSON.decoder().decode(ServerState.self,from:JSONSerialization.data(withJSONObject:root))
-        try result.quarantinePrototype()
-        result.schemaVersion = 3
+        if prototype { try result.quarantinePrototype() }
+        // Old hosts reject version 4. They cannot discard pause or revocation
+        // state by opening this database and writing an earlier schema.
+        result.indexLegacyMailScopes()
+        try result.migrateAccounts()
         return try AppJSON.encoder().encode(result)
     }
 

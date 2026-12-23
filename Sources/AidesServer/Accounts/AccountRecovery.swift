@@ -1,0 +1,86 @@
+import AidesCore
+import Foundation
+
+/// A record of *prior* choices, never an authorization. Keep the original
+/// credential-free connection row and pin settings instead of duplicating
+/// configuration, resource paths, provider data, or credential envelopes.
+struct AccountRecovery: Codable, Sendable {
+    struct Choice: Codable, Sendable, Equatable {
+        let id: UUID
+        let area: UUID
+        let version: Int
+        let enabled: Bool
+        let digest: String
+        let pages: [UUID: Int]
+
+        private static func fingerprint(_ binding: ComponentBinding, state: ServerState) throws -> String {
+            var normalized = binding
+            normalized.enabled = false
+            normalized.version = 0
+            normalized.generation = nil
+            let fields = [try CJ.encoding(normalized),state.components.settings[binding.id] ?? .null]
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            return LocalImport.digest(try encoder.encode(fields))
+        }
+
+        init(_ binding: ComponentBinding, state: ServerState) throws {
+            id = binding.id
+            area = binding.area
+            version = binding.version
+            enabled = binding.enabled
+            digest = try Self.fingerprint(binding,state:state)
+            var dependents = [UUID:Int]()
+            for page in state.bindings ?? [] where [.view,.widget].contains(page.kind) && page.enabled {
+                guard page.area == binding.area, page.component == binding.component,
+                      state.components.settings[page.id]?["connector"]?.uuid == binding.id,
+                      state.components.settings[page.id]?["connectorVersion"]?.intValue == binding.version else { continue }
+                dependents[page.id] = page.version
+            }
+            pages = dependents
+        }
+
+        /// Retirement increments the binding version exactly once. Reject
+        /// intervening edits even if they re-created an identical display name.
+        func matches(_ binding: ComponentBinding, state: ServerState) -> Bool {
+            binding.id == id && binding.area == area && !binding.enabled && version < Int.max &&
+                binding.version == version + 1 && (try? Self.fingerprint(binding,state:state)) == digest
+        }
+    }
+
+    let row: CJ
+    let installationGeneration: UUID?
+    let choices: [Choice]
+    var replacement: UUID?
+
+    init(_ connection: UUID, state: ServerState) throws {
+        guard let source = state.components.connections[connection],
+              source["id"]?.uuid == connection,
+              let installation = source["installation"]?.uuid else { throw ComponentAdapterError.denied }
+        row = source
+        installationGeneration = state.installed?[installation.uuidString]?.generation
+        choices = try (state.bindings ?? []).compactMap { binding in
+            guard binding.kind == .connector, binding.component == installation.uuidString,
+                  state.components.settings[binding.id]?["connection"]?.uuid == connection else { return nil }
+            return try Choice(binding,state:state)
+        }
+    }
+
+    init(from value: CJ) throws {
+        self = try JSONDecoder().decode(Self.self,from:JSONEncoder().encode(value))
+    }
+
+    /// If the grant shrank, keep only bindings whose complete operation set
+    /// still fits. Do not silently rewrite an authorized read/write binding.
+    static func permits(_ operation: CJ, old: Set<String>, new: Set<String>, agent: Bool) -> Bool {
+        guard !old.isSubset(of:new) else { return true }
+        guard let execution = operation["execution"], execution["adapter"] == .string("host") else { return false }
+        if execution["capability"] == .string("account") { return true }
+        guard let name = operation["id"]?.stringValue, let profile = execution["profile"]?["id"]?.stringValue else { return false }
+        let routes = ServiceHost.adapters.flatMap { $0.routes }.filter { $0.profile == profile && $0.operation == name }
+        guard routes.count == 1, let route = routes.first, !route.scopes.isEmpty,
+              route.scopes.isSubset(of:new), route.optionalScopes.intersection(old).isSubset(of:new)
+        else { return false }
+        return !agent || old.filter { $0.hasSuffix(".agent") }.allSatisfy(new.contains)
+    }
+}

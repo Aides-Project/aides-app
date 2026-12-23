@@ -31,6 +31,7 @@ struct ContextRows: Sendable {
     // The old picker protocol has no issuer identity, so reject staging
     // files created before this process or the last host transition.
     var resourceHandoffFloor = Date.now
+    var connectionHandoffFloors = [UUID:Date]()
     var replyRevision: Int?
     var transitions: (revision: Int, indices: Set<Int>)?
     var titleChange: (revision: Int, chatID: UUID, origin: UUID)?
@@ -127,6 +128,7 @@ extension ServerState: WorkspaceRows {
         }
         guard externalCatalog == nil else { throw StorageError("Missing component catalog.") }
         guard !components.datasets.values.contains(where: { $0.externalRecords != nil }) else { throw StorageError("Missing dataset row.") }
+        try validateAccounts()
         try validateReviewCalls()
         try validateRuns()
         var consumed: [UUID: Int] = [:]

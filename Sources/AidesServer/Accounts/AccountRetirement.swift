@@ -1,0 +1,173 @@
+import AidesCore
+import Foundation
+
+/// A plan computed entirely from the locked workspace state. The client gets
+/// counts and display labels only, never a service principal, endpoint or key.
+struct AccountRetirement {
+    let ids: [UUID]
+    let bindings: Set<UUID>
+    let impact: [String:CJ]
+    let stamp: String
+
+    init(_ scope: RetirementScope, in state: ServerState) throws {
+        guard scope.workspace == state.workspaceID, scope.revision == state.contextRevision,
+              let identity = state.accounts.identities[scope.identity], identity.id == scope.identity
+        else { throw ComponentAdapterError.conflict }
+        let selected = scope.selection ?? state.accounts.links.compactMap {
+            $0.value.account == scope.identity ? $0.key : nil
+        }.sorted()
+        guard !selected.isEmpty else { throw ComponentAdapterError.conflict }
+        let targets = Set(selected)
+        let cleanup = try state.accountCleanupImpact(targets, removing:scope.removing)
+        var evidence = [try CJ.encoding(identity), cleanup]
+        var components: [UUID:String] = [:]
+        var oauth = 0, manual = 0
+        for id in selected {
+            guard let link = state.accounts.links[id], link.account == scope.identity,
+                  let row = state.components.connections[id] ?? link.recovery?["row"],
+                  row["id"]?.uuid == id, let installation = row["installation"]?.uuid,
+                  row["workspace"] == nil || row["workspace"]?.uuid == scope.workspace
+            else { throw ComponentAdapterError.conflict }
+            let package = state.installed?[installation.uuidString]
+            components[installation] = package?.manifest.name ?? row["entry"]?.text
+            evidence.append(.array([.id(id), try .encoding(link), row, package?.generation.map(CJ.id) ?? .null]))
+            if state.components.connections[id] != nil {
+                if row["method"] == .string("oauth") { oauth += 1 } else { manual += 1 }
+            }
+        }
+        // Do not follow stale recovery IDs. A binding may since have been
+        // explicitly assigned to another principal.
+        let affected = (state.bindings ?? []).filter {
+            $0.kind == .connector && state.components.settings[$0.id]?["connection"]?.uuid.map(targets.contains) == true
+        }
+        let bindingIDs = Set(affected.map(\.id))
+        let areas = Set(affected.map(\.area))
+        for binding in affected {
+            evidence.append(.array([try .encoding(binding), state.components.settings[binding.id] ?? .null]))
+        }
+        let plans = state.components.rules.filter { $0.value["binding"]?.uuid.map(bindingIDs.contains) == true }
+        for key in plans.keys.sorted() {
+            evidence.append(.array([.id(key), plans[key] ?? .null]))
+        }
+        var fields = cleanup.objectValue ?? [:]
+        fields["revision"] = nil
+        fields["connections"] = .int(selected.count)
+        fields["components"] = .array(components.values.sorted().map(CJ.string))
+        fields["areas"] = .array(areas.map { id in
+            state.app.areas.first { $0.id == id }?.name ?? String(id.uuidString.prefix(8))
+        }.sorted().map(CJ.string))
+        fields["bindings"] = .int(bindingIDs.count)
+        fields["plans"] = .int(plans.count)
+        fields["oauth"] = .int(oauth)
+        fields["manual"] = .int(manual)
+        evidence.append(.object(fields))
+        ids = selected
+        bindings = bindingIDs
+        impact = fields
+        stamp = try TaskBasis.fingerprint(evidence)
+    }
+}
+
+/// An OAuth secret can be used once for cleanup by the approved provider.
+/// It never enters the confirmation ticket, database, response or retry log.
+struct RetiredOAuthGrant: Sendable {
+    let account: HostAccount
+    let prior: HostAccountSecret?
+}
+
+extension ServerState {
+    func retirementReceipts() throws -> [RetirementReceipt] {
+        try (accountRetirements ?? [:]).map {
+            try RetirementReceipt.decode($0.value, id:$0.key)
+        }.sorted { $0.revision > $1.revision }
+    }
+
+    mutating func saveRetirement(_ receipt: RetirementReceipt) throws {
+        if accountRetirements == nil { accountRetirements = [:] }
+        accountRetirements?[receipt.id] = try .encoding(receipt)
+        // Bound completed history. Unresolved cleanup must survive both
+        // removal of the identity and further unrelated account activity.
+        if (accountRetirements?.count ?? 0) > 64 {
+            for old in try retirementReceipts().filter({ $0.pending.isEmpty }).dropFirst(64) {
+                accountRetirements?[old.id] = nil
+            }
+        }
+    }
+
+    mutating func commitRetirement(_ plan: AccountRetirement, scope: RetirementScope, id: UUID,
+                                   vault: HostAccountVault) throws -> ([RetiredOAuthGrant], Set<UUID>) {
+        try editContext(scope.revision, device:scope.device)
+        var grants: [RetiredOAuthGrant] = []
+        var receipt = RetirementReceipt(id:id, scopeDigest:try TaskBasis.fingerprint(scope),
+            revision:scope.revision, removing:scope.removing, pending:[], results:[])
+        let ids = Set(plan.ids)
+        // Fence stale pages, running writes and pending agent decisions before
+        // recording the page versions eligible for later, explicit recovery.
+        let revoked = try stopConnectionWork(ids)
+        if !scope.removing {
+            for key in plan.ids where components.connections[key] != nil {
+                try captureAccountRecovery(key)
+            }
+        }
+        try purgeAccountContent(ids, removing:scope.removing)
+        for key in plan.ids {
+            var status = "notRequested"
+            if let row = components.connections[key] {
+                let generation = row["generation"]?.uuid ?? row["httpGeneration"]?.uuid
+                if generation == nil {
+                    guard row["generation"] == nil, row["httpGeneration"] == nil,
+                          row["method"] == nil, row["owner"] == nil else { throw ComponentAdapterError.invalid }
+                }
+                receipt.pending.append(.init(generation:generation ?? key, legacy:generation == nil))
+                if row["method"] == .string("oauth") {
+                    let account = try HostAccount.decode(row)
+                    grants.append(.init(account:account, prior:try? vault.read(account)))
+                    status = "unconfirmed"
+                } else { status = "manual" }
+                retireAccount(key)
+            }
+            receipt.results.append(.init(connection:key, provider:status))
+            if scope.removing {
+                accounts.links[key] = nil
+            } else if accounts.links[key]?.status != .disconnected {
+                accounts.links[key]?.status = .disconnected
+                accounts.links[key]?.paused = false
+                accounts.links[key]?.generation = UUID()
+                accounts.links[key]?.suspension = nil
+            }
+        }
+        if scope.removing {
+            detach(plan.bindings)
+            bindings?.removeAll { plan.bindings.contains($0.id) }
+            if !accounts.links.values.contains(where: { $0.account == scope.identity }) {
+                accounts.identities[scope.identity] = nil
+            }
+        }
+        // Also invalidate pending browser selections of this identity.
+        accounts.identities[scope.identity]?.generation = UUID()
+        try saveRetirement(receipt)
+        return (grants, revoked)
+    }
+
+    /// Always after publication. A failed transaction can leave a pending
+    /// unlink for a now-missing file. Vault removal treats absence as success.
+    mutating func cleanRetirement(_ id: UUID, vault: HostAccountVault) throws -> RetirementReceipt {
+        guard let row = accountRetirements?[id] else { throw ComponentAdapterError.conflict }
+        var receipt = try RetirementReceipt.decode(row, id:id)
+        let live = Set(components.connections.values.compactMap { $0["generation"]?.uuid ?? $0["httpGeneration"]?.uuid })
+        // The legacy HTTP namespace also contained cloud model credentials.
+        // A stale or damaged record must never unlink another subsystem's key.
+        var protected = Set(app.models.map(\.id))
+        protected.formUnion(components.connections.keys)
+        if let cloudCredentialIDs { protected.formUnion(cloudCredentialIDs.values) }
+        receipt.pending = receipt.pending.filter { residue in
+            if (residue.legacy ? protected : live).contains(residue.generation) { return true }
+            do {
+                try vault.remove(residue.generation, legacy:residue.legacy)
+                return false
+            } catch { return true }
+        }
+        try saveRetirement(receipt)
+        return receipt
+    }
+}

@@ -28,6 +28,7 @@ extension HostRequest {
     func account() async throws -> HostAccount {
         try await check()
         let state = await store.snapshot()
+        try checkConnectionLease(in: state)
         guard let declaration = operation["connection"], let id = settings["connection"]?.uuid,
               let row = state.components.connections[id],
               state.components.settings[binding.id] == settings,
@@ -64,13 +65,15 @@ extension HostRequest {
     /// timeout, an individual resource denial or an unknown mutation result.
     func invalidateAccount(_ principal: HostAccount) async throws {
         guard let host, try await account() == principal else { throw ComponentAdapterError.denied }
-        try await store.update { state in
+        let operations = try await store.update { state in
+            try self.checkConnectionLease(in:state)
             guard state.components.connections[principal.id] == (try CJ.encoding(principal)) else {
                 throw ComponentAdapterError.conflict
             }
             try state.editContext(state.contextRevision ?? 0,device:device)
-            state.retireAccount(principal.id)
+            return try state.requireReauthorization(principal.id,retired:true)
         }
+        await ServiceApprovals.shared.invalidate(store,operations:operations)
         try HostAccountVault(host:host).remove(principal.generation)
     }
 }
@@ -80,6 +83,9 @@ extension ServerState {
     /// custody only. The actual service must still validate the remote grant.
     func accountStatus(_ id: UUID, host: Host, device: UUID, provider: OAuthProvider?) throws -> CJ {
         guard let row = components.connections[id], row["id"]?.uuid == id else { throw ComponentAdapterError.denied }
+        guard accountState(id) == .active else {
+            return .object(["status":.string(accountState(id).rawValue), "canRotate":.bool(false)])
+        }
         let vault = HostAccountVault(host:host)
         let status: String
         let canRotate: Bool
@@ -123,6 +129,11 @@ extension ServerState {
     }
 
     func checkConnection(_ row: CJ, id: UUID, operation: CJ, definition: CJ) throws {
+        if operation["execution"]?["capability"] == .string("account") {
+            _ = try connectionEpoch(id)
+        } else {
+            try requireActiveConnection(id)
+        }
         guard let declaration = operation["connection"] else { return }
         let host = operation["execution"]?["adapter"] == .string("host")
         if row["generation"] == nil && !host {
@@ -149,9 +160,8 @@ extension ServerState {
     /// Rotate and disconnect invalidate every dependent lease in the same
     /// commit. Preserve unrelated Areas, user datasets and delivery receipts.
     mutating func retireAccount(_ id: UUID) {
-        if components.connections[id]?["declaration"] == .string("gmail") { components.mail?.forgetGmail(id) }
+        purgeConnectionContent([id])
         components.connections[id] = nil
-        components.syncThrottle?[id] = nil
         let affected = Set((bindings ?? []).filter {
             $0.kind == .connector && components.settings[$0.id]?["connection"]?.uuid == id
         }.map(\.id))

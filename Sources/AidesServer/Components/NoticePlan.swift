@@ -98,7 +98,7 @@ extension ServerState {
     }
 
     func noticeDue(_ rule:AutomationRule, now:Int) -> Bool {
-        guard let plan = rule.notification, rule.enabled, componentsEnabled(rule.area) else { return false }
+        guard let plan = rule.notification, rule.enabled, componentsEnabled(rule.area), connectionEnabled(for: rule.binding) else { return false }
         guard (try? rule.validate(self)) != nil, let grant = try? activeBinding(rule.binding),
               let dataset = try? grantedDataset(grant,execution:plan.execution) else { return true }
         return plan.revision != dataset.revision || (plan.next ?? Int.max) <= now ||

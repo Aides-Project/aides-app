@@ -26,6 +26,7 @@ struct ComponentStorageForm: View {
     let oauthScopes: [String]
     @Binding var draft: ComponentAccountDraft
     @Binding var secret: String
+    var verifiesIdentity = false
 
     var body: some View {
         Section {
@@ -65,10 +66,15 @@ struct ComponentStorageForm: View {
             Text(L10n.text("OneDrive sign-in is unavailable on this host. A registered Microsoft client is required."))
                 .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
         }
-        TextField("",text:$draft.subject,prompt:Text(verbatim:"tenant-uuid:user-id"))
-            .desktopInput(label:L10n.text("Microsoft tenant ID and user ID"))
-        Text(L10n.text("Enter the lowercase tenant UUID, a colon and the Graph user ID. Sign in with that same account."))
-            .desktopUIFont(.caption).foregroundStyle(.secondary)
+        if verifiesIdentity {
+            Text(L10n.text("Aides will verify your Microsoft account after sign-in."))
+                .desktopUIFont(.caption).foregroundStyle(.secondary)
+        } else if oauthScopes.contains(profile.required) {
+            TextField("",text:$draft.subject,prompt:Text(verbatim:"tenant-uuid:user-id"))
+                .desktopInput(label:L10n.text("Microsoft tenant ID and user ID"))
+            Text(L10n.text("Enter the lowercase tenant UUID, a colon and the Graph user ID. Sign in with that same account."))
+                .desktopUIFont(.caption).foregroundStyle(.secondary)
+        }
     }
 
     @ViewBuilder private var webDAV: some View {
