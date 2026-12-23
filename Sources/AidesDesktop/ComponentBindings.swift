@@ -420,7 +420,7 @@ private struct ComponentBindingEditor: View {
                 ComponentFilePicker(local: workspace.isLocalMode, metricOnly: metricOnly,
                                     current: draft.value["fileSelections"] ?? .object([:]),
                                     choices: $fileChoices, error: $error, attachmentOperations: mail == nil ? nil : permitted,
-                                    storageRoles:storage.map { $0.acceptsResources(draft.value.strings("resources")) ? $0.fileRoles(selectedAccount) : [] },
+                                    storageRoles:TranslationSession.recognizes(connector) ? ["source","output"] : storage.map { $0.acceptsResources(draft.value.strings("resources")) ? $0.fileRoles(selectedAccount) : [] },
                                     logs: logs)
             }
             if gitAccess {

@@ -1,0 +1,409 @@
+import AidesCore
+import AppKit
+import SwiftUI
+
+struct ComponentTranslationPanel: View {
+    let workspace: Workspace
+    let client: ComponentClient
+    let binding: ComponentJSON
+    let alias: String
+    @ViewState private var session: TranslationSession?
+    @ViewState private var failure: String?
+    @ViewState private var showingSource = false
+    @ViewState private var reload = UUID()
+
+    private var connected: Bool {
+        workspace.isConnected && workspace.connectionError == nil && !workspace.hasPendingTransition
+    }
+
+    var body: some View {
+        VStack(alignment:.leading,spacing:14) {
+            HStack {
+                Text(verbatim:alias).desktopUIFont(.title2, weight:.semibold)
+                    .frame(maxWidth:.infinity,alignment:.leading)
+                Button { showingSource.toggle() } label: {
+                    Label(L10n.text("Source details"),systemImage:"info.circle")
+                }.labelStyle(.iconOnly).help(L10n.text("Source details"))
+                    .popover(isPresented:$showingSource) {
+                        Text(verbatim:client.pagePresentation(binding).label)
+                            .textSelection(.enabled).frame(width:320,alignment:.leading).padding(16)
+                    }
+            }
+            if !connected {
+                Text(L10n.text("Offline")).foregroundStyle(.secondary)
+            } else if let session, session.current {
+                ComponentTranslationForm(session:session)
+            } else if failure != nil || session != nil {
+                Text(failure ?? L10n.text("Permission denied.")).foregroundStyle(DesktopWarning())
+                Button(L10n.text("Reload")) { reload = UUID() }.buttonStyle(.desktopFlat)
+            } else {
+                ProgressView().controlSize(.small)
+            }
+        }
+        .task(id: connected ? reload : nil) {
+            clear()
+            guard connected else { return }
+            let epoch = client.epoch
+            let revision = workspace.workspaceResetRevision
+            let device = workspace.deviceID
+            do {
+                let response = try await client.pageRequest("page",binding:binding)
+                try Task.checkCancellation()
+                let item = client.installations.first { $0["id"] == binding["installation"] }
+                let page = try ComponentPage(response["page"] ?? .null,
+                    tables:item?["locales"]?.objectValue ?? [:], preferences:client.componentPreferences)
+                guard page.localized, page.sources.isEmpty, page.copy.tables["en"]?["ui.translator.scope"] != nil,
+                      client.epoch == epoch, client.usesTranslation(binding) else { throw ComponentPage.Invalid.unsupported }
+                let next = TranslationSession(client:client,binding:binding,page:page,app:{ [workspace] in workspace.state },
+                    connected:{ [workspace] in
+                        workspace.workspaceResetRevision == revision && workspace.deviceID == device &&
+                        workspace.isConnected && !workspace.hasPendingTransition && workspace.connectionError == nil
+                    })
+                guard next.permits("translate-text") || next.permits("translate-file") else {
+                    throw ComponentPagePresentation.ReviewRequired()
+                }
+                session = next
+            } catch {
+                if !Task.isCancelled { failure = L10n.error(error.localizedDescription) }
+            }
+        }
+        .onChange(of:workspace.workspaceResetRevision) { clear(); reload = UUID() }
+        .onChange(of:workspace.deviceID) { clear(); reload = UUID() }
+        .onDisappear { clear() }
+    }
+
+    private func clear() {
+        session?.close()
+        session = nil
+        failure = nil
+    }
+}
+
+struct ComponentTranslationForm: View {
+    @Bindable var session: TranslationSession
+    @Environment(\.desktopTypography) private var typography
+    @ViewState private var document = false
+    @ViewState private var discard = false
+    @ViewState private var narrow = false
+    @ViewState private var pageIndex = 0
+    private let pageSize = 24
+
+    private func label(_ key: String) -> String { session.label(key) }
+    private var draft: TranslationDraft { session.draft }
+    private var columns: AnyLayout {
+        narrow ? AnyLayout(VStackLayout(alignment:.leading,spacing:8)) :
+            AnyLayout(HStackLayout(alignment:.top,spacing:14))
+    }
+    private var locked: Bool { session.busy || session.uncertain }
+    private var mode: Binding<Bool> {
+        Binding(get:{ document },set:{ value in
+            guard document != value else { return }
+            document = value
+            session.clearSegments()
+            session.draft.file = nil
+            if !value { session.draft.segments = TranslationSegment.lines(draft.text) }
+            pageIndex = 0
+        })
+    }
+    var body: some View {
+        let breakpoint = max(470,typography.uiSize * 33)
+        VStack(alignment:.leading,spacing:14) {
+            if let note = session.page.copy.message("guide.privacy") {
+                Text(verbatim:note).desktopUIFont(.callout).foregroundStyle(.secondary)
+            }
+            if let result = session.result {
+                comparison(result)
+            } else {
+                VStack(alignment:.leading,spacing:12) {
+                    Picker(label("input"),selection:mode) {
+                        Text(label("text")).tag(false).disabled(!session.permits("translate-text"))
+                        Text(label("file")).tag(true).disabled(!session.permits("translate-file") || !session.permits("list-files"))
+                    }.pickerStyle(.segmented).labelsHidden().frame(maxWidth:360).accessibilityLabel(label("input"))
+                    if document { files } else { editor }
+                    if !draft.segments.isEmpty { selection }
+                    Divider()
+                    preferences
+                }.disabled(locked)
+            }
+            if let message = session.message {
+                Text(verbatim:message).foregroundStyle(DesktopWarning()).textSelection(.enabled)
+            }
+            if session.busy {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text(label("busy"))
+                    if !session.saving {
+                        Button(label("cancel")) { session.cancel() }.buttonStyle(.desktopFlat)
+                            .keyboardShortcut(.cancelAction).disabled(session.stopping)
+                    }
+                }
+            } else if session.result == nil || session.result?.retry.isEmpty == false {
+                send
+            }
+        }
+        .desktopUIFont(.body)
+        .frame(maxWidth:.infinity,alignment:.leading)
+        .onGeometryChange(for:Bool.self) { proxy in
+            proxy.size.width < breakpoint
+        } action: { narrow = $0 }
+        .onAppear { if !session.permits("translate-text") { document = true } }
+        .environment(\.layoutDirection,session.page.copy.direction)
+        .environment(\.locale,Locale(identifier:session.page.copy.languages.first ?? "en"))
+        .environment(\.openURL,OpenURLAction { _ in .discarded })
+        .accessibilityElement(children:.contain)
+        .accessibilityIdentifier("component-translation")
+        .sheet(isPresented:Binding(get:{ session.waiting != nil },set:{ showing in
+            if !showing, let item = session.waiting { session.decide(item,allow:false) }
+        })) {
+            if let review = session.waiting {
+                ComponentApprovalSheet(source:session.client.pagePresentation(session.binding).label,
+                    summary:review.text("summary"),detail:review["review"]) {
+                    session.decide(review,allow:$0 == true)
+                }.interactiveDismissDisabled()
+            }
+        }
+        .alert(label("discard"),isPresented:$discard) {
+            Button(label("cancel"),role:.cancel) {}
+            Button(label("reset"),role:.destructive) {
+                session.result = nil
+                session.message = nil
+                session.saved = nil
+                session.outputName = ""
+            }
+        }
+    }
+
+    private var editor: some View {
+        VStack(alignment:.leading,spacing:6) {
+            Text(label("input")).desktopUIFont(.headline)
+            TextEditor(text:Binding(get:{ draft.text },set:{ value in
+                session.draft.text = value
+                session.clearSegments()
+                session.draft.segments = TranslationSegment.lines(value)
+                pageIndex = 0
+            })).desktopContentFont().scrollContentBackground(.hidden)
+                .frame(height:max(100,typography.contentSize * 5)).desktopInput(.multiline)
+                .accessibilityLabel(label("input")).accessibilityIdentifier("translation-source")
+        }
+    }
+
+    @ViewBuilder private var files: some View {
+        if let note = session.page.copy.message("guide.copy") {
+            Text(verbatim:note).desktopUIFont(.callout).foregroundStyle(.secondary)
+        }
+        columns {
+            Button(label("list")) { session.browse(0) }.buttonStyle(.desktopFlat)
+            if session.offset > 0 {
+                Button(label("previous")) { session.browse(max(0,session.offset-100)) }.buttonStyle(.desktopFlat)
+            }
+            if let listing = session.listing, listing.flag("more"), let next = listing["offset"]?.intValue {
+                Button(label("next")) { session.browse(next) }.buttonStyle(.desktopFlat)
+            }
+        }
+        if session.listing != nil && session.files.isEmpty { Text(label("empty")).foregroundStyle(.secondary) }
+        if !session.files.isEmpty {
+            Picker(label("choose"),selection:Binding(get:{ draft.file?.text("handle") ?? "" },set:{ token in
+                session.clearSegments()
+                session.draft.file = session.files.first { $0.text("handle") == token }
+                pageIndex = 0
+            })) {
+                Text(label("choose")).tag("")
+                ForEach(session.files,id:\.translationHandle) { item in
+                    Text(verbatim:item.fieldName).tag(item.text("handle"))
+                }
+            }.desktopSelectionControl().labelsHidden().accessibilityLabel(label("choose"))
+            if draft.format == "pdf" {
+                field("pages",$session.draft.pages,prompt:"1,2").onChange(of:draft.pages) { session.clearSegments() }
+                Text(label("pdf")).desktopUIFont(.callout).foregroundStyle(.secondary)
+            }
+            Button(label("inspect")) { pageIndex = 0; session.inspect() }.buttonStyle(.desktopFlat)
+                .disabled(draft.file == nil || (draft.format == "pdf" && draft.pageNumbers == nil) ||
+                          !session.permits("inspect-" + draft.format))
+        }
+    }
+
+    @ViewBuilder private var selection: some View {
+        let rows = draft.segments
+        let selected = draft.selection
+        let bytes = selected.reduce(0) { $0 + $1.source.utf8.count }
+        let characters = selected.reduce(0) { $0 + $1.source.count }
+        let matches = selected.count == rows.count
+        columns {
+            Text(verbatim:"\(label("segments")) · \(selected.count)/32   \(label("characters")) · \(characters)   \(bytes)/12288 B")
+                .desktopUIFont(.callout,weight:.medium).monospacedDigit().frame(maxWidth:.infinity,alignment:.leading)
+            Button(label(matches || rows.count > 32 ? "clear" : "select")) {
+                session.draft.selected = matches || rows.count > 32 ? [] : Set(rows.map(\.id))
+            }.buttonStyle(.desktopFlat).disabled(rows.count > 32 && selected.isEmpty)
+        }
+        ForEach(rows.dropFirst(pageIndex * pageSize).prefix(pageSize)) { unit in
+            let checked = draft.selected.contains(unit.id)
+            Toggle(isOn:Binding(get:{ session.draft.selected.contains(unit.id) },set:{ value in
+                if value { session.draft.selected.insert(unit.id) } else { session.draft.selected.remove(unit.id) }
+            })) {
+                HStack(alignment:.firstTextBaseline) {
+                    Text(verbatim:unit.id).desktopCodeFont().foregroundStyle(.secondary)
+                    Text(verbatim:unit.source).desktopContentFont().fixedSize(horizontal:false,vertical:true)
+                        .frame(maxWidth:.infinity,alignment:.leading)
+                }
+            }.toggleStyle(.checkbox).disabled(!checked && selected.count >= 32)
+        }
+        if rows.count > pageSize {
+            HStack {
+                Button(label("previous")) { pageIndex -= 1 }.disabled(pageIndex == 0)
+                Text(verbatim:"\(pageIndex + 1) / \((rows.count + pageSize - 1) / pageSize)")
+                Button(label("next")) { pageIndex += 1 }.disabled((pageIndex+1)*pageSize >= rows.count)
+            }.buttonStyle(.desktopFlat)
+        }
+    }
+
+    private func field(_ key: String, _ value: Binding<String>, prompt: String = "") -> some View {
+        VStack(alignment:.leading,spacing:5) {
+            Text(label(key)).desktopUIFont(.callout,weight:.medium)
+            TextField("",text:value,prompt:Text(verbatim:prompt)).desktopInput().accessibilityLabel(label(key))
+        }.frame(maxWidth:.infinity,alignment:.leading)
+    }
+
+    @ViewBuilder private var preferences: some View {
+        columns {
+            field("source",$session.draft.source,prompt:"auto")
+            field("target",$session.draft.target,prompt:"zh-Hans, en, fr…")
+        }
+        columns {
+            Picker(label("tone"),selection:$session.draft.tone) {
+                ForEach(["neutral","formal","casual"],id:\.self) { value in Text(label(value)).tag(value) }
+            }.desktopSelectionControl()
+            Stepper("\(label("limit")) · \(draft.limit)",value:$session.draft.limit,in:128...4096,step:128)
+                .desktopSelectionControl()
+        }
+        glossary
+        modelPicker
+    }
+
+    private var glossary: some View {
+        DisclosureGroup(label("glossary")) {
+            ForEach($session.draft.terms) { $term in
+                columns {
+                    field("term",$term.source)
+                    field("replacement",$term.target)
+                    Button(label("remove")) { session.draft.terms.removeAll { $0.id == term.id } }
+                        .buttonStyle(.desktopFlat)
+                }
+            }
+            Button(label("add")) { session.draft.terms.append(.init()) }.buttonStyle(.desktopFlat)
+                .disabled(draft.terms.count >= 32)
+        }
+    }
+
+    @ViewBuilder private var modelPicker: some View {
+        let models = session.models
+        if models.isEmpty {
+            Text(label("unavailable")).foregroundStyle(DesktopWarning())
+        } else {
+            Picker(label("model"),selection:$session.draft.model) {
+                Text(label("pick")).tag(UUID?.none)
+                ForEach(models) { model in
+                    Text(verbatim:"\(model.name) · \(label(model.kind.isLocal ? "local" : "cloud")) · \(model.id.uuidString.prefix(8))")
+                        .tag(Optional(model.id))
+                }
+            }.desktopSelectionControl().accessibilityIdentifier("translation-model")
+                .onChange(of:models.map(\.id),initial:true) {
+                    if !models.contains(where:{ $0.id == draft.model }) { session.draft.model = nil }
+                }
+        }
+    }
+
+    @ViewBuilder private var send: some View {
+        let ready = session.input != nil
+        if let retry = session.result?.retry {
+            Text(verbatim:label("segments") + " · " + retry.map(\.id).joined(separator:", "))
+                .desktopUIFont(.callout).textSelection(.enabled)
+            glossary.disabled(locked)
+            Stepper("\(label("limit")) · \(draft.limit)",value:$session.draft.limit,in:128...4096,step:128)
+                .desktopSelectionControl().disabled(locked)
+        }
+        Text(label("scope")).desktopUIFont(.callout).foregroundStyle(.secondary)
+        if !ready && !draft.selected.isEmpty && draft.model != nil && !draft.target.isEmpty {
+            Text(label("validation")).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+        }
+        Button(label(session.result == nil ? "translate" : "retry")) { session.translate() }
+            .buttonStyle(.desktopFlatProminent).disabled(!ready || locked || !session.permits(session.operation))
+            .accessibilityIdentifier("translation-submit")
+    }
+
+    @ViewBuilder private func comparison(_ result: TranslationResult) -> some View {
+        columns {
+            Text(verbatim:"\(label("detected")) · \(result.detected) → \(draft.target)")
+                .desktopUIFont(.headline).frame(maxWidth:.infinity,alignment:.leading)
+            Button(label("reset")) { discard = true }.buttonStyle(.desktopFlat).disabled(locked)
+        }
+        if let model = session.models.first(where:{ $0.id == draft.model }) {
+            Text(verbatim:"\(model.name) · \(label(model.kind.isLocal ? "local" : "cloud")) · \(model.id.uuidString.prefix(8))")
+        } else { Text(label("unavailable")).foregroundStyle(DesktopWarning()) }
+        ForEach(result.usage.indices,id:\.self) { i in
+            let usage = result.usage[i]
+            Text(verbatim:"\(i+1) · " + (usage.map { label("tokens") + " · \($0.0) / \($0.1)" } ?? label("unknown")))
+                .desktopUIFont(.callout).foregroundStyle(.secondary)
+        }
+        if draft.format == "pdf" { Text(label("pdf")).desktopUIFont(.callout) }
+        if !result.failed.isEmpty, let note = session.page.copy.message("guide.retry") { Text(verbatim:note).desktopUIFont(.callout) }
+        ForEach(result.units) { unit in
+            Divider()
+            columns {
+                VStack(alignment:.leading,spacing:6) {
+                    Text(verbatim:unit.id).desktopCodeFont().foregroundStyle(.secondary)
+                    Text(verbatim:unit.source).desktopContentFont().textSelection(.enabled)
+                        .fixedSize(horizontal:false,vertical:true)
+                }.frame(maxWidth:.infinity,alignment:.leading)
+                if result.failed.contains(unit.id) {
+                    Label(label("failed"),systemImage:"exclamationmark.triangle")
+                        .foregroundStyle(DesktopWarning()).frame(maxWidth:.infinity,alignment:.leading)
+                } else {
+                    translated(unit)
+                }
+            }
+        }
+        if result.complete {
+            Divider()
+            columns {
+                field("name",$session.outputName)
+                Picker(label("format"),selection:$session.outputFormat) {
+                    Text(verbatim:"TXT").tag("text")
+                    Text(verbatim:"DOCX").tag("docx")
+                }.desktopSelectionControl()
+            }.disabled(locked)
+            columns {
+                Button(label("copy")) { copy(result.plain) }.buttonStyle(.desktopFlat)
+                Button(label("export")) { session.export() }.buttonStyle(.desktopFlatProminent)
+                    .disabled(locked || session.outFile == nil || !session.permits("save-copy") ||
+                              !session.permits("list-files") || !session.permits("prepare-" + session.outputFormat))
+            }
+            if let name = session.saved {
+                Label(label("saved") + " · " + name,systemImage:"checkmark.circle").textSelection(.enabled)
+            }
+        }
+    }
+
+    private func translated(_ unit: TranslationSegment) -> some View {
+        let text = Binding<String>(get:{ session.result?.edits[unit.id] ?? "" },set:{
+            session.result?.edits[unit.id] = $0
+            session.saved = nil
+        })
+        return HStack(alignment:.top) {
+            TextField("",text:text,axis:.vertical).lineLimit(1...12).desktopContentFont().desktopInput(.multiline)
+                .accessibilityLabel(label("edit") + " " + unit.id).disabled(locked)
+            Button { copy(text.wrappedValue) } label: {
+                Label(label("copy") + " " + unit.id,systemImage:"doc.on.doc")
+            }.labelStyle(.iconOnly).buttonStyle(.desktopFlat).help(label("copy"))
+        }.frame(maxWidth:.infinity,alignment:.leading)
+    }
+
+    private func copy(_ text: String) {
+        guard session.current else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text,forType:.string)
+    }
+}
+
+private extension ComponentJSON {
+    var translationHandle: String { text("handle") }
+}

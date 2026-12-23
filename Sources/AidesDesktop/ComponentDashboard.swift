@@ -171,6 +171,9 @@ struct AreaDashboard: View {
         if client.usesLogs(item) {
             ComponentLogPanel(workspace: workspace, client: client, binding: item, alias: title, navigate: navigate)
                 .id(client.epoch.uuidString + item.fieldID)
+        } else if client.usesTranslation(item) {
+            ComponentTranslationPanel(workspace:workspace,client:client,binding:item,alias:title)
+                .id(client.epoch.uuidString + item.fieldID)
         } else if client.systemConnector(for: item) != nil {
             ComponentSystemMonitor(workspace: workspace, client: client, binding: item, alias: title, navigate: navigate)
                 .id(client.epoch.uuidString + item.fieldID)
