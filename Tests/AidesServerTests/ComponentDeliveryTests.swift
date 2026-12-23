@@ -182,8 +182,17 @@ struct ComponentDeliveryTests {
             }
             await #expect(throws: (any Error).self) { try await approve(key, other.id) }
             if body == "confirmed" {
-                let receipt = try await approve(key, user.id)
-                #expect(receipt["status"]?.text == "ok")
+                let common: [String:CJ] = ["presentationVersion":version, "action":.string("approve"),"approval":.id(key),
+                    "area":.id(area.id),"binding":.id(work.id),"version":.int(work.version)]
+                let peer = try await service.store.snapshot().projectedReceipts(area:area.id,device:other.id)
+                #expect(peer["items"]?.list.first?["summary"] == .string("post"))
+                let review = try await service.invokePage(.object(common.merging(["inspect":.bool(true)]) { _,v in v }),
+                                                           device:other.id, delivery:io)
+                let digest = try #require(review["reviewDigest"])
+                let accept = common.merging(["allow":.bool(true),"reviewDigest":digest]) { _,v in v }
+                let receipt = try await service.invokePage(.object(accept),device:other.id,delivery:io)
+                #expect(receipt["status"]?.text == "ok" && receipt["data"] == nil)
+                #expect(await service.store.snapshot().components.receipts[key]?["approver"]?.uuid == other.id)
             } else {
                 await #expect(throws: (any Error).self) { try await approve(key, user.id) }
                 let state = await service.store.snapshot()
@@ -192,12 +201,13 @@ struct ComponentDeliveryTests {
             await #expect(throws: (any Error).self) { try await approve(key, user.id) }
         }
         // Open the same committed state again. Unknown external writes must
-        // remain visible only to the initiating device and never resubmit.
+        // remain visible without exposing content, and never resubmit.
         let recovered = try await AidesService(host:host)
         let restored = await recovered.store.snapshot()
         let unknown = try restored.projectedReceipts(area:area.id,device:user.id)["items"]?.list ?? []
         #expect(unknown.count == 2)
-        #expect(try restored.projectedReceipts(area:area.id,device:other.id)["items"]?.list.isEmpty == true)
+        #expect(try restored.projectedReceipts(area:area.id,device:other.id)["items"]?.list.count == 2)
+        #expect(throws:(any Error).self) { try restored.projectedReceipts(area:area.id,device:UUID()) }
         for item in unknown {
             #expect(item["status"] == .string("unknown"))
             #expect(item["payload"] == nil)
