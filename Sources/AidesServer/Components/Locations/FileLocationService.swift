@@ -12,6 +12,7 @@ extension AidesService {
                                                 device:device, desktops:desktops)
         guard var current = locations.first(where: { $0.location.reference == reference }),
               current.location.status == .available else { throw ComponentAdapterError.denied }
+        try current.check(in:state,device:device)
         current.item = value
         return current
     }

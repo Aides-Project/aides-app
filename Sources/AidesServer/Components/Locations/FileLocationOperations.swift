@@ -1,0 +1,165 @@
+import AidesCore
+import Foundation
+
+extension ResolvedFileLocation {
+    var directory: String {
+        guard let item else { return "" }
+        return provider == .apple ? item.object : item.directory
+    }
+
+    func browseInput(_ request: FileLocationRequest) throws -> CJ {
+        guard item == nil || item?.actions.contains(.browse) == true,
+              let operation = operations[.browse] else { throw ComponentAdapterError.denied }
+        let fields = operation.definition["input"]?["properties"]
+        var values: [String:CJ] = [:]
+        switch provider {
+        case .host:
+            guard item == nil else { throw ComponentAdapterError.denied }
+            values = ["limit":.int(min(100,fields?["limit"]?["maximum"]?.intValue ?? 100)), "offset":.int(request.offset)]
+            if fields?["resource"] != nil { values["resource"] = .string(resource) }
+        case .apple:
+            values = ["folder":.string(directory), "offset":.int(request.offset), "limit":.int(100), "query":.string(request.query)]
+        case .webdav:
+            values = ["path":.string(directory), "offset":.int(request.offset)]
+        case .onedrive, .googledrive:
+            values = ["resource":.string(resource), "folder":.string(directory), "query":.string(request.query)]
+            if fields?["offset"] != nil { values["offset"] = .int(request.offset) }
+            else if request.offset != 0 { throw ComponentAdapterError.invalid }
+        }
+        return .object(values)
+    }
+
+    func itemInput(_ request: FileLocationRequest, action:FileLocationAction,
+                   target:ResolvedLocationItem?, rootVersion:String?) throws -> CJ {
+        guard [.move,.rename,.mkdir,.preview,.details,.versions,.download,.reveal,.open].contains(action),
+              item?.actions.contains(action) == true || action == .mkdir && item == nil else {
+            throw ComponentAdapterError.denied
+        }
+        if action == .mkdir || action == .rename {
+            guard let name = request.name, ResolvedLocationItem.leaf(name) else { throw ComponentAdapterError.invalid }
+        }
+        if action == .move {
+            guard let target, target.kind == "folder", target.actions.contains(.browse) else {
+                throw ComponentAdapterError.denied
+            }
+        }
+        var args: [String:CJ] = [:]
+        switch provider {
+        case .host:
+            guard action == .preview, let item else { throw ComponentAdapterError.denied }
+            args = ["handle":.string(item.object), "page":.int(max(1,request.offset))]
+        case .apple:
+            guard let item else { throw ComponentAdapterError.invalid }
+            args = ["id":.string(item.object),"version":.string(item.version)]
+        case .webdav:
+            func join(_ parent: String, _ name:String) throws -> CJ {
+                try .string(WebDAVPath(parent.isEmpty ? name : parent + "/" + name).text)
+            }
+            if action == .mkdir, let name = request.name {
+                args = ["path":try join(directory,name)]
+            } else if let item {
+                args = ["path":.string(item.directory)]
+                if action != .details { args["etag"] = .string(item.version) }
+                if action == .move, let target { args["destination"] = try join(target.directory,item.name) }
+                if action == .rename, let name = request.name { args["destination"] = try join(item.folder,name) }
+                if action == .preview { args["page"] = .int(max(1,request.offset)) }
+            }
+        case .onedrive, .googledrive:
+            args = ["resource":.string(resource)]
+            if action == .mkdir, let name = request.name {
+                guard let version = item?.version ?? rootVersion, !version.isEmpty else { throw ComponentAdapterError.conflict }
+                args["folder"] = .string(directory)
+                args["folderVersion"] = .string(version)
+                args["name"] = .string(name)
+            } else if let item {
+                args["folder"] = .string(item.folder)
+                args["id"] = .string(item.object)
+                args["version"] = .string(item.version)
+                if action == .preview { args["page"] = .int(max(1,request.offset)) }
+                if action == .rename || action == .move { args["old"] = .string(item.name) }
+                if action == .rename { args["name"] = request.name.map(CJ.string) }
+                if action == .move, let target {
+                    args["destination"] = .string(target.directory)
+                    args["destinationVersion"] = .string(target.version)
+                }
+            }
+        }
+        return .object(args)
+    }
+}
+
+enum FileLocationProjection {
+    static func status(_ value: CJ) -> FileLocationStatus {
+        switch value["status"]?.stringValue {
+        case nil, "ok", "success", "verified": return .available
+        case "restricted", "unauthorized", "revoked": return .denied
+        case "rateLimited", "unsupported", "timeout", "interactiveRequired": return .unavailable
+        default: return FileLocationStatus(rawValue:value["status"]?.text ?? "") ?? .failed
+        }
+    }
+
+    static func page(_ output: CJ, resolved: ResolvedFileLocation, request: FileLocationRequest,
+                     device: UUID) async throws -> FileLocationReply {
+        let status = status(output)
+        guard [.available,.partial,.empty].contains(status) else { return .init(status:status) }
+        guard let rows = output["items"]?.arrayValue, rows.count <= 200 else { throw ComponentAdapterError.invalid }
+        switch resolved.provider {
+        case .webdav:
+            guard output["path"]?.stringValue?.utf8.elementsEqual(resolved.directory.utf8) == true else {
+                throw ComponentAdapterError.denied
+            }
+        case .onedrive, .googledrive:
+            guard output["resource"] == .string(resolved.resource),
+                  output["folder"]?.stringValue?.utf8.elementsEqual(resolved.directory.utf8) == true,
+                  resolved.item == nil || output["version"] == resolved.item.map({ .string($0.version) }) else {
+                throw ComponentAdapterError.conflict
+            }
+        case .apple, .host: break
+        }
+        var next = output["next"]?.intValue
+        if output["more"] == .bool(true) { next = output["offset"]?.intValue }
+        if let next {
+            guard (1...10000).contains(next), next > request.offset, !rows.isEmpty else { throw ComponentAdapterError.limit }
+        } else if output["more"] == .bool(true) || output["next"] != nil { throw ComponentAdapterError.invalid }
+        var values = [ResolvedLocationItem](), partial = status == .partial
+        var seen = Set<String>()
+        for row in rows {
+            try Task.checkCancellation()
+            if resolved.provider == .webdav && row["code"] != .int(200) { partial = true; continue }
+            let value = try ResolvedLocationItem(row:row, provider:resolved.provider, folder:resolved.directory,
+                                                 allowed:resolved.location.actions)
+            guard seen.insert(value.object).inserted else { throw ComponentAdapterError.conflict }
+            if request.query.isEmpty || value.name.localizedCaseInsensitiveContains(request.query) { values.append(value) }
+        }
+        let items = try await FileLocationTickets.shared.issue(values,reference:resolved.location.reference,device:device)
+        return .init(status:partial ? .partial : items.isEmpty && next == nil ? .empty : .available,
+                     items:items, next:next)
+    }
+
+    static func detail(_ output:CJ, item:ResolvedLocationItem?, action:FileLocationAction, ticket:String?) throws -> FileLocationReply {
+        let status = status(output)
+        guard status == .available || status == .partial else { return .init(status:status) }
+        if action == .preview {
+            guard let preview = output["preview"] ?? output["contentPreview"], preview.objectValue != nil else {
+                throw ComponentAdapterError.invalid
+            }
+            return .init(status:status,preview:preview)
+        }
+        if action == .versions {
+            let rows = try (output["items"]?.list ?? []).prefix(50).map { row -> FileLocationItem in
+                let version = try row.field("version")
+                guard row["type"] == .string("version"), ResolvedLocationItem.leaf(version) else { throw ComponentAdapterError.invalid }
+                return FileLocationItem(id:version,name:version,kind:"version",version:version,
+                                        size:row["size"]?.intValue,actions:[])
+            }
+            return .init(status:status,items:rows)
+        }
+        if action == .details, let item, let ticket {
+            let row = output["items"]?.list.first ?? output
+            guard row["id"]?.stringValue == item.object || row["path"]?.stringValue?.utf8.elementsEqual(item.directory.utf8) == true,
+                  (row["version"] ?? row["etag"]) == .string(item.version) else { throw ComponentAdapterError.conflict }
+            return .init(status:status,items:[item.visible(id:ticket)])
+        }
+        return .init(status:status)
+    }
+}
