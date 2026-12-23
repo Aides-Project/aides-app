@@ -194,6 +194,12 @@ struct MailIsolationTests {
             #expect(try await resumed.refresh(second).status == .completed)
             #expect(try await resumed.invoke(second.widget,"pending")["count"] == .int(0))
             #expect(try await resumed.invoke(second.view,"inbox")["items"]?.list.count == 3)
+            try peer.mode("stat-refuse")
+            let refused = try await resumed.refresh(second)
+            #expect(refused.status == .revoked && !refused.enabled && refused.result == nil)
+            #expect(await restarted.store.snapshot().components.sync?[second.rule] == nil)
+            #expect(try await resumed.invoke(second.widget,"pending") == .object(["status":.string("empty")]))
+            await #expect(throws:(any Error).self) { try await resumed.refresh(second) }
             #expect(!peer.calls.contains("APPEND") && !peer.calls.contains("STORE"))
         }
     }

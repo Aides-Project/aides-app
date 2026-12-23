@@ -151,6 +151,23 @@ struct GmailMCPTests {
         }
     }
 
+    @Test func challengeCannotReplaceAuthorizedCall() async throws {
+        try await loopback { peer in
+            for mode in ["replaceArgument","replaceTool","replaceState"] {
+                try peer.scenario(mode)
+                let session = peer.session("trash")
+                await #expect(throws:ComponentAdapterError.unavailable) {
+                    try await peer.call(session,.trash(id:"m")) { _ in
+                        Issue.record("A substituted request reached the presenter")
+                        return nil
+                    }
+                }
+                #expect(!session.possibleMutation)
+            }
+            #expect(peer.calls == 3 && !peer.hits.contains("tools/call resume"))
+        }
+    }
+
     @Test func stopWithoutRetry() async throws {
         try await loopback { peer in
             let cmd = GmailMCPCommand.trash(id:"m")
