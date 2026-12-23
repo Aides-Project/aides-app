@@ -17,7 +17,12 @@ struct AppleFilesAdapter: AppleServiceAdapter {
 
     init(roots: AppleFileRoots = .shared, presenter: DevicePresentation = DevicePresentation()) {
         self.init(roots: roots, presentation: { request, item, metadata in
-            try await presenter.present(request, item: item, metadata: metadata)
+            guard let id = request.invocation.input["id"]?.stringValue, !id.isEmpty else { throw AppleFailure.invalid }
+            return try await presenter.present(request, item: item, metadata: metadata) {
+                // Disconnect and reconciliation synchronously invalidate these
+                // handles, even while metadata or application lookup is in flight.
+                guard try roots.descendants(id, grant: item.grant) == item.chain.children else { throw AppleFailure.revoked }
+            }
         }, dismiss: { presenter.preview.dismiss() })
     }
 

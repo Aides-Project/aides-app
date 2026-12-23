@@ -239,3 +239,73 @@ extension DeviceFilePresentationTests {
         await #expect(throws: AppleFailure.partial) { try await task.value }
     }
 }
+
+extension DeviceFilePresentationTests {
+    @Test(arguments: ["before", "after", "unrelated"])
+    func localGrantWithdrawalDuringHandoff(_ when: String) async throws {
+        let sample = FileDeviceSample()
+        try sample.setup()
+        defer { sample.cleanup() }
+        let file = sample.root.appending(path: "Synthetic.txt")
+        try Data("Selected".utf8).write(to: file)
+        let vault = sample.vault()
+        let roots = AppleFileRoots(vault: vault) { _ in .init(url: sample.root, syncFolder: false) }
+        roots.start(workspace: sample.workspace, device: sample.target, protected: { [] })
+        let presenter = DevicePresentation()
+        presenter.session = { .interactive }
+        let adapter = AppleFilesAdapter(roots: roots, presenter: presenter)
+        let grant = try await adapter.selectSource(sample.request(actions: ["browse", "open"]))
+        _ = try await adapter.selectSource(sample.request(actions: ["browse"]))
+        let confirmed = try await vault.index(sample.device).map(\.grant)
+        await roots.reconcile { .init(workspaceID: sample.workspace, grants: confirmed) }
+        let installed = (adapter, grant.resourceID)
+        let listing = try await helper.invoke(sample, installed, "browse", helper.listing())
+        let reference = try helper.reference(#require(listing["items"]?.arrayValue?.first))
+        @MainActor @Sendable func withdraw() async {
+            let live = confirmed.filter { ($0.resource.uuidString == grant.resourceID) == (when == "unrelated") }
+            await roots.reconcile { .init(workspaceID: sample.workspace, grants: live) }
+        }
+        presenter.resolve = { url, _ in
+            if when != "after" { await withdraw() }
+            return .init(url: url.deletingLastPathComponent(), identifier: "fixture")
+        }
+        var opens = 0
+        presenter.open = { _, url in
+            #expect(url.path == file.path)
+            opens += 1
+            if when == "after" { await withdraw() }
+        }
+        if when == "unrelated" {
+            #expect(try await helper.invoke(sample, installed, "open", reference)["status"] == .string("ok"))
+        } else {
+            await #expect(throws: when == "before" ? AppleFailure.revoked : AppleFailure.unknown) {
+                try await helper.invoke(sample, installed, "open", reference)
+            }
+            await #expect(throws: AppleFailure.revoked) {
+                try await helper.invoke(sample, installed, "open", reference)
+            }
+        }
+        #expect(opens == (when == "before" ? 0 : 1))
+        #expect(try Data(contentsOf: file) == Data("Selected".utf8))
+    }
+
+    @Test(.enabled(if: ["locked", "headless"].contains(ProcessInfo.processInfo.environment["AIDES_APPLE_EXPECT_SESSION"] ?? "")))
+    func realInactiveDesktopRejectsFileHandoffs() async throws {
+        let sample = FileDeviceSample()
+        defer { sample.cleanup() }
+        let presenter = DevicePresentation()
+        presenter.resolve = { _, _ in throw AppleFailure.invalid }
+        presenter.open = { _, _ in Issue.record("Unexpected app request") }
+        presenter.reveal = { _ in Issue.record("Unexpected Finder request") }
+        presenter.preview.display = { _ in Issue.record("Unexpected preview"); return false }
+        let (installed, reference) = try await setup(sample, "Synthetic.txt", presenter: presenter)
+        let expected = ProcessInfo.processInfo.environment["AIDES_APPLE_EXPECT_SESSION"] == "locked"
+            ? AppleFailure.locked : AppleFailure.headless
+        for operation in ["open", "reveal", "preview"] {
+            await #expect(throws: expected) {
+                try await helper.invoke(sample, installed, operation, reference)
+            }
+        }
+        #expect(presenter.preview.window == nil)
+    }
+}
