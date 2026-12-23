@@ -20,7 +20,9 @@ struct ComponentWorkspace: Codable, Sendable {
     var shares: [UUID:CJ]?
     var directories = [UUID:String]()
     var hasData: Bool {
-        areaMembers?.isEmpty == false || pausedAreas?.isEmpty == false || !settings.isEmpty || !datasets.isEmpty || !connections.isEmpty || !rules.isEmpty || !receipts.isEmpty || shares?.isEmpty == false
+        areaMembers?.isEmpty == false || pausedAreas?.isEmpty == false || !settings.isEmpty || !datasets.isEmpty ||
+        !connections.isEmpty || !rules.isEmpty || !receipts.isEmpty || shares?.isEmpty == false ||
+        mail?.drafts.isEmpty == false || mail?.remote.isEmpty == false || mail?.submissions.isEmpty == false
     }
 }
 
