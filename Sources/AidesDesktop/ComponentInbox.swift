@@ -164,7 +164,9 @@ extension InboxAccount {
     /// List, body, draft, sender and file grants are independent. File reads
     /// also require their own bound resource, checked by the host.
     static func authorized(_ operations: Set<String>, scopes: [String]) -> Set<String> {
-        var allowed = operations
+        // Agent replies and forwards have separate reviewed actions. Ordinary
+        // inboxes use compose and cannot inherit those grants by operation ID.
+        var allowed = operations.subtracting(["reply", "forward"])
         for (scope, actions) in [
             ("mail.list", ["inbox","folders","thread","find"]),
             ("mail.body", ["open","compose","extract"]),

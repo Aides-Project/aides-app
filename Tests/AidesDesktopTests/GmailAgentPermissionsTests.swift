@@ -81,3 +81,74 @@ struct GmailAgentPermissionsTests {
     }
     #endif
 }
+
+extension GmailAgentPermissionsTests {
+    private func account(_ grants: [String]) -> ComponentJSON {
+        .object(["id": .string("account"), "installation": .string("install"), "method": .string("oauth"),
+                 "origin": .string(Agent.origin), "entry": .string(Agent.entry), "declaration": .string(Agent.entry),
+                 "scopes": .array(grants.map(ComponentJSON.string))])
+    }
+
+    private func route(_ id: String, _ action: String) -> ComponentJSON {
+        .object(["id": .string(id), "connection": .string("gmailagent"), "availability": .array([.string("agent")]),
+                 "effects": .array([.string(action == "send" ? "create" : action), .string("outbound")]),
+                 "execution": .object(["adapter": .string("host"), "version": .number(1), "capability": .string("service"),
+                                       "action": .string(action), "profile": .object(["id": .string("gmailagent")])])])
+    }
+
+    private func connector(_ operations: [ComponentJSON]) -> ComponentJSON {
+        .object(["connections": .array([choice]), "operations": .array(operations)])
+    }
+
+    private func check(_ package: ComponentJSON) {
+        func allowed(_ scopes: [String]) -> Set<String> {
+            Agent.permitted(package, account: account(scopes), installation: "install")
+        }
+        #expect(allowed(base) == ["find"])
+        #expect(allowed(base + ["mail.draft"]) == ["find", "draft"])
+        #expect(allowed(base + sending) == ["find", "draft", "send"])
+        #expect(allowed(base + sending + ["mail.body"]) == ["find", "draft", "send", "reply"])
+        #expect(allowed(base + sending + forwarding) == ["find", "draft", "send", "reply", "forward"])
+        #expect(allowed(base + sending + ["mail.forward"]).isEmpty)
+        #expect(allowed(sending + forwarding).isEmpty)
+        #expect(allowed(["mail.agent", "mail.list"] + sending + forwarding).isEmpty)
+        #expect(Agent.permitted(package, account: nil, installation: "install").isEmpty)
+        #expect(Agent.permitted(package, account: account(Agent.scopes), installation: "copy").isEmpty)
+        for (key, value) in [("method", "token"), ("entry", "gmail"), ("declaration", "gmail"),
+                             ("origin", "https://gmail.googleapis.com")] {
+            let other = account(Agent.scopes).updating(key, .string(value))
+            #expect(Agent.permitted(package, account: other, installation: "install").isEmpty)
+        }
+    }
+
+    @Test func onlyDeclaredHostOperationsCanBeBound() {
+        let forward = route("forward", "send")
+        let package = connector([route("find", "read"), route("draft", "create"), route("send", "send"),
+                                 route("reply", "send"), forward])
+        check(package)
+        for row in [route("forward", "read"), route("draft", "send"), route("unknown", "send"),
+                    forward.updating("connection", .string("gmail")),
+                    forward.updating("availability", .array([.string("view")])),
+                    forward.updating("effects", .array([.string("read")])),
+                    forward.updating("execution", forward["execution"]?.updating("profile", .object(["id": .string("gmail")])))] {
+            #expect(Agent.permitted(connector([row]), account: account(Agent.scopes), installation: "install").isEmpty)
+        }
+        #expect(InboxAccount.authorized(["reply", "forward"], scopes: Agent.scopes).isEmpty)
+        for operation in Agent.Operation.allCases {
+            let key = operation.title.key
+            #expect(L10n.lookup(key, language: .simplifiedChinese) != key)
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_GMAIL_AGENT_CONNECTOR"] != nil))
+    func packagedEmailConnectorUsesTheExpectedActions() throws {
+        let file = try #require(ProcessInfo.processInfo.environment["AIDES_GMAIL_AGENT_CONNECTOR"])
+        let data = try Data(contentsOf: URL(fileURLWithPath: file))
+        let package = try JSONDecoder().decode(ComponentJSON.self, from: data)
+        let expected = Set(Agent.Operation.allCases.map(\.rawValue))
+        let actual = Agent.permitted(package, account: account(Agent.scopes), installation: "install")
+        #expect(actual == expected)
+        let write = package.items("operations").filter { ["find", "draft", "send", "reply", "forward"].contains($0.fieldID) }
+        check(package.updating("operations", .array(write)))
+    }
+}

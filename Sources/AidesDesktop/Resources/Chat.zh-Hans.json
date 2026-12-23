@@ -1,4 +1,13 @@
 {
+  "Find matching Gmail messages": "查找符合条件的 Gmail 邮件",
+  "Read an approved excerpt": "读取已批准的邮件片段",
+  "Organize Gmail messages": "整理 Gmail 邮件",
+  "Move Gmail messages to Trash": "将 Gmail 邮件移入废纸篓",
+  "Create a Gmail draft for review": "创建待复核的 Gmail 草稿",
+  "Send a reviewed Gmail draft": "发送已复核的 Gmail 草稿",
+  "Reply to the selected Gmail message": "回复选定的 Gmail 邮件",
+  "Forward the selected Gmail message": "转发选定的 Gmail 邮件",
+  "Enable each Gmail action separately. Sending uses a draft from this task. Replies and forwards also require the original message from this task.": "请逐项启用 Gmail 操作。发送使用本次任务的草稿，回复和转发还需要本次任务中选定的原信。",
   "Create Gmail drafts after review": "复核后创建 Gmail 草稿",
   "Send or reply after review": "复核后发送或回复邮件",
   "Check attachments before forwarding": "转发前检查附件",
