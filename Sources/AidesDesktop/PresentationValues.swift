@@ -105,9 +105,12 @@ struct PageColumn {
             return formatter.string(from: date) + (utc ? " UTC" : "")
         }
         if case let .bool(flag) = value {
-            let fallback = flag ? "Yes" : "No"
-            if let messages { return messages.message(flag ? "ui.bool.true" : "ui.bool.false") ?? fallback }
-            return flag ? L10n.text("Yes") : L10n.text("No")
+            guard let messages else { return flag ? L10n.text("Yes") : L10n.text("No") }
+            if let label = messages.message(flag ? "ui.bool.true" : "ui.bool.false") { return label }
+            // Optional host labels follow the first locale this component actually supplies.
+            let language = Locale.Language(identifier: messages.languages.first ?? "en")
+            let simplified = language.languageCode?.identifier == "zh" && language.script?.identifier == "Hans"
+            return L10n.lookup(flag ? "Yes" : "No", language: simplified ? .simplifiedChinese : .english)
         }
         return text
     }
