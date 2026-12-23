@@ -28,11 +28,11 @@ enum ComponentMailProfile: String, CaseIterable {
     var permissions: [String] {
         sending ? ["mail.send","mail.draft","mail.attachment"] :
             ["mail.list","mail.body","mail.attachment","mail.organize","mail.trash",
-             "mail.draft","mail.sync","mail.agent","mail.local","mail.cloud"]
+             "mail.draft","mail.sync","mail.agent","mail.local","mail.cloud"] + MailWidgetCounter.optionalScopes
     }
 
     func allows(_ scopes: [String]) -> Bool {
-        !scopes.isEmpty && Set(scopes).isSubset(of: permissions) && (!sending || scopes.contains("mail.send"))
+        !scopes.isEmpty && MailWidgetCounter.validSelection(scopes) && Set(scopes).isSubset(of: permissions) && (!sending || scopes.contains("mail.send"))
     }
 
     private static let apple = ["icloud.com","me.com","mac.com"]

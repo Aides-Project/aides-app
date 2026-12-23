@@ -174,6 +174,9 @@ extension InboxAccount {
             ("mail.organize", ["change"]), ("mail.trash", ["trash"]),
             ("mail.folderRename", ["folderrename"]), ("mail.folderDelete", ["folderdelete"])
         ] where !scopes.contains(scope) { allowed.subtract(actions) }
+        let grants = Set(scopes)
+        if !MailWidgetCounter.prerequisites.isSubset(of:grants) { allowed.remove("refresh") }
+        for item in MailWidgetCounter.allCases where !item.allowed(by:grants) { allowed.remove(item.rawValue) }
         return allowed
     }
 
