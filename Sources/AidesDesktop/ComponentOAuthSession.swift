@@ -1,0 +1,44 @@
+import AidesCore
+import Foundation
+
+/// The authenticated request lease may disappear while the browser is open.
+/// Only cancellation can outlive it, and only for a flow on the original host.
+@MainActor
+struct ComponentOAuthSession {
+    let current: () -> Bool
+    let begin: (ComponentClient.Payload) async throws -> ComponentJSON
+    let cancel: (ComponentJSON) async -> Void
+
+    func check() throws {
+        guard current() else { throw CancellationError() }
+    }
+
+    static func capture(_ workspace: Workspace, id: ComponentJSON) throws -> Self {
+        guard let channel = workspace.componentAccountChannel, let device = workspace.deviceID,
+              let expected = UUID(uuidString:id.stringValue ?? ""),
+              workspace.currentWorkspaceID == expected || (channel == .local && workspace.currentWorkspaceID == nil)
+        else { throw CancellationError() }
+        let client = try workspace.authenticated()
+        let reset = workspace.workspaceResetRevision
+        let route = ["components","manage"]
+        return Self(current:{
+            guard workspace.workspaceResetRevision == reset, workspace.componentAccountChannel == channel,
+                  workspace.deviceID == device, let active = try? workspace.authenticated(),
+                  active.endpoint.url == client.endpoint.url, active.requests === client.requests,
+                  active.credential?.token == client.credential?.token else { return false }
+            return workspace.currentWorkspaceID == expected || (channel == .local && workspace.currentWorkspaceID == nil)
+        },begin:{ input in
+            // Keep this authenticated receipt even if the workspace changed
+            // during the request. The caller will only use it to cancel.
+            guard input["workspaceID"] == id else { throw CancellationError() }
+            var payload = input
+            payload["action"] = .string("oauthBegin")
+            payload["hostCapabilities"] = HostCapability.advertisement
+            return try await client.post(route,body:payload)
+        },cancel:{ flow in
+            let cleanup = ServerClient(endpoint:client.endpoint,credential:client.credential)
+            let payload = ["action":ComponentJSON.string("oauthCancel"),"workspaceID":id,"flow":flow]
+            let _: ComponentJSON? = try? await cleanup.post(route,body:payload)
+        })
+    }
+}
