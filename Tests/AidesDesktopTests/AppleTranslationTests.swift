@@ -176,12 +176,59 @@ struct AppleTranslationTests {
         for index in 1...2 {
             let request = call("translate", key, input: input)
             let task = Task { try await adapter.execute(request) }
-            while engine.translated.count < index { try await Task.sleep(for: .milliseconds(1)) }
+            for _ in 0..<500 where engine.translated.count < index {
+                try await Task.sleep(for: .milliseconds(1))
+            }
+            try #require(engine.translated.count == index)
             if index == 1 { adapter.disconnect() } else { task.cancel() }
             await #expect(throws: AppleFailure.cancelled) { try await task.value }
         }
         engine.wait = false
         let value = try await adapter.execute(call("translate", key, input: input))
         #expect(value["text"] == .string(engine.output))
+    }
+
+    @Test func systemErrorMappingDoesNotExposeTheFrameworkMessage() {
+        let map = SystemTranslationEngine.failure
+        #expect(map(TranslationError.unsupportedSourceLanguage, false) == .unsupported)
+        #expect(map(TranslationError.unsupportedTargetLanguage, false) == .unsupported)
+        #expect(map(TranslationError.unsupportedLanguagePairing, false) == .unsupported)
+        #expect(map(TranslationError.nothingToTranslate, false) == .invalid)
+        #expect(map(CancellationError(), true) == .cancelled)
+        #expect(map(CocoaError(.userCancelled), true) == .cancelled)
+        #expect(map(URLError(.notConnectedToInternet), true) == .offline)
+        #expect(map(URLError(.timedOut), true) == .unknown)
+        #expect(map(URLError(.timedOut), false) == .timeout)
+        #expect(map(TranslationError.internalError, true) == .unknown)
+        #expect(map(TranslationError.internalError, false) == .unavailable)
+        if #available(macOS 26, *) {
+            #expect(map(TranslationError.notInstalled, false) == .unavailable)
+            #expect(map(TranslationError.alreadyCancelled, false) == .cancelled)
+        }
+    }
+
+    @Test func checksActualPairAndSourceWithoutPublishingUnexpectedText() throws {
+        let languages = try AppleTranslationPair(.object(pair))
+        let response = AppleEngineSession.Response(
+            sourceLanguage: .init(identifier: "en-US"), targetLanguage: .init(identifier: "zh-CN"),
+            sourceText: selected, targetText: "早上好！", clientIdentifier: nil)
+        #expect(try SystemTranslationEngine.checked(response, text: selected, pair: languages) == "早上好！")
+        #expect(throws: AppleFailure.conflict) {
+            try SystemTranslationEngine.checked(response, text: "different selection", pair: languages)
+        }
+        let other = try AppleTranslationPair(.object(["source": .string("en"), "target": .string("zh-Hant")]))
+        #expect(throws: AppleFailure.conflict) {
+            try SystemTranslationEngine.checked(response, text: selected, pair: other)
+        }
+    }
+
+    @Test func expiredWindowNeverStartsSystemUI() async throws {
+        let languages = try AppleTranslationPair(.object(pair))
+        let request = call("download", try await grant(), input: pair, expires: .distantPast)
+        let window = AppleTranslationWindow(pair: languages, request: request, mode: .download)
+        await #expect(throws: AppleFailure.timeout) { try await window.run() }
+        #expect(!window.started && !window.prepared)
+        window.cancel()
+        window.cancel()
     }
 }

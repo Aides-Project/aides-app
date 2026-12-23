@@ -1,6 +1,7 @@
 import AidesCore
 import CryptoKit
 import Foundation
+import Network
 import Translation
 
 /// No model, language detection, or implicit destination belongs to this adapter.
@@ -152,6 +153,118 @@ final class AppleTranslationAdapter: AppleServiceAdapter {
             } catch { throw AppleFailure.unknown }
         default:
             throw AppleFailure.unsupported
+        }
+    }
+}
+
+// Qualify here, outside the SwiftUI file. The desktop already has a
+// TranslationSession form and AppKit imports ApplicationServices.Translation.
+typealias AppleEngineSession = Translation.TranslationSession
+
+extension AppleTranslationAdapter {
+    convenience init() { self.init(engine: SystemTranslationEngine()) }
+}
+
+@MainActor
+final class SystemTranslationEngine: AppleTranslationEngine {
+    func availability(_ pair: AppleTranslationPair) async -> LanguageAvailability.Status {
+        await LanguageAvailability().status(from: pair.from, to: pair.to)
+    }
+
+    func translate(_ text: String, pair: AppleTranslationPair, request: AppleServiceRequest) async throws -> String {
+        do {
+            if #available(macOS 26, *) {
+                return try await Self.installed(text, pair: pair)
+            }
+            // macOS 15 can obtain a session only from a SwiftUI translation task.
+            let window = AppleTranslationWindow(pair: pair, request: request, mode: .read(text))
+            guard let result = try await window.run() else { throw AppleFailure.unavailable }
+            return result
+        } catch { throw Self.failure(error) }
+    }
+
+    // Observe reachability only for an approved download. No probe URL, no
+    // network dependency for the installed-language path.
+    private nonisolated static func checkDownloadPath() async throws {
+        let monitor = NWPathMonitor()
+        let (stream, updates) = AsyncStream.makeStream(of: NWPath.Status.self)
+        monitor.pathUpdateHandler = { path in
+            updates.yield(path.status)
+            updates.finish()
+        }
+        defer { monitor.cancel() }
+        monitor.start(queue: DispatchQueue(label: "Aides.Translation.Download"))
+        for await status in stream {
+            try Task.checkCancellation()
+            if status == .unsatisfied { throw AppleFailure.offline }
+            return
+        }
+        throw AppleFailure.cancelled
+    }
+
+    func prepare(_ pair: AppleTranslationPair, request: AppleServiceRequest) async throws {
+        try await Self.checkDownloadPath()
+        let window = AppleTranslationWindow(pair: pair, request: request, mode: .download)
+        do {
+            _ = try await window.run()
+            // Apple can return immediately for a download already in progress.
+            // Poll only installation status. Never repeat a download request.
+            for _ in 0..<20 {
+                try await request.check()
+                if await availability(pair) != .supported { return }
+                guard request.expires.timeIntervalSinceNow > 2 else { break }
+                try await Task.sleep(for: .seconds(1))
+            }
+        } catch {
+            if window.prepared { throw AppleFailure.unknown }
+            throw Self.failure(error, downloading: window.started)
+        }
+    }
+
+    @available(macOS 26, *)
+    private nonisolated static func installed(_ text: String, pair: AppleTranslationPair) async throws -> String {
+        let session = AppleEngineSession(installedSource: pair.from, target: pair.to)
+        guard !session.canRequestDownloads else { throw AppleFailure.unavailable }
+        let cancellation = SessionCancellation(session: session)
+        return try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            let response = try await session.translate(text)
+            try Task.checkCancellation()
+            return try checked(response, text: text, pair: pair)
+        } onCancel: { cancellation.stop() }
+    }
+
+    // Only the documented cancellation operation can cross into the cancellation
+    // handler while translate is suspended. Never share this single-use session
+    // with another translator or retain a SwiftUI session past its view.
+    @available(macOS 26, *)
+    private struct SessionCancellation: @unchecked Sendable {
+        let session: AppleEngineSession
+        func stop() { session.cancel() }
+    }
+
+    nonisolated static func checked(_ result: AppleEngineSession.Response, text: String,
+                                    pair: AppleTranslationPair) throws -> String {
+        guard result.sourceText == text, result.sourceLanguage.isEquivalent(to: pair.from),
+              result.targetLanguage.isEquivalent(to: pair.to) else { throw AppleFailure.conflict }
+        return result.targetText
+    }
+
+    nonisolated static func failure(_ error: Error, downloading: Bool = false) -> AppleFailure {
+        if let failure = error as? AppleFailure { return failure }
+        if #available(macOS 26, *) {
+            if TranslationError.alreadyCancelled ~= error { return .cancelled }
+            if TranslationError.notInstalled ~= error { return .unavailable }
+        }
+        switch error {
+        case is CancellationError, CocoaError.userCancelled, URLError.cancelled: return .cancelled
+        case URLError.notConnectedToInternet, URLError.dataNotAllowed: return .offline
+        case URLError.networkConnectionLost: return downloading ? .unknown : .offline
+        case URLError.timedOut: return downloading ? .unknown : .timeout
+        case TranslationError.unsupportedSourceLanguage, TranslationError.unsupportedTargetLanguage,
+             TranslationError.unsupportedLanguagePairing: return .unsupported
+        case TranslationError.nothingToTranslate, TranslationError.unableToIdentifyLanguage: return .invalid
+        default: return downloading ? .unknown : .unavailable
         }
     }
 }
