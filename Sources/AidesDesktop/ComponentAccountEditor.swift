@@ -76,10 +76,14 @@ struct ComponentAccountDraft {
     }
 
     func fields(installation:String,entry:String,choices:[ComponentJSON],replacing:ComponentJSON?,
-                allowedOAuthScopes: [String] = [], standard: Bool = false) -> [String:ComponentJSON]? {
+                allowedOAuthScopes: [String] = [], standard: Bool = false,
+                verifiesIdentity: Bool = false) -> [String:ComponentJSON]? {
+        let verifiedSubject = standard || verifiesIdentity
+        if verifiedSubject {
+            guard replacing == nil, !choices.isEmpty, method == "oauth", subject.isEmpty else { return nil }
+        }
         if standard {
-            guard replacing == nil, choices.count == 1, declaration == entry, method == "oauth",
-                  subject.isEmpty, scopes == ["read"], allowedOAuthScopes == scopes else { return nil }
+            guard choices.count == 1, declaration == entry, scopes == ["read"], allowedOAuthScopes == scopes else { return nil }
         }
         if entry == NotionConnection.declaration || declaration == NotionConnection.declaration ||
             replacing?.text("declaration") == NotionConnection.declaration {
@@ -121,7 +125,7 @@ struct ComponentAccountDraft {
                 payload["origin"] = .string(origin.trimmed)
                 return payload
             }
-            guard let choice = choices.first(where:{ $0.fieldID == declaration }), standard || !subject.trimmed.isEmpty,
+            guard let choice = choices.first(where:{ $0.fieldID == declaration }), verifiedSubject || !subject.trimmed.isEmpty,
                   ["appPassword","token","oauth"].contains(method), choice.text("origin").hasPrefix("https://") else { return nil }
             if ComponentOAuthService.required(entry:entry,declaration:declaration,origin:choice.text("origin"),
                                               endpoint:endpoint.trimmed) {
@@ -138,8 +142,8 @@ struct ComponentAccountDraft {
             if method == "oauth" {
                 guard endpoint.isEmpty, !privateNetwork, !limited, Set(scopes).isSubset(of:allowedOAuthScopes) else { return nil }
             }
-            // Standard providers resolve the identity from their authenticated API.
-            payload["subject"] = .string(standard ? "oauth" : subject.trimmed)
+            // The host replaces the placeholder only after provider identity verification.
+            payload["subject"] = .string(verifiedSubject ? "oauth" : subject.trimmed)
             payload["method"] = .string(method)
             payload["origin"] = choice["origin"]
             payload["declaration"] = choice["id"]
@@ -218,8 +222,12 @@ struct ComponentAccountEditor: View {
     }
     private var browserRequired: Bool {
         let origin = replacing?.text("origin") ?? choice?.text("origin") ?? draft.origin.trimmed
-        return standard || access?.reserves(origin) == true ||
+        let declaration = replacing?.text("declaration") ?? choice?.fieldID ?? draft.declaration
+        return standard || access?.reserves(origin,entry:entry.fieldID,declaration:declaration) == true ||
             draft.browserRequired(entry:entry.fieldID,choices:choices,replacing:replacing)
+    }
+    private var verifiesIdentity: Bool {
+        standard || (draft.method == "oauth" && profile?.flag("verifiesIdentity") == true)
     }
     private var blockedEndpoint: Bool {
         let endpoint = replacing?.text("endpoint") ?? draft.endpoint.trimmed
@@ -239,7 +247,7 @@ struct ComponentAccountEditor: View {
     private var fields: [String:ComponentJSON]? {
         guard access != nil, !unavailable, !blockedEndpoint, !browserRequired || draft.method == "oauth" else { return nil }
         return draft.fields(installation:item.fieldID,entry:entry.fieldID,choices:choices,replacing:replacing,
-                            allowedOAuthScopes:oauthScopes,standard:standard)
+                            allowedOAuthScopes:oauthScopes,standard:standard,verifiesIdentity:verifiesIdentity)
     }
     private var busy: Bool { client.busy || signIn != nil || saving }
     private var workspaceID: ComponentJSON? {
@@ -356,6 +364,9 @@ struct ComponentAccountEditor: View {
             access = nil
             reload = UUID()
         }
+        .onChange(of:verifiesIdentity) { _,verified in
+            if verified { draft.subject = ""; secret = "" }
+        }
         .onChange(of:draft.subject) { _,_ in secret = "" }
         .onDisappear { signIn?.cancel(); secret = "" }
     }
@@ -405,10 +416,12 @@ struct ComponentAccountEditor: View {
             Text(L10n.text("Use the same account and keep or reduce its scopes. Review bindings in every Area before using them again."))
                 .desktopUIFont(.callout)
         } else {
-            if standard, let profile {
-                Text(verbatim:ComponentAccountAccess.title(profile,language:DesktopLocalization.shared.language))
-                    .desktopUIFont(.headline)
-                if let notice = access?.refreshNotice {
+            if verifiesIdentity, let profile {
+                if standard {
+                    Text(verbatim:ComponentAccountAccess.title(profile,language:DesktopLocalization.shared.language))
+                        .desktopUIFont(.headline)
+                }
+                if standard, let notice = access?.refreshNotice {
                     Text(notice).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
                         .fixedSize(horizontal:false,vertical:true)
                 }
@@ -418,7 +431,7 @@ struct ComponentAccountEditor: View {
             }
             HStack {
                 TextField("",text:$draft.name).desktopInput(label:L10n.text("Account name"))
-                if !choices.isEmpty && !standard {
+                if !choices.isEmpty && !verifiesIdentity {
                     TextField("",text:$draft.subject).desktopInput(label:L10n.text("Account ID or username"))
                 }
             }

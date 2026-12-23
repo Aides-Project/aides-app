@@ -37,9 +37,11 @@ struct ComponentAccountAccessTests {
     }
 
     @Test func serviceNamesFallbackAndDestinationPins() throws {
-        let access = ComponentAccountAccess(pairedCallbacks:true,profiles:[profile],reservedOrigins:["https://atlas.example"])
+        let access = ComponentAccountAccess(pairedCallbacks:true,profiles:[profile],reservedOrigins:["https://atlas.example"],reservedIDs:["atlas"])
         #expect(access.reserves("https://ATLAS.example.:8443/other"))
         #expect(!access.reserves("https://atlas.example.evil.test"))
+        #expect(access.reserves("https://other.example",entry:"Atlas"))
+        #expect(access.reserves("https://other.example",declaration:"ATLAS"))
         #expect(ComponentAccountAccess.title(profile,language:.simplifiedChinese) == "图册")
         #expect(ComponentAccountAccess.title(profile,language:.english) == "Atlas")
         #expect(ComponentAccountAccess.title(profile.updating("nameZh",nil),language:.simplifiedChinese) == "Atlas")
@@ -53,6 +55,28 @@ struct ComponentAccountAccessTests {
             #expect(throws:ComponentAccountAccess.Failure.self) {
                 try ComponentAccountAccess.verifiedAuthorization(reply.updating(key,.string("https://other.example")),profile:original)
             }
+        }
+    }
+
+    @Test func verifiedMailIdentityIsRequestedOnlyForFirstSignInOnCapableHosts() throws {
+        let service = ComponentJSON.object(["id":.string("fastmail"),"origin":.string(MailOAuthProvider.fastmail.origin)])
+        var draft = ComponentAccountDraft(name:"Work",declaration:"fastmail",method:"oauth",scopeText:"mail.list")
+        func submit(_ verifies: Bool) -> ComponentClient.Payload? {
+            draft.fields(installation:"install",entry:"fastmail",choices:[service],replacing:nil,
+                         allowedOAuthScopes:["mail.list"],verifiesIdentity:verifies)
+        }
+        #expect(submit(true)?["subject"] == .string("oauth"))
+        #expect(submit(false) == nil)
+        draft.subject = "expected-existing-account"
+        #expect(submit(false)?["subject"] == .string(draft.subject))
+        #expect(submit(true) == nil)
+        draft.method = "token"
+        #expect(submit(true) == nil)
+        let original = profile
+        let changed = profile.updating("authorization",.string("https://login.example/authorize?response_type=code"))
+            .updating("verifiesIdentity",.bool(true))
+        #expect(throws:ComponentAccountAccess.Failure.self) {
+            try ComponentAccountAccess.verifiedAuthorization(changed,profile:original)
         }
     }
 

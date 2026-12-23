@@ -63,15 +63,25 @@ struct ComponentSignInPresentationTests {
             "issuer":.string("https://login.example"),"authorizationURL":.string("https://login.example/authorize"),
             "callbackPath":.string("/oauth/atlas"),"scopes":.array([.string("read")]),
             "name":.string("Atlas"),"nameZh":.string("图册")])
+        let mail = ComponentJSON.object(["id":.string("fastmail"),"origin":.string(MailOAuthProvider.fastmail.origin)])
+        let mailProfile = mail.updating("declaration",mail["id"]).updating("verifiesIdentity",.bool(true))
+            .updating("issuer",mail["origin"]).updating("scopes",.array([.string("mail.list"),.string("mail.body")]))
+        let mailConnector = ComponentJSON.object(["connections":.array([mail]),"operations":.array([
+            .object(["connection":.string("fastmail"),"execution":.object(["adapter":.string("host"),
+                "profile":.object(["id":.string("fastmail")])])])])])
+        let mailItem = item.updating("connectors",.object(["fastmail":mailConnector]))
         try await DesktopLocalization.$shared.withValue(local) {
             for dark in [false,true] {
                 local.language = dark ? .simplifiedChinese : .english
                 let type = DesktopTypography(ui:dark ? 18 : 14)
-                for available in [true,false] {
-                    let draft = ComponentAccountDraft(name:available ? "Work" : "",declaration:"atlas",
-                        method:"oauth",scopeText:available ? "read" : "")
-                    let editor = ComponentAccountEditor(preview:workspace,client:client,item:item,entry:entry,
-                        draft:draft,profiles:available ? [profile] : [])
+                for mode in ["standard","unavailable","fastmail"] {
+                    let available = mode != "unavailable"
+                    let isMail = mode == "fastmail"
+                    let draft = ComponentAccountDraft(name:available ? "Work" : "",declaration:isMail ? "fastmail" : "atlas",
+                        method:"oauth",scopeText:isMail ? "mail.list" : (available ? "read" : ""))
+                    let editor = ComponentAccountEditor(preview:workspace,client:client,
+                        item:isMail ? mailItem : item,entry:isMail ? mail : entry,
+                        draft:draft,profiles:available ? [isMail ? mailProfile : profile] : [])
                         .background(Color(nsColor:.windowBackgroundColor))
                         .environment(\.desktopTypography,type).environment(\.colorScheme,dark ? .dark : .light)
                         .font(type.uiFont(.body))
@@ -87,7 +97,7 @@ struct ComponentSignInPresentationTests {
                     view.layoutSubtreeIfNeeded()
                     let image = try #require(view.bitmapImageRepForCachingDisplay(in:view.bounds))
                     view.cacheDisplay(in:view.bounds,to:image)
-                    let name = (available ? "standard" : "unavailable") + (dark ? "-zh-dark" : "-en-light") + ".png"
+                    let name = mode + (dark ? "-zh-dark" : "-en-light") + ".png"
                     let bytes = try #require(image.representation(using:.png,properties:[:]))
                     try bytes.write(to:output.appending(path:name))
                 }
