@@ -60,9 +60,9 @@ export function github(token,request=fetch,pause=delay,key=publicKey) {
     const get=name=>bytes(oldBase+'latest/download/'+name,asset(release,name).size)
     const xml=await get('appcast.xml'), info=feed(xml,key)
     const bridge=info.url===base+info.version+'/'+dmg.name && info.notes==='https://aides.dev/changelog/'+info.version
-    requireValid(!githubOnly || (!bridge && info.notes===oldBase+'tag/'+tag),'Expected GitHub-only updates')
+    requireValid(!githubOnly || !bridge,'Expected GitHub-only updates')
     requireValid(info.version===version(tag) && info.size===dmg.size &&
-      (bridge || info.url===oldBase+'download/'+tag+'/'+dmg.name),'GitHub latest and Sparkle disagree')
+      (bridge || (info.url===oldBase+'download/'+tag+'/'+dmg.name && info.notes===oldBase+'tag/'+tag)),'GitHub latest and Sparkle disagree')
     const image=await get(dmg.name), digest=sha(image), sum=await get('SHA256SUMS.txt')
     verifyDMG(info,image,key)
     requireValid(sum.toString()===digest+'  '+dmg.name+'\n','Legacy GitHub checksum failed')

@@ -1,10 +1,18 @@
 import { appendFileSync } from 'node:fs'
 import { base, compare, feed, metadata, requireValid, verifyPair, version } from './artifacts.mjs'
 import { github } from './bridge.mjs'
-import { read } from './downloads.mjs'
+import { checkNotes, read } from './downloads.mjs'
+
+// A valid but stale GitHub latest must not reset the first production build.
+// Check again in the delivery job, after packaging and notarization.
+export function checkPredecessor(v,old) {
+  if (v==='0.8.1') requireValid(!old.bridge && old.version==='0.8.0' && old.build===17,
+    'Expected the signed 0.8.0 (17) GitHub predecessor')
+}
 
 export async function nextBuild(tag,run,old,request=fetch,key) {
   const v=version(tag)
+  checkPredecessor(v,old)
   requireValid(Number.isSafeInteger(run) && run>0 && compare(v,'0.5.0')>0
     && compare(v,old.version)>0 && old.build>=9,'Use a higher stable version and trusted build number')
   let highest=old.build
@@ -34,5 +42,6 @@ if (import.meta.main) {
   if (githubOnly) requireValid(version(env.GITHUB_REF_NAME)==='0.8.0' && old.version==='0.7.4' && old.build===16,
     'Expected the signed 0.7.4 (16) GitHub predecessor')
   const build=await nextBuild(env.GITHUB_REF_NAME,Number(env.GITHUB_RUN_NUMBER),old)
+  if (!githubOnly) await checkNotes('https://aides.dev/changelog/'+version(env.GITHUB_REF_NAME))
   appendFileSync(env.GITHUB_OUTPUT,'build='+build+'\n')
 }

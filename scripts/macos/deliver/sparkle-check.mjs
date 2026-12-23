@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { strict as assert } from 'node:assert'
 import { bundle, base, oldBase, feed, version } from './artifacts.mjs'
+import { nextBuild } from './plan.mjs'
 import { record } from './record.mjs'
 
 const tools=resolve(import.meta.dirname,'..')
@@ -44,9 +45,20 @@ try {
   assert.ok(feed(next.xml,publicKey).build>feed(old.xml,publicKey).build)
   assert.equal(next.m.downloadURL,oldBase+'download/0.8.0/Aides-0.8.0-arm64.dmg')
   assert.equal(next.m.releaseNotesURL,oldBase+'tag/0.8.0')
-  const first=stage('v1.2.3',21),second=stage('1.2.4',22)
+  const build=await nextBuild('v0.8.1',1,{...feed(next.xml,publicKey),bridge:false})
+  assert.equal(build,18)
+  const first=stage('v0.8.1',build)
+  assert.equal(first.m.downloadURL,base+'0.8.1/Aides-0.8.1-arm64.dmg')
+  assert.equal(first.m.releaseNotesURL,'https://aides.dev/changelog/0.8.1')
+  const load=async url=>{
+    assert.ok(url===base+'appcast.xml'||url===base+'latest.json')
+    return new Response(url.endsWith('.xml')?first.xml:first.record)
+  }
+  const secondBuild=await nextBuild('0.8.2',2,{...feed(first.xml,publicKey),bridge:true},load,publicKey)
+  assert.equal(secondBuild,19)
+  const second=stage('0.8.2',secondBuild)
   assert.ok(feed(second.xml,publicKey).build>feed(first.xml,publicKey).build)
-  console.log('Verified GitHub 0.7.4 → 0.8.0 and production signed feeds and arm64 DMGs. Production key rejected all test signatures.')
+  console.log('Verified GitHub 0.7.4 → 0.8.0 → production 0.8.1 → simulated 0.8.2 signed feeds and arm64 DMGs. Production key rejected all test signatures.')
 } finally {
   rmSync(scratch,{force:true,recursive:true})
 }
