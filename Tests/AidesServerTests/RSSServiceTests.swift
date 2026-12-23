@@ -175,6 +175,9 @@ private struct RSSFixture: Sendable {
     }
 }
 
+// These integration fixtures share the process-wide four-request feed budget.
+// Each case still exercises concurrency within its own workspace.
+@Suite(.serialized)
 struct RSSServiceTests {
     @Test func foregroundConditionalFetchH4AndNoTracking() async throws {
         try await RSSFixture.run { f in
