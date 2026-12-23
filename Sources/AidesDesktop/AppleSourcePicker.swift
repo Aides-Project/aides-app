@@ -194,13 +194,20 @@ struct AppleSourcePicker: View {
     @ViewBuilder private var selection: some View {
         Text(L10n.text("Select a Mac for this service. System permissions are managed on that Mac."))
             .desktopUIFont(.callout).foregroundStyle(.secondary)
-        Picker(L10n.text("Execution Mac"), selection: $draft.appleTarget) {
-            Text(L10n.text("Choose a Mac")).tag(UUID?.none)
-            ForEach(targets, id: \.self) { device in
-                Text(verbatim: workspace.deviceLabel(device)).tag(Optional(device))
+        SettingsField(L10n.text("Execution Mac")) {
+            // SettingsField already supplies the visible and accessibility label.
+            Picker("", selection: $draft.appleTarget) {
+                Text(L10n.text("Choose a Mac")).tag(UUID?.none)
+                ForEach(targets, id: \.self) { device in
+                    Text(verbatim: workspace.deviceLabel(device)).tag(Optional(device))
+                }
             }
-        }.desktopSelectionControl().disabled(pending != nil)
+            .labelsHidden()
+            .desktopSelectionControl()
+            .disabled(pending != nil)
+            .help(draft.appleTarget.map { workspace.deviceLabel($0) } ?? L10n.text("Choose a Mac"))
             .accessibilityIdentifier("apple-source-device")
+        }
         if draft.value.flag("eligible") && agent {
             Text(L10n.text("Choose cloud model access separately for each source."))
                 .desktopUIFont(.callout).foregroundStyle(.secondary)
