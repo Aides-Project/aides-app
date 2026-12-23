@@ -447,7 +447,7 @@ struct ComponentPanel: View {
                         launch { await refresh() }
                     }.disabled(busy || waiting != nil || uncertain)
                 }
-                ComponentRenderer(page: page, data: displayData, state: Binding(get:{form.fields},set:updateFields),
+                ComponentRenderer(page: page, data: displayData, state: Binding(get:{form.fields},set:{ updated in updateFields(updated) }),
                                   result: form.actionID == "thread" ? inbox?.labeled(form.result) ?? form.result : form.result,
                                   resultAction: form.actionID, fileReceipt:fileReceipt, perform: perform, navigate: open, binding: binding,
                                   connector: client.bindings.first { $0.fieldID == binding.text("connector") },
