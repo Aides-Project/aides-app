@@ -10,6 +10,7 @@ struct AccountDetails: View {
     let pause: (AccountActionScope, Bool, String) -> Void
     let retire: (AccountRetirementRequest) -> Void
     let reload: () -> Void
+    let editingMetadata: (Bool) -> Void
 
     var body: some View {
         Section {
@@ -19,6 +20,8 @@ struct AccountDetails: View {
                     .joined(separator: " · ")).desktopUIFont(.callout).foregroundStyle(.secondary)
                 Text(verbatim: account.connectionSummary).desktopUIFont(.callout)
             }
+            AccountMetadataControls(workspace: workspace, client: client, revision: directory.revision,
+                                    account: account, completion: reload, editingChanged: editingMetadata)
             SettingsActions { accountActions }
         }
         ForEach(installations, id: \.self) { installation in
