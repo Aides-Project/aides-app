@@ -83,6 +83,106 @@ private struct CopyPeer: Sendable {
 }
 
 struct FileCopyAppleTests {
+    /// Synthetic document bytes exercise the transfer protocol only. Numbers
+    /// itself is unavailable on this peer and is never launched by this test.
+    @Test func unavailableNumbersDoesNotRetargetOrPreapproveReturnCopy() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let f = try await FileSaveFixture.make(root,sameFolder:true,grants:["list","read","transfer"])
+        let peer = try await CopyPeer.attach(to:f)
+        let origin = peer.target, workspace = peer.workspace, area = f.page.area
+        let service = f.service
+        // The host can service a Numbers selection, but it was not chosen.
+        let session = UUID()
+        let hostCaps = AppleCapabilities(os:"test",version:"0.8.1",session:.interactive,
+            services:[.init(profile:"apple.numbers",access:.authorized,operations:["inspect"])])
+        _ = try await AppleBroker.shared.receive(.init(.register,workspace:workspace,session:session,
+            capabilities:hostCaps),from:f.first,in:service.store)
+        let request = AppleInvocation(workspace:workspace,origin:origin,host:f.first,approver:nil,
+            target:origin,area:area,project:nil,component:"fixture",installation:UUID(),binding:UUID(),
+            generation:UUID(),resource:"",profile:"apple.numbers",operation:"selectSource",
+            input:.object(["actions":.array([.string("inspect")])]),mutation:false,authorization:true)
+        await #expect(throws:AppleFailure.unsupported) {
+            try await AppleBroker.shared.execute(request,in:service.store,timeout:0.5) { _ in }
+        }
+        #expect(try await peer.send(.poll).ticket == nil)
+        let hostPoll = AppleBridgeCall(.poll,workspace:workspace,session:session)
+        #expect(try await AppleBroker.shared.receive(hostPoll,from:f.first,in:service.store).ticket == nil)
+        let source = root.appending(path:"Budget.numbers")
+        let original = Data("synthetic budget v1".utf8)
+        try original.write(to:source,options:.withoutOverwriting)
+        let listing = try await service.fileLocation(.init(workspace:workspace,area:area),device:origin)
+        let local = try #require(listing.locations.first { $0.provider == .apple }?.reference)
+        let host = try #require(listing.locations.first { $0.provider == .host }?.reference)
+        let browse = Task {
+            try await service.fileLocation(.init(workspace:workspace,area:area,reference:local,action:.browse),device:origin)
+        }
+        defer { browse.cancel() }
+        let rows = try await peer.claim()
+        let item = CJ.object(["id":.string("source"),"name":.string(source.lastPathComponent),"version":.string("v1"),
+                              "size":.int(original.count),"kind":.string("file"),"status":.string("local")])
+        try await peer.send(.complete,lease:rows,value:.object(["status":.string("ok"),"items":.array([item])]))
+        let token = try #require(try await browse.value.items.first?.id)
+        let outward = FileCopyPlan(source:local,item:token,target:host,name:"Working.numbers")
+        let working = f.output.appending(path:outward.name)
+        let proposal = try await service.fileCopy(.prepare(outward),device:origin)
+        let id = try #require(proposal.id), firstProof = try #require(proposal.review?.approval)
+        #expect(proposal.status == .waiting && proposal.review?.origin == origin)
+        #expect(try await peer.send(.poll).ticket == nil)
+        #expect(!FileManager.default.fileExists(atPath:working.path))
+        _ = try await service.fileCopy(.approve(workspace:workspace,id:id,approval:firstProof),device:origin)
+        let read = try await peer.claim()
+        #expect(read.invocation?.operation == "read" && read.invocation?.target == origin)
+        let bytes = try Data(contentsOf:source)
+        try await peer.send(.complete,lease:read,value:.object(["version":.string("v1"),"size":.int(bytes.count),
+            "bytes":.string(bytes.base64EncodedString()),"digest":.string(ComponentAdapterHost.digest(bytes))]))
+        await #expect(throws:ComponentAdapterError.denied) { try await f.copyStatus(id,device:f.second) }
+        #expect(try await f.copyStatus(id,device:origin).status == .verified)
+        #expect(try Data(contentsOf:working) == original)
+
+        // Stand-in for a separately authorized edit on the host, with a new
+        // output file. No source grant or receipt is reused for the return.
+        let edited = original + Data(" changed".utf8)
+        let output = f.folder.appending(path:"Edited.numbers")
+        try edited.write(to:output,options:.withoutOverwriting)
+        let items = try await service.fileLocation(.init(workspace:workspace,area:area,reference:host,action:.browse),
+                                                   device:origin)
+        let editedID = try #require(items.items.first { $0.name == output.lastPathComponent }?.id)
+        let inbound = FileCopyPlan(source:host,item:editedID,target:local,name:"Returned.numbers")
+        let prepare = Task { try await service.fileCopy(.prepare(inbound),device:origin) }
+        defer { prepare.cancel() }
+        let inspection = try await peer.claim()
+        #expect(inspection.invocation?.operation == "details" && inspection.invocation?.input["bytes"] == nil)
+        try await peer.send(.complete,lease:inspection,value:.object(["kind":.string("folder"),"version":.string("v2")]))
+        let pending = try await prepare.value
+        let newID = try #require(pending.id), proof = try #require(pending.review?.approval)
+        #expect(newID != id && proof != firstProof && pending.review?.target.device == origin)
+        await #expect(throws:(any Error).self) {
+            try await service.fileCopy(.approve(workspace:workspace,id:newID,approval:firstProof),device:origin)
+        }
+        #expect(try await peer.send(.poll).ticket == nil)
+        let vote = FileCopyRequest.approve(workspace:workspace,id:newID,approval:proof)
+        _ = try await service.fileCopy(vote,device:origin)
+        let dispatch = try await peer.claim()
+        let write = try #require(dispatch.invocation)
+        #expect(write.operation == "create" && write.target == origin && write.origin == origin)
+        let encoded = try #require(write.input["bytes"]?.stringValue)
+        let returned = root.appending(path:inbound.name)
+        try #require(Data(base64Encoded:encoded)).write(to:returned,options:.withoutOverwriting)
+        let received = try Data(contentsOf:returned)
+        try await peer.send(.complete,lease:dispatch,value:.object(["kind":.string("file"),"version":.string("v3"),
+            "name":.string(inbound.name),"size":.int(received.count),"digest":.string(ComponentAdapterHost.digest(received))]))
+        #expect(try await f.copyStatus(newID,device:origin).status == .verified)
+        #expect(received == edited)
+        #expect(try Data(contentsOf:source) == original)
+        #expect(try Data(contentsOf:working) == original)
+        await #expect(throws:(any Error).self) { try await service.fileCopy(vote,device:origin) }
+        #expect(try await AppleBroker.shared.receive(hostPoll,from:f.first,in:service.store).ticket == nil)
+        _ = try await AppleBroker.shared.receive(.init(.disconnect,workspace:workspace,session:session),
+                                                 from:f.first,in:service.store)
+        try await peer.send(.disconnect)
+    }
+
     @Test func crossDeviceSaveAndUnknownWrite() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }
