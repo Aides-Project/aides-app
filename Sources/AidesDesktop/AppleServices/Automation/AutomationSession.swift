@@ -122,6 +122,24 @@ final class AutomationSession {
         }
     }
 
+    /// Recheck every ancestor after the final lease refresh. A folder can
+    /// become collaborative or be moved without changing its own identifier.
+    private func writableNotesFolder(_ folder: AEObject) throws {
+        guard folder.kind == .folder else { throw AppleFailure.invalid }
+        var item = folder
+        while item.kind == .folder {
+            let parent = item.parent
+            guard let kind = parent.kind, kind == .account || kind == .folder,
+                  try metadata(.id, item).text() == item.id,
+                  try metadata(.container, item).selector(kind) == .id(parent.id ?? ""),
+                  try !metadata(.shared, item).bool() else { throw AppleFailure.unauthorized }
+            item = parent
+        }
+        guard item.kind == .account, try metadata(.id, item).text() == item.id else {
+            throw AppleFailure.unauthorized
+        }
+    }
+
     private func checkedNote(_ note: AEObject, writing: Bool) throws {
         guard note.kind == .note, let id = note.id else { throw AppleFailure.invalid }
         let folder = note.parent
@@ -318,10 +336,7 @@ final class AutomationSession {
         let image: AutomationFile?
         if case let .image(url) = properties[.file] { image = .image(url) } else { image = nil }
         let reply = try send(.make, fields, pin: image) {
-            if type == .note {
-                guard try self.metadata(.id, parent).text() == parent.id,
-                      try !self.metadata(.shared, parent).bool() else { throw AppleFailure.unauthorized }
-            }
+            if type == .note { try self.writableNotesFolder(parent) }
         }
         let object = try parent.child(type, reply.selector(type))
         if type == .document {
@@ -399,8 +414,10 @@ final class AutomationSession {
         guard target == .notes, ["append", "update"].contains(operation) else { throw AppleFailure.unauthorized }
         try requireScope(note)
         try send(.set, ["----": D.aeReference(note.property(.body)), "data": D.aeText(html)]) {
+            try self.writableNotesFolder(note.parent)
             try self.checkedNote(note, writing: true)
-            guard try self.metadata(.body, note).text().utf8.elementsEqual(expectedHTML.utf8),
+            guard try !self.metadata(.passwordProtected, note).bool(),
+                  try self.metadata(.body, note).text().utf8.elementsEqual(expectedHTML.utf8),
                   try self.metadata(.modificationDate, note).date() == modified else {
                 throw AppleFailure.conflict
             }
