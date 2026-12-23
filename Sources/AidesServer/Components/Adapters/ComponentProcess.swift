@@ -58,7 +58,7 @@ final class ComponentProcess: Sendable {
     private let input: FileHandle
     private let output: FileHandle
     private let state = OSAllocatedUnfairLock(initialState: State())
-    private let timer = DispatchSource.makeTimerSource()
+    private let timer: DispatchSourceTimer
 
     private struct State {
         var exit: Int32?
@@ -107,6 +107,8 @@ final class ComponentProcess: Sendable {
         mach_timebase_info(&clock)
         let maxMemory: UInt64 = (formatWorker ? 384 : 96) << 20
         let cpu = UInt64(formatWorker ? 8 : 3) * 1_000_000_000 * UInt64(clock.denom) / UInt64(max(1, clock.numer))
+        // A failed launch must never release an inactive dispatch source.
+        timer = DispatchSource.makeTimerSource()
         timer.schedule(deadline: .now() + .milliseconds(10), repeating: .milliseconds(10))
         timer.setEventHandler { [weak self] in
             guard let self else { return }
