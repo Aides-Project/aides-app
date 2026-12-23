@@ -66,11 +66,13 @@ struct HostAccountVault: Sendable {
     /// Use after validating the OAuth provider reply (including exact subject
     /// and scopes). A stale refresh cannot resurrect a disconnected account.
     func replace(_ secret: HostAccountSecret, for account: HostAccount, expected: UUID,
-                 store: StateStore<ServerState>) async throws {
+                 store: StateStore<ServerState>,
+                 validate: (@Sendable (ServerState) throws -> Void)? = nil) async throws {
         try await store.inspect { state,_ in
             try account.validateOwner(in:state)
             guard account.method == "oauth", state.components.connections[account.id] == (try CJ.encoding(account)),
                   try read(account).version == expected else { throw ComponentAdapterError.denied }
+            try validate?(state)
             try write(secret,for:account,replacing:true)
         }
     }
