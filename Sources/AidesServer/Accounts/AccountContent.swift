@@ -190,6 +190,11 @@ private struct AccountContent {
             let sync = data.sync?[id].map { LocalImport.digest($0) } ?? ""
             changes.append("rule/" + id.uuidString + "/" + sync + "/" + (try TaskBasis.fingerprint(row)))
         }
+        for (id, grant) in state.context.copyApprovals where grant.involves(bindings) {
+            guard let row = data.fileCopies?[id], row.seal == grant.seal else { continue }
+            if row.status == .waiting { reviews += 1 }
+            changes.append("copy/" + id.uuidString + "/" + row.status.rawValue)
+        }
         for id in tickets {
             guard let row = data.receipts[id] else { continue }
             if row["status"] == .string("waiting") { reviews += 1 }
@@ -227,6 +232,7 @@ private struct AccountContent {
     func eraseTickets(in state: inout ServerState) {
         state.context.driveChoices = state.context.driveChoices.filter { !connections.contains($0.value.connection) }
         state.context.fileLocationTickets.revoke(bindings)
+        state.revokeCopyApprovals(bindings)
         for id in choices { state.context.resourceChoices[id] = nil }
         for (task, turn) in state.context.mail where bindings.contains(turn.binding) { state.context.mail[task] = nil }
         for id in tickets {

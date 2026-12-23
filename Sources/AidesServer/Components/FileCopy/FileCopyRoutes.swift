@@ -60,7 +60,7 @@ extension AidesService {
             return try await prepareCopy(plan,device:device)
         case .pending(let requested,let area,let project):
             guard requested == workspace else { throw ComponentAdapterError.denied }
-            let ids = await fileCopyQueue.pending(area:area,project:project,state:state)
+            let ids = state.pendingCopies(area:area,project:project)
             try state.requireArea(area)
             guard state.componentsEnabled(area) else { throw ComponentAdapterError.denied }
             let recent = (state.components.fileCopies ?? [:]).filter { id, row in
@@ -82,12 +82,12 @@ extension AidesService {
                 let outcome: FileCopyStatus = row.status == .writing ? .unknown : .cancelled
                 state.components.fileCopies?[id]?.status = outcome
                 state.components.fileCopies?[id]?.step = nil
+                state.context.copyApprovals[id] = nil
                 return outcome
             }
-            await fileCopyQueue.remove(id)
             return .init(status,id:id)
         case .approve(let requested,let id,let approval):
-            guard requested == workspace, let grant = await fileCopyQueue.lookup(id) else {
+            guard requested == workspace, let grant = state.lookupCopy(id) else {
                 throw ComponentAdapterError.denied
             }
             // Commit before dispatch. Two simultaneous approvers cannot both
@@ -111,17 +111,19 @@ extension AidesService {
             let grant = try FileCopyGrant(scope:scope,version:version)
             let review = try grant.review(for:device)
             try await store.update { try $0.registerCopy(grant) }
-            await fileCopyQueue.finish(grant)
+            FileCopyGrant.scheduleExpiry(id:grant.id,deadline:grant.deadline,store:store)
+            try grant.check(await store.snapshot(),status:.waiting,approver:nil)
+            await fileCopyQueue.finish()
             return .init(.waiting,id:grant.id,review:review)
         } catch {
-            await fileCopyQueue.finish(nil)
+            await fileCopyQueue.finish()
             throw error
         }
     }
 
     private func copyStatus(_ id: UUID, device: UUID) async throws -> FileCopyReply {
-        let grant = await fileCopyQueue.lookup(id)
         let state = await store.snapshot()
+        let grant = state.lookupCopy(id)
         try state.requirePairedDevice(device)
         guard let row = state.components.fileCopies?[id], row.workspace == state.workspaceID else {
             throw ComponentAdapterError.denied
@@ -169,6 +171,7 @@ extension AidesService {
                 try grant.check(state,status:.writing,approver:approver)
                 state.components.fileCopies?[grant.id]?.status = .verified
                 state.components.fileCopies?[grant.id]?.step = nil
+                state.context.copyApprovals[grant.id] = nil
             }
             gateway.record(.init(scope:auditScope,id:grant.id,action:"file.copy",fingerprint:grant.seal,
                                  outcome:.completed,target:scope.target.location.device))
@@ -179,10 +182,10 @@ extension AidesService {
                       row.approver == approver, row.status.running else { return }
                 state.components.fileCopies?[grant.id]?.status = status
                 state.components.fileCopies?[grant.id]?.step = nil
+                state.context.copyApprovals[grant.id] = nil
             }
             gateway.record(.init(scope:auditScope,id:grant.id,action:"file.copy",fingerprint:grant.seal,
                                  outcome:.failed,target:scope.target.location.device))
         }
-        await fileCopyQueue.remove(grant.id)
     }
 }

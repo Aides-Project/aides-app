@@ -66,14 +66,55 @@ struct FileCopyGrantTests {
         }
     }
 
+    @Test func accountWithdrawalClearsPendingAndDispatchedProposals() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let f = try await FileSaveFixture.make(root,grants:["list","read","transfer"])
+        let plan = try await f.copyPlan(name:"private-copy-sentinel.txt")
+        let reply = try await f.service.fileCopy(.prepare(plan),device:f.second)
+        let id = try #require(reply.id), proof = try #require(reply.review?.approval)
+        var state = await f.service.store.snapshot()
+        let grant = try #require(state.lookupCopy(id))
+        for bytes in try [state.workspaceSnapshot()] + Array(state.workspaceRows().values) {
+            let text = String(decoding:bytes,as:UTF8.self)
+            #expect(!text.contains(plan.name) && !text.contains(proof) && !text.contains(plan.item))
+        }
+        let restarted = try await AidesService(host:f.service.host)
+        let status = try await restarted.fileCopy(.status(workspace:plan.source.workspace,id:id),device:f.second)
+        #expect(status.status == .expired && status.review == nil)
+        await #expect(throws:(any Error).self) {
+            try await restarted.fileCopy(.approve(workspace:plan.source.workspace,id:id,approval:proof),device:f.second)
+        }
+        for expected in [FileCopyStatus.expired,.denied,.unknown] {
+            if expected == .denied { try state.authorizeCopy(grant,device:f.second,approval:proof) }
+            if expected == .unknown { try state.startCopyWrite(grant,approver:f.second) }
+            var cancelled = state
+            // Simulate an account binding without any external credentials.
+            let connection = UUID()
+            cancelled.components.settings[plan.source.binding] = .object(["connection":.string(connection.uuidString)])
+            cancelled.clearConnectionTickets([UUID()])
+            #expect(cancelled.lookupCopy(id) != nil)
+            let before = try cancelled.accountCleanupImpact([connection],removing:false)
+            #expect(before["reviews"] == .int(expected == .expired ? 1 : 0))
+            cancelled.clearConnectionTickets([connection])
+            let after = try cancelled.accountCleanupImpact([connection],removing:false)
+            #expect(after["reviews"] == .int(0) && after["revision"] != before["revision"])
+            #expect(cancelled.context.copyApprovals.isEmpty)
+            #expect(cancelled.components.fileCopies?[id]?.status == expected)
+            #expect(cancelled.components.fileCopies?[id]?.step == nil)
+            #expect(throws:(any Error).self) { try cancelled.authorizeCopy(grant,device:f.second,approval:proof) }
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath:f.output.path).isEmpty)
+    }
+
     @Test func limitsAndPrivateSessions() async throws {
         let queue = FileCopyQueue()
         for _ in 0..<4 { try await queue.begin() }
         await #expect(throws:AppleFailure.busy) { try await queue.begin() }
-        for _ in 0..<4 { await queue.finish(nil) }
+        for _ in 0..<4 { await queue.finish() }
         for _ in 0..<8 {
             try await queue.begin()
-            await queue.finish(nil)
+            await queue.finish()
         }
         await #expect(throws:AppleFailure.busy) { try await queue.begin() }
     }
