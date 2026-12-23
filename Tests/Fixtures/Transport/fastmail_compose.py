@@ -22,6 +22,8 @@ def download(peer):
 
 def handle(peer, raw, mode, basic, submission):
     assert peer.headers["Authorization"] == "Bearer fixture"
+    if mode == "compose-pdf":
+        assert peer.path == "/jmap/api/"
     if peer.path == "/jmap/upload/A/":
         assert raw == b"safe bytes"
         uploads["blob"] = raw
@@ -34,6 +36,8 @@ def handle(peer, raw, mode, basic, submission):
     assert args["accountId"] == "A"
     with open("calls", "a") as log:
         log.write(method + "\n")
+    if mode == "compose-pdf":
+        assert method in ("Email/query", "Email/get", "Mailbox/get")
     result = dict(accountId="A")
     rows = [[method, result, call]]
     state = "s" + str(len(submissions))
@@ -51,6 +55,9 @@ def handle(peer, raw, mode, basic, submission):
             if mid == "original":
                 part = dict(type="text/html", partId="1")
                 files = [dict(blobId="received", size=10, name="sample.txt")]
+                if mode == "compose-pdf":
+                    uploads["invoice"] = pathlib.Path("invoice.pdf").read_bytes()
+                    files.append(dict(blobId="invoice", size=len(uploads["invoice"]), name="invoice.pdf"))
                 found.append(dict(id=mid, attachments=files, threadId="thread", keywords={}, mailboxIds={"Inbox": True},
                     receivedAt="2026-01-01T01:00:00Z", subject="Agenda", bodyStructure=part, textBody=[], htmlBody=[part],
                     bodyValues={"1":dict(value="<p>Hi</p><script>evil</script>" if mode != "compose-origin" else "changed",
