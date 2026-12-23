@@ -419,6 +419,7 @@ extension ServerState {
                 }
             }
         }
+        if kind == .connector { try requireDriveChoice(fields,binding:b,device:device) }
         if [.view,.widget].contains(kind), b.enabled {
             guard let definition else { throw Abort(.badRequest) }
             if let connector = raw["connector"]?.uuid {

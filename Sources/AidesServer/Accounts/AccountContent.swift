@@ -225,6 +225,7 @@ private struct AccountContent {
     }
 
     func eraseTickets(in state: inout ServerState) {
+        state.context.driveChoices = state.context.driveChoices.filter { !connections.contains($0.value.connection) }
         state.context.fileLocationTickets.revoke(bindings)
         for id in choices { state.context.resourceChoices[id] = nil }
         for (task, turn) in state.context.mail where bindings.contains(turn.binding) { state.context.mail[task] = nil }
