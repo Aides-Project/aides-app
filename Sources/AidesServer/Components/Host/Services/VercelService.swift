@@ -25,7 +25,11 @@ enum VercelService: ServiceAdapter {
 
     static let readRoutes = [
         route("project"),
-        route("domains", ["domains.read"], inputs: ["cursor"])
+        route("domains", ["domains.read"], inputs: ["cursor"]),
+        route("deployments", ["deployments.read"], inputs: ["environment", "days", "state", "cursor"],
+              callers: ["view", "agent", "widget"]),
+        route("events", ["deployments.read", "events.read"], inputs: ["id"]),
+        route("refresh", ["deployments.read"], callers: ["automation"])
     ]
 
     static func execute(_ session: ServiceSession) async throws -> CJ {
@@ -45,6 +49,9 @@ enum VercelService: ServiceAdapter {
                                          "title": .string(project), "detail": .string(api.resource)])
                 return api.result([item], project: project)
             case "domains": return try await api.domains(project)
+            case "deployments": return try await api.deployments(project)
+            case "events": return try await api.events(project)
+            case "refresh": return try await api.refresh(project)
             default: throw ComponentAdapterError.denied
             }
         } catch let issue as VercelIssue {
