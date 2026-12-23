@@ -24,6 +24,12 @@ package struct FileCopyPlan: Codable, Equatable, Sendable {
             (0...maximumBytes).contains(item.size ?? -1) && !item.version.isEmpty
     }
 
+    /// The OneDrive upload session needs at least one byte. Reading an
+    /// empty file for another destination remains an independent decision.
+    package static func accepts(bytes: Int, at provider: FileLocationProvider) -> Bool {
+        (0...maximumBytes).contains(bytes) && (provider != .onedrive || bytes > 0)
+    }
+
     package var valid: Bool {
         source.workspace == target.workspace && source.area == target.area && source.project == target.project &&
             item.utf8.count == 64 && (folder == nil || folder?.utf8.count == 64) &&

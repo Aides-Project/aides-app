@@ -78,18 +78,14 @@ extension WebDAVTests {
             }
         }
 
-        // Use a real PROPFIND and F01 projection to obtain a scoped ticket.
-        let resolved = try await service.resolveFileLocation(remote,item:nil,device:f.second)
+        // Enter through the same picker as the desktop. Substitute only
+        // the host's loopback transport, including the TLS trust anchor.
         let browse = FileLocationRequest(workspace:workspace,area:area,reference:remote,action:.browse)
-        let payload = CJ.object(["action":.string("invoke"),"hostCapabilities":HostCapability.advertisement,
-            "binding":.id(resolved.page.id),"area":.id(area),"version":.int(resolved.page.version),
-            "operation":.string("browse"),"readOnly":.bool(true),"requestID":.id(UUID()),
-            "presentationVersion":.int(4),"input":try resolved.browseInput(browse)])
-        let listing = try await service.invokePage(payload,device:f.second,delivery:.init(testHostHandler:{
+        let delivery = ComponentDelivery(testHostHandler:{
             try await ServiceHost.execute($0,transport:transport)
-        }))
-        let tickets = try await FileLocationProjection.page(#require(listing["data"]),resolved:resolved,
-            request:browse,device:f.second,store:service.store)
+        })
+        let tickets = try await service.fileLocation(browse,device:f.second,delivery:delivery)
+        #expect(tickets.status == .available)
         let file = try #require(tickets.items.first { $0.name == "fresh.txt" })
         let unversioned = try #require(tickets.items.first { $0.name == "no-tag" })
         #expect(!unversioned.actions.contains(.read) && file.actions.contains(.read))

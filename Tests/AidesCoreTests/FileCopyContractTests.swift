@@ -23,6 +23,16 @@ struct FileCopyContractTests {
         #expect(!String(decoding:bytes,as:UTF8.self).contains("target"))
     }
 
+    @Test func emptyFilesDependOnDestination() {
+        for provider in FileLocationProvider.allCases {
+            #expect(FileCopyPlan.accepts(bytes:0,at:provider) == (provider != .onedrive))
+            #expect(FileCopyPlan.accepts(bytes:1,at:provider))
+            #expect(FileCopyPlan.accepts(bytes:192 << 10,at:provider))
+            #expect(!FileCopyPlan.accepts(bytes:-1,at:provider))
+            #expect(!FileCopyPlan.accepts(bytes:(192 << 10) + 1,at:provider))
+        }
+    }
+
     @Test func metadataOnlyAndOversizeCannotOfferCopy() {
         func supported(_ size: Int?, _ kind: String = "file", actions: Set<FileLocationAction> = [.read]) -> Bool {
             FileCopyPlan.supports(.init(id:"id",name:"n",kind:kind,version:"1",size:size,actions:actions))

@@ -39,6 +39,23 @@ struct OneDriveTests {
     static let client = UUID(uuidString:"11111111-1111-4111-8111-111111111111")!
     static let subject = "22222222-2222-4222-8222-222222222222:A"
 
+    @Test func locationActionsRespectContentBudgets() throws {
+        func item(_ name: String, size: Int?) throws -> Set<FileLocationAction> {
+            var row: [String:CJ] = ["id":.string("T"),"title":.string(name),"type":.string("file"),
+                "path":.string("T"),"version":.string("v1")]
+            row["size"] = size.map(CJ.int)
+            return try ResolvedLocationItem(row:.object(row),provider:.onedrive,folder:"",
+                                             allowed:[.details,.preview,.read]).actions
+        }
+        #expect(try item("tiny.TXT",size:128 << 10) == [.details,.read,.preview])
+        #expect(try item("large.txt",size:(128 << 10) + 1) == [.details,.read])
+        #expect(try item("report.docx",size:FileCopyPlan.maximumBytes) == [.details,.read])
+        #expect(try item("report.docx",size:FileCopyPlan.maximumBytes + 1) == [.details])
+        #expect(try item("sheet.pdf",size:OneDrive.byteLimit) == [.details,.preview])
+        #expect(try item("sheet.pdf",size:OneDrive.byteLimit + 1) == [.details])
+        #expect(try item("missing.txt",size:nil) == [.details])
+    }
+
     @Test func ticketIsolation() throws {
         let tenant = try OneDrive.tenant("https://sample-my.sharepoint.com/personal/test")
         #expect(try OneDrive.ticketHost("https://sample-my.sharepoint.com/download?ticket=temporary",
@@ -292,6 +309,13 @@ struct OneDriveTests {
         func approve(_ op: String, _ input: [String:CJ], key: UUID = UUID()) async throws -> CJ {
             #expect(try await call(op,input,key:key)["status"] == .string("waiting"))
             return try #require(try await call("approve",key:key)["data"])
+        }
+        for scenario in ["previewOversize", "previewUnsupported"] {
+            try peer.scenario(scenario)
+            let record = try #require(try await call("browse")["data"]?["items"]?.list.first)
+            let selection = ["id":try #require(record["id"]), "version":try #require(record["version"])]
+            await #expect(throws:(any Error).self) { try await call("preview",selection) }
+            #expect(!FileManager.default.fileExists(atPath:peer.root.appending(path:"unexpected-ticket").path))
         }
         try peer.scenario("spoof")
         await #expect(throws:ComponentAdapterError.denied) { try await call("preview",target) }
