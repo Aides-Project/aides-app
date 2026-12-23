@@ -14,6 +14,7 @@ final class SyntheticCalendars: EventCalendarProvider, EventCalendarDatabase {
         var reads = 0
         var commits = [Bool]()
         var checks = 0
+        var removeCalendarOnReadBack = false
         var failReadBack = false
         var revokeOnCommit = false
     }
@@ -41,6 +42,7 @@ final class SyntheticCalendars: EventCalendarProvider, EventCalendarDatabase {
         #expect(calendar == fixture.calendar)
         return state.withLock {
             $0.reads += 1
+            if $0.removeCalendarOnReadBack && !$0.commits.isEmpty { $0.sources.removeAll() }
             return $0.rows.filter { $0.schedule.start < to && $0.schedule.end > from }
         }
     }
@@ -193,10 +195,14 @@ struct CalendarOperationsTests {
     }
 
     @Test func unknownIsNeverRetried() async throws {
-        for failure in ["revoked", "mismatch", "lease"] {
+        for failure in ["revoked", "mismatch", "lease", "lostSource"] {
             let db = SyntheticCalendars()
             let engine = CalendarOperations(provider: db)
-            db.state.withLock { $0.revokeOnCommit = failure == "revoked"; $0.failReadBack = failure == "mismatch" }
+            db.state.withLock {
+                $0.revokeOnCommit = failure == "revoked"
+                $0.failReadBack = failure == "mismatch"
+                $0.removeCalendarOnReadBack = failure == "lostSource"
+            }
             let request = db.request("create", db.fixture.create, rejectAt: failure == "lease" ? 5 : nil)
             await #expect(throws: AppleFailure.unknown) { try await engine.execute(request) }
             #expect(db.state.withLock { $0.commits.count == 1 })
