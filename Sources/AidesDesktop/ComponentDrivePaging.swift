@@ -125,3 +125,38 @@ struct ComponentDrivePaging: Equatable {
         return data[listing.remote]?.text("version") == version
     }
 }
+
+@MainActor struct ComponentDriveControls {
+    let listing: ComponentDriveListing
+    let paging: ComponentDrivePaging
+    let move: (ComponentDrivePaging.Page,ComponentDrivePaging.Direction) -> Void
+
+    func pager(_ source: String, fields: ComponentJSON, data: [String:ComponentJSON]) -> ComponentDrivePager? {
+        guard let page = paging.page(source,listing:listing,fields:fields,data:data) else { return nil }
+        return ComponentDrivePager(page:page,move:{ move(page,$0) })
+    }
+}
+
+struct ComponentDrivePager: View {
+    let page: ComponentDrivePaging.Page
+    let move: (ComponentDrivePaging.Direction) -> Void
+
+    var body: some View {
+        if page.allows(.previous) || page.allows(.next) {
+            HStack(spacing:8) {
+                control(.first,"First page","backward.end")
+                control(.previous,"Previous page","chevron.left")
+                Text(verbatim:String(page.number)).monospacedDigit()
+                    .accessibilityLabel(L10n.text("Page") + " " + String(page.number))
+                control(.next,"Next page","chevron.right")
+            }.desktopUIFont(.body)
+        }
+    }
+
+    private func control(_ direction: ComponentDrivePaging.Direction, _ title: LocalizedText, _ icon: String) -> some View {
+        Button { move(direction) } label: { Label(L10n.text(title),systemImage:icon) }
+            .labelStyle(.iconOnly).buttonStyle(.desktopFlat)
+            .help(L10n.text(title)).disabled(!page.allows(direction))
+            .accessibilityIdentifier("component-drive-" + page.source + "-" + direction.rawValue)
+    }
+}

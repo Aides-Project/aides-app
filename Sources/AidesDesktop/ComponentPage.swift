@@ -39,6 +39,13 @@ struct ComponentActionForm {
     private(set) var submittedRow: ComponentJSON?
     private(set) var submittedFields: ComponentJSON?
 
+    mutating func clearSubmission() {
+        result = nil
+        submittedFields = nil
+        submittedRow = nil
+        actionID = nil
+    }
+
     mutating func begin(_ action: ComponentJSON, row: ComponentJSON,
                         data: [String: ComponentJSON], page: ComponentPage? = nil) throws -> ComponentJSON {
         let prior = actionID.flatMap { page?.action($0) }

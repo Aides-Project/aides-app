@@ -28,7 +28,10 @@ struct PresentationRows: View {
     @ViewState private var sort = ""
     @ViewState private var descending = false
     @ViewState private var page = 0
-    private let pageSize = 25
+    var drivePager: ComponentDrivePager?
+    // The server already bounded the page and supplied its continuation.
+    // Do not present two competing sets of pagination controls.
+    private var pageSize: Int { drivePager == nil ? 25 : 500 }
     @ViewState private var width: CGFloat = 0
 
     private var visible: [PageColumn] { columns.filter { !$0.detailOnly } }
@@ -63,6 +66,7 @@ struct PresentationRows: View {
         let matches = filtered.dropFirst(page * pageSize).prefix(pageSize)
         VStack(alignment:.leading,spacing:8) {
             if !title.isEmpty { Text(title).desktopUIFont(.headline) }
+            drivePager
             if rows.count > 6 || (table && rows.count > 1) || !search.isEmpty {
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)

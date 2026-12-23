@@ -90,3 +90,37 @@ import Testing
         #expect(cursor.move(.previous,on:last,listing:listing,fields:local,data:data) == fields)
     }
 }
+
+extension ComponentDrivePagingTests {
+    @Test func emptyQueryListsOnlyTheExactApprovedSource() async throws {
+        let fake = source.updating("id",.string("unrelated"))
+        let page = try ComponentPage(.object(["title":.string("Drive"), "dataSources":.array([fake,source]),
+            "layout":.array([.object(["type":.string("text"),"text":.string("Files")])])]))
+        let listing = listing
+        #expect(listing.allowsBlank("folder") && listing.allowsBlank("query"))
+        #expect(!listing.allowsBlank("destination"))
+        for granted in [false,true] {
+            var invoked = [String]()
+            let batch = try await PageReadBatch.load(page,fields:fields,drive:granted ? listing : nil,
+                invoke:{ operation in
+                    invoked.append(operation.fieldID)
+                    let input = try ComponentPage.parameters(operation,state:fields,row:.null)
+                    #expect(input["offset"] == .number(0) && input["query"] == .string(""))
+                    return .object(["status":.string("ok"),"data":response])
+                },accept:{ _ in true },purge:{ _ in Issue.record("Unexpected denial") })
+            #expect(invoked == (granted ? ["cloud"] : []))
+            #expect(batch.data["unrelated"]?.items("items") == [])
+            #expect((batch.data["cloud"] == response) == granted)
+        }
+    }
+
+    @Test func rowReviewCannotSurviveNavigation() throws {
+        var form = ComponentActionForm()
+        form.fields = fields
+        _ = try form.begin(source,row:.object(["id":.string("same")]),data:[:])
+        form.result = .object(["handle":.string("reviewed")])
+        form.clearSubmission()
+        #expect(form.fields == fields && form.submittedRow == nil && form.submittedFields == nil)
+        #expect(form.actionID == nil && form.result == nil)
+    }
+}
