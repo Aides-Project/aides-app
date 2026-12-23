@@ -4,6 +4,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symli
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { test } from 'node:test'
+import { fixtureDMG } from './fixture-dmg.mjs'
 import { sha } from './artifacts.mjs'
 
 const mac = { skip: process.platform !== 'darwin' }
@@ -23,6 +24,30 @@ function fixture(t) {
   })
   return { dir,write,stub,run }
 }
+
+test('only stalled test images retry, with a new output path and a strict limit',mac,async t=>{
+  const {dir,stub}=fixture(t)
+  const prior=process.env.PATH
+  process.env.PATH=join(dir,'bin')+':'+prior
+  t.after(()=>{process.env.PATH=prior})
+  const attempts=join(dir,'attempts')
+  const run=()=>fixtureDMG(dir,dir,'0.8.1',1800)
+  stub('hdiutil',`shift 9
+    if [[ ! -f "${attempts}" ]]; then echo "$1" > "${attempts}"; exec sleep 15; fi
+    echo "$1" >> "${attempts}"
+    echo complete > "$1"`)
+  const {file}=await run()
+  const paths=readFileSync(attempts,'utf8').trim().split('\n')
+  assert.equal(paths.length,2)
+  assert.notEqual(paths[0],paths[1])
+  assert.equal(paths[1],file)
+  assert.equal(readFileSync(file,'utf8').trim(),'complete')
+  stub('hdiutil',`echo failed >> "${attempts}"; exit 23`)
+  await assert.rejects(run(),/failed: 23/)
+  stub('hdiutil',`echo stalled >> "${attempts}"; sleep 10`)
+  await assert.rejects(run(),/timed out twice/)
+  assert.deepEqual(readFileSync(attempts,'utf8').trim().split('\n').slice(2),['failed','stalled','stalled'])
+})
 
 function image(t) {
   const scratch = fixture(t)
