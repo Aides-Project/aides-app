@@ -18,7 +18,7 @@ struct NumbersExport: Sendable {
                 guard !dimensions.filtered else { throw AppleFailure.unsupported }
                 let points = [NumbersAddress(column: 1, row: 1),
                               NumbersAddress(column: dimensions.headerColumns + 1, row: dimensions.headerRows + 1)]
-                for point in Set(points) {
+                for point in points.prefix(points[0] == points[1] ? 1 : 2) {
                     let cell = try book.cell(point, in: table)
                     if cell.value != .empty { samples.append(cell) }
                 }
@@ -67,6 +67,8 @@ struct NumbersExport: Sendable {
         if let strings = members["xl/sharedStrings.xml"] {
             shared = try xml(strings, root: "sst").nodes(forXPath: "//*[local-name()='si']").map { $0.stringValue ?? "" }
         }
+        let properties = try workbook.nodes(forXPath: "//*[local-name()='workbookPr']/@date1904")
+        let epoch = ["1", "true"].contains(properties.first?.stringValue ?? "") ? 24107.0 : 25569.0
         var required = Set(samples.map(\.value))
         for file in files.values {
             try Task.checkCancellation()
@@ -89,8 +91,6 @@ struct NumbersExport: Sendable {
                         // Excel also stores date/time as a serial day in the
                         // workbook epoch. Use the local wall clock of Numbers.
                         if required.contains(where: { $0.kind == "date" }) {
-                            let properties = try workbook.nodes(forXPath: "//*[local-name()='workbookPr']/@date1904")
-                            let epoch = ["1", "true"].contains(properties.first?.stringValue ?? "") ? 24107.0 : 25569.0
                             required = required.filter {
                                 guard case let .date(date) = $0 else { return true }
                                 let local = date.timeIntervalSince1970 + Double(TimeZone.current.secondsFromGMT(for: date))

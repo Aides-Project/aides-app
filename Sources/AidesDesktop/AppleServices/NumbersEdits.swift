@@ -10,8 +10,11 @@ extension NumbersBook {
         switch action {
         case .savecopy, .create:
             let expected = try inventory()
+            let sample = try NumbersExport.capture(self)
             return { saved in
-                guard try saved.inventory() == expected else { throw AppleFailure.conflict }
+                guard try saved.inventory() == expected, try NumbersExport.capture(saved).samples == sample.samples else {
+                    throw AppleFailure.conflict
+                }
                 return [:]
             }
         case let .addSheet(name):
@@ -87,6 +90,9 @@ extension NumbersBook {
         case let .format(selection, format):
             let target = try table(selection)
             let before = try read(selection)
+            for cell in before where format != .text {
+                if case let .text(raw) = cell.value, NumbersValue.risky(raw) { throw AppleFailure.invalid }
+            }
             for point in selection.range.addresses {
                 try ae.set(.format, of: object(point, in: target), to: .format(format))
             }

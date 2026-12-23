@@ -11,10 +11,15 @@ enum NumbersSort {
             throw AppleFailure.conflict
         }
         let rows = stride(from: 0, to: before.count, by: width)
-        func bag(_ cells: [NumbersCell]) -> [[NumbersValue]: Int] {
-            var result: [[NumbersValue]: Int] = [:]
+        struct Entry: Hashable {
+            let value: NumbersValue
+            let computed: Bool
+        }
+        func bag(_ cells: [NumbersCell]) -> [[Entry]: Int] {
+            var result: [[Entry]: Int] = [:]
             for start in rows {
-                result[cells[start..<(start + width)].map(\.value), default: 0] += 1
+                let row = cells[start..<(start + width)].map { Entry(value: $0.value, computed: !$0.formula.isEmpty) }
+                result[row, default: 0] += 1
             }
             return result
         }

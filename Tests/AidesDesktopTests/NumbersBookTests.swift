@@ -30,7 +30,9 @@ struct NumbersBookTests {
         let sorted = cells([1, 20, 1, 20, 2, 60])
         try NumbersSort.verify(original, sorted, selection: selection, column: 2, ascending: true)
         try NumbersSort.verify(sorted, original, selection: selection, column: 2, ascending: false)
-        for altered in [cells([2, 20, 1, 20, 1, 60]), cells([1, 20, 2, 60, 2, 60]), original] {
+        var mixed = sorted
+        mixed[0] = NumbersCell(address: sorted[0].address, value: .number(1), formula: "=1", display: "1")
+        for altered in [mixed, cells([2, 20, 1, 20, 1, 60]), cells([1, 20, 2, 60, 2, 60]), original] {
             #expect(throws: AppleFailure.conflict) {
                 try NumbersSort.verify(original, altered, selection: selection, column: 2, ascending: true)
             }

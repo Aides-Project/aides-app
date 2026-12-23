@@ -1,9 +1,30 @@
 import AidesCore
 import Foundation
+import CoreText
 import Testing
 @testable import AidesDesktop
 
 struct NumbersExportTests {
+    @Test func exportedPDFMustContainTheSelectedDisplaySample() throws {
+        let data = NSMutableData()
+        let consumer = try #require(CGDataConsumer(data: data))
+        var box = CGRect(x: 0, y: 0, width: 300, height: 300)
+        let context = try #require(CGContext(consumer: consumer, mediaBox: &box, nil))
+        context.beginPDFPage(nil)
+        let text = NSAttributedString(string: "Budget 123.50")
+        context.textPosition = CGPoint(x: 30, y: 150)
+        CTLineDraw(CTLineCreateWithAttributedString(text), context)
+        context.endPDFPage()
+        context.closePDF()
+        try IWorkFormat.exported(data as Data, suffix: "pdf")
+        func verify(_ display: String) throws {
+            let cell = try NumbersCell(address: NumbersAddress("B2"), value: .number(123.5), formula: "", display: display)
+            try NumbersExport(samples: [cell]).verify(data as Data, as: .pdf)
+        }
+        try verify("123.50")
+        #expect(throws: AppleFailure.conflict) { try verify("123.51") }
+    }
+
     @Test func xlsxReadbackChecksSharedTextAndNumericResults() throws {
         let samples = try NumbersExport(samples: [
             NumbersCell(address: NumbersAddress("A1"), value: .text("预算"), formula: "", display: "预算"),
