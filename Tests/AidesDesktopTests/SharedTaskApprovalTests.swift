@@ -1,0 +1,174 @@
+import AidesCore
+import AppKit
+import SwiftUI
+import Testing
+@testable import AidesDesktop
+
+@MainActor
+struct SharedTaskApprovalTests {
+    private let operation = UUID(), origin = UUID(), host = UUID(), approver = UUID()
+    private func question(_ id: UUID) -> ServiceApprovalPrompt {
+        .init(id: id, operationID: operation, provider: "Synthetic", account: "Demo", tool: "search",
+              message: "Only the selected records.", question: "Continue?", choices: [
+                .init(id: "allow", label: "Allow", persistent: false, denies: false),
+                .init(id: "deny", label: "Deny", persistent: false, denies: true)
+              ], expiresAt: .now.addingTimeInterval(90))
+    }
+
+    private func metadata(_ id: UUID) -> ServiceApprovalState {
+        var state = ServiceApprovalState(prompt: nil)
+        state.operationID = operation
+        state.promptID = id
+        state.originDevice = origin
+        state.executionDevice = host
+        state.approver = approver
+        return state
+    }
+
+    @Test func summaryDoesNotFetchBodyAndOnlyCurrentQuestionCanBeAnswered() async throws {
+        let monitor = ServiceApprovalMonitor()
+        var pending = UUID()
+        var reads: [UUID] = []
+        var posts: [ServiceApprovalAnswer] = []
+        var connected = true
+        func update() async {
+            _ = await monitor.refresh(current: { connected }, lookup: { metadata(pending) }) { id, answer in
+                if let answer { posts.append(answer); return .init(prompt: nil) }
+                reads.append(id)
+                return .init(prompt: question(id))
+            }
+        }
+        await update()
+        await update()
+        #expect(reads.isEmpty && posts.isEmpty)
+        #expect(monitor.question?.devices == DecisionDevices(origin: origin, executor: host, approver: approver))
+        let first = try #require(monitor.review)
+        #expect(await first.refresh())
+        let initial = pending
+        #expect(reads == [initial] && first.prompt?.id == initial)
+        pending = UUID()
+        await update()
+        #expect(first.prompt == nil)
+        await first.respond(to: initial, choice: "allow")
+        #expect(reads == [initial] && posts.isEmpty)
+        let next = try #require(monitor.review)
+        #expect(await next.refresh())
+        await next.respond(to: pending, choice: "deny")
+        await next.respond(to: pending, choice: "allow")
+        #expect(posts.count == 1 && posts.first?.choice == "deny")
+        #expect(!next.canOpen(pending))
+        pending = UUID()
+        await update()
+        let third = try #require(monitor.review)
+        #expect(await third.refresh())
+        connected = false
+        await third.respond(to: pending, choice: "allow")
+        await update()
+        #expect(posts.count == 1 && monitor.review == nil && third.prompt == nil)
+    }
+
+    @Test func stalePayloadAndReplacementSessionAreRejected() async throws {
+        let monitor = ServiceApprovalMonitor()
+        let pending = UUID()
+        _ = await monitor.refresh(current: { true }, lookup: { metadata(pending) }) { _, answer in
+            #expect(answer == nil)
+            return .init(prompt: question(UUID()))
+        }
+        let original = try #require(monitor.review)
+        #expect(await original.refresh())
+        #expect(original.prompt == nil)
+        _ = await monitor.refresh(current: { true }, lookup: {
+            monitor.reset()
+            return metadata(pending)
+        }) { _, _ in
+            Issue.record("Stale summary should not be inspected")
+            return .init(prompt: nil)
+        }
+        #expect(monitor.review == nil && monitor.question == nil)
+        let legacy = question(UUID())
+        #expect(ServiceQuestion(.init(prompt: legacy))?.id == legacy.id)
+        #expect(ServiceQuestion(.init(prompt: nil)) == nil)
+    }
+
+    @Test func operationRolesAndResultsAreServerOwned() {
+        var details = OperationDetails(entries: [])
+        #expect(details.devices == DecisionDevices(origin: nil, executor: nil) && details.displayStatus == nil)
+        details.originDevice = origin
+        details.executionDevice = host
+        details.approver = approver
+        details.serviceApprover = UUID()
+        #expect(details.devices == DecisionDevices(origin: origin, executor: host, approver: approver,
+                                                    serviceApprover: details.serviceApprover))
+        for status in ["waiting", "approved", "denied", "dispatching", "unknown", "ok", "failed", "cancelled"] {
+            details.decisionStatus = status
+            #expect(details.displayStatus != nil)
+            #expect(details.decision(approve: true, at: .now) == nil)
+        }
+        details.decisionStatus = "untrusted"
+        #expect(details.displayStatus == nil)
+    }
+
+    #if DEBUG
+    @Test func cloudAndLocalSendLabelsAreDistinctAndLocalized() throws {
+        let suite = "test.decision.lang." + UUID().uuidString
+        let preferences = try #require(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let language = DesktopLocalization(preferences: preferences)
+        let cloud = ModelProfile(name: "Fixture", kind: .chatGPT, endpoint: "", model: "model")
+        let local = ModelProfile(name: "LocalDemo", kind: .mlx, endpoint: "", model: "model")
+        DesktopLocalization.$shared.withValue(language) {
+            language.language = .english
+            #expect(ChatView.sendLabel(for: cloud).contains("Fixture in the cloud once"))
+            #expect(ChatView.sendLabel(for: local) == "Send to local model LocalDemo")
+            language.language = .simplifiedChinese
+            #expect(ChatView.sendLabel(for: cloud).contains("仅本次"))
+            #expect(ChatView.sendLabel(for: local) == "发送到本地模型 LocalDemo")
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_DECISION_PREVIEWS"] != nil))
+    func syntheticReviewSheets() async throws {
+        let path = try #require(ProcessInfo.processInfo.environment["AIDES_DECISION_PREVIEWS"])
+        let folder = URL(fileURLWithPath: path)
+        let suite = "test.decision.view." + UUID().uuidString
+        let preferences = try #require(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let language = DesktopLocalization(preferences: preferences)
+        try await DesktopLocalization.$shared.withValue(language) {
+            for dark in [false, true] {
+                language.language = dark ? .simplifiedChinese : .english
+                let lines = [L10n.text("Initiator") + " · Laptop A", L10n.text("Executor") + " · Studio",
+                             L10n.text("Reviewing on") + " · Laptop B"]
+                let service = ServiceApprovalSheet(prompt: question(UUID()), devices: lines) { _ in Issue.record("Unexpected submission") }
+                let summary = "translate\nexecute, outbound\nModel Demo\nSynthetic\nSelection\n{}"
+                let review = ComponentJSON.object(["operation": .string("translate"),
+                    "effects": .array([.string("execute"), .string("outbound")]), "target": .string("Model Demo"),
+                    "account": .string("Synthetic"), "resources": .array([.string("Selection")]), "arguments": .string("{}")])
+                let component = ComponentApprovalSheet(source: "Demo · Version 3", summary: summary, detail: review,
+                    devices: lines) { _ in Issue.record("Unexpected submission") }
+                for (name, content) in [("service", AnyView(service)), ("component", AnyView(component))] {
+                    let root = content.background(Color(nsColor: .windowBackgroundColor))
+                        .environment(\.desktopTypography, DesktopTypography(ui: dark ? 20 : 13))
+                        .environment(\.desktopAccent, DesktopAccent(dark ? .orange : .blue))
+                        .environment(\.colorScheme, dark ? .dark : .light)
+                    let view = NSHostingView(rootView: root)
+                    let window = NSWindow(contentRect: NSRect(origin: .zero, size: view.fittingSize),
+                        styleMask: [.titled, .closable], backing: .buffered, defer: false)
+                    window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+                    window.isReleasedWhenClosed = false
+                    defer { window.close() }
+                    window.contentView = view
+                    window.alphaValue = 0
+                    window.orderBack(nil)
+                    try await Task.sleep(for: .milliseconds(100))
+                    view.layoutSubtreeIfNeeded()
+                    let image = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+                    view.cacheDisplay(in: view.bounds, to: image)
+                    let bytes = try #require(image.representation(using: .png, properties: [:]))
+                    try bytes.write(to: folder.appending(path: name + (dark ? "-zh-dark.png" : "-en-light.png")))
+                }
+            }
+        }
+    }
+    #endif
+}

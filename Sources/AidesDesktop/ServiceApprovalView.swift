@@ -41,42 +41,55 @@ extension ServiceApprovalChoice {
 /// Outside the lazy message list so scrolling never interrupts a pending question.
 struct ServiceApprovalView: View {
     let review: ServiceApprovalReview
+    var pending: UUID?
+    var devices: [String] = []
+    @ViewState private var loading = false
     @ViewState private var opened: UUID?
 
     var body: some View {
         VStack(alignment: .leading) {
-            if let pending = review.prompt {
-                let id = pending.id
-                Button { opened = id } label: {
-                    Label(L10n.text(pending.gmailReview?.entry ?? "Review service request…"), systemImage: "checkmark.shield")
+            if let id = pending ?? review.prompt?.id, review.canOpen(id) {
+                Button {
+                    if pending == nil { opened = id; return }
+                    guard !loading else { return }
+                    loading = true
+                    Task {
+                        defer { loading = false }
+                        guard await review.refresh(), review.prompt?.id == id, review.canOpen(id) else { return }
+                        opened = id
+                    }
+                } label: {
+                    Label(L10n.text(review.prompt?.gmailReview?.entry ?? "Review service request…"), systemImage: "checkmark.shield")
                 }
+                .disabled(loading)
                 .buttonStyle(.desktopFlatProminent)
                 .accessibilityIdentifier("review-service-request")
                 .padding(.vertical, 8)
-                .task(id: id) {
-                    guard let question = review.prompt, question.id == id else { return }
-                    do {
-                        try await Task.sleep(for: .seconds(max(0, question.expiresAt.timeIntervalSinceNow)))
-                        review.expire(id)
-                    } catch {}
-                }
-            } else if let notice = review.notice {
+            }
+            if let notice = review.notice {
                 Text(L10n.text(notice.label)).foregroundStyle(DesktopWarning())
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.vertical, 8)
             }
         }
+        .task(id: review.prompt?.id) {
+            guard let question = review.prompt else { return }
+            do {
+                try await Task.sleep(for: .seconds(max(0, question.expiresAt.timeIntervalSinceNow)))
+                review.expire(question.id)
+            } catch {}
+        }
         .desktopUIFont(.body)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .task { await review.watch() }
+        .task { if pending == nil { await review.watch() } }
         .onDisappear {
             opened = nil
             review.discard()
         }
-        .onChange(of: review.prompt?.id) { _, _ in opened = nil }
+        .onChange(of: review.prompt?.id) { _, id in if opened != id { opened = nil } }
         .sheet(isPresented: Binding(get: { opened != nil }, set: { if !$0 { opened = nil } })) {
             if let prompt = review.prompt, prompt.id == opened {
-                ServiceApprovalSheet(prompt: prompt) { choice in
+                ServiceApprovalSheet(prompt: prompt, devices: devices) { choice in
                     let id = prompt.id
                     Task { await review.respond(to: id, choice: choice) }
                 }
@@ -88,6 +101,7 @@ struct ServiceApprovalView: View {
 
 struct ServiceApprovalSheet: View {
     let prompt: ServiceApprovalPrompt
+    var devices: [String] = []
     let respond: (String?) -> Void
 
     var body: some View {
@@ -99,6 +113,7 @@ struct ServiceApprovalSheet: View {
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
+                    DecisionLabels(lines: devices)
                     Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 4) {
                         detail(L10n.text("Service provider"), prompt.provider)
                         detail(L10n.text("Account"), prompt.account)

@@ -6,13 +6,13 @@ struct ProjectOperationRow: View {
     let task: RunSummary
     let event: TaskProgress?
     let archived: Bool
-    @ViewState private var expanded = false
+    @ViewState private var opened: Key?
     @ViewState private var loaded: Load?
     @ViewState private var refresh = 0
 
     private struct Key: Equatable {
         let run: UUID
-        let device: UUID?
+        let session: ChatSession
         let status: WorkStatus
         let updated: Date
         let sequence: Int?
@@ -25,32 +25,42 @@ struct ProjectOperationRow: View {
         let key: Key
         var details: OperationDetails?
         var failure: String?
+        var expanded: Bool = false
     }
 
     private var key: Key? {
-        guard expanded || task.status == .waiting, workspace.isConnected,
+        guard let session = ChatSession(workspace),
               let chat = workspace.state.chats.first(where: { $0.id == task.chatID }) else { return nil }
-        return Key(run: task.id, device: workspace.deviceID, status: task.status,
+        return Key(run: task.id, session: session, status: task.status,
                    updated: task.updatedAt, sequence: event?.sequence,
                    binding: workspace.project(for: chat)?.checkBinding?.id,
                    approval: chat.approval?.version, refresh: refresh)
     }
 
+    private struct Fetch: Equatable {
+        let key: Key
+        let expanded: Bool
+    }
+
     var body: some View {
-        let request = key
+        let expanded = opened != nil && opened == key
+        let request = expanded || task.status == .waiting ? key.map { Fetch(key: $0, expanded: expanded) } : nil
         VStack(alignment: .leading, spacing: 8) {
-            if task.status != .waiting {
-                Button {
-                    expanded.toggle()
-                } label: {
-                    Label(L10n.text("Project check details"), systemImage: expanded ? "chevron.down" : "chevron.right")
-                }
-                .buttonStyle(.plain)
+            Button {
+                opened = expanded ? nil : key
+            } label: {
+                Label(task.status == .waiting && !expanded ? L10n.text("Review task details…") :
+                    L10n.text("Task operation details"), systemImage: expanded ? "chevron.down" : "chevron.right")
             }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("review-task-operation")
+            .disabled(key == nil)
             if let request {
-                if let loaded, loaded.key == request {
+                if let loaded, loaded.key == request.key, loaded.expanded == expanded {
                     if let details = loaded.details {
-                        entries(details)
+                        DecisionLabels(lines: details.devices.labels(in: workspace, reviewing: expanded && task.status == .waiting))
+                        if let status = details.displayStatus { Text(status).fontWeight(.medium) }
+                        if expanded { entries(details) }
                     } else if let failure = loaded.failure {
                         Text(failure)
                         Button(L10n.text("Reload details")) { refresh += 1 }
@@ -58,9 +68,12 @@ struct ProjectOperationRow: View {
                 } else {
                     ProgressView().controlSize(.small)
                 }
-                if task.status == .waiting, !archived {
-                    Button(loaded?.details?.componentReview != nil ? L10n.text("Cancel") : L10n.text("Cancel project check")) {
-                        Task { await workspace.cancel(task.id) }
+                if expanded, task.status == .waiting, !archived {
+                    Button(L10n.text("Cancel run")) {
+                        Task {
+                            guard request.key == key, opened == key else { return }
+                            await workspace.cancel(task.id)
+                        }
                     }
                     .desktopLink()
                     .disabled(workspace.isWorking)
@@ -68,16 +81,30 @@ struct ProjectOperationRow: View {
             }
         }
         .fixedSize(horizontal: false, vertical: true)
+        .privacySensitive()
         .task(id: request) {
             loaded = nil
             guard let request else { return }
             do {
-                let details: OperationDetails = try await workspace.authenticated().get(["tasks", task.id.uuidString, "operations"])
+                let details: OperationDetails = try await workspace.authenticated().get(
+                    ["tasks", task.id.uuidString, "operations"],
+                    query: [URLQueryItem(name: request.expanded ? "review" : "pending", value: "1")])
                 try Task.checkCancellation()
-                loaded = Load(key: request, details: details)
+                guard request.key == key else { return }
+                if task.status == .waiting, let sequence = request.key.sequence, details.sequence != sequence {
+                    throw ServerError.response(status: 409, message: "")
+                }
+                loaded = Load(key: request.key, details: details, expanded: request.expanded)
             } catch is CancellationError {
             } catch {
-                if !Task.isCancelled { loaded = Load(key: request, failure: L10n.error(error.localizedDescription)) }
+                guard !Task.isCancelled else { return }
+                let failure: String
+                if case ServerError.response(409, _) = error {
+                    failure = L10n.text("This approval is no longer pending. Check Activity for the latest result.")
+                } else {
+                    failure = L10n.error(error.localizedDescription)
+                }
+                loaded = Load(key: request.key, failure: failure, expanded: request.expanded)
             }
         }
     }
@@ -106,11 +133,11 @@ struct ProjectOperationRow: View {
                 Text(verbatim: review.arguments).desktopCodeFont()
             }
             .textSelection(.enabled).foregroundStyle(.primary)
-        } else if let chat = workspace.state.chats.first(where: { $0.id == task.chatID }),
+        } else if !details.entries.isEmpty, let chat = workspace.state.chats.first(where: { $0.id == task.chatID }),
            let project = workspace.project(for: chat) {
             Text(L10n.text("Project folder · \(project.name)"))
         }
-        if details.entries.isEmpty && details.componentReview == nil {
+        if details.entries.isEmpty && details.componentReview == nil && details.decisionStatus == nil {
             Text(L10n.text("No operation recorded yet."))
         }
         ForEach(details.entries, id: \.id) { entry in
@@ -149,7 +176,7 @@ struct ProjectOperationRow: View {
                 controls(details, at: tick.date)
             }
             .disabled(workspace.isWorking || workspace.isConnectionBusy)
-        } else if task.status == .failed {
+        } else if task.status == .failed && !details.entries.isEmpty {
             Text(L10n.text("Review the project settings before sending a new request."))
         }
     }
@@ -178,8 +205,9 @@ struct ProjectOperationRow: View {
     }
 
     private func respond(_ details: OperationDetails, approve: Bool?) {
-        guard loaded?.key == key else { return }
+        guard let expected = key, loaded?.key == expected, opened == expected else { return }
         Task {
+            guard key == expected, opened == expected, loaded?.expanded == true else { return }
             await workspace.respondToOperation(task.id, details: details, approve: approve)
             refresh += 1
         }

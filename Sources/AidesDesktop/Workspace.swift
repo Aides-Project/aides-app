@@ -48,6 +48,8 @@ final class Workspace {
     var isLocalMode: Bool { connection.mode.isLocal }
     var hasPendingTransition: Bool { connection.transition != nil }
 
+    // Legacy servers do not advertise pending component operations on
+    // running replies. Only they need a watcher seeded by a local decision.
     private var serviceReviews: [UUID: ServiceApprovalReview] = [:]
     private var drafts = ReplyDrafts()
     private(set) var taskProgress: [UUID: TaskProgress]?
@@ -1009,12 +1011,13 @@ final class Workspace {
         guard let run = state.tasks.first(where: { $0.id == id }), run.status == .waiting,
               run.hasOperations == true || taskProgress?[id]?.operation != nil else { return }
         if let approve {
-            guard let decision = details.decision(approve: approve, at: .now) else { return }
+            guard let decision = details.decision(approve: approve, at: .now),
+                  let session = ChatSession(self) else { return }
             await perform {
                 try await update(["tasks", id.uuidString, "operations", "decision"], decision)
-                guard approve, details.componentReview != nil, let chat = run.chatID,
+                guard approve, details.componentReview != nil, details.originDevice == nil, let chat = run.chatID,
                       state.tasks.contains(where: { $0.id == id && $0.isPendingReply }),
-                      let session = ChatSession(self) else { return }
+                      ChatSession(self) == session else { return }
                 serviceReviews[id] = ServiceApprovalReview(task: id, operationID: decision.id,
                                                           client: try authenticated()) { [weak self] in
                     guard let self, ChatSession(self) == session else { return false }

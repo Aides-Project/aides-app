@@ -38,6 +38,8 @@ struct ApprovalMenu: View {
         .accessibilityIdentifier("approval-menu")
         .popover(isPresented: $choosing, arrowEdge: .bottom) {
             VStack(alignment: .leading, spacing: 12) {
+                Text(L10n.text("This chat’s approval mode applies on every workspace device."))
+                    .desktopUIFont(.callout).foregroundStyle(.secondary)
                 Text(workspace.executionDevice).desktopUIFont(.callout).foregroundStyle(.secondary)
                 ForEach(ApprovalMode.allCases, id: \.self) { option in
                     Button {
@@ -62,7 +64,7 @@ struct ApprovalMenu: View {
                 if chat.projectID != nil {
                     Divider()
                     if workspace.project(for: chat)?.checkBinding == nil {
-                        Text(L10n.text("Choose a check folder in Project Settings on the server Mac."))
+                        Text(L10n.text("Choose a check folder in Project Settings."))
                     } else if model?.kind.isLocal != true {
                         Text(L10n.text("Choose a local model for a project check."))
                     } else if let project = workspace.project(for: chat), let area = chat.areaID,
@@ -87,7 +89,7 @@ struct ApprovalMenu: View {
             }
             Button(L10n.text("Cancel"), role: .cancel) {}
         } message: { _ in
-            Text(workspace.executionDevice + "\n" + L10n.text("Aides can run eligible steps without asking each time. Access stays within this chat’s authorized scope. Area limits, denials, outbound checks, isolation and required human approvals still apply."))
+            Text(L10n.text("This chat’s approval mode applies on every workspace device.") + "\n" + workspace.executionDevice + "\n" + L10n.text("Aides can run eligible steps without asking each time. Access stays within this chat’s authorized scope. Area limits, denials, outbound checks, isolation and required human approvals still apply."))
         }
         .sheet(item: $proposal) { selection in
             if workspace.canUse(selection, for: chat, model: model), let project = workspace.project(for: chat) {
