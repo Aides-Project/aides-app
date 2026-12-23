@@ -30,7 +30,7 @@ extension OneDrive {
     /// ambiguous range leaves the receipt unknown, even on the last frame.
     func submit(_ data: Data, to sessionInfo: CJ, parent: Item) async throws -> CJ {
         let url = try sessionInfo.field("uploadUrl")
-        let host = try Self.ticketHost(url,upload:true)
+        let host = try Self.ticketHost(url,upload:true,tenant:parent.tenantHost)
         var expiry = try Self.expiry(sessionInfo), offset = 0, probes = 0
         let deadline = ContinuousClock.now + .seconds(180)
         while offset < data.count {

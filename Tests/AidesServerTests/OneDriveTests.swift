@@ -39,6 +39,28 @@ struct OneDriveTests {
     static let client = UUID(uuidString:"11111111-1111-4111-8111-111111111111")!
     static let subject = "22222222-2222-4222-8222-222222222222:A"
 
+    @Test func ticketIsolation() throws {
+        let tenant = try OneDrive.tenant("https://sample-my.sharepoint.com/personal/test")
+        #expect(try OneDrive.ticketHost("https://sample-my.sharepoint.com/download?ticket=temporary",
+                                       upload:false,tenant:tenant) == "sample-my.sharepoint.com")
+        for url in ["https://other.sharepoint.com/file","https://storage.files.1drv.com/file",
+                    "https://sample-my.sharepoint.com.invalid/file","https://sample-my.sharepoint.com:444/file",
+                    "https://sample-my.sharepoint.com/path/%2e%2e/file","https://name@sample-my.sharepoint.com/file"] {
+            #expect(throws:(any Error).self) { try OneDrive.ticketHost(url,upload:false,tenant:tenant) }
+        }
+        #expect(throws:(any Error).self) {
+            try OneDrive.ticketHost("https://storage.files.1drv.com/file",upload:true,tenant:nil)
+        }
+        #expect(throws:(any Error).self) {
+            try OneDrive.ticketHost("https://other.sharepoint.com/file",upload:true,tenant:nil)
+        }
+        for op in ["preview","upload","download"] {
+            let route = try #require(OneDriveService.routes.first(where:{ $0.operation == op }))
+            #expect(route.callers == ["view"] && route.methods == ["oauth"] && route.requiresResource)
+        }
+        #expect(throws:ComponentAdapterError.denied) { try OneDriveOAuth.requested(["drive.read","mail.list"]) }
+    }
+
     @Test func delegated() async throws {
         #expect(throws:ComponentAdapterError.unavailable) { try OneDriveOAuth.profile(nil) }
         #expect(try OneDriveOAuth.requested(["drive.read"]) == ["Files.Read","User.Read","openid","offline_access"])
@@ -120,21 +142,29 @@ struct OneDriveTests {
         let workspace = try #require(initial.workspaceID)
         let names = routes.map(\.operation) + ["list","read"]
         let permissions = OneDriveOAuth.permissions
-        let start = try await gateway.manage(.object(["action":.string("oauthBegin"),
-            "workspaceID":.id(workspace), "revision":.int(initial.contextRevision ?? 0),
-            "hostCapabilities":HostCapability.advertisement,"installation":.id(installation),
-            "entry":.string("onedrive"),"origin":.string(OutlookOAuth.origin),
-            "declaration":.string("onedrive"),"name":.string("Work"),"method":.string("oauth"),
-            "subject":.string(Self.subject),"scopes":.array(permissions.map(CJ.string))]), device:owner.id,service:service)
-        let items = try #require(URLComponents(string:start.field("authorization"))?.queryItems)
-        let redirect = try #require(items.first(where: { $0.name == "redirect_uri" })?.value)
-        let nonce = try #require(items.first(where: { $0.name == "state" })?.value)
-        let callback = try #require(URL(string: redirect + "?code=approved&state=" + nonce))
-        let (_, response) = try await URLSession(configuration:.ephemeral).data(from:callback)
-        #expect((response as? HTTPURLResponse)?.statusCode == 200)
-        let linked = try await gateway.manage(.object(["action":.string("oauthPoll"),
-            "workspaceID":.id(workspace), "flow":try #require(start["flow"])]),device:owner.id,service:service)
-        let id = try linked.identifier("connection")
+        func connect(_ subject: String) async throws -> UUID {
+            let current = await service.store.snapshot()
+            let start = try await gateway.manage(.object(["action":.string("oauthBegin"),
+                "workspaceID":.id(workspace), "revision":.int(current.contextRevision ?? 0),
+                "hostCapabilities":HostCapability.advertisement,"installation":.id(installation),
+                "entry":.string("onedrive"),"origin":.string(OutlookOAuth.origin),
+                "declaration":.string("onedrive"),"name":.string("Work"),"method":.string("oauth"),
+                "subject":.string(subject),"scopes":.array(permissions.map(CJ.string))]), device:owner.id,service:service)
+            let items = try #require(URLComponents(string:start.field("authorization"))?.queryItems)
+            let redirect = try #require(items.first(where: { $0.name == "redirect_uri" })?.value)
+            let nonce = try #require(items.first(where: { $0.name == "state" })?.value)
+            let callback = try #require(URL(string: redirect + "?code=approved&state=" + nonce))
+            let (_, response) = try await URLSession(configuration:.ephemeral).data(from:callback)
+            #expect((response as? HTTPURLResponse)?.statusCode == 200)
+            let linked = try await gateway.manage(.object(["action":.string("oauthPoll"),
+                "workspaceID":.id(workspace), "flow":try #require(start["flow"])]),device:owner.id,service:service)
+            return try linked.identifier("connection")
+        }
+        let id = try await connect(Self.subject)
+        try peer.scenario("secondUser")
+        let second = try await connect("22222222-2222-4222-8222-222222222222:B")
+        try peer.scenario("normal")
+        #expect(id != second)
         let packaged = ProcessInfo.processInfo.environment["AIDES_TEST_ONEDRIVE_ARCHIVE"] != nil
         let (source,filesPage,transferPage,widget): (ComponentBinding, ComponentBinding, ComponentBinding, ComponentBinding?) = try await service.store.update { state in
             var options: [String:CJ] = ["installation":.id(installation),"area":.id(area.id),"kind":.string("connector"),
@@ -198,6 +228,8 @@ struct OneDriveTests {
         #expect(try await call("details",target)["data"]?["items"]?.list.first == row)
         #expect(try await call("versions",target)["data"]?["items"]?.list.first?["title"] == .string("1.0"))
         #expect(try await call("browse",["folder":.string("S"),"query":.string("NoTe")])["data"]?["items"]?.list.first?["id"] == .string("N"))
+        try peer.scenario("alternate")
+        #expect(try await call("browse")["data"]?["items"]?.list.count == 2)
         try peer.scenario("repeat")
         #expect(try await call("browse")["data"]?["items"]?.list.count == 2)
         try peer.scenario("outside")
@@ -331,6 +363,33 @@ struct OneDriveTests {
         let refreshed = try afterRetry.automation(#require(afterRetry.components.rules[rule]))
         #expect(refreshed.status == .completed && refreshed.result?["items"]?.list.count == 3)
         #expect(try await service.store.snapshot().components.checkpoint(rule)?.committed?.token == "\"c2\"")
+        // The same remote IDs, labels and tags in another account and Area
+        // must not accept the first binding's pins, even after disconnection.
+        let other = Area(name:"Other",icon:.book,sortOrder:1)
+        let otherPage = try await service.store.update { state in
+            state.app.areas.append(other)
+            state.components.areaMembers?[other.id] = [installation.uuidString]
+            let options: [String:CJ] = ["installation":.id(installation),"area":.id(other.id),"kind":.string("connector"),
+                "entry":.string("onedrive"), "connection":.id(second), "operations":.array(names.map(CJ.string)),
+                "resources":.array([.string("D/F")])]
+            try state.saveBinding(.object(options),registry:registry)
+            let binding = try #require(state.bindings?.last)
+            try state.saveBinding(.object(["installation":.id(installation),"area":.id(other.id),"kind":.string("view"),
+                "entry":.string(filesPage.entry),"connector":.id(binding.id)]),registry:registry)
+            return try #require(state.bindings?.last)
+        }
+        func otherBrowse() async throws -> CJ {
+            try await service.invokePage(.object(["action":.string("invoke"),"area":.id(other.id),
+                "binding":.id(otherPage.id),"version":.int(otherPage.version),"operation":.string("browse"),
+                "requestID":.id(UUID()),"hostCapabilities":HostCapability.advertisement,
+                "presentationVersion":.int(4),"readOnly":.bool(true),"input":.object([:])]),device:remote.id,delivery:delivery)
+        }
+        let otherListing = try #require(try await otherBrowse()["data"])
+        #expect(otherListing["version"] != listing["version"])
+        var wrong = mkdir
+        wrong["folderVersion"] = otherListing["version"]
+        wrong["name"] = .string("Rejected")
+        await #expect(throws:ComponentAdapterError.conflict) { try await approve("mkdir",wrong) }
         let revoked = try await gateway.manage(.object(["action":.string("disconnect"), "connection":.id(id),
             "revision":.int(await service.store.snapshot().contextRevision ?? 0)]),device:owner.id,service:service)
         #expect(revoked["local"] == .string("disconnected"))
@@ -340,6 +399,15 @@ struct OneDriveTests {
         #expect(final.components.sync?[rule] == nil)
         #expect(throws: ComponentAdapterError.unavailable) { try HostAccountVault(host:host).read(account) }
         await #expect(throws:(any Error).self) { try await call("browse") }
+        #expect(try await otherBrowse()["data"]?["version"] == otherListing["version"])
+        try await service.store.update { state in
+            try state.saveBinding(.object(["installation":.id(installation),"area":.id(other.id),"kind":.string("view"),
+                "entry":.string(otherPage.entry),"id":.id(otherPage.id),"version":.int(otherPage.version),
+                "enabled":.bool(false)]),registry:registry)
+        }
+        let calls = peer.root.appending(path:"calls"), log = try Data(contentsOf:calls)
+        await #expect(throws:(any Error).self) { try await otherBrowse() }
+        #expect(try Data(contentsOf:calls) == log)
     }
 
     private func fixture(_ routes: [ServiceRoute]) throws -> LocalImport {

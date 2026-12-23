@@ -99,19 +99,20 @@ class Peer(http.server.BaseHTTPRequestHandler):
             scopes = "openid User.Read Files.Read"
             if scenario == "extra":
                 scopes += " Mail.Send"
-            if scenario == "workspace":
+            if scenario in ["workspace","secondUser"]:
                 scopes = "openid User.Read Files.ReadWrite"
-            return self.reply(dict(token_type="Bearer", expires_in=3600, access_token="fixture",
+            return self.reply(dict(token_type="Bearer", expires_in=3600, access_token="second" if scenario == "secondUser" else "fixture",
                                    id_token=jwt + ("AA" if scenario == "bad" else ""),
                                    scope=scopes, refresh_token="updated" if "refresh_token" in params else "initial"))
         if self.headers["Host"].endswith(".1drv.com"):
             assert self.headers.get("Authorization") is None
             return self.transfer(raw, scenario)
         assert self.headers["Host"] == "graph.microsoft.com"
-        assert self.headers["Authorization"] == "Bearer fixture"
+        assert self.headers["Authorization"] in ("Bearer fixture","Bearer second")
+        user = "B" if self.headers["Authorization"] == "Bearer second" else "A"
         url = urllib.parse.urlparse(self.path)
         if url.path == "/v1.0/me":
-            return self.reply(dict(id="Other" if scenario == "account" else "A", mail="other@example.net" if scenario == "compose-identity" else "me@example.net"))
+            return self.reply(dict(id="Other" if scenario == "account" else user))
         return self.graph(url, raw, scenario)
 
     @staticmethod
@@ -182,6 +183,8 @@ class Peer(http.server.BaseHTTPRequestHandler):
                         self.entry("S","F","Sub",True), self.entry("N","S","note.txt")]:
                 self.files[row["id"]] = row
         path = urllib.parse.unquote(url.path).split("/")
+        if path[2:4] == ["drives('D')", "items('F')"]:
+            path[2:4] = ["drives","D","items","F"]
         assert path[:5] == ["", "v1.0", "drives", "D", "items"]
         with open("calls", "a") as log:
             log.write(self.command + " " + "/".join(path[5:]) + "\n")
@@ -241,6 +244,8 @@ class Peer(http.server.BaseHTTPRequestHandler):
             if scenario == "changed":
                 values[0]["eTag"] = '"v2"'
             result = dict(value=values)
+            if scenario == "alternate" and "$skipToken" not in self.path:
+                result["@odata.nextLink"] = "https://graph.microsoft.com" + self.path.replace("/drives/D/items/F/", "/drives('D')/items('F')/") + "&$skipToken=next"
             if scenario == "badnext":
                 result["@odata.nextLink"] = "https://graph.microsoft.com/v1.0/drives/E/items/F/children?$skip=1"
             if scenario == "repeat" and "$skip=" not in self.path:

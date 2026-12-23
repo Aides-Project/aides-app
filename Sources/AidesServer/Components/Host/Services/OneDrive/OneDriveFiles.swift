@@ -77,16 +77,26 @@ extension OneDrive {
         }
     }
 
+    /// SharePoint is multi-tenant. Pin business transfers to the tenant
+    /// authority reported for the authorized folder, never a suffix alone.
+    static func tenant(_ webURL: String?) throws -> String? {
+        guard let webURL, let parts = URLComponents(string:webURL),
+              let host = parts.host?.lowercased(), host.hasSuffix(".sharepoint.com") else { return nil }
+        guard parts.scheme == "https", parts.user == nil, parts.password == nil,
+              parts.port == nil, host.split(separator:".").count == 3 else { throw ComponentAdapterError.denied }
+        return try ServiceEndpoint(official:"https://" + host).host
+    }
+
     /// A signed URL may originate only in a scoped Graph response, never an
     /// input. H6 also verifies TLS, public DNS, exact port/path and no redirects.
-    static func ticketHost(_ ticket: String, upload: Bool) throws -> String {
+    static func ticketHost(_ ticket: String, upload: Bool, tenant: String?) throws -> String {
         guard let parts = URLComponents(string:ticket,encodingInvalidCharacters:false),
               let host = parts.host?.lowercased(), parts.port == nil, parts.scheme == "https",
               !parts.path.isEmpty, parts.path != "/", parts.user == nil, parts.password == nil,
               parts.fragment == nil else { throw ComponentAdapterError.denied }
         let personal = upload ? host.hasSuffix(".up.1drv.com") : host.hasSuffix(".files.1drv.com")
-        let work = host.hasSuffix(".sharepoint.com") && host.split(separator:".").count == 3
-        guard personal || work else { throw ComponentAdapterError.denied }
+        let work = host.hasSuffix(".sharepoint.com") && host == tenant
+        guard personal && tenant == nil || work else { throw ComponentAdapterError.denied }
         _ = try ServiceEndpoint(official:"https://" + host).validate(ticket)
         return host
     }
@@ -101,7 +111,7 @@ extension OneDrive {
             let raw = try checked(await session.send(.get,path:path + [entry.id],query:query))
             guard try parse(raw,parent:entry.parent).version == entry.version else { throw ComponentAdapterError.conflict }
             let ticket = try raw.field("@microsoft.graph.downloadUrl")
-            let host = try Self.ticketHost(ticket,upload:false)
+            let host = try Self.ticketHost(ticket,upload:false,tenant:entry.tenantHost)
             try await session.check()
             let reply = try await session.transport.ticket(ticket,hosts:[host],limit:max(16384,entry.size))
             try await session.check()
