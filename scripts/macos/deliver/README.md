@@ -9,7 +9,23 @@ use ad hoc signatures. The workflow verifies the Sparkle feed and DMG against
 the public key from 0.5.0, checks the three GitHub draft assets, and reads
 them back again through the public latest URLs after promotion. Keep the
 four-file workflow artifact for retries. Only the DMG, appcast and checksum
-are public. This path needs no Apple credentials, R2 access or website changes.
+are public. Publishing the binaries needs no Apple credentials, R2 access or website deployment.
+
+### Website changelog after a GitHub release
+
+The site reads [bilingual notes](../../../distribution/notes.json) from the default
+branch. Uploading a DMG or editing the GitHub release description alone does
+not update the changelog. Prepare English and Simplified Chinese copy with
+the release. Once the release is public, verify the final tag, the commit
+it resolves to and the GitHub release's UTC `published_at`. Append one entry
+with these values to the notes file in a follow-up commit. Keep the tag and
+historical entries intact. Never publish a draft date or substitute a build
+timestamp.
+
+After the site reconciles, check both `/changelog/<version>` and
+`/zh/changelog/<version>`, the version history on both download pages
+and the original GitHub release link. Updating historical notes does not
+enable a different download or component installation channel.
 
 ## Production channel
 
