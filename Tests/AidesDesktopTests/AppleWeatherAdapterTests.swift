@@ -8,6 +8,7 @@ import WeatherKit
 @MainActor
 private final class SyntheticWeatherSource: AppleWeatherSource {
     var eligible = true
+    var interaction = AppleSession.headless
     var place = WeatherFixture.place
     var key = SymmetricKey(size: .bits256)
     var now = WeatherFixture.now
@@ -236,8 +237,7 @@ struct AppleWeatherAdapterTests {
 
     @Test func registrationRequiresInteractiveSessionAndEachLiveGrant() async throws {
         let source = SyntheticWeatherSource()
-        var interaction = AppleSession.headless
-        let registry = AppleServiceRegistry([source.adapter()], session: { interaction },
+        let registry = AppleServiceRegistry([source.adapter()], session: { source.interaction },
             permits: { $0 == "apple.weather" && $1 == "forecast" })
         var binding = WeatherBinding()
         func deliver(_ call: AppleInvocation) async -> AppleResult {
@@ -245,10 +245,10 @@ struct AppleWeatherAdapterTests {
                                   expires: .now.addingTimeInterval(30), lease: {})
         }
         #expect(await deliver(binding.invocation(select: true)).failure == .headless)
-        interaction = .locked
+        source.interaction = .locked
         #expect(await deliver(binding.invocation(select: true)).failure == .locked)
         #expect(source.selections == 0)
-        interaction = .interactive
+        source.interaction = .interactive
         let selection = await deliver(binding.invocation(select: true))
         binding.resource = try #require(selection.value?["resourceID"]?.stringValue)
         let request = binding.invocation()
@@ -260,10 +260,10 @@ struct AppleWeatherAdapterTests {
         let revoked = await registry.invoke(binding.invocation(), workspace: binding.workspace, device: binding.target,
                                             expires: .now.addingTimeInterval(30), lease: { throw AppleFailure.revoked })
         #expect(revoked.failure == .revoked)
-        interaction = .locked
+        source.interaction = .locked
         #expect(await deliver(binding.invocation()).failure == .locked)
         registry.suspend()
-        interaction = .interactive
+        source.interaction = .interactive
         #expect(await deliver(binding.invocation()).failure == .busy)
         source.now.addTimeInterval(60)
         #expect(await deliver(binding.invocation()).value?["cacheState"] == .string("fresh"))
