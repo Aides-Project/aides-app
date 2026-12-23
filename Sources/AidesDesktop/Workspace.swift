@@ -604,9 +604,16 @@ final class Workspace {
         return client
     }
 
+    private func requireCurrentSession(_ session: ServerClient) throws {
+        try Task.checkCancellation()
+        guard let client, session.belongsToSameLease(as: client) else { throw CancellationError() }
+    }
+
     private func update<Body: Encodable & Sendable>(_ route: [String], _ body: Body,
                                                    query: [URLQueryItem] = []) async throws {
-        let newState: AppState = try await authenticated().post(route, body: body, query: query)
+        let session = try authenticated()
+        let newState: AppState = try await session.post(route, body: body, query: query)
+        try requireCurrentSession(session)
         apply(newState)
     }
 
@@ -699,13 +706,17 @@ final class Workspace {
                 state.cloudConnections?.removeAll { $0.id == id }
                 state.models.removeAll { $0.connectionID == id }
             } else if connection.method == .chatGPTSubscription {
-                let result: ChatGPTSignOut = try await authenticated().delete(["models", "chatgpt"], query: query)
+                let session = try authenticated()
+                let result: ChatGPTSignOut = try await session.delete(["models", "chatgpt"], query: query)
+                try requireCurrentSession(session)
                 apply(result.state)
                 if !result.revoked {
                     cloudError = "Signed out of this workspace. OpenAI did not confirm revocation. You can disconnect Aides in ChatGPT Settings."
                 }
             } else {
-                let result: AppState = try await authenticated().delete(["models", "cloud", id.uuidString], query: query)
+                let session = try authenticated()
+                let result: AppState = try await session.delete(["models", "cloud", id.uuidString], query: query)
+                try requireCurrentSession(session)
                 apply(result)
             }
         }
@@ -1082,7 +1093,9 @@ final class Workspace {
 
     func createInvite() async {
         await perform {
-            let result: InviteResponse = try await authenticated().post(["pair", "invites"], body: EmptyRequest())
+            let session = try authenticated()
+            let result: InviteResponse = try await session.post(["pair", "invites"], body: EmptyRequest())
+            try requireCurrentSession(session)
             newInvite = result.code
         }
     }
@@ -1091,7 +1104,9 @@ final class Workspace {
         await perform {
             let wasCurrent = id == deviceID
             let currentEndpoint = try ServerEndpoint(address)
-            let result: AppState = try await authenticated().delete(["devices", id.uuidString])
+            let session = try authenticated()
+            let result: AppState = try await session.delete(["devices", id.uuidString])
+            try requireCurrentSession(session)
             if wasCurrent {
                 disconnect()
                 if let account = connection.account { try CredentialStore.discard(transitionID:account) }
