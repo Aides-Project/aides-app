@@ -89,6 +89,8 @@
   "A previous deletion was interrupted. Check the original workspace and backups before continuing.": "上次删除已中断。请核对原工作区和备份后再继续。",
   "Review the selected workspace before switching.": "切换前请核对选中的工作区。",
   "Workspace host": "工作区主机",
+  "Allow system monitoring on this Mac": "允许监测这台 Mac 的系统资源",
+  "Allow selected components to read CPU, memory and startup data volume usage. Turning this off invalidates previous selections.": "允许所选组件读取 CPU、内存和启动数据卷的用量。关闭后，原有选择将失效。",
   "Allow file actions on this Mac": "允许在这台 Mac 上执行文件操作",
   "Stop sharing folder": "停止共享文件夹",
   "Device alias": "设备别名",

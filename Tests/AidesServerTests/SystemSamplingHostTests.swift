@@ -129,3 +129,77 @@ struct SystemSamplingHostTests {
     }
 }
 #endif
+
+#if DEBUG
+private extension MonitorFixture {
+    func poll(_ device:UUID, delivery:SystemDelivery? = nil) async throws -> SystemProbe? {
+        let workspace = try #require(await service.store.snapshot().workspaceID)
+        var call = DeviceCall(.poll, workspace:workspace)
+        call.systemDelivery = delivery
+        let request = try AppJSON.decoder().decode(DeviceCall.self, from:AppJSON.encoder().encode(call))
+        let response = try await service.deviceCall(request,device:device)
+        return try AppJSON.decoder().decode(DeviceReply.self, from:AppJSON.encoder().encode(response)).systemProbe
+    }
+
+    func claim() async throws -> SystemProbe {
+        for _ in 0..<80 {
+            if let probe = try await poll(peer.id) { return probe }
+            try await Task.sleep(for:.milliseconds(25))
+        }
+        throw ComponentAdapterError.unavailable
+    }
+}
+
+extension SystemSamplingHostTests {
+    @Test func pairedTargetOnlyGetsOneDemandDrivenTicketAndNoReplay() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let f = try await MonitorFixture(root,remote:true)
+        #expect(try await f.poll(f.peer.id) == nil)
+        let result = Task { try await f.call(sender:f.owner.id) }
+        defer { result.cancel() }
+        let probe = try await f.claim()
+        #expect(probe.grant == f.grant && probe.tickets.count == 1)
+        #expect(try await f.poll(f.owner.id) == nil)
+        #expect(try await f.poll(f.peer.id) == nil)
+        let sample = await SystemSampler().read(grant:f.grant)
+        let delivery = SystemDelivery(probe:probe,sample:sample)
+        await #expect(throws:ComponentAdapterError.denied) { try await f.poll(f.owner.id,delivery:delivery) }
+        let fake = SystemDelivery(probe:SystemProbe(grant:f.grant,tickets:[UUID()]),sample:sample)
+        await #expect(throws:ComponentAdapterError.denied) { try await f.poll(f.peer.id,delivery:fake) }
+        #expect(try await f.poll(f.peer.id,delivery:delivery) == nil)
+        let row = try #require(try await result.value["items"]?.list.first)
+        #expect(row["device"] == .string("paired"))
+        #expect(row["timestamp"] == .string(sample.timestamp.ISO8601Format()))
+        await #expect(throws:ComponentAdapterError.denied) { try await f.poll(f.peer.id,delivery:delivery) }
+        #expect(try await f.poll(f.peer.id) == nil)
+    }
+
+    @Test func cancellingAndRevokingBeforeAndAfterDispatchStopsSampling() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let f = try await MonitorFixture(root,remote:true)
+        let abandoned = Task { try await f.call() }
+        try await Task.sleep(for:.milliseconds(100))
+        abandoned.cancel()
+        await #expect(throws:CancellationError.self) { try await abandoned.value }
+        #expect(try await f.poll(f.peer.id) == nil)
+        let active = Task { try await f.call() }
+        defer { active.cancel() }
+        let probe = try await f.claim()
+        try await f.service.store.update { state in state.components.settings[f.connector.id] = nil }
+        let sample = await SystemSampler().read(grant:f.grant)
+        _ = try await f.poll(f.peer.id,delivery:SystemDelivery(probe:probe,sample:sample))
+        await #expect(throws:(any Error).self) { try await active.value }
+        #expect(try await f.poll(f.peer.id) == nil)
+    }
+
+    @Test func noResponseNeverFallsBackToHost() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let f = try await MonitorFixture(root,remote:true)
+        await #expect(throws:ComponentAdapterError.unavailable) { try await f.call(sender:f.owner.id) }
+        #expect(try await f.poll(f.peer.id) == nil)
+    }
+}
+#endif

@@ -43,8 +43,8 @@ enum SystemSamplingHost {
         let local = state.devices?.host == target
         @Sendable func read() async throws -> SystemSample {
             try await request.check()
-            guard local else { throw ComponentAdapterError.unavailable }
-            return await sampler.read(grant:selected.grant)
+            if local { return await sampler.read(grant:selected.grant) }
+            return try await SystemSampleRelay.shared.sample(request, selected:selected)
         }
         var sample = try await read()
         if request.caller == "agent", sample.cpuStatus == .collecting {
