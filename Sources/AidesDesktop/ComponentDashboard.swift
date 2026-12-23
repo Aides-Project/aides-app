@@ -794,7 +794,8 @@ struct ComponentPanel: View {
         contentPreview = nil
         form = ComponentActionForm()
         page = nil
-        message = L10n.text("Access expired. Reload the page.")
+        message = online ? L10n.text("Access expired. Reload the page.") :
+            L10n.text("Could not reach the workspace host. Check the connection and reload.")
     }
 
     private func driveControls(_ page: ComponentPage) -> ComponentDriveControls? {
@@ -972,7 +973,7 @@ struct ComponentPanel: View {
             // editor before any dependent reads are scheduled.
             let listing = driveListing
             let generation = drivePaging.generation
-            let batch = try await PageReadBatch.load(loaded, fields: form.fields, files:files,
+            var batch = try await PageReadBatch.load(loaded, fields: form.fields, files:files,
                 only:sources?.initial(on:loaded,fields:form.fields,continuing:opening != nil) ?? client.storageSources(loaded,binding:binding),
                 drive:listing, invoke: { source in
                 let first = try await invoke(source,row:.null,readOnly:true)
@@ -1004,7 +1005,12 @@ struct ComponentPanel: View {
                     message = L10n.text("This record is no longer available. Reload to see the latest items.")
                     return
                 }
-                if listing.folders(form.fields,data:batch.data) == nil { clearReceipt() }
+                if !listing.validate(&batch,fields:form.fields) {
+                    clearReceipt()
+                    if batch.data[listing.remote]?.text("status") == "restricted" {
+                        form.fields = drivePaging.reset(listing,fields:form.fields)
+                    }
+                }
             }
             if isMetric {
                 guard canRead else { return }

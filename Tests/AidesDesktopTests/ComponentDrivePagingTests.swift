@@ -124,3 +124,19 @@ extension ComponentDrivePagingTests {
         #expect(form.actionID == nil && form.result == nil)
     }
 }
+
+extension ComponentDrivePagingTests {
+    @Test func failedAndMismatchedDirectoryReadsCannotPublishPrivateRowsOrOffers() throws {
+        let listing = listing
+        for invalid in [response.updating("status",.string("restricted")),response.updating("folder",.string("f")),
+                        response.updating("resource",.string("other")),response.updating("version",.string(""))] {
+            var batch = PageReadBatch(data:["cloud":invalid,"host":response],offers:["cloud":[response]])
+            let accepted = listing.validate(&batch,fields:fields)
+            #expect(!accepted && batch.offers.isEmpty && batch.data["host"] == nil)
+            #expect(batch.data["cloud"]?["resource"] == nil && batch.data["cloud"]?["next"] == nil)
+            if invalid.text("status") == "restricted" {
+                #expect(batch.data["cloud"]?["status"] == .string("restricted"))
+            } else { #expect(batch.data.isEmpty && !batch.failures.isEmpty) }
+        }
+    }
+}
