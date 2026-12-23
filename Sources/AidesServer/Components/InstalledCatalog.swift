@@ -13,7 +13,10 @@ struct InstalledCatalog: Sendable, Codable {
         let digest: String
     }
     private final class Cache: Sendable {
-        let row = Mutex<Split?>(nil)
+        enum Storage: Sendable {
+            case unmeasured, inline, external(Split)
+        }
+        let row = Mutex(Storage.unmeasured)
     }
     private var cache = Cache()
     var wrappedValue: Value? { didSet { cache = Cache() } }
@@ -21,22 +24,32 @@ struct InstalledCatalog: Sendable, Codable {
     init(from decoder: Decoder) throws { wrappedValue = try Value(from: decoder) }
     func encode(to encoder: Encoder) throws { try wrappedValue.encode(to: encoder) }
 
-    var large: Bool { (wrappedValue?.count ?? 0) >= 24 }
+    // A single rich component can outweigh many tiny connectors. Use the
+    // same decision for legacy inline migration and subsequent snapshots.
+    var large: Bool { (try? split()) != nil }
     var projectedValue: InstalledCatalog { self }
     // Call only immediately after assigning a decoded and verified private
     // row. Assignment creates a fresh cache and detaches older snapshots.
     func rememberVerifiedRow(_ bytes: Data, digest: String) {
-        cache.row.withLock { $0 = Split(bytes: bytes, digest: digest) }
+        cache.row.withLock { $0 = .external(Split(bytes: bytes, digest: digest)) }
     }
     func split() throws -> Split? {
-        guard large, let wrappedValue else { return nil }
+        guard let wrappedValue, !wrappedValue.isEmpty else { return nil }
         return try cache.row.withLock { row in
-            if let row { return row }
+            switch row {
+            case .inline: return nil
+            case .external(let value): return value
+            case .unmeasured: break
+            }
             let encoder = AppJSON.encoder()
             encoder.outputFormatting = [.sortedKeys]
             let data = try encoder.encode(wrappedValue)
+            guard wrappedValue.count >= 24 || data.count >= 64 * 1024 else {
+                row = .inline
+                return nil
+            }
             let value = Split(bytes: data, digest: LocalImport.digest(data))
-            row = value
+            row = .external(value)
             return value
         }
     }

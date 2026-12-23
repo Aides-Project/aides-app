@@ -137,6 +137,45 @@ struct AgentScaleTests {
 }
 
 extension AgentScaleTests {
+    @Test func descriptorBytesCanOutgrowAnInlineCatalogBefore24Packages() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        try await install(5, enabled: 1, perPackage: 100, on: f)
+        let state = await f.service.store.snapshot()
+        let full = try AppJSON.encoder().encode(state)
+        let snapshot = try state.workspaceSnapshot()
+        let rows = try state.workspaceRows()
+        let key = try #require(rows.keys.first { $0.hasPrefix("catalog:") })
+        let catalog = try #require(rows[key])
+        #expect(catalog.count >= 64 * 1024)
+        #expect(snapshot.count + 64 * 1024 < full.count)
+        // An old inline snapshot needs a one-time split, a split snapshot does not.
+        #expect(try AppJSON.decoder().decode(ServerState.self, from: full).needsRowMigration)
+        #expect(try !AppJSON.decoder().decode(ServerState.self, from: snapshot).needsRowMigration)
+        // Recreate the inline database layout in the disposable workspace.
+        // No further calls are made through the original in-memory store.
+        try await f.service.store.auxiliary { _, tx in
+            try tx.write("DELETE FROM context_v1 WHERE key=?", [.text(key)])
+            try tx.write("UPDATE state SET payload=? WHERE id=1", [.blob(full)])
+        }
+        let reopened = try await AidesService(host: f.service.host)
+        let backup = try await reopened.store.inspect { _, tx in
+            try tx.rows("SELECT payload FROM migration_backup WHERE id=1")
+        }
+        #expect(backup == [full])
+        try await reopened.store.update { current in
+            current.app.metrics.requests += 1
+            current.revise()
+        }
+        let after = await reopened.store.snapshot()
+        #expect(try after.workspaceRows()[key] == catalog)
+        #expect(after.installed?.count == 5)
+        var reduced = after
+        for id in (after.installed ?? [:]).keys.dropFirst() { reduced.uninstallComponent(id) }
+        #expect(try reduced.workspaceRows()[key] == nil)
+        #expect(try AppJSON.decoder().decode(ServerState.self, from: reduced.workspaceSnapshot()).installed?.count == 1)
+    }
+
     @Test func catalogRowsFailClosedAndDoNotChangeExports() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
