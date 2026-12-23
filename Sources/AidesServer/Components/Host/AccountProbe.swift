@@ -19,6 +19,7 @@ extension OperationGateway {
               let installation = row["installation"]?.uuid,
               let package = state.installed?[installation.uuidString], package.installation == installation,
               let generation = package.generation else { throw Abort(.notFound) }
+        let lease = try state.connectionLease(id)
         try package.requireClient(p)
         try registry.verifyContents(package)
 
@@ -40,7 +41,7 @@ extension OperationGateway {
             let current = await service.store.snapshot()
             guard try policy.page(device, in:current) == actor,
                   try HostAccount.custodian(in:current) == owner,
-                  current.components.connections[id] == row,
+                  try current.connectionLease(id) == lease, current.components.connections[id] == row,
                   current.installed?[installation.uuidString]?.generation == generation,
                   try probe.credential(id, row:row, state:current, vault:vault) == secret
             else { throw Abort(.conflict) }

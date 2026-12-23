@@ -35,16 +35,7 @@ extension GmailMail {
         guard created["message"]?["id"] == draft.row["id"] else { throw ComponentAdapterError.unknown }
         let output = try await draftOutput(draft,status:"verified")
         let record = MailStorage.Remote(scope:scope,origin:pin,digest:draft.digest)
-        try await session.check()
-        try await session.request.store.update { state in
-            var storage = state.components.mail ?? MailStorage()
-            guard storage.remote.count < 50000, storage.remote[draft.key] == nil,
-                  state.components.receipts[session.request.id]?["status"] == .string("dispatching"),
-                  state.components.connections[account.id] == (try CJ.encoding(account))
-            else { throw ComponentAdapterError.conflict }
-            storage.remote[draft.key] = record
-            state.components.mail = storage
-        }
+        try await MailStorage.remember(record,key:draft.key,session:session)
         return output
     }
 

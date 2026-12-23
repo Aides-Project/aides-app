@@ -216,12 +216,7 @@ extension OutlookMail {
         guard try digest(mail) == digest(confirmed) else { throw ComponentAdapterError.unknown }
         let key = try draftKey(id)
         let record = try MailStorage.Remote(scope:scope,origin:source,digest:TaskBasis.fingerprint(row))
-        try await session.request.store.update { state in
-            var storage = state.components.mail ?? MailStorage()
-            guard storage.remote.count < 50000, storage.remote[key] == nil else { throw ComponentAdapterError.conflict }
-            storage.remote[key] = record
-            state.components.mail = storage
-        }
+        try await MailStorage.remember(record,key:key,session:session)
         return try draftOutput(Draft(row:row,letter:confirmed,record:record,key:key),status:"verified")
     }
 }

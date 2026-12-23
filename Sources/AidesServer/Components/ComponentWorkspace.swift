@@ -52,7 +52,11 @@ extension ServerState {
         }).union(components.mail?.owners?.values.compactMap {
             $0.installation.uuidString == key ? $0.connection : nil
         } ?? [])
-        purgeConnectionContent(connections)
+        let recoveries = Set(accounts.links.compactMap {
+            $0.value.recovery?["row"]?["installation"]?.text == key ? $0.key : nil
+        })
+        purgeConnectionContent(connections.union(recoveries))
+        for id in connections.union(recoveries) { accounts.links[id] = nil }
         for area in components.areaMembers?.keys ?? [:].keys {
             removeMember(key, from: area)
         }
@@ -61,6 +65,7 @@ extension ServerState {
         bindings?.removeAll { ids.contains($0.id) }
         installed?[key] = nil
         components.connections = components.connections.filter { $0.value["installation"]?.text != key }
+        reconcileAccounts()
         for id in components.datasets.keys where components.datasets[id]?.manager?.uuidString == key {
             components.datasets[id]?.manager = nil
         }
