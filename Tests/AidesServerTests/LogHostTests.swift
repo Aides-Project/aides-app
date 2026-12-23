@@ -104,7 +104,12 @@ struct LogHostTests {
         let row = try #require(widget["items"]?.list.first)
         #expect(row["errors"] == .int(2) && row.objectValue?.count == 2)
         await #expect(throws: ComponentAdapterError.denied) { try await log.call("page", args) }
-        await #expect(throws: ComponentAdapterError.denied) { try await log.call("list", peer: true) }
+        let peerHandle = try #require(try await log.call("list", peer: true)["items"]?.list.first?["handle"])
+        let peerArgs = CJ.object(["handle": peerHandle])
+        let peerPage = try await log.call("page", peerArgs, auto: false, peer: true)
+        #expect(peerPage["items"]?.list.count == 3)
+        #expect(!String(decoding: try JSONEncoder().encode(peerPage), as: UTF8.self).contains("unpublished"))
+        await #expect(throws: ComponentAdapterError.denied) { try await log.call("page", peerArgs, auto: false) }
         await #expect(throws: ComponentAdapterError.denied) { try await log.call("page", args, auto: false, peer: true) }
         try await f.service.store.update { state in
             state.components.widgetLayout = [log.widget.id:.object(["hidden": .bool(true)])]
@@ -118,12 +123,13 @@ struct LogHostTests {
         await #expect(throws: (any Error).self) { try await log.call("page", args, auto: false) }
     }
 
-    @Test(arguments: [true, false]) func selectedReferenceRequiresReviewAndDoesNotPersist(changed: Bool) async throws {
+    @Test(arguments: [true, false], [true, false])
+    func selectedReferenceRequiresReviewAndDoesNotPersist(changed: Bool, peer: Bool) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let log = try await LogFixture.make(f)
-        let handle = try #require(try await log.call("list")["items"]?.list.first?["handle"])
-        let rows = try #require(try await log.call("page", .object(["handle": handle]), auto: false)["items"]?.list)
+        let handle = try #require(try await log.call("list", peer: peer)["items"]?.list.first?["handle"])
+        let rows = try #require(try await log.call("page", .object(["handle": handle]), auto: false, peer: peer)["items"]?.list)
         let token = try #require(rows[1]["reference"]?.stringValue)
         let other = try #require(rows[0]["reference"])
         let latest: @Sendable () async -> ServerState = { await f.service.store.snapshot() }
@@ -134,7 +140,8 @@ struct LogHostTests {
         let input = NewMessage(text: "Explain this log line \(token)", modelID: f.model.id, approveCloud: false,
             cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil, toolkitResourceID: nil,
             toolkitMailAccountID: nil, selection: selection)
-        _ = try await f.service.message(in: log.chat.id, input: input, deviceID: f.owner)
+        let origin = peer ? f.peer : f.owner
+        _ = try await f.service.message(in: log.chat.id, input: input, deviceID: origin)
         let claim = try #require(try await f.service.store.claimQueuedReply())
         let task = claim.run.id
         let pin = try #require(await latest().context.requests[task])
@@ -153,13 +160,13 @@ struct LogHostTests {
         }
         await #expect(throws: ComponentAdapterError.denied) { try await invoke(other) }
         await #expect(throws: ApprovalWait.self) { try await invoke(.string(token)) }
-        let details = try await f.service.operationDetails(task, device: f.owner)
+        let details = try await f.service.operationDetails(task, device: origin)
         let review = try #require(details.componentReview)
         #expect(review["summary"]?.text.contains("Line 2 · failed to compile") == true)
         let decision = OperationDecision(id: try review.identifier("operationID"), fingerprint: try review.field("digest"),
                                          sequence: try #require(details.sequence), approve: true)
         let waiting = await latest()
-        _ = try await f.service.decide(task, input: decision, device: f.owner)
+        _ = try await f.service.decide(task, input: decision, device: origin)
         let resumed = try #require(try await f.service.store.claimQueuedReply())
         let snapshot = await latest()
         let request = try #require(snapshot.context.requests[task])

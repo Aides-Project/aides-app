@@ -138,7 +138,8 @@ extension OperationGateway {
                 (try? GmailMCPMail.proposal(input)) != nil) else { throw ComponentAdapterError.denied }
         }
         if LogHost.extract(execution) {
-            guard local, request.deviceID == state.devices?.host, let reference = input["reference"]?.stringValue,
+            try state.requirePairedDevice(request.deviceID)
+            guard local, state.devices?.host != nil, let reference = input["reference"]?.stringValue,
                   !reference.isEmpty, let chat = state.app.chats.first(where: { $0.id == request.scope.chatID }),
                   chat.messages.contains(where: { $0.id == request.origin && $0.role == .user && $0.text.contains(reference) })
             else { throw ComponentAdapterError.denied }
