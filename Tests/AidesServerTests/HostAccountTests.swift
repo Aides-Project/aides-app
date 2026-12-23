@@ -123,6 +123,12 @@ struct HostAccountTests {
         #expect((attr[.posixPermissions] as? Int) == 0o600)
         try await store.update { state in state.components.connections[account.id] = try CJ.encoding(account) }
         let next = try HostAccountSecret(access:"other-access",refresh:"other-refresh")
+        await #expect(throws:ComponentAdapterError.denied) {
+            try await f.vault.replace(next,for:account,expected:original.version,store:store) { _ in
+                throw ComponentAdapterError.denied
+            }
+        }
+        #expect(try f.vault.read(account).version == original.version)
         let wins = await withTaskGroup(of:Bool.self) { group in
             for _ in 0..<12 {
                 group.addTask {
@@ -169,8 +175,9 @@ struct HostAccountTests {
         let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }
         let f = try await AccountFixture(root)
-        await #expect(throws:(any Error).self) { try await f.connect(as:f.remote.id) }
+        await #expect(throws:(any Error).self) { try await f.connect(as:UUID()) }
         let invalid: [[String:CJ]] = [
+            ["owner":.id(f.owner.id)], ["authorizedBy":.id(f.owner.id)], ["workspaceID":.id(UUID())],
             ["method":.string("oauth")], ["subject":.string("abc\nheader")],
             ["origin":.string("https://other.example")], ["declaration":.string("unbound")],
             ["scopes":.array([])], ["scopes":.array([.string("same"),.string("same")])],
@@ -178,9 +185,10 @@ struct HostAccountTests {
             ["endpoint":.string("https://user:password@example.org/path")], ["secret":.string("test\r\nheader")]
         ]
         for fields in invalid {
-            await #expect(throws:(any Error).self) { try await f.connect(fields) }
+            await #expect(throws:(any Error).self) { try await f.connect(fields,as:f.remote.id) }
         }
-        let a = try await f.connect(["endpoint":.string("https://private.example:8000/root/"),"privateNetwork":.bool(true)])
+        let a = try await f.connect(["endpoint":.string("https://private.example:8000/root/"),"privateNetwork":.bool(true)],as:f.remote.id)
+        #expect(a.authorizedBy == f.remote.id && a.owner == f.owner.id)
         let b = try await f.connect(["scopes":.array([.string("list")]),"secret":.string("synthetic-second")])
         let c = try await f.connect(["subject":.string("tenant-two"),"method":.string("appPassword"),"secret":.string("test-password")])
         #expect(a.id != b.id && b.id != c.id)
@@ -228,7 +236,7 @@ struct HostAccountTests {
         var fields: [String:CJ] = ["connection":.id(a.id),"secret":.string("rotated"),"scopes":.array([.string("broader")])]
         await #expect(throws:(any Error).self) { try await f.manage("rotateAccount",fields) }
         fields["scopes"] = .array([.string("list")])
-        await #expect(throws:(any Error).self) { try await f.manage("rotateAccount",fields,as:f.remote.id) }
+        await #expect(throws:(any Error).self) { try await f.manage("rotateAccount",fields,as:UUID()) }
         let receipt = UUID()
         _ = try await f.manage("automate",["binding":.id(two.id),"name":.string("Test"),"operation":.string("refresh"),
             "budget":.int(5),"network":.bool(true),"trigger":.string("schedule"),"schedule":.string("14:45"),
@@ -242,7 +250,7 @@ struct HostAccountTests {
             state.components.rules[key] = try .encoding(rule)
             state.components.receipts[receipt] = .object(["binding":.id(two.id),"status":.string("waiting"),"payload":.object([:])])
         }
-        _ = try await f.manage("rotateAccount",fields)
+        _ = try await f.manage("rotateAccount",fields,as:f.remote.id)
         let state = await f.service.store.snapshot()
         #expect(state.components.receipts[receipt]?["status"] == .string("denied"))
         #expect(state.components.receipts[receipt]?["payload"] == nil)
@@ -250,6 +258,7 @@ struct HostAccountTests {
         #expect(!revoked.enabled && revoked.status == .revoked && revoked.pending.isEmpty)
         #expect(revoked.etag == nil && revoked.result == nil)
         let updated = try HostAccount.decode(#require(state.components.connections[a.id]))
+        #expect(updated.owner == f.owner.id && updated.authorizedBy == f.remote.id)
         #expect(updated.generation != a.generation && updated.scopes == ["list"])
         #expect(throws:ComponentAdapterError.self) { try f.vault.read(a) }
         #expect(try f.vault.read(updated).access == "rotated")
