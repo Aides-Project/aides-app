@@ -12,8 +12,9 @@ struct PagesEditsTests {
             let verify = try doc.apply(action, image: f.image)
             try ae.save(object, to: f.output)
             change()
-            let saved = try PagesDocument(ae, object)
+            let saved = try PagesDocument(ae, ae.reopen(object, at: f.output))
             try ae.confirm(try verify(saved))
+            try ae.finishCopy(saved.doc)
         }
     }
 
@@ -37,12 +38,12 @@ struct PagesEditsTests {
         f.overridden["cplt"] = .init(string: "year")
         #expect(throws: AppleFailure.unknown) { try apply("replace", edit, to: f) }
         #expect(f.sets.isEmpty && !f.saved)
-        f.overridden.removeAll()
-        try apply("replace", edit, to: f) {
-            f.sizes["cpla"] = 0
-            f.text = "12月"
+        let next = try PagesFixture()
+        try apply("replace", edit, to: next) {
+            next.sizes["cpla"] = 0
+            next.text = "12月"
         }
-        #expect(f.sets == ["cpla"])
+        #expect(next.sets == ["cpla"])
         for source in ["not here", "abab", "ababab"] {
             #expect(throws: AppleFailure.conflict) {
                 try PagesDocument.replacement(in: source, find: "ab", text: "new")

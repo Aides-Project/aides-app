@@ -15,11 +15,16 @@ final class PagesFixture {
     var values = [String: D]()
     var overridden = [String: D]()
     var sets = [String]()
-    let doc = AEObject.application.child(.document, .id("staged"))
+    var doc: AEObject { AEObject.application.child(.document, .id(docID)) }
+    var docID = "staged"
+    var openCount = 0
+    var closed = [String]()
+    var exported: UInt32?
+    var suffix = "pages"
     let generation = UUID()
     let folder = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
     var copy: URL { folder.appendingPathComponent("source.pages") }
-    var output: URL { folder.appendingPathComponent("saved.pages") }
+    var output: URL { folder.appendingPathComponent("saved." + suffix) }
     var image: URL { folder.appendingPathComponent("illustration.png") }
 
     init() throws {
@@ -34,7 +39,10 @@ final class PagesFixture {
         let terms: Set<String> = ["cpar", "NmTb", "NMRw", "NmCl", "cpla", "cPag", "cSec", "shtx", "sshp",
                                   "imag", "tmpl", "ctxt", "Ppdf", "Pwrd", "Pepu", "PxRC", "PxRA"]
         return try AutomationSession(target: .pages, operation: operation,
-                                     files: [.document(copy), .output(output), .image(image)], notes: nil,
+                                     files: [.document(copy), .output(output), .image(image),
+                                             .verification(output, AutomationVerification { data in
+                                                 guard data == Data([0x50, 0x4b, 3, 4, 2]) else { throw AppleFailure.invalid }
+                                             })], notes: nil,
                                      terms: terms, preflight: { _ in }) { [self] command, args in
             let ref = args["----"]
             let field = ref?.forKeyword(automationCode("seld"))?.typeCodeValue ?? 0
@@ -54,7 +62,7 @@ final class PagesFixture {
                 switch code {
                 case "ID  ":
                     let from = ref?.forKeyword(automationCode("from"))?.forKeyword(automationCode("want"))?.typeCodeValue
-                    return D(string: from == automationCode("docu") ? "staged" : templateID)
+                    return D(string: from == automationCode("docu") ? docID : templateID)
                 case "pnam": return D(string: "Essay")
                 case "file": return D(fileURL: saved ? output : copy)
                 case "imod": return D(boolean: dirty)
@@ -70,11 +78,12 @@ final class PagesFixture {
                 }
             case .count:
                 let code = Self.code(try #require(args["kocl"]?.typeCodeValue))
+                if code == "docu" { return D(int32: Int32(openCount)) }
                 if !hasBody, code == "cpar" { Issue.record("Layout attempted a paragraph count") }
                 return D(int32: Int32(sizes[code] ?? 1))
             case .make:
                 let code = Self.code(try #require(args["kocl"]?.typeCodeValue))
-                if code == "docu" { return try D.aeReference(doc) }
+                if code == "docu" { openCount += 1; return try D.aeReference(doc) }
                 let kind = try #require(AEKind(rawValue: code))
                 sizes[code] = (sizes[code] ?? 1) + 1
                 if let properties = args["prdt"] {
@@ -83,8 +92,26 @@ final class PagesFixture {
                     }
                 }
                 return try D.aeReference(doc.child(kind, .index(sizes[code] ?? 1)))
-            case .open: return try D.aeReference(doc)
-            case .save: saved = true; return .null()
+            case .open:
+                openCount += 1
+                if saved { docID = "reopened" }
+                return try D.aeReference(doc)
+            case .save:
+                saved = true
+                try Data([0x50, 0x4b, 3, 4, 2]).write(to: output, options: .withoutOverwriting)
+                return .null()
+            case .close:
+                #expect(ref?.forKeyword(automationCode("seld"))?.stringValue == docID)
+                closed.append(docID)
+                openCount -= 1
+                return .null()
+            case .exists: return D(boolean: openCount > 0)
+            case .pagesExport:
+                exported = args["exft"]?.enumCodeValue
+                #expect(args["pfil"]?.fileURLValue?.path == output.path)
+                #expect(args["expr"]?.forKeyword(automationCode("PxRC"))?.booleanValue == false)
+                #expect(args["expr"]?.forKeyword(automationCode("PxRA"))?.booleanValue == false)
+                return .null()
             case .set:
                 let code = Self.code(kind == automationCode("prop") ? field : kind)
                 sets.append(code)
