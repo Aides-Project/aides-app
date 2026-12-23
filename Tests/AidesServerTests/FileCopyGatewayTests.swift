@@ -5,10 +5,10 @@ import Testing
 @testable import AidesServer
 
 extension FileSaveFixture {
-    func copyStatus(_ id: UUID, wait: Bool = true) async throws -> FileCopyReply {
+    func copyStatus(_ id: UUID, device: UUID? = nil, wait: Bool = true) async throws -> FileCopyReply {
         let workspace = try #require(await service.store.snapshot().workspaceID)
         for _ in 0..<150 {
-            let status = try await service.fileCopy(.status(workspace:workspace,id:id),device:second)
+            let status = try await service.fileCopy(.status(workspace:workspace,id:id),device:device ?? second)
             if !wait || !status.status.running { return status }
             try await Task.sleep(for:.milliseconds(20))
         }
