@@ -9,14 +9,15 @@ struct DocumentCopies {
     private let contents: [Data]
 
     init(_ items: [CJ], target: UUID, version: Int, restoring: Bool = false) throws {
-        guard (1...500).contains(items.count) else { throw Abort(.badRequest) }
+        guard !items.isEmpty, restoring || items.count <= 500 else { throw Abort(.badRequest) }
         var documents = [LibraryDocument](), contents = [Data]()
         var names = Set<String>(), total = 0
         for item in items {
             try Task.checkCancellation()
             try item.fields(restoring ? "name content digest version id" : "name content digest", "copy")
             let name = try item.field("name")
-            guard name.utf8.count <= 255, !name.contains("/"), !name.contains("\\"),
+            try ChatAttachmentFiles.validate(name: name)
+            guard !name.unicodeScalars.contains(where: { $0.properties.isBidiControl }),
                   name.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil,
                   LocalImport.formats.contains((name as NSString).pathExtension.lowercased()),
                   names.insert(name).inserted,
@@ -25,7 +26,7 @@ struct DocumentCopies {
                   let digest = item["digest"]?.stringValue, digest == LocalImport.digest(bytes)
             else { throw Abort(.badRequest) }
             total += bytes.count
-            guard total <= 12_582_912 else { throw Abort(.payloadTooLarge) }
+            guard total <= (restoring ? 15_728_640 : 12_582_912) else { throw Abort(.payloadTooLarge) }
             let doc = LibraryDocument(binding: target, name: name, digest: digest, version: version)
             _ = try Passage.parse(doc, bytes: bytes)
             documents.append(doc)

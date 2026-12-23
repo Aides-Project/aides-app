@@ -145,7 +145,7 @@ struct DocumentImportTests {
         let gateway = OperationGateway(registry: registry)
         let wrongDigest = CJ.object(["name": .string("new.txt"), "digest": .string("wrong"), "content": .string("YQ==")])
         let cases = [[], [Self.copy(), Self.copy()], [Self.copy("../other.txt")], [Self.copy("a\\b.md")],
-                     [Self.copy("a\n.md")], [Self.copy("bad.zip")], [Self.copy(), wrongDigest],
+                     [Self.copy("a\n.md")], [Self.copy("bad.zip")], [Self.copy("auth.json")], [Self.copy("safe\u{202E}x.md")], [Self.copy(), wrongDigest],
                      [Self.copy("bad.txt", Data([0]))], [Self.copy("huge.txt", Data(repeating: 65, count: 2_097_153))],
                      Array(repeating: Self.copy(), count: 501)]
         for items in cases {
@@ -157,5 +157,50 @@ struct DocumentImportTests {
         let live = await f.service.store.snapshot()
         #expect(live.contextRevision == state.contextRevision && live.documents?.isEmpty != false)
         #expect(!FileManager.default.fileExists(atPath: registry.data.appending(path:"Libraries").path))
+    }
+
+    @Test func onlyVerifiedLocalDesktopCanRedeemTheOldStagingFile() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let service = f.service
+        let peer = try await service.pair(code: service.host.createInvite(), name: "Remote")
+        let local = try await service.pair(code: service.host.createInvite(), name: "Local")
+        let area = try #require(f.project.areaID)
+        let set = ComponentDataset(area: area, name: "Library", definition: ComponentDataset.documents)
+        let revision = try await service.store.update { state in
+            state.components.datasets[set.id] = set
+            var profile = DeviceProfile(local.deviceID, alias: "Local", enabled: false)
+            profile.verifiedHost = true
+            var board = DeviceBoard()
+            board.host = local.deviceID
+            board.profiles = [profile]
+            state.devices = board
+            return state.contextRevision ?? 0
+        }
+        let app = try await Application.make(.testing)
+        do {
+            configureRoutes(app, service: service)
+            let id = UUID()
+            let batch = LocalImport(source: "synthetic", files: ["One.md": Data("Local".utf8)])
+            try batch.stage(in: service.host.directory, id: id)
+            let url = service.host.directory.appending(path: "Context/" + id.uuidString + ".json")
+            func submit(_ edit: ComponentChange, as token: String) async throws -> HTTPStatus {
+                let body = ByteBuffer(bytes: try JSONEncoder().encode(ComponentEdit(revision, edit)))
+                var headers = HTTPHeaders()
+                headers.bearerAuthorization = .init(token: token)
+                let request = Request(application: app, method: .POST, url: "/api/v1/context/components",
+                                      headers: headers, collectedBody: body, on: app.eventLoopGroup.next())
+                return try await app.responder.current.respond(to: request).get().status
+            }
+            #expect(try await submit(.importCopies(set.id, id), as: peer.token) == .forbidden)
+            #expect(try await submit(.importFiles(set.id, id), as: peer.token) == .forbidden)
+            #expect(FileManager.default.fileExists(atPath: url.path))
+            #expect(try await submit(.importCopies(set.id, id), as: local.token) == .ok)
+            #expect(!FileManager.default.fileExists(atPath: url.path))
+        } catch {
+            try? await app.asyncShutdown()
+            throw error
+        }
+        try await app.asyncShutdown()
     }
 }
