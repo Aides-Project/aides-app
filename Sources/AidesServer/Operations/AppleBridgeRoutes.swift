@@ -73,6 +73,8 @@ extension AppleCapabilities {
         switch service.access {
         case .restricted, .denied:
             throw AppleFailure.unauthorized
+        case .notDetermined where !invocation.authorization:
+            throw AppleFailure.unauthorized
         case .writeOnly where !invocation.authorization:
             guard AppleRoute.resolve(profile: invocation.profile, operation: invocation.operation)?.action == "create"
             else { throw AppleFailure.unauthorized }
@@ -99,7 +101,7 @@ extension AppleInvocation {
                   resource.rangeOfCharacter(from: .controlCharacters) == nil,
                   let route = AppleRoute.resolve(profile: profile, operation: operation),
                   route.callers.contains(caller), route.requiresApproval == mutation,
-                  route.accepts(input: input) else { throw AppleFailure.invalid }
+                  !mutation || approver != nil, input["resource"] == nil, route.accepts(input: input) else { throw AppleFailure.invalid }
         }
     }
 }
