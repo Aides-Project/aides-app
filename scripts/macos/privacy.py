@@ -92,6 +92,12 @@ def load_profile(path):
 def validate_info(info):
     require(info.get("CFBundleIdentifier") == BUNDLE and info.get("CFBundleExecutable") == "AidesDesktop",
             "Unexpected desktop identity")
+    # macOS requires the general purpose string. The Core Location SDK also
+    # specifies the when-in-use key for requestWhenInUseAuthorization().
+    purposes = {k for k in info if k.startswith("NSLocation") and k.endswith("UsageDescription")}
+    require(purposes == {"NSLocationUsageDescription", "NSLocationWhenInUseUsageDescription"}
+            and all(isinstance(info[k], str) and info[k].strip() for k in purposes),
+            "Expected only macOS and when-in-use location descriptions")
     if info.get("CFBundleShortVersionString") == "0.8.1":
         require(int(info["CFBundleVersion"]) >= 18, "Aides 0.8.1 requires build 18 or later")
 
