@@ -3,6 +3,7 @@ import Foundation
 
 extension OneDrive {
     static let fragment = 320 * 1024
+    enum UploadSource { case localFile, approvedCopy }
 
     func source() async throws -> HostFile {
         let local = try file()
@@ -28,14 +29,14 @@ extension OneDrive {
     /// An interrupted PUT is not a reason to send the bytes again. Ask
     /// the same session for its exact remaining range. A missing session or
     /// ambiguous range leaves the receipt unknown, even on the last frame.
-    func submit(_ data: Data, to sessionInfo: CJ, parent: Item) async throws -> CJ {
+    func submit(_ data: Data, to sessionInfo: CJ, parent: Item, source: UploadSource) async throws -> CJ {
         let url = try sessionInfo.field("uploadUrl")
         let host = try Self.ticketHost(url,upload:true,tenant:parent.tenantHost)
         var expiry = try Self.expiry(sessionInfo), offset = 0, probes = 0
         let deadline = ContinuousClock.now + .seconds(180)
         while offset < data.count {
             let end = min(offset + Self.fragment,data.count)
-            _ = try await source()
+            if source == .localFile { _ = try await self.source() }
             guard expiry > .now, ContinuousClock.now < deadline,
                   try await resolve(folder).version == parent.version else {
                 throw ComponentAdapterError.conflict
@@ -45,12 +46,15 @@ extension OneDrive {
             let reply: ServiceResponse
             do {
                 reply = try await session.transport.ticket(url,hosts:[host],method:"PUT",headers:headers,
-                                                            body:data.subdata(in:offset..<end),limit:128 << 10)
+                                                            body:data.subdata(in:offset..<end),limit:128 << 10,
+                                                            beforeWrite:session.check)
             } catch let error as ServiceTransportError where error == .connection || error == .timeout {
-                guard probes < 2 else { throw ComponentAdapterError.unknown }
+                // A cross-location copy fits in one frame. Never retry it.
+                guard source == .localFile, probes < 2 else { throw ComponentAdapterError.unknown }
                 probes += 1
                 try await session.check()
-                let state = try checked(await session.transport.ticket(url,hosts:[host],limit:16384))
+                let state = try checked(await session.transport.ticket(url,hosts:[host],limit:16384,
+                                                                        beforeWrite:session.check))
                 expiry = try Self.expiry(state)
                 if state["nextExpectedRanges"] == .array([.string("\(end)-")]), end < data.count {
                     offset = end
@@ -83,13 +87,19 @@ extension OneDrive {
         }
         let parent = try await resolve(folder)
         guard input["folderVersion"] == .string(parent.version) else { throw ComponentAdapterError.conflict }
-        try await ensureVacant(source.name,parent)
-        let response = try await session.beginOneDriveUpload(drive:drive,parent:parent.id,name:source.name)
-        let submitted = try await submit(bytes,to:checked(response),parent:parent)
-        let uploaded = try await confirm(submitted,parent:parent,relative:folder,name:source.name,directory:false)
+        let uploaded = try await createFile(bytes, name:source.name, parent:parent, source:.localFile)
+        return result([uploaded.item.row(folder)],version:uploaded.item.version,status:"verified",digest:uploaded.digest)
+    }
+
+    func createFile(_ data: Data, name: String, parent: Item, source: UploadSource) async throws -> (item: Item, digest: String) {
+        try await ensureVacant(name,parent)
+        let response = try await session.beginOneDriveUpload(drive:drive,parent:parent.id,name:name)
+        let submitted = try await submit(data,to:checked(response),parent:parent,source:source)
+        let uploaded = try await confirm(submitted,parent:parent,relative:folder,name:name,directory:false)
         // Verify only the just-created item under the same short-lived grant.
-        guard uploaded.size == source.size, try await self.bytes(uploaded) == bytes,
-              try await resolve(folder).id == parent.id else { throw ComponentAdapterError.unknown }
-        return result([uploaded.row(folder)],version:uploaded.version,status:"verified",digest:digest)
+        guard uploaded.size == data.count else { throw ComponentAdapterError.unknown }
+        let confirmed = try await bytes(uploaded)
+        guard confirmed == data, try await resolve(folder).id == parent.id else { throw ComponentAdapterError.unknown }
+        return (uploaded, ComponentAdapterHost.digest(confirmed))
     }
 }

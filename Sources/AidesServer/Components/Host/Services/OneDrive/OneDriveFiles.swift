@@ -113,7 +113,8 @@ extension OneDrive {
             let ticket = try raw.field("@microsoft.graph.downloadUrl")
             let host = try Self.ticketHost(ticket,upload:false,tenant:entry.tenantHost)
             try await session.check()
-            let reply = try await session.transport.ticket(ticket,hosts:[host],limit:max(16384,entry.size))
+            let reply = try await session.transport.ticket(ticket,hosts:[host],limit:max(16384,entry.size),
+                                                           beforeWrite:session.check)
             try await session.check()
             if [401,403,410].contains(reply.status), attempt == 0 { continue }
             guard reply.status == 200, reply.body.count == entry.size,

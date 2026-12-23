@@ -45,12 +45,14 @@ extension ServiceTransport {
     }
 
     func ticket(_ absolute: String, hosts: Set<String>, method: String = "GET", headers: [String: String] = [:],
-                body: Data? = nil, limit: Int) async throws -> ServiceResponse {
+                body: Data? = nil, limit: Int,
+                beforeWrite: (@Sendable () async throws -> Void)? = nil) async throws -> ServiceResponse {
         let (endpoint, url) = try Self.ticketURL(absolute, hosts: hosts)
         guard ["GET", "PUT"].contains(method), headers.keys.allSatisfy({
             ["range", "content-range", "content-type"].contains($0.lowercased())
         }) else { throw ServiceTransportError.request }
-        return try await send(endpoint, url: url, method: method, headers: headers, body: body, limit: limit)
+        return try await send(endpoint, url: url, method: method, headers: headers, body: body, limit: limit,
+                              beforeWrite: beforeWrite)
     }
 
     private static func ticketURL(_ absolute: String, hosts: Set<String>) throws -> (ServiceEndpoint, URL) {
