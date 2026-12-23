@@ -20,7 +20,11 @@ extension ServerState {
 
     mutating func finishAgentReceipts(_ taskID: UUID) {
         for (id, row) in agentReceipts(taskID) {
-            context.appleReviews[id] = nil
+            // Only this expiring native result may outlive successful inference.
+            if context.appleReviews[id]?.fields["map"] == nil ||
+                runs.first(where: { $0.id == taskID })?.status != .completed {
+                context.appleReviews[id] = nil
+            }
             if row["status"] == .string("excerpt") { components.receipts[id] = nil; continue }
             var fields = row.objectValue ?? [:]
             if row["status"] == .string("waiting") { fields["status"] = .string("denied") }

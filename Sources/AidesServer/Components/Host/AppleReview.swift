@@ -6,6 +6,7 @@ import Foundation
 /// approval, without acquiring Apple capabilities or using the Apple broker.
 /// A restart or expiry cannot recreate a user's decision or replay the action.
 struct AppleReview: Sendable {
+    static let mapReceipt = CJ.object(["status":.string("Completed. View the temporary Apple Maps card in task operation details.")])
     let fields: [String:CJ]
     let expires: Date
     let pin: String
@@ -54,12 +55,13 @@ extension ServerState {
         return try TaskBasis.fingerprint(fields)
     }
 
-    mutating func retainAppleReview(_ row: inout [String:CJ], id: UUID) throws {
+    mutating func retainAppleReview(_ row: inout [String:CJ], id: UUID, map: CJ? = nil) throws {
         guard context.appleReviews.count < 32 || context.appleReviews[id] != nil else {
             throw ComponentAdapterError.limit
         }
         var fields = [String:CJ]()
         for key in ["payload", "summary", "review", "evidence"] { fields[key] = row.removeValue(forKey:key) }
+        fields["map"] = map
         guard !fields.isEmpty else { throw ComponentAdapterError.denied }
         let pin = try appleReviewPin(.object(row))
         context.appleReviews[id] = AppleReview(fields:fields, expires:.now.addingTimeInterval(300), pin:pin)
@@ -75,6 +77,33 @@ extension ServerState {
             fields["evidence"] = review.fields["evidence"]
         }
         return .object(fields)
+    }
+
+    /// Card access is narrower than approval access. Approval on a second
+    /// Mac never copies the result to that approver. Reuse the same live pin
+    /// as the gateway and require the latest, unarchived, completed turn.
+    func mapCard(task: UUID, device: UUID) -> CJ? {
+        guard let run = runs.first(where: { $0.id == task }), run.status == .completed,
+              runs.last(where: { $0.chatID == run.chatID })?.id == run.id,
+              let chat = app.chats.first(where: { $0.id == run.chatID && $0.archivedAt == nil }),
+              let input = chat.messages.last(where: { $0.role == .user }), run.matches(input)
+        else { return nil }
+        for (id,row) in agentReceipts(task).reversed() {
+            guard row["device"] == .id(device), row["status"] == .string("ok"), row["apple"] == .bool(true),
+                  row["project"]?.uuid == chat.projectID, let key = row["binding"]?.uuid,
+                  let binding = try? activeBinding(key), binding.area == chat.areaID,
+                  let target = row["executionDevice"]?.uuid, let op = row["operation"]?.stringValue,
+                  ["search","geocode","route"].contains(op),
+                  let settings = components.settings[key],
+                  (try? AppleSourceGrant(settings:settings,binding:binding,profile:MapControl.profile,
+                                         operation:op,cloud:false,target:target,state:self)) != nil,
+                  let review = context.appleReviews[id], review.expires > .now,
+                  review.pin == (try? appleReviewPin(row)), let data = review.fields["map"],
+                  MapProjection(operation: op, data: data) != nil else { continue }
+            return .object(["data":data,"operation":.string(op),"device":.id(target),
+                            "task":.id(task),"ttl":.int(max(0,Int(review.expires.timeIntervalSinceNow)))])
+        }
+        return nil
     }
 
     mutating func pruneAppleReviews(restarting: Bool = false, expiring: UUID? = nil) {

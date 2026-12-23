@@ -29,7 +29,7 @@ extension StateStore where State == ServerState {
 
 extension AidesService {
     func operationDetails(_ id: UUID, device: UUID, summaryOnly: Bool = false,
-                          explicitReview: Bool = true) async throws -> OperationDetails {
+                          explicitReview: Bool = true, mapVersion: Int? = nil) async throws -> OperationDetails {
         try await store.inspect { state, tx in
             try state.requirePairedDevice(device)
             guard let run = state.runs.first(where: { $0.id == id }) else { throw Abort(.notFound) }
@@ -61,7 +61,11 @@ extension AidesService {
                 let last = state.agentReceipts(id).map(\.1).filter { $0["status"] != .string("excerpt") }.max {
                     ($0["decisionTime"]?.intValue ?? 0) < ($1["decisionTime"]?.intValue ?? 0)
                 }
-                return details(last)
+                var response = details(last)
+                if explicitReview, !summaryOnly, mapVersion == 1 {
+                    response.mapCard = state.mapCard(task:id,device:device)
+                }
+                return response
             }
             let grant: ProjectGrant
             do { grant = try Policy().current(pin, in: state) }

@@ -8,7 +8,8 @@ func registerProjectOperations(_ api: RoutesBuilder, service: AidesService) {
         let device = try await service.authenticatedDevice(req)
         let details = try await service.operationDetails(id(req), device: device,
             summaryOnly: req.query[String.self, at: "pending"] == "1",
-            explicitReview: req.query[String.self, at: "review"] == "1")
+            explicitReview: req.query[String.self, at: "review"] == "1",
+            mapVersion: req.query[Int.self, at: "map"])
         _ = try await service.authenticatedDevice(req)
         return try json(details)
     }
