@@ -91,7 +91,7 @@ struct ComponentSystemPicker: View {
         .desktopSelectionControl()
         .accessibilityIdentifier("system-monitor-device")
         if !available {
-            Text(L10n.text("Allow system monitoring in Settings → Devices on the target Mac, then select it here."))
+            Text(L10n.text("Open Settings → Devices, select the Mac to monitor and allow system monitoring. Then select it here."))
                 .desktopUIFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         Toggle(L10n.text("Share system metrics with cloud models"), isOn: Binding(

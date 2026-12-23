@@ -19,7 +19,7 @@ struct DeviceFolder: Sendable {
         self.grant = grant
     }
 
-    init(url:URL,workspace:UUID,device:UUID,chat:Chat,protected:[String],offset:Int = 0) throws {
+    init(url:URL,workspace:UUID,device:UUID,chat:Chat,protected:[String],offset:Int = 0,version:UUID = UUID()) throws {
         guard offset >= 0, offset <= 4096, FileAction.leaf(url.lastPathComponent) else { throw Failure.unsafe }
         let fd = try Self.openRoot(url,protected)
         defer { close(fd) }
@@ -44,7 +44,7 @@ struct DeviceFolder: Sendable {
             }
             return entry
         }
-        grant = FolderGrant(workspace:workspace,device:device,area:chat.areaID,project:chat.projectID,
+        grant = FolderGrant(version:version,workspace:workspace,device:device,area:chat.areaID,project:chat.projectID,
                             label:url.lastPathComponent,listing:entries,offset:offset,more:names.count > offset + 64)
         guard try JSONEncoder().encode(grant).count < 80_000 else { throw Failure.limit }
     }
