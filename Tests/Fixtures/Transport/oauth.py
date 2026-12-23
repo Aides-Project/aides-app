@@ -24,6 +24,8 @@ class OAuthHandler(http.server.BaseHTTPRequestHandler):
             "foreign": b'{"id":"other-user"}',
             "duplicate": b'{"id":"one","id":"two"}',
             "nested": b'{"id":{"id":"user"}}',
+            "key": b'{"Key":"trusted-user"}',
+            "alias": json.dumps({"\u212aey": "untrusted-user"}).encode(),
             "echo": b'{"id":"access-one"}',
         }.get(mode.removeprefix("standard-"), b'{"id":"trusted-user","name":"ignored"}')
         self.send_response(503 if mode == "standard-offline" else 200)

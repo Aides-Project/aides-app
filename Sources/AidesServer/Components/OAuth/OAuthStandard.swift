@@ -31,7 +31,10 @@ struct OAuthStandardService: Sendable {
         }
         guard Self.isJSON(response),
               let body = try? ComponentJSONDocument.decode(response.body,path:"identity",maxDepth:16),
-              body["error"] == nil, let subject = body[profile.identityField]?.stringValue,
+              body["error"] == nil, let fields = body.objectValue,
+              let index = fields.index(forKey:profile.identityField),
+              fields[index].key.utf8.elementsEqual(profile.identityField.utf8),
+              let subject = fields[index].value.stringValue,
               (try? HostAccount.validate(subject,limit:512)) != nil
         else { throw ComponentAdapterError.denied }
         return subject
