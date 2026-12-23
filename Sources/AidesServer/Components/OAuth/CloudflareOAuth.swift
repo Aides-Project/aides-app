@@ -34,7 +34,7 @@ enum CloudflareOAuth {
                 let endpoint = try ServiceEndpoint(official: CloudflareService.base)
                 let url = try endpoint.url(segments: ["accounts", proof.subject])
                 let response = try await proof.transport.send(endpoint, url: url, method: "GET",
-                    headers: ["Authorization": "Bearer " + proof.access], limit: 131_072)
+                    headers: ["Authorization": "Bearer " + proof.access], limit: 131_072, beforeWrite: proof.check)
                 if response.status == 401 || response.status == 403 { throw ComponentAdapterError.denied }
                 guard response.status == 200 else { throw ComponentAdapterError.unavailable }
                 let body = try ComponentJSONDocument.decode(response.body, path: "account")

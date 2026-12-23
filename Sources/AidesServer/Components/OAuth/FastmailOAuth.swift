@@ -25,7 +25,7 @@ enum FastmailOAuth {
                 guard proof.response["refresh_token"]?.stringValue != nil,
                       proof.response["scope"]?.stringValue != nil else { throw ComponentAdapterError.denied }
                 return try await JMAPClient.verify(access: proof.access, transport: proof.transport,
-                                                  submission: proof.scopes.contains("mail.send"))
+                                                  submission: proof.scopes.contains("mail.send"), check: proof.check)
             })
     }
 

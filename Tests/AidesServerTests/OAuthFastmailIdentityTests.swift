@@ -5,6 +5,21 @@ import Testing
 @testable import AidesServer
 
 struct OAuthFastmailIdentityTests {
+    @Test func withdrawnLeaseStopsIdentityBeforeWritingCredentials() async throws {
+        try await FastmailTests().loopback { peer in
+            try peer.scenario("compose")
+            await #expect(throws:(any Error).self) {
+                try await JMAPClient.verify(access:"fixture",transport:peer.transport,submission:false) {
+                    throw ComponentAdapterError.denied
+                }
+            }
+            #expect(!FileManager.default.fileExists(atPath:peer.root.appending(path:"calls").path))
+            let mailbox = try await JMAPClient.verify(access:"fixture",transport:peer.transport,submission:false)
+            #expect(mailbox == "A")
+            #expect(try String(contentsOf:peer.root.appending(path:"calls"),encoding:.utf8) == "GET\n")
+        }
+    }
+
     @Test func discoverOnceAndRequireTheSamePersonalMailbox() async throws {
         try await FastmailTests().loopback { peer in
             let provider = try FastmailOAuth.profile()
