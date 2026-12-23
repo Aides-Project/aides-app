@@ -1,5 +1,6 @@
 """Isolated synthetic API. The only listener is a loopback socket."""
 from urllib.parse import quote, unquote
+import base64
 import http.server
 import pathlib
 import ssl
@@ -67,6 +68,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
         <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"""
 
     def request(self):
+        secondary = "/remote.php/dav/files/second/only/"
+        if self.path == secondary and self.headers.get("Host") == host:
+            secret = "rotated" if pathlib.Path("rotated").exists() else "other"
+            expected = "Basic " + base64.b64encode(("second:" + secret).encode()).decode()
+            if self.headers.get("Authorization") != expected or self.command != "PROPFIND":
+                pathlib.Path("leak").touch()
+                return self.respond(403)
+            self.rfile.read(int(self.headers["Content-Length"]))
+            body = self.item("").replace(root, secondary)
+            return self.respond(207, ('<d:multistatus xmlns:d="DAV:">' + body + '</d:multistatus>').encode())
         if (self.headers.get("Host") != host or not self.path.startswith(root) or
                 self.headers.get("Authorization") != "Basic dGVzdDpmaXh0dXJl"):
             pathlib.Path("leak").touch()
