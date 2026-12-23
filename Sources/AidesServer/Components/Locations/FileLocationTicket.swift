@@ -6,7 +6,7 @@ import Foundation
 struct ResolvedLocationItem: Equatable, Sendable {
     let object, folder, version, name, kind: String
     let size: Int?
-    let status: String?
+    let status, issue: String?
     let actions: Set<FileLocationAction>
 
     var directory: String { folder.isEmpty ? object : folder + "/" + object }
@@ -24,6 +24,8 @@ struct ResolvedLocationItem: Equatable, Sendable {
         name = title
         size = row["size"]?.intValue.flatMap { $0 < 0 ? nil : $0 }
         self.folder = folder
+        let knownIssues = ["signIn","iCloudUnavailable","noSpace","permission","offline","retry","download","refresh"]
+        issue = row["issue"]?.stringValue.flatMap { knownIssues.contains($0) ? $0 : nil }
         var actions = allowed
         switch provider {
         case .host:
@@ -57,7 +59,8 @@ struct ResolvedLocationItem: Equatable, Sendable {
             object = token
             kind = type
             version = stamp
-            status = row["status"]?.stringValue
+            let knownStates = ["local","cloudOnly","downloading","pendingUpload","synced","conflict","error","unknown"]
+            status = row["status"]?.stringValue.map { knownStates.contains($0) ? $0 : "unknown" }
             if provider == .apple {
                 switch status {
                 case "cloudOnly", "downloading": actions.subtract([.read,.preview,.open])
@@ -76,7 +79,7 @@ struct ResolvedLocationItem: Equatable, Sendable {
     }
 
     func visible(id: String) -> FileLocationItem {
-        FileLocationItem(id: id, name: name, kind: kind, version: version, size: size, status: status, actions: actions)
+        FileLocationItem(id: id, name: name, kind: kind, version: version, size: size, status: status, actions: actions, issue: issue)
     }
 }
 
