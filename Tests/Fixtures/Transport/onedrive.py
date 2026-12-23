@@ -52,6 +52,7 @@ import base64
 
 login = "https://login.microsoftonline.com"
 client = "11111111-1111-4111-8111-111111111111"
+mail_client = "33333333-3333-4333-8333-333333333333"
 org = "22222222-2222-4222-8222-222222222222"
 personal = "9188040d-6c67-4c5b-b112-36a304b66dad"
 issuer = login + "/{tenantid}/v2.0"
@@ -59,11 +60,17 @@ key = dict(kty="RSA", use="sig", kid="one", issuer=issuer,
            x5c=[base64.b64encode(pathlib.Path("ca.der").read_bytes()).decode()])
 
 
-def token(tenant):
+def token(tenant, audience, scenario):
     def enc(data):
         return base64.urlsafe_b64encode(data).rstrip(b"=")
-    payload = dict(iss=issuer.replace("{tenantid}", tenant), aud=client, tid=tenant, ver="2.0",
-                   sub="test", nbf=int(time.time()) - 120, exp=int(time.time()) + 3600)
+    payload = dict(iss=issuer.replace("{tenantid}", tenant), aud=audience, tid=tenant, ver="2.0",
+                   sub="test-" + audience, nbf=int(time.time()) - 120, exp=int(time.time()) + 3600)
+    if scenario == "objectMismatch":
+        payload["oid"] = "different"
+    if scenario == "issuerMismatch":
+        payload["iss"] = issuer.replace("{tenantid}", personal)
+    if scenario == "audienceMismatch":
+        payload["aud"] = mail_client
     msg = b".".join(enc(json.dumps(v).encode()) for v in [dict(kid="one", alg="RS256"), payload])
     sig = subprocess.check_output(["/usr/bin/openssl", "dgst", "-sha256", "-sign", "ca.key"], input=msg)
     return (msg + b"." + enc(sig)).decode()
@@ -90,25 +97,27 @@ class Peer(http.server.BaseHTTPRequestHandler):
                 return self.reply(dict(keys=[key]))
             assert self.path == "/common/oauth2/v2.0/token" and self.command == "POST"
             params = urllib.parse.parse_qs(raw.decode())
-            assert params["client_id"] == [client] and "client_secret" not in params
+            mail = params["client_id"] == [mail_client]
+            assert params["client_id"] in ([client], [mail_client]) and "client_secret" not in params
             if scenario == "tenantdeny":
                 return self.reply(dict(error="invalid_grant"), 400)
             if "code" in params:
-                assert "code_verifier" in params and "/oauth/onedrive" in params["redirect_uri"][0]
-            jwt = token(personal if scenario == "personal" else org)
-            scopes = "openid User.Read Files.Read"
+                route = "/oauth/outlook" if mail else "/oauth/onedrive"
+                assert "code_verifier" in params and route in params["redirect_uri"][0]
+            jwt = token(personal if scenario == "personal" else org, params["client_id"][0], scenario)
+            scopes = "openid User.Read Mail.ReadBasic" if mail else "openid User.Read Files.Read"
             if scenario == "extra":
                 scopes += " Mail.Send"
             if scenario in ["workspace","secondUser"]:
                 scopes = "openid User.Read Files.ReadWrite"
-            return self.reply(dict(token_type="Bearer", expires_in=3600, access_token="second" if scenario == "secondUser" else "fixture",
+            return self.reply(dict(token_type="Bearer", expires_in=3600, access_token="mail" if mail else "second" if scenario == "secondUser" else "fixture",
                                    id_token=jwt + ("AA" if scenario == "bad" else ""),
-                                   scope=scopes, refresh_token="updated" if "refresh_token" in params else "initial"))
+                                   scope=scopes, refresh_token="mail-refresh" if mail else "updated" if "refresh_token" in params else "initial"))
         if self.headers["Host"].endswith(".1drv.com"):
             assert self.headers.get("Authorization") is None
             return self.transfer(raw, scenario)
         assert self.headers["Host"] == "graph.microsoft.com"
-        assert self.headers["Authorization"] in ("Bearer fixture","Bearer second")
+        assert self.headers["Authorization"] in ("Bearer fixture","Bearer second","Bearer mail")
         user = "B" if self.headers["Authorization"] == "Bearer second" else "A"
         url = urllib.parse.urlparse(self.path)
         if url.path == "/v1.0/me":
