@@ -31,6 +31,7 @@ struct OAuthProvider: Sendable {
     let declaration: String
     let scopes: Set<String>
     let issuer: String?
+    let authorizationURL: String
     private let authorization: ServiceEndpoint
     private let token: ServiceEndpoint
     private let revoke: ServiceEndpoint?
@@ -62,6 +63,7 @@ struct OAuthProvider: Sendable {
         self.id = id
         self.origin = origin
         self.declaration = declaration
+        self.authorizationURL = authorize
         self.authorization = try endpoint(authorize)
         self.token = try endpoint(token)
         self.revoke = try revoke.map(endpoint)
@@ -163,7 +165,8 @@ struct OAuthProvider: Sendable {
     }
 
     func exchange(_ grant: Grant, account: HostAccount, registration: OAuthRegistration,
-                  transport: ServiceTransport) async throws -> HostAccountSecret {
+                  transport: ServiceTransport,
+                  check: @escaping @Sendable () async throws -> Void = {}) async throws -> HostAccountSecret {
         guard try self.registration(registration.client,account:account) == registration else {
             throw ComponentAdapterError.denied
         }
@@ -179,15 +182,33 @@ struct OAuthProvider: Sendable {
             fields["grant_type"] = "refresh_token"
             fields["refresh_token"] = old
         }
+        try await check()
         let start = Int(Date.now.timeIntervalSince1970)
         let reply = try await post(token,fields:fields,transport:transport)
-        guard let body = try? JSONDecoder().decode(CJ.self,from:reply.body) else {
+        guard let body = try? ComponentJSONDocument.decode(reply.body,path:"token") else {
             throw ComponentAdapterError.unavailable
         }
         if [400,401].contains(reply.status), body["error"] == .string("invalid_grant") {
             throw ComponentAdapterError.denied
         }
         guard reply.status == 200 else { throw ComponentAdapterError.unavailable }
+        do {
+            try await check()
+            return try await verified(body,grant:grant,account:account,registration:registration,
+                                      remote:remote,start:start,transport:transport)
+        } catch {
+            // The issuer may have minted a grant even when its principal,
+            // scope, or local authorization no longer passes validation.
+            if let access = body["access_token"]?.stringValue {
+                _ = await revokeGrant(access:access,refresh:body["refresh_token"]?.stringValue,
+                                      registration:registration,transport:transport)
+            }
+            throw error
+        }
+    }
+
+    private func verified(_ body: CJ, grant: Grant, account: HostAccount, registration: OAuthRegistration,
+                          remote: Set<String>, start: Int, transport: ServiceTransport) async throws -> HostAccountSecret {
         guard body["error"] == nil, body["token_type"]?.text.lowercased() == "bearer",
               let access = body["access_token"]?.stringValue, let duration = body["expires_in"]?.intValue,
               (1...315_360_000).contains(duration), try granted(body,remote) == remote
@@ -209,11 +230,21 @@ struct OAuthProvider: Sendable {
 
     func withdraw(_ secret: HostAccountSecret, for account: HostAccount,
                   transport: ServiceTransport) async -> String {
-        guard let revoke else { return "unsupported" }
         guard accepts(secret,for:account), let registration = secret.oauth else { return "unconfirmed" }
-        let fields = ["client_id":registration.client,"token":secret.refresh ?? secret.access,
-                      "token_type_hint":secret.refresh == nil ? "access_token" : "refresh_token"]
-        let response = try? await post(revoke,fields:fields,transport:transport)
-        return response?.status == 200 ? "accepted" : "unconfirmed"
+        return await revokeGrant(access:secret.access,refresh:secret.refresh,registration:registration,transport:transport)
+    }
+
+    private func revokeGrant(access: String, refresh: String?, registration: OAuthRegistration,
+                             transport: ServiceTransport) async -> String {
+        guard let revoke else { return "unsupported" }
+        let token = refresh ?? access
+        guard (try? HostAccount.validate(token,limit:32768)) != nil else { return "unconfirmed" }
+        let fields = ["client_id":registration.client,"token":token,
+                      "token_type_hint":refresh == nil ? "access_token" : "refresh_token"]
+        // Local cancellation must not suppress cleanup of an issued credential.
+        return await Task {
+            let response = try? await post(revoke,fields:fields,transport:transport)
+            return response?.status == 200 ? "accepted" : "unconfirmed"
+        }.value
     }
 }
