@@ -111,6 +111,11 @@ struct AppleFileChain: Sendable, Equatable {
         return Self(root: root, identity: identity, children: children + [next])
     }
 
+    func restoring(_ descendants: [AppleFileIdentity]) throws -> Self {
+        guard children.isEmpty, descendants.count <= 32 else { throw AppleFailure.invalid }
+        return Self(root: root, identity: identity, children: descendants)
+    }
+
     func validate(protected: [String]) throws {
         try Self.authorize(root, protected: protected)
         guard try AppleFileIdentity.read(root) == identity else { throw AppleFailure.conflict }
