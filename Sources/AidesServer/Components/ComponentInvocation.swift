@@ -141,7 +141,7 @@ struct ComponentInvocation: Sendable {
             } else if op != parent { throw invalid }
         case .rule(let key):
             _ = try state.ownedRule(key, event: id)
-            guard let rule = state.components.rules[key], rule["enabled"] == .bool(true), rule["device"]?.uuid == device,
+            guard let rule = state.components.rules[key], rule["enabled"] == .bool(true), (rule["executor"]?.uuid ?? rule["device"]?.uuid) == device,
                   rule["binding"]?.uuid == binding.id, rule["bindingVersion"]?.intValue == binding.version,
                   rule["current"]?.uuid == id, rule["status"]?.text == "running",
                   rule["operation"] == payload["operation"], rule["input"] == input,
