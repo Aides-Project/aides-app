@@ -327,11 +327,11 @@ struct WorkspaceTransition {
     }
 }
 
-enum ConnectionChangeError: LocalizedError {
+enum ConnectionChangeError: LocalizedError, Equatable {
     case legacyRemoval, legacyAbsent, legacyPartial
     case invalidProgress, workspaceChanged, volumeChanged
     case confirmationRequired
-    case enterPairingCode
+    case enterPairingCode, authorizationRevoked(local: Bool)
     case enterRemoteAddress
     case localServiceStillStarting, localServiceStopping, localServiceStopFailed
     case localServiceUnloaded, localServiceSigning
@@ -345,7 +345,10 @@ enum ConnectionChangeError: LocalizedError {
         case .workspaceChanged: "The local workspace folder or database has changed. Check the original workspace before retrying."
         case .volumeChanged: "The original workspace volume could not be verified. Check the disk containing the workspace before retrying."
         case .confirmationRequired: "Review the selected workspace before switching."
-        case .enterPairingCode: "Enter a pairing code from the server Mac."
+        case .enterPairingCode: "Enter a pairing code from a device already connected to this workspace."
+        case .authorizationRevoked(true): "This Mac is no longer authorized. Choose Retry to reconnect to the local workspace."
+        case .authorizationRevoked(false):
+            "This device is no longer authorized. Create a new pairing code in Settings → Devices on another connected device, then pair here in Settings → Server."
         case .enterRemoteAddress: "Enter the HTTPS address of another device."
         case .localServiceStillStarting: "The local App Server did not become ready. Try again."
         case .localServiceStopping: "The previous local App Server is still shutting down. Try again shortly."

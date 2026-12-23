@@ -9,7 +9,7 @@
   "Could not receive sign-in on this Mac. Close other sign-in windows and try again.": "这台 Mac 无法接收登录结果。请关闭其他登录窗口后重试。",
   "Could not confirm ChatGPT sign-in. Check the connection list before trying again.": "无法确认 ChatGPT 登录结果。请先检查连接列表，再决定是否重试。",
   "This Mac stores the credentials and sends model requests for the workspace.": "这台 Mac 负责保管工作区的凭据并发送模型请求。",
-  "You’re connecting from this Mac. The workspace host ([[1]]) stores the credentials and sends model requests.": "你正在这台 Mac 上连接。工作区主机（[[1]]）负责保管凭据并发送模型请求。",
+  "Connecting from [[1]]. [[2]] stores credentials and sends model requests.": "连接由「[[1]]」发起。「[[2]]」负责保管凭据并发送模型请求。",
   "The provider rejected this key. Check the key and try again.": "服务商未接受此密钥。请核对密钥后重试。",
   "The provider is busy. Try again later.": "服务商繁忙，请稍后重试。",
   "Signed out of this workspace. OpenAI did not confirm revocation. You can disconnect Aides in ChatGPT Settings.": "已在此工作区退出登录。OpenAI 未确认撤销授权，你可以在 ChatGPT 设置中断开 Aides。",
