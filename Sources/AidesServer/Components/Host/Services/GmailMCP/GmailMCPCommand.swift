@@ -13,6 +13,7 @@ enum GmailMCPCommand: Sendable {
     case message(id: String, body: Bool)
     case change(id: String, change: GmailMCPChange)
     case trash(id: String)
+    case original(id: String)
     case draft(id: String)
     case save(id: String?, mail: GmailMCPMail)
     case send(mail: GmailMCPMail)
@@ -23,7 +24,7 @@ enum GmailMCPCommand: Sendable {
         switch self {
         case .search: "search_threads"
         case .labels: "list_labels"
-        case .message: "get_message"
+        case .message, .original: "get_message"
         case .change(_, .restore): "untrash_message"
         case .change: "update_message_labels"
         case .trash: "trash_message"
@@ -38,7 +39,7 @@ enum GmailMCPCommand: Sendable {
 
     var mutating: Bool {
         switch self {
-        case .search, .labels, .message, .draft: false
+        case .search, .labels, .message, .draft, .original: false
         default: true
         }
     }
@@ -51,24 +52,26 @@ enum GmailMCPCommand: Sendable {
         case .message(_, true):
             allowed = operation == "extract" && action == "read" && scopes.contains("mail.body")
         case .message(_, false):
-            allowed = ["find", "extract", "change", "trash"].contains(operation) && scopes.contains("mail.list")
+            allowed = ["find", "extract", "change", "trash", "send", "reply", "forward"].contains(operation) && scopes.contains("mail.list")
         case .change:
             allowed = operation == "change" && action == "update" && scopes.contains("mail.organize")
         case .trash:
             allowed = operation == "trash" && action == "update" && scopes.contains("mail.trash")
-        // These require separate M3 operations. H9 does not grant agent access
-        // to compose or send, even with an OAuth token that could do both.
+        case .original:
+            allowed = ["reply","forward"].contains(operation) && action == "send"
+                && scopes.isSuperset(of:["mail.body","mail.draft","mail.send"])
         case .draft:
-            allowed = ["draft", "send"].contains(operation) && scopes.contains("mail.draft")
+            allowed = ["draft", "send", "reply", "forward"].contains(operation) && scopes.contains("mail.draft")
         case .save(let id, _):
             allowed = operation == "draft" && action == (id == nil ? "create" : "update") && scopes.contains("mail.draft")
         case .forward:
-            // Gmail forward requires gmail.modify, not gmail.send. No current
-            // Agent OAuth profile grants forward or implicit attachments.
-            allowed = operation == "send" && action == "send"
-                && scopes.isSuperset(of:["mail.send","mail.forward","mail.body","mail.attachment"])
-        case .send, .reply:
-            allowed = operation == "send" && action == "send" && scopes.contains("mail.send")
+            allowed = operation == "forward" && action == "send"
+                && scopes.isSuperset(of:["mail.draft","mail.send","mail.forward","mail.body","mail.attachment"])
+        case .reply:
+            allowed = operation == "reply" && action == "send"
+                && scopes.isSuperset(of:["mail.draft","mail.send","mail.body"])
+        case .send:
+            allowed = operation == "send" && action == "send" && scopes.isSuperset(of:["mail.draft","mail.send"])
         }
         guard allowed && scopes.contains("mail.agent") else { throw ComponentAdapterError.denied }
     }
@@ -103,6 +106,8 @@ enum GmailMCPCommand: Sendable {
             }
         case .trash(let id):
             args = ["messageId":try Self.identifier(id)]
+        case .original(let id):
+            args = ["messageId":try Self.identifier(id), "messageFormat":.string("RAW")]
         case .draft(let id):
             args = ["draftId":try Self.identifier(id), "messageFormat":.string("PLAIN_TEXT")]
         case .save(let id, let mail):

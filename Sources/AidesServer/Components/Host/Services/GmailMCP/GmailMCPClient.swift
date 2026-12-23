@@ -95,13 +95,23 @@ struct GmailMCPClient: Sendable {
         }
     }
 
-    func call(_ command: GmailMCPCommand) async throws -> CJ {
+    func confirm(_ review: String, saving: Bool) async throws {
+        try await check()
+        let form = try GmailMCPForm(review:review,operationID:session.request.id,saving:saving)
+        let deadline = ContinuousClock.now.advanced(by:.seconds(300))
+        guard try await ask(form,until:deadline) == "ALLOW_ONCE", ContinuousClock.now < deadline,
+              Date.now < form.expiresAt else { throw ComponentAdapterError.denied }
+        try await check()
+    }
+
+    func call(_ command: GmailMCPCommand, revalidate: (() async throws -> Void)? = nil) async throws -> CJ {
         let route = session.route
         try command.authorize(operation:route.operation,action:route.action,scopes:route.scopes)
         if case .change(_, let change) = command {
             guard session.request.input["change"] == .string(change.rawValue) else { throw ComponentAdapterError.denied }
         }
         let original: [String:CJ] = ["name":.string(command.name), "arguments":try command.arguments()]
+        try await revalidate?()
         try await verify(command)
         if command.mutating { try await session.beginSpecializedMutation() }
         var paused = false
@@ -119,6 +129,7 @@ struct GmailMCPClient: Sendable {
                 var continuation = original
                 continuation["requestState"] = .string(state)
                 continuation["inputResponses"] = try form.response(answer)
+                try await revalidate?()
                 try await verify(command)
                 guard ContinuousClock.now < deadline, Date.now < form.expiresAt else {
                     throw ComponentAdapterError.denied

@@ -31,6 +31,18 @@ struct GmailMCPForm: Sendable {
     let choices: [GmailMCPChoice]
     let expiresAt: Date
 
+    // This local, single-use decision precedes the Google tool call. A
+    // remembered provider decision can never answer the local review.
+    init(review: String, operationID: UUID, saving: Bool) throws {
+        self.operationID = operationID
+        tool = saving ? "Aides · Draft" : "Aides · Send"
+        message = try GmailMCPScreen.text(review,limit:32_768,multiline:true)
+        question = saving ? "Save this Gmail draft only? / 仅保存此草稿？" : "Send this email once? / 发送此邮件一次？"
+        choices = [.init(id:"DENY_ONCE",label:"Cancel / 取消"),
+                   .init(id:"ALLOW_ONCE",label:saving ? "Save draft / 存草稿" : "Send once / 发送一次")]
+        expiresAt = Date.now.addingTimeInterval(300)
+    }
+
     init(_ result: CJ, operationID: UUID, tool: String, now: Date = .now) throws {
         let field = "approval_choice"
         // Only the initial, authorized call supplies a tool and arguments.
