@@ -22,7 +22,7 @@ struct AppleSourceFixture {
         """#.utf8))
         let connector = try JSONDecoder().decode(CJ.self, from: Data(#"""
         {"resources":[{"id":"apple","type":"resource"}],"operations":[
-            {"id":"list","name":"List","effects":["read"],"availability":["view"],
+            {"id":"list","name":"List","effects":["read"],"availability":["view","agent"],
              "resources":["apple"],"input":{"type":"object","additionalProperties":false},
              "output":{"type":"object","additionalProperties":true},"execution":{
              "adapter":"host","capability":"apple","action":"read","profile":{"id":"apple.calendar"},"version":1}}]}
@@ -30,7 +30,9 @@ struct AppleSourceFixture {
         let instance = self.instance, generation = installedGeneration
         try await f.service.store.update { state in
             state.installed = [instance.uuidString: InstalledComponent(manifest: manifest, source: "test", hashes: [:],
-                generation: generation, installation: instance, definitions: ["connector/source.json": connector])]
+                generation: generation, installation: instance, github: ComponentOrigin(repository: "fixture",
+                    ownerID: OfficialCatalog.ownerID, repositoryID: 7, version: "1.0.0", digest: "test"),
+                digest: "test", definitions: ["connector/source.json": connector])]
             state.components.areaMembers = [area:[instance.uuidString]]
             state.contextRevision = 0
         }
@@ -89,6 +91,12 @@ struct AppleSourceChoiceTests {
         #expect(settings["resources"] == .array([.string("apple")]))
         #expect(settings["apple"]?["cloud"] == .bool(false))
         #expect(settings["apple"]?["revision"]?.intValue == binding.version)
+        let operation = try #require(state.installed?[binding.component]?.definition(binding)?["operations"]?.list.first)
+        let active = try AppleHost.selection(operation, caller: "view", binding: binding, settings: settings, state: state)
+        #expect(active.resource == "opaque-fixture" && active.device == f.owner)
+        #expect(throws: (any Error).self) {
+            try AppleHost.selection(operation, caller: "agent", binding: binding, settings: settings, state: state, cloud: true)
+        }
         let catalog = try state.componentCatalog(.object(["area": .id(fixture.area)]))
         let visible = try #require(catalog["bindings"]?.list.first?["apple"])
         #expect(visible["resource"] == nil && visible["grant"] == nil)

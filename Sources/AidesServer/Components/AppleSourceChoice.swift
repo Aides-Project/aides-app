@@ -28,6 +28,7 @@ struct AppleSourceChoice: Sendable {
         try state.requirePairedDevice(device)
         try state.requirePairedDevice(target)
         try state.requireMember(installation.uuidString, in: area)
+        _ = try package.appleProvenance()
         try package.requireClient(input)
         let proposal: ComponentBinding
         if raw["id"] != nil || raw["version"] != nil {
@@ -59,7 +60,10 @@ struct AppleSourceChoice: Sendable {
             return route
         }
         guard Set(operations).count == operations.count, let profile = routes.first?.profile,
-              routes.allSatisfy({ $0.profile == profile }) else { throw Abort(.forbidden) }
+              routes.allSatisfy({ $0.profile == profile }),
+              raw["appleCloud"] != .bool(true) || actions.contains(where: {
+                  $0["availability"]?.strings.contains("agent") == true
+              }) else { throw Abort(.forbidden) }
         try registry.verifyContents(package)
         self.revision = revision
         self.proposal = proposal
@@ -94,8 +98,9 @@ struct AppleSourceChoice: Sendable {
         if let value = reply.value {
             func valid(_ key: String, limit: Int) -> Bool {
                 guard let text = value[key]?.stringValue, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                      text.utf8.count <= limit, text.rangeOfCharacter(from: .controlCharacters) == nil,
-                      !text.hasPrefix("/"), !text.hasPrefix("~/"), !text.lowercased().hasPrefix("file:") else { return false }
+                      text.utf8.count <= limit, text.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil,
+                      !text.hasPrefix("/"), !text.hasPrefix("~"), !text.contains("://"),
+                      !text.lowercased().hasPrefix("file:") else { return false }
                 return true
             }
             guard value.objectValue?.count == 2, valid("resourceID", limit: 1024), valid("label", limit: 256) else {
