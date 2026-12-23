@@ -46,9 +46,10 @@ extension GmailAgentReader {
 
     /// A server-side message ID changes when Gmail replaces a draft. Also
     /// commit to all visible fields so a reused ID cannot authorize an edit.
-    private func draft(_ id: String, from: String) async throws -> (mail:GmailMCPMail, stamp:String) {
+    private func draft(_ id: String, from: String, expected: CJ? = nil) async throws -> (mail:GmailMCPMail, stamp:String) {
         let row = try await client.call(.draft(id:id))
         guard row["sender"] == .string(from), row["labelIds"]?.strings.contains("DRAFT") == true,
+              expected == nil || expected == row["messageId"],
               row["messageId"]?.stringValue != nil, let subject = row["subject"], let body = row["plaintextBody"]
         else { throw ComponentAdapterError.conflict }
         let fields: CJ = .object(["subject":subject,"body":body,
@@ -65,7 +66,7 @@ extension GmailAgentReader {
             guard try await sender() == from else { throw ComponentAdapterError.conflict }
         }
         let id = try response.field("id")
-        let saved = try await draft(id,from:from)
+        let saved = try await draft(id,from:from,expected:response["messageId"])
         guard try command.arguments() == GmailMCPCommand.save(id:nil,mail:saved.mail).arguments()
         else { throw ComponentAdapterError.unknown }
         return .object(["status":.string("verified"),"id":.string(try refs.issue("gmail-draft",id)),
@@ -130,7 +131,7 @@ extension GmailAgentReader {
         guard sent != original?.id, operation != "reply" || result["threadId"]?.stringValue == original?.thread else {
             throw ComponentAdapterError.unknown
         }
-        let confirmation = try await client.call(.message(id:sent,body:false))
+        let confirmation = try await client.call(.submitted(id:sent,mail:mail))
         guard confirmation["labelIds"]?.strings.contains("SENT") == true,
               confirmation["sender"] == .string(from), confirmation["subject"] == .string(mail.subject),
               confirmation["threadId"] == result["threadId"], result["threadId"] != nil else {

@@ -72,6 +72,12 @@ extension GmailMCPCommand {
         case .change(let id, _):
             guard value["messageId"] == .string(id) else { throw invalid }
             return .object(["messageId":.string(id), "labelIds":try labelIDs(value)])
+        case .submitted(let id, let mail):
+            // Compare recipients without exposing any of them as evidence.
+            guard try list(value,"toRecipients",100) == mail.to.map(CJ.string),
+                  try list(value,"ccRecipients",100) == mail.cc.map(CJ.string),
+                  try list(value,"bccRecipients",0).isEmpty else { throw invalid }
+            return try message(value,body:false,expected:id)
         case .original(let id):
             guard value["id"] == .string(id), let raw = value["raw"]?.stringValue,
                   raw.utf8.count <= 65536 else { throw invalid }

@@ -15,6 +15,7 @@ extension GmailMCPTests {
             #expect(prompt.message.contains("Cc / 抄送: copy@example.invalid"))
             #expect(prompt.message.contains("Bcc / 密送: —") && prompt.message.contains("Synthetic body"))
             if prompt.tool == "Aides · Send" {
+                if trial == "remembered" { try Data().write(to:peer.root.appending(path:"remembered")) }
                 if trial == "reply" || trial == "forward" || trial == "sourceEdited" {
                     #expect(prompt.message.contains("Reply-To: team@example.invalid"))
                     #expect(prompt.message.contains("Safe message"))
@@ -42,8 +43,8 @@ extension GmailMCPTests {
         let reply = ["reply","badReplyTo"].contains(trial)
         let forward = ["forward","injected","sourceEdited"].contains(trial)
         let operation = reply ? "reply" : forward ? "forward" : "send"
-        let success = ["send","reply","forward"].contains(trial)
-        let uncertain = ["lost","lostConfirmation"].contains(trial)
+        let success = ["send","reply","forward","remembered"].contains(trial)
+        let uncertain = ["lost","lostConfirmation","misdirected"].contains(trial)
         var fields = [String:CJ]()
         if reply || forward {
             try await approve("find",.object(["keyword":.string("Agenda")]))

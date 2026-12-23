@@ -155,7 +155,11 @@ class Peer(http.server.BaseHTTPRequestHandler):
             else:
                 assert set(params) == initial
                 previous.write_text(json.dumps(params))
-                result = self.complete(name, params["arguments"]) if mode == "saved" else challenge
+                if mode == "compose" and name == "send_message" and pathlib.Path("remembered").exists():
+                    pathlib.Path("sent").touch(exist_ok=False)
+                    result = self.complete(name, params["arguments"])
+                else:
+                    result = self.complete(name, params["arguments"]) if mode == "saved" else challenge
             if mode == "textOnly":
                 result = {"resultType": "complete", "content": [{"type": "text", "text": "{}"}]}
             if mode == "blocked":
@@ -238,6 +242,8 @@ class Peer(http.server.BaseHTTPRequestHandler):
                 row = {"id": "outgoing", "threadId": "t", "subject": fields["subject"],
                        "sender": "owner@example.invalid", "labelIds": ["SENT"],
                        "toRecipients": fields["to"], "ccRecipients": fields["cc"]}
+                if pathlib.Path("misdirected").exists():
+                    row["toRecipients"] = ["other@example.invalid"]
                 if pathlib.Path("lostConfirmation").exists():
                     row["labelIds"] = []
                 return {"resultType": "complete", "structuredContent": row}

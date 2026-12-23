@@ -36,7 +36,7 @@ extension GmailMCPTests {
     }
 
     private static let writeTrials = ["send","reply","forward","denyDraft","denySend","denyGoogle","edited","hidden",
-                                      "stale","lost","lostConfirmation","injected","sourceEdited","badReplyTo"]
+                                      "stale","lost","lostConfirmation","injected","sourceEdited","badReplyTo","misdirected","remembered"]
     @Test(arguments:writeTrials)
     func gmailAgentWriting(_ trial: String) async throws {
         try await gmailAgentWorkspace(trial)
