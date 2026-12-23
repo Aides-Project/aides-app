@@ -87,7 +87,7 @@ struct ComponentWindowMatrixTests {
                                 #expect(fallback.copy.message(untranslated.key) == untranslated.value.stringValue)
                             }
                             let width: CGFloat = group == "widgets" ? (variant.large ? 300 : 390) : (variant.large ? 420 : 800)
-                            if variant.mode == "normal" && variant.large {
+                            if variant.mode == "normal", variant.large {
                                 try await captureExpanded(fixture, scenario: variant, width: width, directory: directory)
                             }
                             let output = directory.appending(path: variant.name + ".png")
