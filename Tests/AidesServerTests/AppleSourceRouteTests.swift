@@ -82,8 +82,16 @@ struct AppleSourceRouteTests {
         #expect(retention.count == 1 && retention.first?["resource"] == .string("fixture-handle"))
         var raw = pair.fixture.scope
         raw["appleTicket"] = .id(id)
-        _ = try await pair.manage(.object(["action": .string("bind"), "binding": .object(raw),
-            "hostCapabilities": HostCapability.advertisement, "revision": .int(0)]))
+        let commit: CJ = .object(["action": .string("bind"), "binding": .object(raw),
+            "hostCapabilities": HostCapability.advertisement, "revision": .int(0)])
+        let service = AppleServiceStatus(profile: "apple.calendar", access: .authorized, operations: ["list"])
+        try await pair.receive(.poll, capabilities: .init(os: "macOS fixture", version: "0.8.1",
+                                                       session: .locked, services: [service]))
+        await #expect(throws: (any Error).self) { try await pair.manage(commit) }
+        #expect(await f.service.store.snapshot().contextRevision == 0)
+        try await pair.receive(.poll, capabilities: .init(os: "macOS fixture", version: "0.8.1",
+                                                       session: .interactive, services: [service]))
+        _ = try await pair.manage(commit)
         #expect(try await pair.grants(f.owner) == retention)
         await #expect(throws: (any Error).self) { try await pair.poll(id) }
         try await pair.receive(.disconnect)
