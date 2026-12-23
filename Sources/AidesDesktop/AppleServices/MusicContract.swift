@@ -118,8 +118,12 @@ enum MusicScope {
         return mask + "." + Data(tag).base64EncodedString()
     }
 
+    static func actions(_ call: AppleInvocation) -> [String] {
+        zip(LibraryMusicOperation.operations, call.resource).compactMap { $1 == "1" ? $0 : nil }
+    }
+
     static func permits(_ call: AppleInvocation, authorization: String) -> Bool {
-        let actions = zip(LibraryMusicOperation.operations, call.resource).compactMap { $1 == "1" ? $0 : nil }
+        let actions = actions(call)
         return actions.contains(call.operation) && reference(call, actions: actions, authorization: authorization) == call.resource
     }
 }
