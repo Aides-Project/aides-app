@@ -4,7 +4,7 @@ import Foundation
 import Testing
 @testable import AidesServer
 
-private struct Repository {
+struct Repository {
     let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
     var folder: URL { root.appending(path: "repo") }
 
@@ -38,7 +38,7 @@ private struct Repository {
         try await GitSnapshot.capture(folder, identity: ComponentAdapterHost.directoryID(folder), check: {})
     }
 
-    func gateway() async throws -> GitGateway {
+    fileprivate func gateway() async throws -> GitGateway {
         let host = try Host(environment: ["AIDES_DATA_DIR":root.appending(path:"workspace").path])
         let service = try await AidesService(host: host)
         let registry = ComponentRegistry(workspace: host.directory)
