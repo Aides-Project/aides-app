@@ -43,6 +43,18 @@ struct GoogleDrivePickerTests {
         }
     }
 
+    @Test func ordinaryLoginCannotConsumePickerResults() throws {
+        let human = try GoogleDriveOAuth.profile(Self.review)
+        let agent = try GoogleDriveAgentOAuth.profile(GoogleDriveOAuthTests.agent())
+        for provider in [human,agent] {
+            let login = try OAuthCallback(provider:provider,port:49152,expiry:.now + .seconds(5))
+            defer { login.close() }
+            let forged = provider.callbackPath + "?state=" + login.state +
+                "&iss=https://accounts.google.com&code=test&picked_file_ids=abc"
+            #expect(throws:ComponentAdapterError.denied) { try login.consume(forged) }
+        }
+    }
+
     @Test func rejectsMixedCallbacksAndAmbiguousIDs() throws {
         try GoogleDriveOAuth.$reviewed.withValue(Self.review) {
             let picker = try GoogleDrivePicker(port:49152)

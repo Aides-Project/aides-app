@@ -261,6 +261,8 @@ extension OperationGateway {
             return try await googleDriveChoices(p,device:device,service:service)
         case "appleSelect", "applePoll", "appleCancel", "appleGrants":
             return try await appleSelection(p, device: device, service: service)
+        case "googleDrivePickerStart","googleDrivePickerFinish","googleDrivePickerCancel":
+            return try await GoogleDrivePickerFlows.shared.manage(p,gateway:self,device:device,service:service)
         case "oauthProfiles","oauthBegin","oauthPoll","oauthCancel":
             return try await OAuthCoordinator.current.manage(p,gateway:self,device:device,service:service)
         case "accountMetadata","accountReminders","claimAccountReminder":
