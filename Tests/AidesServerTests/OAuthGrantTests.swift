@@ -86,7 +86,8 @@ struct OAuthGrantTests {
 
         func authorize(_ root: URL, _ transport: ServiceTransport, _ mode: String,
                        check: @escaping @Sendable () async throws -> Void = {}) async throws -> HostAccountSecret {
-            let adapter = try provider()
+            let changes: [String:CJ] = ["key","alias"].contains(mode) ? ["identityField":.string("Key")] : [:]
+            let adapter = try provider(changes:changes)
             let account = try account("oauth")
             let callback = try await OAuthCallback(provider:adapter,expiry:.now + .seconds(30))
             defer { callback.close() }
@@ -169,6 +170,18 @@ struct OAuthGrantTests {
                                                 registration:#require(first.oauth),transport:transport)
             }
             #expect(try String(contentsOf:root.appending(path:"revoke"),encoding:.utf8) == "latest")
+        }
+    }
+
+    @Test func exactIdentityFieldSpelling() async throws {
+        try await fixture { root,transport in
+            let f = Example()
+            // U+212A compares equal to K as a Swift String but names a different JSON field.
+            await #expect(throws:ComponentAdapterError.denied) {
+                try await f.authorize(root,transport,"alias")
+            }
+            let grant = try await f.authorize(root,transport,"key")
+            #expect(grant.oauth?.verifiedSubject == "trusted-user")
         }
     }
 
