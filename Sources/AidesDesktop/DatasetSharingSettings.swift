@@ -110,7 +110,7 @@ struct DatasetSharingSettings: View {
         guard let area = client.area else { return }
         while !Task.isCancelled {
             do {
-                let payload = try await client.request("shares",["area":.string(area.uuidString)])
+                let payload = try await client.requestData("shares",["area":.string(area.uuidString)])
                 guard payload["revision"]?.intValue == revision else { await client.refresh(force:true); return }
                 choices = payload.items("available")
                 incoming = payload.items("incoming")
@@ -136,7 +136,7 @@ struct DatasetSharingSettings: View {
                      fields.sorted().joined(separator:", "), L10n.text("Expires") + " " + Date.now.addingTimeInterval(Double(seconds)).formatted(.dateTime.year().month().day().hour().minute().locale(L10n.locale)),
                      L10n.text("Current and future rows will be visible until access expires. Components and chats gain no access.")]
         confirmation = ComponentConfirmation(title:L10n.text("Share read-only access?"),summary:lines.joined(separator:"\n"),
-            button:L10n.text("Share")) { try await client.change("share",request,at:revision) }
+            button:L10n.text("Share")) { try await client.changeData("share",request,at:revision) }
     }
 
     private func revoke(_ item:ComponentJSON) {
@@ -144,7 +144,7 @@ struct DatasetSharingSettings: View {
         confirmation = ComponentConfirmation(title:L10n.text("Stop sharing these fields?"),
             summary:label(item) + " → " + name(item.text("target")) + "\n" + item.strings("fields").joined(separator:", "),
             button:L10n.text("Stop sharing"),destructive:true) {
-                try await client.change("unshare",["area":.string(area.uuidString),"share":.string(item.fieldID)],at:revision)
+                try await client.changeData("unshare",["area":.string(area.uuidString),"share":.string(item.fieldID)],at:revision)
             }
     }
 }
@@ -194,7 +194,7 @@ private struct SharedRows: View {
             guard let area = client.area, let offset = offsets.last else { return }
             do {
                 failed = false
-                let result = try await client.request("shares",["area":.string(area.uuidString),"share":.string(id),
+                let result = try await client.requestData("shares",["area":.string(area.uuidString),"share":.string(id),
                                                                "offset":.number(Double(offset))])
                 guard !Task.isCancelled, expiry > .now else { return }
                 data = result
