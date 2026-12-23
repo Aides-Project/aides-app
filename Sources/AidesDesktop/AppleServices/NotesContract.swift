@@ -137,11 +137,13 @@ enum NotesText {
     }
 
     /// Emit text nodes only. No user-controlled attributes or markup.
+    /// Match literal scalars even when a combining mark follows punctuation.
     static func html(_ text: String) -> String {
         text.components(separatedBy: "\n").map { line in
-            let escaped = line.replacingOccurrences(of: "&", with: "&amp;")
-                .replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;")
-                .replacingOccurrences(of: "\t", with: "&#9;")
+            let escaped = line.replacingOccurrences(of: "&", with: "&amp;", options: .literal)
+                .replacingOccurrences(of: "<", with: "&lt;", options: .literal)
+                .replacingOccurrences(of: ">", with: "&gt;", options: .literal)
+                .replacingOccurrences(of: "\t", with: "&#9;", options: .literal)
             return "<div>" + (line.isEmpty ? "<br>" : escaped) + "</div>"
         }.joined()
     }
@@ -179,12 +181,12 @@ enum NotesText {
                 rest = rest[end...]
                 if paragraph == nil && newLine && chunk.allSatisfy(\.isWhitespace) { continue }
                 if newLine { result += "\n"; newLine = false }
-                result += chunk.replacingOccurrences(of: "&lt;", with: "<")
-                    .replacingOccurrences(of: "&gt;", with: ">")
-                    .replacingOccurrences(of: "&quot;", with: "\"")
-                    .replacingOccurrences(of: "&#39;", with: "'")
-                    .replacingOccurrences(of: "&#9;", with: "\t")
-                    .replacingOccurrences(of: "&amp;", with: "&")
+                result += chunk.replacingOccurrences(of: "&lt;", with: "<", options: .literal)
+                    .replacingOccurrences(of: "&gt;", with: ">", options: .literal)
+                    .replacingOccurrences(of: "&quot;", with: "\"", options: .literal)
+                    .replacingOccurrences(of: "&#39;", with: "'", options: .literal)
+                    .replacingOccurrences(of: "&#9;", with: "\t", options: .literal)
+                    .replacingOccurrences(of: "&amp;", with: "&", options: .literal)
             }
         }
         return paragraph == nil && (result == text || (newLine && result + "\n" == text))
