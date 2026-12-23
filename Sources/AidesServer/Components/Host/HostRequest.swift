@@ -132,6 +132,10 @@ extension ComponentInvocation {
             return try await ModelHost.review(hostRequest(op,state:state,grant:grant,reviewing:true))
         }
         if op["execution"]?["capability"] == .string("service"),
+           op["execution"]?["profile"]?["id"] == .string("onedrive") {
+            return try await OneDrive.review(hostRequest(op,state:state,grant:grant,reviewing:true))
+        }
+        if op["execution"]?["capability"] == .string("service"),
            MailAttachmentService.operations.contains(op["id"]?.text ?? ""), ContentUse.mail(op["execution"] ?? .null) {
             return try await MailAttachmentService.review(hostRequest(op,state:state,grant:grant,reviewing:true))
         }

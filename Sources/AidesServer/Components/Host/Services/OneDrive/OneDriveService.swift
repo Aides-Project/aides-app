@@ -14,7 +14,12 @@ enum OneDriveService: ServiceAdapter {
         route("browse",["folder","query"]),
         route("recent",[],callers:["view","agent","widget"]),
         route("details",selection),
-        route("versions",selection)
+        route("versions",selection),
+        route("mkdir",["folder","folderVersion","name"],action:"create",scopes:["drive.write"]),
+        route("rename",selection.union(["old","name"]),action:"update",scopes:["drive.write"]),
+        route("move",selection.union(["old","destination","destinationVersion"]),action:"update",scopes:["drive.write"]),
+        route("preview",selection.union(["page"]),scopes:["drive.download"],callers:["view"]),
+        route("download",selection.union(["name","directory"]),action:"create",scopes:["drive.download"],callers:["view"])
     ]
 
     static func execute(_ session: ServiceSession) async throws -> CJ {
@@ -24,6 +29,8 @@ enum OneDriveService: ServiceAdapter {
             switch session.route.operation {
             case "browse","recent": return try await drive.browse()
             case "details","versions": return try await drive.details()
+            case "mkdir","rename","move": return try await drive.change()
+            case "download","preview": return try await drive.download()
             default: throw ComponentAdapterError.denied
             }
         } catch let issue as OneDriveFailure {
@@ -75,7 +82,9 @@ struct OneDrive: Sendable {
         root = parts[1]
         subject = identity[1]
         scope = try TaskBasis.fingerprint([account.id.uuidString, account.generation.uuidString,
-            request.binding.id.uuidString, String(request.binding.version), selector])
+            account.workspace.uuidString, account.installation.uuidString, account.subject,
+            request.binding.id.uuidString, request.binding.generation?.uuidString ?? "",
+            request.binding.area.uuidString, String(request.binding.version), selector])
     }
 
     static func validID(_ value: String) -> Bool {
