@@ -78,8 +78,15 @@ struct ServiceSession: Sendable {
             }
         }
         do {
+            let beforeWrite: (@Sendable () async throws -> Void)?
+            if route.profile == "googledrive" {
+                beforeWrite = {
+                    try await check()
+                    try GoogleDriveService.requireView(account)
+                }
+            } else { beforeWrite = nil }
             let result = try await transport.send(endpoint, url: url, method: plan.method,
-                                                  headers: fields, body: plan.body, limit: limit)
+                                                  headers: fields, body: plan.body, limit: limit, beforeWrite: beforeWrite)
             if plan.mutating {
                 if [409, 412].contains(result.status) { mutation.withLock { $0 = .conflict } }
                 if result.status >= 500 || result.status == 408 { throw ComponentAdapterError.unknown }
@@ -275,5 +282,21 @@ extension ServiceSession {
         let output = try OAuthReadProjection.decode(response, fields: profile.read.fields, secret: secret)
         try await recheck()
         return output
+    }
+}
+
+extension ServiceSession {
+    /// One multipart create. Never use update, a caller-supplied URL, a
+    /// provider redirect or a generic multipart API.
+    func createDriveFile(parent: String, name: String, data: Data) async throws -> ServiceResponse {
+        let target = try endpoint()
+        guard route.profile == "googledrive", route.operation == "upload", route.action == "create",
+              route.scopes == ["drive.list","drive.write"], request.caller == "view",
+              try target.url().absoluteString == GoogleDriveOAuth.origin,
+              GoogleDriveItem.valid(parent), try GoogleDriveItem.leaf(name) == name,
+              data.count <= GoogleDriveCatalog.uploadLimit else { throw ComponentAdapterError.denied }
+        let url = try target.url(segments:["upload","drive","v3","files"],
+            query:GoogleDriveCatalog.metadata + [.init(name:"uploadType",value:"multipart")])
+        return try await deliver(GoogleDriveUpload.multipart(parent:parent,name:name,data:data),url:url,limit:65_536)
     }
 }

@@ -67,6 +67,7 @@ enum ServiceHost {
         NotionService.self, CloudflareService.self, FastmailService.self,
         FastmailComposeService.self, MailAttachmentService.self, OutlookService.self,
         IMAPService.self, MailComposeService.self, GmailAgentService.self,
+        GoogleDriveService.self,
         MailStatisticsService.self, OneDriveService.self, WebDAVService.self, RSSService.self
     ] + (GmailOAuth.installed == nil ? [] : [GmailService.self, GmailAttachmentService.self])
       + (VercelService.installed == nil ? [] : [VercelService.self])

@@ -257,6 +257,8 @@ extension OperationGateway {
         let state = await service.store.snapshot()
         let principal = try policy.page(device,in:state)
         switch action {
+        case "googleDriveChoices":
+            return try await googleDriveChoices(p,device:device,service:service)
         case "appleSelect", "applePoll", "appleCancel", "appleGrants":
             return try await appleSelection(p, device: device, service: service)
         case "oauthProfiles","oauthBegin","oauthPoll","oauthCancel":

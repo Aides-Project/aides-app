@@ -45,7 +45,7 @@ struct HostRequest: Sendable {
         case .sync: try await SyncHost.execute(self)
         case .service:
             // Use one host-controlled transport for identity, refresh and API reads.
-            try await ServiceHost.execute(self, transport: profile?.hasPrefix("oauth.") == true
+            try await ServiceHost.execute(self, transport: profile?.hasPrefix("oauth.") == true || profile == "googledrive"
                 ? OAuthCoordinator.current.transport : .init())
         case .system: try await SystemHost.execute(self)
         case .command: try await CommandHost.execute(self)
@@ -203,6 +203,10 @@ extension ComponentInvocation {
         }
         if ModelHost.supports(op) {
             return try await ModelHost.review(hostRequest(op,state:state,grant:grant,reviewing:true))
+        }
+        if op["execution"]?["capability"] == .string("service"),
+           op["execution"]?["profile"]?["id"] == .string("googledrive") {
+            return try await GoogleDrive.review(hostRequest(op,state:state,grant:grant,reviewing:true))
         }
         if op["execution"]?["capability"] == .string("service"),
            op["execution"]?["profile"]?["id"] == .string("onedrive") {
