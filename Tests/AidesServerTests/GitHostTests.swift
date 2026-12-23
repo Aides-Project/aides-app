@@ -1,0 +1,183 @@
+#if DEBUG
+import AidesCore
+import Foundation
+import Testing
+@testable import AidesServer
+
+private struct Repository {
+    let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
+    var folder: URL { root.appending(path: "repo") }
+
+    init(_ format: String = "sha1") throws {
+        try LocalImport.makeDirectory(folder)
+        _ = try git("init","--object-format=" + format,"-b","main")
+        _ = try git("config","user.name","Synthetic")
+        _ = try git("config","user.email","test@example.invalid")
+    }
+
+    func remove() { try? FileManager.default.removeItem(at: root) }
+    func write(_ path: String, _ content: String) throws { try Data(content.utf8).write(to: folder.appending(path: path)) }
+
+    @discardableResult func git(_ args: String...) throws -> String {
+        let process = Process()
+        process.executableURL = URL(filePath: GitTool.programs[0])
+        process.currentDirectoryURL = folder
+        process.arguments = ["-c","core.hooksPath=/dev/null"] + args
+        process.environment = ["GIT_CONFIG_NOSYSTEM":"1", "GIT_CONFIG_GLOBAL":"/dev/null", "HOME":root.path, "LC_ALL":"C"]
+        let stream = Pipe()
+        process.standardOutput = stream
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        let data = stream.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { throw ComponentAdapterError.failed }
+        return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .newlines)
+    }
+
+    func snapshot() async throws -> GitSnapshot {
+        try await GitSnapshot.capture(folder, identity: ComponentAdapterHost.directoryID(folder), check: {})
+    }
+
+    func gateway() async throws -> GitGateway {
+        let host = try Host(environment: ["AIDES_DATA_DIR":root.appending(path:"workspace").path])
+        let service = try await AidesService(host: host)
+        let registry = ComponentRegistry(workspace: host.directory)
+        try LocalImport.makeDirectory(registry.data)
+        let manifest = #"""
+        {"id":"demo","name":"Demo","schemaVersion":1,"minAidesVersion":"0.8.0","version":"1.0.0",
+         "connectors":[{"id":"source","name":"Source","entry":"connector/source.json"}],
+         "views":[{"id":"panel","name":"Panel","entry":"views/panel.json","requires":["connector:source"]}]}
+        """#
+        let reads = ["summary","status","branches","history","diff"]
+        let actions = ["stage","commit"]
+        let operations = (reads + actions).map { action in
+            let effects = actions.contains(action) ? #"["update","execute"]"# : #"["read"]"#
+            return #"""
+            {"id":"\#(action)","name":"\#(action)","effects":\#(effects),"availability":["view","agent"],"resources":["repository"],
+            "input":{"type":"object","additionalProperties":true},"output":{"type":"object","additionalProperties":true},
+            "execution":{"adapter":"host","capability":"command","profile":{"id":"git"},"action":"\#(action)","version":1}}
+            """#
+        }.joined(separator: ",")
+        let connector = #"{"resources":[{"id":"repository","type":"directory"}],"operations":[\#(operations)]}"#
+        let sources = reads.map { #"{"id":"\#($0)","operation":"\#($0)"}"# }.joined(separator: ",")
+        let view = #"""
+        {"title":"Panel","dataSources":[\#(sources)],
+         "actions":[{"id":"stage","operation":"stage"},{"id":"commit","operation":"commit"}],
+         "layout":[{"type":"button","action":"stage"},{"type":"button","action":"commit"}]}
+        """#
+        let archive = LocalImport(source:"test",files:["component.json":Data(manifest.utf8),
+            "connector/source.json":Data(connector.utf8),"views/panel.json":Data(view.utf8)])
+        let area = Area(name:"Area",icon:.book,sortOrder:0)
+        let first = PairedDevice(name:"Host"), second = PairedDevice(name:"Client")
+        let page = try await service.store.update { state in
+            state.app.devices += [first,second]
+            var board = DeviceBoard()
+            board.host = first.id
+            state.devices = board
+            state.app.areas.append(area)
+            try registry.install(archive,state:&state)
+            let id = try #require(state.installed?.keys.first)
+            let token = UUID()
+            try JSONEncoder().encode(["path":folder.path]).write(to: registry.data.appending(path:token.uuidString + ".directory"))
+            try state.saveBinding(.object(["installation":.string(id),"area":.id(area.id),"kind":.string("connector"),
+                "entry":.string("source"),"resources":.array([.string("repository")]),"directoryToken":.id(token),
+                "operations":.array((reads + actions).map(CJ.string))]),registry:registry)
+            let source = try #require(state.bindings?.last)
+            try state.saveBinding(.object(["installation":.string(id),"area":.id(area.id),"kind":.string("view"),
+                "entry":.string("panel"),"connector":.id(source.id)]),registry:registry)
+            return try #require(state.bindings?.last)
+        }
+        return GitGateway(service:service, page:page, device:second.id)
+    }
+}
+
+private struct GitGateway {
+    let service: AidesService
+    let page: ComponentBinding
+    let device: UUID
+    func call(_ name: String, _ fields: [String:CJ] = [:], id: UUID = UUID(), allow: Bool = true) async throws -> CJ {
+        try await service.invokePage(.object(["action":.string(name == "approve" ? "approve" : "invoke"),
+            "hostCapabilities":HostCapability.advertisement, "binding":.id(page.id),"version":.int(page.version),
+            "area":.id(page.area),"operation":.string(name),"requestID":.id(id),"approval":.id(id),"allow":.bool(allow),
+            "readOnly":.bool(!["stage","commit","approve"].contains(name)),"input":.object(fields)]),
+            device:device, delivery:.init())
+    }
+}
+
+struct GitHostTests {
+    @Test(arguments: ["sha1","sha256"])
+    func readsThroughPairedGateway(_ format: String) async throws {
+        let repo = try Repository(format)
+        defer { repo.remove() }
+        let gateway = try await repo.gateway()
+        let empty = try await gateway.call("status")
+        #expect(empty["data"]?["head"] == .string(""))
+        #expect(empty["data"]?["clean"] == .bool(true))
+        let name = "-hello * [foo] 中文\nline.txt"
+        try repo.write(name, "first")
+        try repo.git("add","--",name)
+        try repo.git("commit","-m","one")
+        let first = try repo.git("rev-parse","HEAD")
+        try repo.write(name, "second")
+        try repo.git("add","--",name)
+        try repo.git("commit","-m","two")
+        let second = try repo.git("rev-parse","HEAD")
+        try repo.write(name,"third")
+        try repo.write(".env","never disclose")
+        let summary = try await gateway.call("summary")
+        #expect(summary["data"] == .object(["count":.int(2),"branch":.string("main"),"repository":.string("repository")]))
+        let status = try await gateway.call("status")
+        #expect(status["data"]?["items"]?.list.contains(where: { $0["path"] == .string("[sensitive]") }) == true)
+        #expect(status["data"]?["head"] == .string(second))
+        let path: [String:CJ] = ["path":.string(name)]
+        let range: [String:CJ] = ["path":.string(name),"from":.string(first),"to":.string(second)]
+        let history = try await gateway.call("history",range)
+        #expect(history["data"]?["items"]?.list.first?["subject"] == .string("two"))
+        #expect(try await gateway.call("branches")["data"]?["items"]?.list.first?["commit"] == .string(second))
+        #expect(try await gateway.call("diff",path)["data"]?["text"]?.text.contains("+third") == true)
+        #expect(try await gateway.call("diff",range)["data"]?["text"]?.text.contains("+second") == true)
+        #expect(try await gateway.call("diff",["path":.string(".env")])["data"]?["kind"] == .string("sensitive"))
+        try repo.git("checkout","--detach",first,"-f")
+        #expect(try await gateway.call("status")["data"]?["reason"] == .string("detached"))
+    }
+
+    @Test func rejectsUntrustedPathsAndConfiguration() async throws {
+        let repo = try Repository()
+        defer { repo.remove() }
+        for path in ["../a","x/../a",".git/config","x/.GIT/objects","/outside","x//y","x\0y"] {
+            #expect(throws: ComponentAdapterError.invalid) { try GitQuery(action:"diff",input:.object(["path":.string(path)])) }
+        }
+        #expect(throws: ComponentAdapterError.invalid) { try GitQuery(action:"history",input:.object(["to":.string("--help")])) }
+        #expect(throws: ComponentAdapterError.invalid) { try GitQuery(action:"push",input:.object([:])) }
+        #expect(throws: ComponentAdapterError.invalid) { try GitQuery(action:"status",input:.object(["command":.string("anything")])) }
+        let marker = repo.root.appending(path:"executed")
+        let script = "#!/bin/sh\ntouch " + marker.path + "\n"
+        try repo.write(".git/hooks/pre-commit",script)
+        try repo.git("config","core.fsmonitor",marker.path)
+        try repo.git("config","credential.helper","!touch " + marker.path)
+        try repo.git("config","filter.test.clean","touch " + marker.path)
+        try repo.write(".gitattributes","* filter=test\n")
+        try repo.write("file","abc")
+        let copy = try await repo.snapshot()
+        defer { copy.remove() }
+        #expect(copy.policy.restricted)
+        let read = try await GitRead(snapshot:copy,alias:"test",check:{})
+        #expect(read.reason == "policy")
+        #expect(!FileManager.default.fileExists(atPath:marker.path))
+        await #expect(throws: ComponentAdapterError.limit) { try await read.tool.run(["status"],limit:1) }
+        await #expect(throws: ComponentAdapterError.limit) { try await read.tool.run(["status"],timeout:.zero) }
+        await #expect(throws: ComponentAdapterError.denied) {
+            try await GitRead(snapshot:copy,alias:"test",check:{ throw ComponentAdapterError.denied })
+        }
+        try repo.write(".gitmodules","")
+        await #expect(throws: ComponentAdapterError.denied) { try await repo.snapshot() }
+        try FileManager.default.removeItem(at:repo.folder.appending(path:".gitmodules"))
+        try FileManager.default.createSymbolicLink(at:repo.folder.appending(path:"link"),withDestinationURL:repo.root)
+        await #expect(throws: ComponentAdapterError.denied) { try await repo.snapshot() }
+        try FileManager.default.removeItem(at:repo.folder.appending(path:"link"))
+        try FileManager.default.moveItem(at:repo.folder.appending(path:".git"),to:repo.root.appending(path:"external"))
+        try repo.write(".git","gitdir: ../external")
+        await #expect(throws: ComponentAdapterError.denied) { try await repo.snapshot() }
+    }
+}
+#endif

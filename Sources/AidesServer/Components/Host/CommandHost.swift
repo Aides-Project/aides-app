@@ -3,6 +3,42 @@ import Foundation
 
 enum CommandHost {
     static func execute(_ request: HostRequest) async throws -> CJ {
-        throw ComponentAdapterError.unavailable
+        let context = try GitContext(request)
+        return try await context.read()
+    }
+}
+
+struct GitContext: Sendable {
+    let folder: URL
+    let identity: String
+    let alias: String
+    let query: GitQuery
+    let id: UUID
+    let check: @Sendable () async throws -> Void
+
+    init(_ request: HostRequest) throws {
+        guard request.capability == "command", request.profile == "git", request.target != nil,
+              request.caller != "agent" || request.localModel == true,
+              HostContract.permits(request.operation, request.caller),
+              let directory = request.directory, let pin = request.settings["directoryID"]?.stringValue,
+              let selector = request.selector, request.settings["resources"]?.strings.contains(selector) == true
+        else { throw ComponentAdapterError.denied }
+        folder = directory
+        identity = pin
+        alias = selector
+        query = try GitQuery(action: request.action, input: request.input)
+        id = request.id
+        check = request.check
+    }
+
+    func read() async throws -> CJ {
+        guard !query.action.write else { throw ComponentAdapterError.denied }
+        let snapshot = try await GitSnapshot.capture(folder, identity: identity, check: check)
+        defer { snapshot.remove() }
+        let repository = try await GitRead(snapshot: snapshot, alias: alias, check: check)
+        let result = try await repository.read(query)
+        try await check()
+        guard try ComponentAdapterHost.directoryID(folder) == identity else { throw ComponentAdapterError.conflict }
+        return result
     }
 }
