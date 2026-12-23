@@ -47,6 +47,7 @@ enum AutomationTarget: String, CaseIterable, Sendable {
 struct AutomationDictionary: Sendable {
     let codes: Set<String>
     private let commands: [String: String]
+    private let writable: Set<String>
 
     init(_ data: Data, target: AutomationTarget) throws {
         guard !data.isEmpty, data.count <= 2_097_152 else { throw AppleFailure.unsupported }
@@ -58,6 +59,7 @@ struct AutomationDictionary: Sendable {
         guard parser.parse(), !terms.invalid else { throw AppleFailure.unsupported }
         codes = terms.codes
         commands = terms.commands
+        writable = terms.writable
         guard target == .shortcuts || terms.standard else { throw AppleFailure.unsupported }
         let baseline: Set<String>
         switch target {
@@ -78,12 +80,7 @@ struct AutomationDictionary: Sendable {
         case (.pages, "section"): return codes.contains("cSec")
         case (.pages, "style"): return codes.isSuperset(of: ["font", "ptsz"])
         case (.pages, "paragraph"): return codes.contains("cpar")
-        case (.numbers, "export"): return commands["export"] == "Nmstexpo" && codes.contains("Npdf")
-        case (.numbers, "rows"): return commands["add row below"] == "NMTbARaf" && commands["remove"] == "NmTbDLT "
-        case (.numbers, "columns"): return commands["add column after"] == "NMTbACaf" && commands["remove"] == "NmTbDLT "
-        case (.numbers, "formula"): return codes.isSuperset(of: ["NMCf", "NMfv"])
-        case (.numbers, "sort"): return commands["sort"] == "NmTbSORT"
-        case (.numbers, "format"): return codes.contains("NMCT")
+        case (.numbers, _): return supportsNumbers(operation)
         case (.keynote, "export"): return commands["export"] == "Knstexpo" && codes.contains("Kpdf")
         case (.keynote, "chart"): return commands["add chart"] == "KntcAddc"
         case (.keynote, "present"): return commands["start"] == "KnstplaY"
@@ -99,9 +96,44 @@ struct AutomationDictionary: Sendable {
         }
     }
 
+    // Check the whole operation before launching the chosen edition. For
+    // example a readable formula property never authorizes a value write.
+    private func supportsNumbers(_ operation: String) -> Bool {
+        if operation == "templates" { return codes.isSuperset(of: ["tmpl", "pnam"]) }
+        guard codes.contains("pwpt") else { return false }
+        if operation == "open" { return true }
+        guard codes.isSuperset(of: ["pnam", "NmTr", "NmTc", "NmHr", "NmFr", "NmHC", "NMTf"]) else { return false }
+        let readCells = codes.isSuperset(of: ["NMCf", "NMfv"])
+        switch operation {
+        case "inspect", "savecopy": return readCells
+        case "create": return readCells && codes.isSuperset(of: ["Tmpl", "tmpl"])
+        case "sheet": return writable.isSuperset(of: ["pnam", "NmAS"])
+        case "table": return writable.isSuperset(of: ["pnam", "NmTr", "NmTc"])
+        case "cells": return readCells && writable.isSuperset(of: ["NMCv", "NMCT"]) && codes.contains("ctxt")
+        case "formula": return readCells && writable.contains("NMCv")
+        case "format":
+            return readCells && writable.contains("NMCT") &&
+                codes.isSuperset(of: ["faut", "nmbr", "fcur", "ctxt", "fper", "fdtm", "fcch", "fsci"])
+        case "export":
+            return readCells && commands["export"] == "Nmstexpo" &&
+                codes.isSuperset(of: ["Npdf", "Nexl", "NxRC", "pfil", "exft", "expr"])
+        case "sort":
+            return readCells && commands["sort"] == "NmTbSORT" &&
+                codes.isSuperset(of: ["NMCo", "NMsb", "NMsd", "ascn", "dscn"])
+        case "rows":
+            return codes.isSuperset(of: ["NMRw", "NMad"]) && commands["remove"] == "NmTbDLT " &&
+                commands["add row above"] == "NMTbARab" && commands["add row below"] == "NMTbARaf"
+        case "columns":
+            return codes.isSuperset(of: ["NMCo", "NMad"]) && commands["remove"] == "NmTbDLT " &&
+                commands["add column before"] == "NMTbACbf" && commands["add column after"] == "NMTbACaf"
+        default: return false
+        }
+    }
+
     private final class Terms: NSObject, XMLParserDelegate {
         var codes = Set<String>()
         var commands = [String: String]()
+        var writable = Set<String>()
         var invalid = false
         var standard = false
 
@@ -115,6 +147,7 @@ struct AutomationDictionary: Sendable {
             }
             guard let code = attributes["code"] else { return }
             if ["class", "property", "enumerator", "parameter"].contains(name) { codes.insert(code) }
+            if name == "property", (attributes["access"] ?? "rw") == "rw" { writable.insert(code) }
             guard name == "command", let action = attributes["name"] else { return }
             if let other = commands[action], other != code { invalid = true }
             commands[action] = code
