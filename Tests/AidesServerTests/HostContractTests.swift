@@ -46,7 +46,7 @@ struct HostContractTests {
         let path = URL(fileURLWithPath:#filePath).deletingLastPathComponent().deletingLastPathComponent()
             .appending(path:"Fixtures/ComponentContract/host.json")
         let cases = try JSONDecoder().decode(CJ.self,from:Data(contentsOf:path)).list
-        #expect(cases.count >= 58)
+        #expect(cases.count >= 84)
         for row in cases {
             let minimum = try row.field("minimum")
             let connector = try #require(row["connector"])

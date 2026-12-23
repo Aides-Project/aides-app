@@ -16,6 +16,9 @@ enum HostContract {
         case (.service, "update"): ["update","outbound"]
         case (.service, "delete"): ["delete","outbound"]
         case (.command, "read"): ["read","execute"]
+        case (.command, "summary"), (.command, "status"), (.command, "branches"),
+             (.command, "history"), (.command, "diff"): ["read"]
+        case (.command, "stage"), (.command, "commit"): ["update","execute"]
         case (.model, "generate"): ["execute","outbound"]
         default: nil
         }
@@ -28,6 +31,10 @@ enum HostContract {
               let expected = effects(capability, e["action"]?.text ?? ""),
               let actual = op["effects"]?.strings, actual.count == expected.count, Set(actual) == expected,
               op["availability"]?.strings.contains(caller) == true else { return false }
+        if capability == .command, e["action"] != .string("read") {
+            guard e["profile"]?["id"] == .string("git"),
+                  caller != "widget" || e["action"] == .string("summary") else { return false }
+        }
         switch caller {
         case "view": return true
         case "agent": return capability != .model
