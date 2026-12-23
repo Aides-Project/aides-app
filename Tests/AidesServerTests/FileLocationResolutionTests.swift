@@ -1,0 +1,90 @@
+#if DEBUG
+import AidesCore
+import Foundation
+import Testing
+@testable import AidesServer
+
+struct FileLocationResolutionTests {
+    @Test func authorizedNativeLocationsWithoutFilesPackage() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let f = try await FileSaveFixture.make(root)
+        var state = await f.service.store.snapshot()
+        let workspace = try #require(state.workspaceID)
+        func locations() throws -> [FileLocation] {
+            try state.fileLocations(workspace:workspace, area:f.page.area, project:nil, device:f.second,
+                                    desktops:[]).map(\.location)
+        }
+        let location = try #require(try locations().first)
+        #expect(location.reference.page == f.page.id)
+        #expect(location.provider == .host)
+        #expect(location.root == "folder")
+        #expect(location.actions == [.browse, .select, .create])
+        let data = String(decoding:try JSONEncoder().encode(location), as:UTF8.self)
+        #expect(!data.contains(root.lastPathComponent))
+        #expect(!data.contains("file://"))
+        let i = try #require(state.bindings?.firstIndex(where:{ $0.id == location.reference.binding }))
+        state.bindings?[i].generation = UUID()
+        #expect(try locations().first?.reference != location.reference)
+        state.bindings?[i].projects = [UUID()]
+        #expect(try locations().isEmpty)
+        state.bindings?[i].projects = []
+        state.components.pausedAreas = [f.page.area]
+        #expect(try locations().isEmpty)
+        state.components.pausedAreas = []
+        state.devices?.host = f.second
+        #expect(try locations().isEmpty)
+        #expect(throws:(any Error).self) {
+            try state.fileLocations(workspace:UUID(),area:f.page.area,project:nil,device:f.second,desktops:[])
+        }
+    }
+
+    @Test func directoryMembershipAndActions() throws {
+        let allowed = Set(FileLocationAction.allCases)
+        let row = CJ.object(["name":.string("Report"),"kind":.string("file"),"etag":.string(""),
+                             "path":.string("Books/Report"),"code":.int(200)])
+        let item = try ResolvedLocationItem(row:row,provider:.webdav,folder:"Books",allowed:allowed)
+        #expect(!item.actions.contains(.read))
+        #expect(!item.actions.contains(.move))
+        for other in ["", "Other", "books", "Books/Child", "../Books"] {
+            #expect(throws:(any Error).self) {
+                try ResolvedLocationItem(row:row,provider:.webdav,folder:other,allowed:allowed)
+            }
+        }
+        let cloud = CJ.object(["name":.string("Report"),"kind":.string("file"),"id":.id(UUID()),
+                               "version":.string("etag"),"status":.string("cloudOnly")])
+        let metadata = try ResolvedLocationItem(row:cloud,provider:.apple,folder:"",allowed:allowed)
+        #expect(metadata.actions.contains(.download))
+        #expect(metadata.actions.isDisjoint(with:[.read,.open,.preview,.create,.browse]))
+        let drive = CJ.object(["title":.string("Report"),"type":.string("file"),"id":.string("id"),
+                               "path":.string("root/evil"),"version":.string("etag")])
+        #expect(throws:(any Error).self) {
+            try ResolvedLocationItem(row:drive,provider:.onedrive,folder:"root",allowed:allowed)
+        }
+        for name in [".","..","/etc","nested/child","a\\b","\u{202e}txt","\n",""] {
+            #expect(!ResolvedLocationItem.leaf(name))
+        }
+    }
+
+    @Test func ticketsBoundToLiveIdentityAndDevice() async throws {
+        let ref = FileLocationReference(workspace:UUID(),area:UUID(),page:UUID(),binding:UUID(),revision:"1")
+        let newRef = FileLocationReference(workspace:ref.workspace,area:ref.area,page:ref.page,binding:ref.binding,revision:"2")
+        let device = UUID()
+        let value = CJ.object(["name":.string("Folder"),"kind":.string("folder"),"id":.id(UUID()),"version":.string("1")])
+        let item = try ResolvedLocationItem(row:value,provider:.apple,folder:"",allowed:[.browse])
+        for lifetime in [Duration.seconds(60),.zero] {
+            let cache = FileLocationTickets(lifetime:lifetime)
+            let rows = try await cache.issue([item],reference:ref,device:device)
+            let token = try #require(rows.first?.id)
+            #expect(token != value["id"]?.stringValue)
+            if lifetime > .zero {
+                #expect(try await cache.resolve(token,reference:ref,device:device) == item)
+            } else {
+                await #expect(throws:ComponentAdapterError.denied) { try await cache.resolve(token,reference:ref,device:device) }
+            }
+            await #expect(throws:ComponentAdapterError.denied) { try await cache.resolve(token,reference:newRef,device:device) }
+            await #expect(throws:ComponentAdapterError.denied) { try await cache.resolve(token,reference:ref,device:UUID()) }
+        }
+    }
+}
+#endif
