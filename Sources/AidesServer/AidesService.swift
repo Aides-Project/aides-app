@@ -132,17 +132,28 @@ struct AidesService: Sendable {
         let (app, running, retired) = try await store.update { state in
             try state.requirePairedDevice(deviceID)
             guard state.app.devices.contains(where: { $0.id == id }) else { throw Abort(.notFound) }
+            // A revoked approver or executor can also invalidate a different
+            // device's in-flight reply. Runs are append-only.
+            let active = state.runs.indices.filter { state.runs[$0].status == .running }
             let accounts = state.components.connections.filter { $0.value["owner"]?.uuid == id }
             for key in accounts.keys { state.retireAccount(key) }
             if !accounts.isEmpty { state.contextRevision = (state.contextRevision ?? 0) + 1 }
             state.retireSyncs(device: id)
             state.app.devices.removeAll { $0.id == id }
             state.devices?.revoke(id)
+            state.revokePendingDecisions(by: id)
+            state.revokeResourceChoices(for: id)
             state.tokenOwners = state.tokenOwners.filter { $0.value != id }
-            let running = state.revokeChatAttachments(from: id)
+            state.revokeReplies(from: id)
+            let running = active.compactMap { state.runs[$0].status == .cancelled ? state.runs[$0].id : nil }
             state.revise()
             return (id == deviceID ? AppState() : state.chatState, running, accounts)
         }
+        // Only invalidate pending work after the membership change has committed.
+        // Late callbacks also re-check the pairing in their own transaction.
+        await OAuthCoordinator.current.invalidate(store: store, device: id)
+        await chatGPT.cancelSignIns(deviceID: id)
+        await ServiceApprovals.shared.invalidate(store, device: id)
         await localModels.cancelDownloads(deviceID: id)
         for taskID in running { await jobs.cancel(taskID) }
         try host.deleteComponentSecrets(retired)
