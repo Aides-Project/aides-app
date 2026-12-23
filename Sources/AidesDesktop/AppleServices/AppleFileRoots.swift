@@ -198,6 +198,11 @@ final class AppleFileRoots {
         let root = AppleFileRoot(chain: chain, grant: record.grant, location: record.location) { [weak self] item in
             guard let self else { throw AppleFailure.revoked }
             try await request.check()
+            // Local reconciliation may have removed this bookmark while a
+            // remote lease check or file coordinator was suspended. Consult
+            // the grant index only. Do not reopen the keychain or the URL.
+            guard let grants = try? await self.vault.index(record.device),
+                  grants.contains(where: { $0.grant == record.grant }) else { throw AppleFailure.revoked }
             let paths = try await self.scope(call, session: session)
             try item.validate(protected: paths)
             try Task.checkCancellation()
@@ -222,9 +227,13 @@ final class AppleFileRoots {
 
     func resolve(_ id: String, in root: AppleFileRoot) throws -> AppleFileRoot {
         if id.isEmpty { return root }
+        return try root.item(root.chain.restoring(descendants(id, grant: root.grant)))
+    }
+
+    func descendants(_ id: String, grant: AppleFileGrant) throws -> [AppleFileIdentity] {
         guard let key = UUID(uuidString: id), let token = items[key],
-              token.expires > .now, token.grant == root.grant else { throw AppleFailure.revoked }
-        return try root.item(root.chain.restoring(token.children))
+              token.expires > .now, token.grant == grant else { throw AppleFailure.revoked }
+        return token.children
     }
 }
 
