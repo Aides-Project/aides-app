@@ -243,6 +243,10 @@ private struct WeeklyWorkspace {
             claim = try await approve(op,task:claim.run.id)
             turn = try await session(claim,delivery:delivery,resume:true)
         }
+        for (peer,path,count) in [(cloud,"graphql",7),(vercel,"deployments",1)] {
+            let calls = try String(contentsOf:peer.root.appending(path:"calls"),encoding:.utf8)
+            #expect(calls.split(separator:"\n").filter { $0.contains(path) }.count == count)
+        }
         let receipts = await latest().agentReceipts(claim.run.id)
         #expect(receipts.count == 3 && receipts.allSatisfy { $0.1["status"] == .string("ok") })
         #expect(await repo.reads == 1)
@@ -387,6 +391,10 @@ private struct WeeklyPage {
         await #expect(throws:(any Error).self) {
             try await call(op,key:key,decision:true,device:context.f.owner)
         }
+        var changed = args
+        if op == "draft" { changed["to"] = .string("other@example.net") }
+        else { changed["digest"] = .string(String(repeating:"0",count:64)) }
+        await #expect(throws:(any Error).self) { try await call(op,changed,key:key) }
         try beforeApproval()
         let receipt = try #require(try await call(op,key:key,decision:true)["data"])
         #expect(receipt["status"] == .string("verified"))
@@ -558,6 +566,11 @@ struct WeeklyReportTests {
         let file = try await workspace.document(report)
         let (receipt,handle) = try await workspace.upload(file)
         try await workspace.saveDraft(file,upload:receipt,driveHandle:handle)
+        let bytes = try Data(contentsOf:file)
+        try #require(receipt["digest"] == .string(LocalImport.digest(bytes)))
+        if let path = ProcessInfo.processInfo.environment["AIDES_WEEKLY_SAMPLE"] {
+            try bytes.write(to:URL(filePath:path),options:.withoutOverwriting)
+        }
         print("WEEKLY SYNTHETIC\n" + report)
     }
 }
