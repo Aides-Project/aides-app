@@ -104,6 +104,109 @@ struct VercelTests {
         }
     }
 
+    @Test func deploymentFiltersAndExplicitEvents() async throws {
+        try await fixture { fixture in
+            let page = try await fixture.install()
+            let week = try await page.call("deployments")
+            #expect(week["timezone"] == .string("UTC"))
+            let rows = try #require(week["items"]?.arrayValue)
+            #expect(rows.map { $0["state"]?.text } == ["ERROR", "CANCELED", "READY"])
+            #expect(rows.map { $0["environment"]?.text } == ["production", "preview", "custom"])
+            let first = try #require(rows.first)
+            #expect(first["durationMs"] == .int(5000))
+            #expect(first["repository"] == .string("demo/sample"))
+            #expect(first["commit"] == .string(String(repeating: "a", count: 40)))
+            #expect(rows.last?["durationMs"] == nil)
+            let prod = try await page.call("deployments", [
+                "environment": .string("production"), "days": .string("30"), "state": .string("ERROR")])
+            #expect(prod["items"]?.list.count == 1)
+            let preview = try await page.call("deployments", ["environment": .string("preview"), "days": .string("1")])
+            #expect(preview["items"]?.list.first?["id"] == .string("dpl_Cancel"))
+            #expect(preview["items"]?.list.first?["commit"] == .string(""))
+            for bad in [["days": "365"], ["state": "all&projectId=other"], ["cursor": "../"],
+                        ["environment": "production&environment=preview"]] {
+                await #expect(throws: ComponentAdapterError.invalid) {
+                    try await page.call("deployments", bad.mapValues(CJ.string))
+                }
+            }
+            try fixture.mode("duplicate")
+            let limited = try await page.call("deployments")
+            #expect(limited["items"]?.list.count == 3)
+            #expect(limited["status"] == .string("partial"))
+            try fixture.mode("page")
+            let part = try await page.call("deployments")
+            let next = try #require(part["next"])
+            try fixture.mode("empty")
+            #expect(try await page.call("deployments", ["cursor": next])["status"] == .string("empty"))
+            try fixture.mode("malformed")
+            await #expect(throws: ComponentAdapterError.invalid) { try await page.call("deployments") }
+            try fixture.mode("tamper")
+            await #expect(throws: ComponentAdapterError.denied) { try await page.call("deployments") }
+            try fixture.mode("")
+            await #expect(throws: ComponentAdapterError.invalid) {
+                try await page.call("events", ["id": .string("dpl_bad/../dpl_Other")])
+            }
+            await #expect(throws: ComponentAdapterError.denied) {
+                try await page.call("events", ["id": .string("dpl_Other")])
+            }
+            #expect(try fixture.calls().allSatisfy { !$0.hasSuffix("/events") })
+            let data = try await page.call("events", ["id": .string("dpl_Error")])
+            #expect(data["items"]?.list.map { $0["category"]?.text } ==
+                    ["missing dependency", "build step", "withheld", "fatal error", "process exit"])
+            #expect(try await page.call("events", ["id": .string("dpl_Gone")])["status"] == .string("unavailable"))
+            #expect(try await page.call("events", ["id": .string("dpl_NoLogs")])["status"] == .string("restricted"))
+            await #expect(throws: ComponentAdapterError.denied) {
+                try await page.call("events", ["id": .string("dpl_Swapped")])
+            }
+            try await fixture.checkSafety()
+            stopLoopbackServer(fixture.server)
+            #expect(try await page.call("deployments")["status"] == .string("offline"))
+        }
+    }
+
+    @Test func boundedBackgroundRefresh() async throws {
+        try await fixture { fixture in
+            let page = try await fixture.install()
+            let service = fixture.service
+            let state = await service.store.snapshot()
+            let source = try state.pageConnector(page.page)
+            _ = try await fixture.manage("automate", [
+                "binding": .id(source.id), "name": .string("Summary"), "operation": .string("refresh"),
+                "network": .bool(true), "budget": .int(10), "trigger": .string("schedule"),
+                "schedule": .string("14:00"), "input": .object(["resource": .string(page.resource)]),
+                "timeZone": .string("UTC")])
+            let rule = try #require(await service.store.snapshot().components.rules.keys.first)
+            let gateway = ModelGateway(host: fixture.host, store: service.store, chatGPT: service.chatGPT,
+                                       localModels: service.localModels, client: ModelClient())
+            func tick() async throws {
+                _ = try await service.triggerAutomation(.object(["action": .string("runRule"),
+                    "requestID": .id(UUID()), "rule": .id(rule)]), device: fixture.owner.id)
+                try await service.automationTick(gateway: gateway, now: .now, delivery: fixture.delivery)
+            }
+            try await tick()
+            let saved = try await service.store.snapshot().components.checkpoint(rule)
+            let snapshot = try #require(saved?.committed?.rows["recent"])
+            #expect(snapshot["items"]?.list.count == 3)
+            try fixture.mode("rate")
+            try await tick()
+            let retained = try await service.store.snapshot().components.checkpoint(rule)
+            #expect(retained?.committed?.rows["recent"] == snapshot)
+            #expect(try fixture.calls().filter { $0.hasSuffix("/deployments") }.count == 2)
+            #expect(try fixture.calls().allSatisfy { !$0.hasSuffix("/events") })
+            try await fixture.checkSafety()
+        }
+    }
+
+    @Test func noWritesOrAutomaticLogs() throws {
+        let routes = VercelService.readRoutes
+        #expect(routes.allSatisfy { $0.action == "read" || $0.action == "refresh" })
+        #expect(routes.filter { $0.callers.contains("widget") }.map(\.operation) == ["deployments"])
+        let logs = try #require(routes.first { $0.operation == "events" })
+        #expect(logs.callers == ["agent", "view"])
+        #expect(logs.scopes == ["project.read", "deployments.read", "events.read"])
+        #expect(VercelAPI.classify("stdout", text: "npm_token=EXAMPLE") == "withheld")
+    }
+
     @Test func limitedToken() async throws {
         try await fixture { fixture in
             let page = try await fixture.install(scopes: ["project.read"])
