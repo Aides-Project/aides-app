@@ -34,7 +34,7 @@ struct WeatherReadings: View {
 
     private func summary(_ row: ComponentJSON) -> String {
         let condition = row.text("condition")
-        let title = copy.message("ui.weather.condition." + condition) ?? condition
+        let title = AppleRoute.weatherConditionLabel(condition).flatMap { copy.message($0) } ?? condition
         if row["day"] != nil {
             return [title, label("low") + " " + measure(row,"low"), label("high") + " " + measure(row,"high")]
                 .joined(separator: " · ")
