@@ -69,6 +69,7 @@ struct ComponentFileCopy: Identifiable, Sendable {
         let url: URL
 
         fileprivate init(_ item: ComponentFileCopy, folder: URL) throws {
+            guard folder.isFileURL, folder.host().map({ $0.isEmpty || $0 == "localhost" }) ?? true else { throw Failure.denied }
             self.folder = try ComponentFilePin.choose(folder,directory:true)
             copy = item.id
             url = folder.appending(path:item.name)
@@ -85,8 +86,9 @@ struct ComponentFileCopy: Identifiable, Sendable {
                 guard !path.hasPrefix(blocked), !blocked.hasPrefix(path) else { throw Failure.denied }
             }
             return try folder.withParent { parent in
-                var info = stat()
-                guard fstat(parent,&info) == 0, info.st_uid == getuid(), info.st_mode & 0o022 == 0 else { throw Failure.denied }
+                var info = stat(), volume = statfs()
+                guard fstat(parent,&info) == 0, info.st_uid == getuid(), info.st_mode & 0o022 == 0,
+                      fstatfs(parent,&volume) == 0, volume.f_flags & UInt32(MNT_LOCAL) != 0 else { throw Failure.denied }
                 try Disk.vacant(item.name,in:parent)
                 return try body(parent)
             }
@@ -103,6 +105,15 @@ struct ComponentFileCopy: Identifiable, Sendable {
                          check: @MainActor () throws -> [String],
                          progress: @escaping @MainActor @Sendable (Int, Int) async throws -> Void) async throws {
         guard server.requests != nil, server.credential?.deviceID == device else { throw Failure.denied }
+        _ = try check()
+        guard destination.copy == id else { throw Failure.denied }
+        let proof = ComponentJSON.object(["device":.string(device.uuidString),"host":.string(host.uuidString),
+            "handle":.string(metadata.text("handle")),"transfer":.string(metadata.text("transfer")),
+            "size":.number(Double(size)),"digest":.string(digest),"name":.string(name)])
+        // Recheck the host grant before opening a local file. Only a fresh
+        // second check after full readback can authorize the exclusive rename.
+        let preflight:ComponentJSON = try await server.post(["components","file-confirm"],body:proof.updating("preflight",.bool(true)))
+        guard preflight.flag("checked") else { throw Failure.denied }
         let draft = try destination.access(for:self,protected:check()) { try Disk.Draft(parent:$0) }
         defer { draft.discard() }
         try await server.streamComponentFile(metadata,limit:1 << 30,host:host,
@@ -112,9 +123,6 @@ struct ComponentFileCopy: Identifiable, Sendable {
             progress:{ try await progress($0,$1) })
         let verified = try await verify(draft)
         _ = try check()
-        let proof = ComponentJSON.object(["device":.string(device.uuidString),"host":.string(host.uuidString),
-            "handle":.string(metadata.text("handle")),"transfer":.string(metadata.text("transfer")),
-            "size":.number(Double(size)),"digest":.string(digest),"name":.string(name)])
         let result:ComponentJSON = try await server.post(["components","file-confirm"],body:proof)
         guard result.flag("confirmed") else { throw Failure.denied }
         // No suspension between rechecking the live UI/connection and rename.

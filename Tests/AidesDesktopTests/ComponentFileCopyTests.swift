@@ -41,6 +41,8 @@ import Testing
         try LocalImport.makeDirectory(folder)
         let item = try ComponentFileCopy(sample,selected:sample,epoch:UUID(),host:UUID(),device:UUID())
         let other = try ComponentFileCopy(sample,selected:sample,epoch:UUID(),host:item.host,device:item.device)
+        let network = try #require(URL(string:"file://untrusted.invalid" + folder.path))
+        #expect(throws:(any Error).self) { try item.choose(network,protected:[]) }
         let choice = try item.choose(folder,protected:[])
         #expect(throws:(any Error).self) { try choice.access(for:other,protected:[]) { _ in } }
         #expect(throws:(any Error).self) { try choice.access(for:item,protected:[root.path]) { _ in } }
