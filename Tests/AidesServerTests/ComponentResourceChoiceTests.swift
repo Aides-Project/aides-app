@@ -2,6 +2,7 @@
 import AidesCore
 import Foundation
 import Testing
+import Vapor
 @testable import AidesServer
 
 private struct ResourceFixture {
@@ -67,6 +68,82 @@ private struct ResourceFixture {
 }
 
 struct ComponentResourceChoiceTests {
+    @Test(arguments: [true, false])
+    func legacyHandoffRequiresCurrentProvedHost(directory: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let fixture = try await ResourceFixture(f, directory: directory)
+        let suffix = directory ? ".directory" : ".file-grant"
+        let gateway = OperationGateway(registry: fixture.registry)
+        let pickerData: Data
+        if directory {
+            pickerData = try JSONEncoder().encode(["path": f.folder.resolvingSymlinksInPath().path])
+        } else {
+            let grant = ComponentFileGrant(pin: try .choose(f.folder.appending(path: "check.sh"), directory: false),
+                actions: ["read"], resource: "file", installation: try #require(fixture.binding["installation"]?.text),
+                area: try #require(f.project.areaID), entry: "source", binding: nil)
+            pickerData = try JSONEncoder().encode(grant)
+        }
+        func stage(_ key: UUID) throws -> URL {
+            let file = fixture.registry.data.appending(path: key.uuidString + suffix)
+            try pickerData.write(to: file, options: .withoutOverwriting)
+            return file
+        }
+        func submit(_ ticket: UUID, as actor: UUID) async throws {
+            let revision = try #require(await f.service.store.snapshot().contextRevision)
+            var raw = fixture.binding
+            if directory { raw["directoryToken"] = .id(ticket) }
+            else { raw["fileTokens"] = .object(["source": .id(ticket)]) }
+            _ = try await gateway.manage(.object(["action": .string("bind"), "revision": .int(revision),
+                "hostCapabilities": HostCapability.advertisement, "binding": .object(raw)]), device: actor, service: f.service)
+        }
+        func denied(_ key: UUID, device: UUID) async throws {
+            do {
+                try await submit(key, as: device)
+                Issue.record("Unproved actor redeemed a legacy picker handoff")
+            } catch let error as Abort { #expect(error.status == .forbidden) }
+        }
+
+        let ticket = UUID()
+        let file = try stage(ticket)
+        try await f.service.store.update { state in
+            state.contextRevision = state.contextRevision ?? 0
+            state.devices = nil
+        }
+        try await denied(ticket, device: f.peer)
+        try await denied(ticket, device: f.owner)
+        try await f.service.store.update { state in
+            var board = DeviceBoard()
+            board.host = f.owner
+            board.profiles = [DeviceProfile(f.owner, alias: "Fixture", enabled: false)]
+            state.devices = board
+        }
+        try await denied(ticket, device: f.owner)
+        try await f.registerResourceHost()
+        try await denied(ticket, device: f.peer)
+        #expect(FileManager.default.fileExists(atPath: file.path))
+        try await submit(ticket, as: f.owner)
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+        try await denied(ticket, device: f.owner)
+
+        let stale = UUID()
+        let pending = try stage(stale)
+        _ = try await f.service.revoke(f.owner, deviceID: f.peer)
+        #expect(await f.service.store.snapshot().devices?.host == nil)
+        try await denied(stale, device: f.peer)
+        let newHost = try await f.service.pair(code: f.service.host.createInvite(), name: "Replacement").deviceID
+        let workspace = try #require(await f.service.store.snapshot().workspaceID)
+        var registration = DeviceCall(.register, workspace: workspace)
+        registration.profile = DeviceProfile(newHost, alias: "Replacement", enabled: false)
+        registration.localProof = try f.service.host.createDesktopProof(workspace: workspace, device: newHost)
+        _ = try await f.service.deviceCall(registration, device: newHost)
+        try await denied(stale, device: newHost)
+        #expect(FileManager.default.fileExists(atPath: pending.path))
+        let fresh = UUID()
+        _ = try stage(fresh)
+        try await submit(fresh, as: newHost)
+    }
+
     @Test(arguments: [true, false])
     func peerBindsHostResourceOnceAndCanReuseSameScope(directory: Bool) async throws {
         let f = try await OperationFixture()

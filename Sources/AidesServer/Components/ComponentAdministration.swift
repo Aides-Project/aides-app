@@ -240,8 +240,8 @@ extension ServerState {
         guard devices?.host == target else { throw Abort(.forbidden) }
     }
 
-    mutating func saveBinding(_ raw:CJ, registry:ComponentRegistry, device:UUID? = nil) throws {
-        if let device { try requirePairedDevice(device) }
+    mutating func saveBinding(_ raw:CJ, registry:ComponentRegistry, device:UUID) throws {
+        try requirePairedDevice(device)
         let installation = try raw.identifier("installation")
         let area = try raw.identifier("area")
         let entry = try raw.field("entry")
@@ -293,7 +293,7 @@ extension ServerState {
                 var selected: [String: ComponentFileGrant] = [:]
                 for (role, token) in raw["fileTokens"]?.objectValue ?? [:] {
                     guard let id = token.uuid else { throw Abort(.badRequest) }
-                    if let (choice, pin) = try consumeResource(id, role: role, device: device, binding: b, raw: raw) {
+                    if let (choice, pin) = try consumeResource(id, role: role, device: device, binding: b, raw: raw, registry: registry) {
                         selected[role] = try choice.grant(pin, binding: b, previous: raw["id"]?.uuid)
                     }
                 }
@@ -315,7 +315,7 @@ extension ServerState {
                 fields["operations"] = .array((raw["operations"]?.strings ?? []).filter { !local.contains($0) }.map(CJ.string))
             } else if let token = raw["directoryToken"]?.uuid {
                 let pin: ComponentFilePin
-                if let (choice, value) = try consumeResource(token, role: "directory", device: device, binding: b, raw: raw) {
+                if let (choice, value) = try consumeResource(token, role: "directory", device: device, binding: b, raw: raw, registry: registry) {
                     selection = choice
                     pin = value
                 } else {
