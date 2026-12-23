@@ -209,8 +209,10 @@ struct IMAPReader: Sendable {
         return .object(result)
     }
 
+    static let syncVersion = "imap-inbox-count-v1"
+
     func sync() async throws -> CJ {
-        let version = "imap-inbox-count-v1"
+        let version = Self.syncVersion
         if session.route.operation == "snapshot" {
             guard let snapshot = try await session.cachedSync(operation:"refresh",input:.object([:]),queryVersion:version),
                   var fields = snapshot.result.objectValue else { return .object(["status":.string("empty")]) }
