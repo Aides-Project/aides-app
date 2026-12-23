@@ -58,6 +58,7 @@ final class DeviceSession {
         changingAccess = false
         scopedURL?.stopAccessingSecurityScopedResource()
         scopedURL = nil
+        AppleFileRoots.shared.stop()
     }
 
     func start(_ workspace:Workspace,id:UUID,device:UUID) {
@@ -120,6 +121,16 @@ final class DeviceSession {
                 catch { if self.epoch == generation && self.enabled { self.warning = "Device unavailable. Check access and reconnect." } }
                 try? await Task.sleep(for:.seconds(4))
             }
+        }
+        AppleFileRoots.shared.start(workspace: id, device: device, protected: { [weak self] in self?.protected }) {
+            [weak self, weak workspace] in
+            guard let self, let workspace, self.epoch == generation, !workspace.isConnectionBusy,
+                  workspace.currentWorkspaceID == id, workspace.deviceID == device else {
+                throw CancellationError()
+            }
+            let payload = ComponentJSON.object(["action": .string("appleGrants"), "workspaceID": .string(id.uuidString),
+                                                "profiles": .array([.string("apple.files")])])
+            return try await workspace.authenticated().post(["components", "manage"], body: payload)
         }
     }
 
