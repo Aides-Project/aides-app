@@ -27,11 +27,11 @@ def uid():
 def stage(server, folder):
     token = uid()
     path = server.data / "Context"
-    path.mkdir(exist_ok=True)
+    path.mkdir(mode=0o700, exist_ok=True)
     files = {str(p.relative_to(folder)): base64.b64encode(p.read_bytes()).decode()
              for p in folder.rglob("*") if p.is_file() and p.suffix in (".json", ".md")}
-    (path / (token + ".json")).write_text(json.dumps({
-        "source": hashlib.sha256(str(folder).encode()).hexdigest(), "files": files, "skipped": 0}))
+    with (path / (token + ".json")).open("x") as handoff:
+        json.dump({"source": hashlib.sha256(str(folder).encode()).hexdigest(), "files": files, "skipped": 0}, handoff)
     return token
 
 
@@ -223,7 +223,8 @@ def exercise(server, root, preview):
     package = Path(__file__).resolve().parent.parent / "Tests/Fixtures/Components" / "library"
     edit("install", stage(server, package))
     installation = client.post("/components/manage", {"action": "catalog"})["installations"][0]
-    workspace = client.request("GET", "/sync/bootstrap")["cursor"]["workspaceID"]
+    workspace = fixtures["register_local_desktop"](server, client, owner["deviceID"])
+
     def join(area):
         nonlocal revision
         client.post("/components/manage", {"action":"join", "workspaceID":workspace, "revision":revision,
@@ -316,14 +317,24 @@ def exercise(server, root, preview):
     other = {**bindings[0], "id": uid(), "version": 0, "area": control}
     join(control)
     edit("bind", other)
-    for connector, record in [(bindings[2], "OTHER-AREA-83 断网恢复 重新连接"),
-                              (bindings[0], "重新连接用时两秒"), (other, "离线启动用时三秒")]:
+    # The initial imports created collections with the same IDs as their original
+    # bindings. Exercise both legacy handoffs against valid destinations.
+    for action, connector, record in [("importCopies", bindings[2], "OTHER-AREA-83 断网恢复 重新连接"),
+                                      ("importFiles", bindings[0], "重新连接用时两秒"),
+                                      ("importFiles", other, "离线启动用时三秒")]:
         folder = root / connector["id"]
         folder.mkdir()
         if connector == other:
             (folder / "验收标准.md").write_text("离线启动、断网恢复")
         (folder / "report.md").write_text(record)
-        catalog = edit("importFiles", connector["id"], stage(server, folder))
+        token = stage(server, folder)
+        peer.post("/context/components", {"revision": revision, "change": {
+            action: {"_0": connector["id"], "_1": token}}}, status=403)
+        # A paired client without local proof cannot advance the revision or consume
+        # the file, even on loopback. The verified desktop can redeem the same token.
+        catalog = edit(action, connector["id"], token)
+        require(not (server.data / "Context" / (token + ".json")).exists(), "Staged import was not consumed")
+    print("PASS local proof required for both staged document imports, including after restart")
 
     direct = uid()
     client.post("/chats", {"id": direct, "title": "直接回复", "role": "task", "projectID": project})
