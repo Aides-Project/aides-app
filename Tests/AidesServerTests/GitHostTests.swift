@@ -95,12 +95,13 @@ private struct GitGateway {
     let service: AidesService
     let page: ComponentBinding
     let device: UUID
-    func call(_ name: String, _ fields: [String:CJ] = [:], id: UUID = UUID(), allow: Bool = true) async throws -> CJ {
+    func call(_ name: String, _ fields: [String:CJ] = [:], id: UUID = UUID(), allow: Bool = true,
+              delivery: ComponentDelivery = .init()) async throws -> CJ {
         try await service.invokePage(.object(["action":.string(name == "approve" ? "approve" : "invoke"),
             "hostCapabilities":HostCapability.advertisement, "binding":.id(page.id),"version":.int(page.version),
             "area":.id(page.area),"operation":.string(name),"requestID":.id(id),"approval":.id(id),"allow":.bool(allow),
             "readOnly":.bool(!["stage","commit","approve"].contains(name)),"input":.object(fields)]),
-            device:device, delivery:.init())
+            device:device, delivery:delivery)
     }
 }
 
@@ -153,7 +154,9 @@ struct GitHostTests {
         let marker = repo.root.appending(path:"executed")
         let script = "#!/bin/sh\ntouch " + marker.path + "\n"
         try repo.write(".git/hooks/pre-commit",script)
-        try repo.git("config","core.fsmonitor",marker.path)
+        let hook = repo.folder.appending(path:".git/hooks/pre-commit")
+        try FileManager.default.setAttributes([.posixPermissions:0o700], ofItemAtPath:hook.path)
+        try repo.git("config","core.fsmonitor",hook.path)
         try repo.git("config","credential.helper","!touch " + marker.path)
         try repo.git("config","filter.test.clean","touch " + marker.path)
         try repo.write(".gitattributes","* filter=test\n")
@@ -163,6 +166,18 @@ struct GitHostTests {
         #expect(copy.policy.restricted)
         let read = try await GitRead(snapshot:copy,alias:"test",check:{})
         #expect(read.reason == "policy")
+        #expect(!FileManager.default.fileExists(atPath:copy.root.appending(path:".git/hooks/pre-commit").path))
+        // Defense in depth: even a direct test-only invocation of Git
+        // cannot read a synthetic sibling, fork a shell or start a helper.
+        let outside = repo.root.appending(path:"other")
+        try Data("not granted".utf8).write(to:outside)
+        await #expect(throws: ComponentAdapterError.failed) { try await read.tool.run(["hash-object","--",outside.path]) }
+        await #expect(throws: ComponentAdapterError.failed) {
+            try await read.tool.run(["-c","alias.probe=!echo should-never-run","probe"])
+        }
+        await #expect(throws: ComponentAdapterError.failed) {
+            try await read.tool.run(["ls-remote","file://" + repo.folder.path])
+        }
         #expect(!FileManager.default.fileExists(atPath:marker.path))
         await #expect(throws: ComponentAdapterError.limit) { try await read.tool.run(["status"],limit:1) }
         await #expect(throws: ComponentAdapterError.limit) { try await read.tool.run(["status"],timeout:.zero) }
@@ -341,6 +356,37 @@ struct GitHostTests {
         _ = try await client.call("commit",args,id:commitID)
         _ = try await client.call("approve",id:commitID)
         #expect(try repo.git("rev-list","--count","HEAD") == "1")
+    }
+
+    @Test func scopeAndAgentBoundary() async throws {
+        let repo = try Repository()
+        defer { repo.remove() }
+        let client = try await repo.gateway()
+        func origin(local: Bool, target: Bool = true) -> ComponentDelivery {
+            ComponentDelivery(testHostHandler: { request in
+                let variant = HostRequest(input:request.input, operation:request.operation, execution:request.execution,
+                    settings:request.settings, action:request.action, capability:request.capability, caller:"agent",
+                    profile:request.profile, binding:request.binding, device:request.device, id:request.id,
+                    target:target ? request.target : nil, directory:request.directory, host:request.host,
+                    store:request.store, selector:request.selector, localModel:local, conditional:nil,
+                    check:request.check, credential:request.credential)
+                return try await CommandHost.execute(variant)
+            })
+        }
+        #expect(try await client.call("status",delivery:origin(local:true))["data"]?["clean"] == .bool(true))
+        await #expect(throws: ComponentAdapterError.denied) {
+            try await client.call("status",delivery:origin(local:false))
+        }
+        await #expect(throws: ComponentAdapterError.denied) {
+            try await client.call("status",delivery:origin(local:true,target:false))
+        }
+        await #expect(throws: ComponentAdapterError.denied) {
+            try await client.call("status",["resource":.string("other")])
+        }
+        try FileManager.default.moveItem(at:repo.folder,to:repo.root.appending(path:"prior"))
+        try LocalImport.makeDirectory(repo.folder)
+        try repo.git("init","-b","main")
+        await #expect(throws: ComponentAdapterError.conflict) { try await client.call("summary") }
     }
 }
 #endif
