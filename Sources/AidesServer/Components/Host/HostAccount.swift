@@ -131,6 +131,13 @@ struct HostAccount: Codable, Equatable, Sendable {
         guard let package = state.installed?[installation.uuidString],
               let connector = package.manifest.connectors?.first(where:{ $0.id == entry }),
               let body = package.definitions?[connector.entry] else { throw ComponentAdapterError.denied }
+        if let purpose = GoogleDrivePurpose(rawValue:entry) {
+            guard GoogleDriveContract.trusted(package,installation:installation),
+                  method == "oauth", endpoint == nil, !privateNetwork, declaration == entry,
+                  origin == purpose.origin, purpose.permits(scopes) else { throw ComponentAdapterError.denied }
+        } else if GoogleDriveContract.reserves(origin) || GoogleDriveContract.reserves(endpoint) {
+            throw ComponentAdapterError.denied
+        }
         if Self.referencesStandard(body) ||
            OAuthProvider.requiresStandard(entry:entry,declaration:declaration,origin:origin,endpoint:endpoint,in:state) {
             guard method == "oauth", endpoint == nil, !privateNetwork,

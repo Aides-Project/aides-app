@@ -7,6 +7,7 @@ import Testing
 struct ComponentOAuthGateTests {
     @Test func policyCoversAllBrowserOnlyRoutesWithoutBlockingMixedServices() {
         let origins: [ComponentOAuthService:String] = [
+            .googledrive:GoogleDriveOAuth.origin, .googledriveagent:GoogleDriveAgentOAuth.origin,
             .gmail:GmailOAuth.origin, .gmailagent:GmailAgentOAuth.origin, .fastmail:JMAPSession.origin,
             .outlook:OutlookOAuth.origin, .onedrive:OutlookOAuth.origin, .vercel:VercelService.origin
         ]
@@ -45,6 +46,11 @@ struct ComponentOAuthGateTests {
         let archive = LocalImport(source:"test",files:["component.json":Data(manifest.utf8),
             "connector/service.json":Data(body.utf8)])
         let registry = ComponentRegistry(workspace:f.service.host.directory)
+        if GoogleDrivePurpose(rawValue:name) != nil {
+            // Drive additionally requires a dedicated 0.8.1 connector.
+            #expect(throws:StorageError.self) { try PackageContract(files:archive.files).validate() }
+            return
+        }
         let installation = try await f.service.store.update { state in
             try registry.install(archive,state:&state)
             return try #require(state.installed?.values.first { $0.manifest.id == "testgate" }?.installation)
@@ -99,7 +105,7 @@ struct ComponentOAuthGateTests {
         let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }
         let f = try await AccountFixture(root)
-        for origin in [GmailOAuth.origin,GmailAgentOAuth.origin,OutlookOAuth.origin] {
+        for origin in [GmailOAuth.origin,GmailAgentOAuth.origin,OutlookOAuth.origin,GoogleDriveOAuth.origin,GoogleDriveAgentOAuth.origin] {
             await #expect(throws:ComponentAdapterError.denied) {
                 try await f.connect(["endpoint":.string(origin + ":443/api")])
             }

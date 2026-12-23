@@ -3,7 +3,7 @@ import Foundation
 /// These host services never accept a typed secret. This list is deliberately
 /// independent of the installed OAuth clients. Missing approval disables sign-in.
 package enum ComponentOAuthService: String, CaseIterable, Sendable {
-    case fastmail, outlook, onedrive, gmail, gmailagent, vercel
+    case fastmail, outlook, onedrive, gmail, gmailagent, vercel, googledrive, googledriveagent
 
     package var origin: String {
         switch self {
@@ -11,6 +11,8 @@ package enum ComponentOAuthService: String, CaseIterable, Sendable {
         case .outlook, .onedrive: "https://graph.microsoft.com"
         case .gmail: "https://gmail.googleapis.com"
         case .gmailagent: "https://gmailmcp.googleapis.com"
+        case .googledrive: GoogleDrivePurpose.view.origin
+        case .googledriveagent: GoogleDrivePurpose.agent.origin
         case .vercel: "https://api.vercel.com"
         }
     }
@@ -22,7 +24,7 @@ package enum ComponentOAuthService: String, CaseIterable, Sendable {
         return [origin,endpoint].compactMap { $0 }.contains { address in
             guard let host = URLComponents(string:address)?.host?.lowercased()
                 .trimmingCharacters(in:CharacterSet(charactersIn:".")) else { return false }
-            return allCases.contains { $0.origin == "https://" + host }
+            return host == "drive.googleapis.com" || allCases.contains { $0.origin == "https://" + host }
         }
     }
 
