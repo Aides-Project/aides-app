@@ -4,7 +4,8 @@ import AppKit
 
 extension ComponentJSON {
     var accountDetail: String {
-        let service = ComponentMailProfile.account(self).map { [$0.title] } ?? [text("origin"), text("declaration")]
+        let title = ComponentMailProfile.account(self)?.title ?? ComponentStorageProfile.account(self)?.title
+        let service = title.map { [$0] } ?? [text("origin"), text("declaration")]
         return (service + [strings("scopes").joined(separator:", ")])
             .filter { !$0.isEmpty }.joined(separator:" · ")
     }
@@ -62,6 +63,10 @@ struct ComponentAccountDraft {
                 guard ComponentMailProfile.account(replacing) == mail, method == "appPassword",
                       mail.allows(scopes) else { return nil }
             }
+            if let profile = ComponentStorageProfile(rawValue:replacing.text("declaration")) {
+                guard profile == .webdav, ComponentStorageProfile.account(replacing) == profile,
+                      method == profile.method, profile.allows(scopes) else { return nil }
+            }
             payload["connection"] = .string(replacing.fieldID)
         } else {
             guard !name.trimmed.isEmpty else { return nil }
@@ -75,6 +80,10 @@ struct ComponentAccountDraft {
                   ["appPassword","token","oauth"].contains(method), choice.text("origin").hasPrefix("https://") else { return nil }
             if MailOAuthProvider.connector(entry:entry,choices:choices) != nil {
                 guard method == "oauth", MailWidgetCounter.validSelection(scopes) else { return nil }
+            }
+            if let profile = ComponentStorageProfile(rawValue:declaration) {
+                guard ComponentStorageProfile.connector(entry:entry,choices:choices) == profile,
+                      profile.accepts(self) else { return nil }
             }
             if method == "oauth" {
                 guard endpoint.isEmpty, !privateNetwork, !limited, Set(scopes).isSubset(of:allowedOAuthScopes) else { return nil }
@@ -123,9 +132,13 @@ struct ComponentAccountEditor: View {
         if let replacing { return ComponentMailProfile.account(replacing) }
         return ComponentMailProfile.connector(entry:entry.fieldID,choices:choices)
     }
+    private var storage: ComponentStorageProfile? {
+        if let replacing { return ComponentStorageProfile.account(replacing) }
+        return ComponentStorageProfile.connector(entry:entry.fieldID,choices:choices)
+    }
     private var dirty: Bool {
         !secret.isEmpty || !draft.name.isEmpty || !draft.origin.isEmpty || !draft.subject.isEmpty ||
-            !draft.endpoint.isEmpty || !draft.mailServer.host.isEmpty || draft.limited || draft.scopeText != (replacing?.strings("scopes").joined(separator:", ") ?? "")
+            !draft.endpoint.isEmpty || !draft.mailServer.host.isEmpty || draft.limited || draft.scopeText != (replacing?.strings("scopes").joined(separator:", ") ?? storage?.required ?? "")
     }
     private var oauthMail: MailOAuthProvider? {
         MailOAuthProvider.connector(entry:entry.fieldID,choices:choices)
@@ -150,6 +163,9 @@ struct ComponentAccountEditor: View {
                 if let mail {
                     ComponentMailForm(profile:mail,replacing:replacing,draft:$draft,secret:$secret,offered:offered)
                     expiration
+                } else if let storage {
+                    ComponentStorageForm(profile:storage,replacing:replacing,oauthScopes:oauthScopes,draft:$draft,secret:$secret)
+                    if storage == .webdav { expiration }
                 } else {
                     genericAccount
                 }
@@ -188,14 +204,17 @@ struct ComponentAccountEditor: View {
             } else if choices.count == 1 && draft.declaration.isEmpty {
                 draft.declaration = choices[0].fieldID
                 if oauthMail != nil { draft.method = "oauth" }
-                if let mail {
+                if let storage {
+                    draft.method = storage.method
+                    draft.scopeText = storage.required
+                } else if let mail {
                     draft.method = "appPassword"
                     if !mail.preset { draft.mailServer.port = mail.sending ? "465" : "993" }
                 }
             }
         }
         .task {
-            guard mail == nil, replacing == nil, !choices.isEmpty, workspace.isLocalMode,
+            guard mail == nil, storage != .webdav, replacing == nil, !choices.isEmpty, workspace.isLocalMode,
                   (try? workspace.authenticated().endpoint.isLoopback) == true, let id = client.catalog?["workspaceID"]
             else { return }
             profiles = (try? await client.request("oauthProfiles",["workspaceID":id]).items("profiles")) ?? []
