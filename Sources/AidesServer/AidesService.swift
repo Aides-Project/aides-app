@@ -90,19 +90,37 @@ struct AidesService: Sendable {
     }
 
     func authenticatedDevice(_ request: Request) async throws -> UUID {
+        let state = await store.snapshot()
         guard let token = request.headers.bearerAuthorization?.token, token.utf8.count == 64,
-              let id = await store.snapshot().tokenOwners[Host.digest(token)] else {
+              let id = state.tokenOwners[Host.digest(token)],
+              state.app.devices.contains(where: { $0.id == id }) else {
             throw Abort(.unauthorized, reason: "Pair this device to continue.")
         }
         return id
     }
 
+    func createInvite(deviceID: UUID) async throws -> InviteResult {
+        // Serialize with revocation. The one-time code also carries the same
+        // workspace and issuer checks through redemption, even after restart.
+        try await store.inspect { state, _ in
+            try state.requirePairedDevice(deviceID)
+            guard let workspace = state.workspaceID else { throw Abort(.conflict) }
+            return try InviteResult(code: host.createInvite(issuer: .init(workspace: workspace, device: deviceID)))
+        }
+    }
+
     func pair(code: String, name: String) async throws -> PairingResult {
         let name = try Self.required(name, max: 80)
-        guard try host.consumeInvite(code) else { throw Abort(.forbidden, reason: "Invalid or expired pairing code.") }
+        let invalid = Abort(.forbidden, reason: "Invalid or expired pairing code.")
+        guard let invite = host.consumeInvite(code) else { throw invalid }
         let token = Host.token()
         let device = PairedDevice(name: name)
         try await store.update { state in
+            guard invite.expiresAt >= .now else { throw invalid }
+            if let issuer = invite.issuer {
+                guard issuer.workspace == state.workspaceID, state.app.devices.contains(where: { $0.id == issuer.device })
+                else { throw invalid }
+            }
             state.tokenOwners[Host.digest(token)] = device.id
             state.app.devices.append(device)
             state.revise()
@@ -110,8 +128,10 @@ struct AidesService: Sendable {
         return PairingResult(token: token, deviceID: device.id)
     }
 
-    func revoke(_ id: UUID) async throws -> AppState {
+    func revoke(_ id: UUID, deviceID: UUID) async throws -> AppState {
         let (app, running, retired) = try await store.update { state in
+            try state.requirePairedDevice(deviceID)
+            guard state.app.devices.contains(where: { $0.id == id }) else { throw Abort(.notFound) }
             let accounts = state.components.connections.filter { $0.value["owner"]?.uuid == id }
             for key in accounts.keys { state.retireAccount(key) }
             if !accounts.isEmpty { state.contextRevision = (state.contextRevision ?? 0) + 1 }
@@ -121,10 +141,11 @@ struct AidesService: Sendable {
             state.tokenOwners = state.tokenOwners.filter { $0.value != id }
             let running = state.revokeChatAttachments(from: id)
             state.revise()
-            return (state.chatState, running, accounts)
+            return (id == deviceID ? AppState() : state.chatState, running, accounts)
         }
         for taskID in running { await jobs.cancel(taskID) }
         try host.deleteComponentSecrets(retired)
+        if deviceID != id { try await store.snapshot().requirePairedDevice(deviceID) }
         return app
     }
 
