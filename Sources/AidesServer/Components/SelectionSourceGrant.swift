@@ -78,7 +78,25 @@ enum SelectionSourceGrant {
                   row["interval"] == .int(1) else { throw denied }
         case "host":
             if execution["capability"] == .string("apple") {
-                if execution["profile"]?["id"] == .string("apple.notes") {
+                if execution["profile"]?["id"] == .string("apple.reminders") {
+                    // Copy only the selected event title. Omitting the due date,
+                    // recurrence and alarms leaves Calendar in charge of alerts.
+                    guard package.manifest.id == "calendar", handler.manifest.id == "reminders",
+                          action == "create", operation == "create", input.objectValue?.count == 1,
+                          let title = input["title"]?.stringValue, title.utf8.count <= 512,
+                          !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                          title.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil,
+                          package.definition(page)?["actions"]?.list.contains(where: {
+                              $0["id"] == .string("details") && $0["operation"] == .string("get")
+                          }) == true,
+                          let get = original["operations"]?.list.first(where: { $0["id"] == .string("get") }),
+                          AppleRoute.resolve(get, caller: "view")?.profile == "apple.calendar",
+                          let create = handler.definition(receiver)?["operations"]?.list.first(where: {
+                              $0["id"] == .string("create")
+                          }), let grant = state.components.settings[receiver.id] else { throw denied }
+                    _ = try AppleHost.selection(get, caller: "view", binding: binding, settings: settings, state: state)
+                    _ = try AppleHost.selection(create, caller: "view", binding: receiver, settings: grant, state: state)
+                } else if execution["profile"]?["id"] == .string("apple.notes") {
                     guard handler.manifest.id == "notes", action == "create", operation == "create",
                           execution["action"] == .string("create"), input.objectValue?.count == 1,
                           let text = input["text"]?.stringValue, AppleNoteText.accepts(text),
