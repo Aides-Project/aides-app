@@ -5,6 +5,7 @@ import http.server
 import pathlib
 import ssl
 import subprocess
+import time
 
 
 def openssl(*args):
@@ -61,6 +62,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         size = len(data or b"")
         href = root + quote(path) + ("/" if path and data is None else "")
         etag = "" if path == "no-tag" else f"<d:getetag>{tag}</d:getetag>"
+        if path == "子目录/图 100%.txt" and pathlib.Path("change-after-get").exists() and pathlib.Path("returned").exists():
+            etag = '<d:getetag>"changed"</d:getetag>'
         if path == "fresh.txt" and pathlib.Path("changed").exists():
             etag = '<d:getetag>"changed"</d:getetag>'
         return f"""<d:response><d:href>{href}</d:href><d:propstat><d:prop>
@@ -125,6 +128,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.respond(200 if pathlib.Path("ignores-condition").exists() else 412)
         if self.command == "GET":
             assert (path == "no-tag" and "If-Match" not in self.headers) or self.headers.get("If-Match") == tag
+            if pathlib.Path("hold-get").exists():
+                pathlib.Path("reading").touch()
+                for _ in range(500):
+                    if not pathlib.Path("hold-get").exists():
+                        break
+                    time.sleep(0.01)
+            if pathlib.Path("redirect-get").exists():
+                return self.respond(307, Location="https://download.test/other")
+            if pathlib.Path("change-after-get").exists():
+                pathlib.Path("returned").touch()
             return self.respond(200, files[path], **({} if path == "no-tag" else {"ETag": tag}))
         if self.command == "PUT":
             if path in files:
