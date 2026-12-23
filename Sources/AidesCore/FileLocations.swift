@@ -38,17 +38,20 @@ package struct FileLocation: Codable, Identifiable, Equatable, Sendable {
     package let account: String?
     package let device: UUID?
     package let root: String
+    package let outputRoot: String?
     package let status: FileLocationStatus
     package let actions: Set<FileLocationAction>
 
     package init(reference: FileLocationReference, provider: FileLocationProvider, name: String, account: String? = nil,
-                 device: UUID? = nil, root: String, status: FileLocationStatus, actions: Set<FileLocationAction>) {
+                 device: UUID? = nil, root: String, status: FileLocationStatus, actions: Set<FileLocationAction>,
+                 outputRoot: String? = nil) {
         self.reference = reference
         self.provider = provider
         self.name = name
         self.account = account
         self.device = device
         self.root = root
+        self.outputRoot = outputRoot
         self.status = status
         self.actions = actions
     }

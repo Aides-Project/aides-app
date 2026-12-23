@@ -64,10 +64,15 @@ extension ServerState {
                     actions.formUnion([.select, .preview])
                     if grant.actions.contains("transfer") { actions.insert(.read) }
                 }
+                var outputRoot: String?
                 if let target = grants["output"], target.resource == grant.resource, target.actions == ["create"],
-                   target.target == grant.target, target.binding == binding.id { actions.insert(.create) }
+                   target.target == grant.target, target.binding == binding.id, target.installation == binding.component,
+                   target.entry == binding.entry, target.pin.name == nil, target.area == area {
+                    actions.insert(.create)
+                    outputRoot = target.pin.root.lastPathComponent
+                }
                 if let location = try? scope.resolve(.host, root:root, resource:grant.resource, device:grant.target,
-                                                     allowed:actions) { results.append(location) }
+                                                     allowed:actions, outputRoot:outputRoot) { results.append(location) }
             }
             if let apple = settings["apple"], apple["profile"] == .string("apple.files"),
                resources.contains("apple"), let target = apple["device"]?.uuid, apple["grant"]?.uuid != nil,
@@ -104,7 +109,14 @@ extension ServerState {
             case .reauthorizationRequired: status = .expired
             case .disconnected: continue
             }
-            let root = String(binding.id.uuidString.prefix(8))
+            let shortID = String(binding.id.uuidString.prefix(8))
+            let root: String
+            if provider == .webdav, let endpoint = account.endpoint, let url = URL(string:endpoint),
+               !url.lastPathComponent.isEmpty && url.lastPathComponent != "/" {
+                root = LocationScope.label(url.lastPathComponent, fallback:"•••") + " · " + shortID
+            } else if provider == .onedrive, let folder = resource.split(separator:"/").last {
+                root = "…" + String(folder.suffix(6)) + " · " + shortID
+            } else { root = shortID }
             if let location = try? scope.resolve(provider, root: root, resource: resource, account: account, status:status) {
                 results.append(location)
             }
@@ -135,8 +147,16 @@ private struct LocationScope {
     /// Some services declare browse and transfer on separate pages.
     func resolve(_ provider: FileLocationProvider, root: String, resource: String, device: UUID? = nil,
                  account: HostAccount? = nil, allowed: Set<FileLocationAction> = Set(FileLocationAction.allCases),
-                 status initial: FileLocationStatus = .available) throws -> ResolvedFileLocation {
-        let status: FileLocationStatus = state.bindingInTime(binding.id) ? initial : .expired
+                 status initial: FileLocationStatus = .available, outputRoot:String? = nil) throws -> ResolvedFileLocation {
+        var status: FileLocationStatus = state.bindingInTime(binding.id) ? initial : .expired
+        if let connection = settings["connection"]?.uuid, provider == .host {
+            switch state.accountState(connection) {
+            case .active: break
+            case .paused: status = .paused
+            case .reauthorizationRequired: status = .expired
+            case .disconnected: throw ComponentAdapterError.denied
+            }
+        }
         let live = status == .available
         var operations = [FileLocationAction:LocationOperation]()
         let permitted = Set(settings["operations"]?.strings ?? [])
@@ -153,13 +173,13 @@ private struct LocationScope {
                 let automatic = action == .browse && source != nil
                 guard let id = (automatic ? source : manual)?["id"]?.stringValue else { continue }
                 operations[action] = LocationOperation(page:page, presentation:body["presentationVersion"] ?? .int(NativePresentation.version),
-                                                       definition:op, source:id, grant:try state.pageGrant(page,binding), automatic:automatic)
+                                                       definition:op, source:id, grant:live ? try state.pageGrant(page,binding) : "", automatic:automatic)
             }
         }
         guard let page = operations[.browse]?.page else { throw ComponentAdapterError.denied }
         let grants = try Set(operations.values.map(\.page.id)).sorted { $0.uuidString < $1.uuidString }.map { id in
             guard let page = pages.first(where:{ $0.id == id }) else { throw ComponentAdapterError.denied }
-            return try state.pageGrant(page, binding)
+            return live ? try state.pageGrant(page, binding) : page.id.uuidString + status.rawValue
         }
         let epoch = account.flatMap { state.accounts.links[$0.id]?.generation.uuidString } ?? ""
         let revision = try TaskBasis.fingerprint(grants + [provider.rawValue, resource, epoch, project?.uuidString ?? ""])
@@ -171,7 +191,8 @@ private struct LocationScope {
         let label = account.map { Self.label($0.name, fallback:"•••") + " · " + $0.id.uuidString.prefix(8) }
         let location = FileLocation(reference:reference, provider:provider, name:Self.label(package.manifest.name, fallback:provider.rawValue),
                                     account:label, device:device, root:Self.label(root, fallback:String(binding.id.uuidString.prefix(8))),
-                                    status:status, actions:live ? actions : [])
+                                    status:status, actions:live ? actions : [],
+                                    outputRoot:live && actions.contains(.create) ? outputRoot.map { Self.label($0,fallback:"•••") } : nil)
         return ResolvedFileLocation(location:location, binding:binding, page:page, settings:settings,
                                     resource:resource,
                                     packageKey:(package.generation?.uuidString ?? "") + "/" + package.manifest.version + "/" + (package.digest ?? ""),
