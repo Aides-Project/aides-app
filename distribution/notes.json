@@ -288,5 +288,47 @@
         "此版本使用临时签名，未经 Apple 公证。首次打开时，macOS 可能显示安全警告。应用内更新由 Sparkle 验证签名。"
       ]
     }
+  },
+  {
+    "version": "0.8.0",
+    "tag": "0.8.0",
+    "commit": "9d4969f9e56a24d8eb8294f4d6e8decc59f8d8dd",
+    "publishedAt": "2026-12-23T06:42:09Z",
+    "en": {
+      "added": [
+        "Browse 30 official components in the new catalog, including tools for documents, spreadsheets, presentations, PDF, email and calendars. Choose which components and resources each Area can use.",
+        "Use compatible components to process Office files and PDFs on your Mac or recognize text in images with macOS.",
+        "Share a dataset for a limited time and revoke access early if needed."
+      ],
+      "improved": [
+        "Long instructions in component editors are easier to read."
+      ],
+      "fixed": [
+        "Fixed layout issues that could stretch compact widget previews."
+      ],
+      "upgrade": [
+        "Back up your workspace. To use the new catalog, update both the desktop app and the Mac running your workspace server to Aides 0.8.0 or later. Older servers still use the earlier catalog.",
+        "Requires macOS 15 or later on Apple silicon. Check for updates in Aides or verify Aides-0.8.0-arm64.dmg against SHA256SUMS.txt before installing manually.",
+        "This build uses ad hoc signing and has not been notarized by Apple. macOS may display a warning on first launch. Sparkle verifies in-app updates."
+      ]
+    },
+    "zh": {
+      "added": [
+        "新版官方目录提供 30 个组件，涵盖文档、电子表格、演示文稿、PDF、邮件和日历等。每个领域都可以单独选择启用哪些组件、允许访问哪些资源。",
+        "通过支持这些功能的组件，可在 Mac 上处理 Office 文件和 PDF，或使用 macOS 识别图片中的文字。",
+        "共享数据集时可以设置访问期限，也可以随时提前撤销授权。"
+      ],
+      "improved": [
+        "组件编辑器中的长篇操作说明更容易阅读。"
+      ],
+      "fixed": [
+        "修复了紧凑型小组件预览可能被拉伸的问题。"
+      ],
+      "upgrade": [
+        "请先备份工作区。要使用新版目录，请将桌面端和运行工作区服务器的 Mac 都升级到 Aides 0.8.0 或更高版本。旧版服务器仍使用原有目录。",
+        "需要搭载 Apple 芯片且运行 macOS 15 或更高版本的 Mac。可在 Aides 内检查更新。手动安装前，请用 SHA256SUMS.txt 核对 Aides-0.8.0-arm64.dmg 的校验和。",
+        "此版本使用临时签名，未经 Apple 公证。首次打开时，macOS 可能显示安全警告。应用内更新由 Sparkle 验证签名。"
+      ]
+    }
   }
 ]
