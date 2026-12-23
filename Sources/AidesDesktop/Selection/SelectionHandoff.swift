@@ -28,6 +28,7 @@ struct SelectionHandoff {
     let source: ComponentJSON?
     let target: SelectionTarget
     private let epoch: UUID
+    private let sourceProof: ComponentJSON?
     private let connected: @MainActor () -> Bool
 
     init(client: ComponentClient, source: ComponentJSON?, target: SelectionTarget,
@@ -36,14 +37,17 @@ struct SelectionHandoff {
         self.source = source
         self.target = target
         self.epoch = client.epoch
+        self.sourceProof = try? client.selectionFields(source, [:])["selectionSource"]
         self.connected = connected
     }
 
     var current: Bool {
-        connected() && epoch == client.epoch &&
-            (source == nil || source.flatMap { client.selectionConnector(for:$0) } != nil)
-            && (target.destination != .notes || source.map { client.selectionCanSaveNote(from: $0) } ?? true)
-            && client.selectionTargets(target.destination).contains(target)
+        guard connected(), epoch == client.epoch, client.selectionTargets(target.destination).contains(target)
+        else { return false }
+        guard let source else { return true }
+        guard let sourceProof, (try? client.selectionFields(source, [:])["selectionSource"]) == sourceProof
+        else { return false }
+        return target.destination != .notes || client.selectionCanSaveNote(from: source)
     }
 
     func check() async throws {

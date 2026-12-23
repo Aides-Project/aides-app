@@ -62,6 +62,8 @@ enum ComponentNoteAction: String, CaseIterable {
         guard review, response.text("status") == "waiting", response["approval"] == request,
               response["executionDevice"] == source["apple"]?["device"],
               let detail = response["review"],
+              let route = AppleRoute.resolve(profile: "apple.notes", operation: rawValue),
+              detail.strings("effects") == route.effects.sorted(),
               let preview = OperationReview(summary: response.text("summary"), detail: detail),
               preview.operation == rawValue, preview.resources == [source["apple"]?.text("label") ?? ""]
         else { return false }
