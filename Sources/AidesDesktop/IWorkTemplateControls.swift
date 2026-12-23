@@ -1,0 +1,74 @@
+import SwiftUI
+
+/// The two controls share one draft. Neither has an execution callback.
+struct IWorkTemplateControls {
+    let source: IWorkTemplateSource
+    let choice: IWorkTemplateChoice
+    let select: (IWorkTemplateList.Row?) -> Void
+
+    func permits(_ action: String) -> Bool {
+        switch action {
+        case "templates": source.browse
+        case "create": source.create
+        default: true
+        }
+    }
+}
+
+struct IWorkTemplateRows: View {
+    let title: String
+    let controls: IWorkTemplateControls
+    @Environment(\.componentMessages) private var copy
+
+    var body: some View {
+        if controls.choice.source == controls.source, let list = controls.choice.list {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(verbatim: title).desktopUIFont(.headline)
+                if list.rows.isEmpty {
+                    Text(verbatim: copy?.message("ui.no_results") ?? "No results").foregroundStyle(.secondary)
+                }
+                ForEach(list.rows) { row in
+                    let active = row == controls.choice.selected
+                    Button { controls.select(row) } label: {
+                        HStack(alignment: .firstTextBaseline) {
+                            Image(systemName: active ? "checkmark.circle.fill" : "circle").accessibilityHidden(true)
+                            Text(verbatim: row.title).desktopUIFont(.body)
+                                .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                        }.frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
+                    }
+                    .buttonStyle(.desktopFlat)
+                    .accessibilityIdentifier("component-template-row-\(row.position)")
+                    .accessibilityAddTraits(active ? .isSelected : [])
+                    .disabled(!controls.source.create)
+                }
+                if let next = list.next {
+                    Text(verbatim: (copy?.message("ui.template_next") ?? "Next offset") + " · \(next)")
+                        .desktopUIFont(.callout).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+}
+
+struct IWorkTemplateField: View {
+    let title: String
+    let controls: IWorkTemplateControls
+    @Environment(\.componentMessages) private var copy
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(verbatim: title).desktopUIFont(.callout, weight: .medium).foregroundStyle(.secondary)
+            if controls.choice.source == controls.source, let row = controls.choice.selected {
+                Label { Text(verbatim: row.title).fixedSize(horizontal: false, vertical: true) }
+                    icon: { Image(systemName: "checkmark.circle") }
+                    .desktopUIFont(.body)
+                    .accessibilityAddTraits(.isSelected)
+                Button(copy?.message("ui.template_clear") ?? "Clear selection") { controls.select(nil) }
+                    .buttonStyle(.desktopFlat).accessibilityIdentifier("component-template-clear")
+            } else {
+                Text(verbatim: copy?.message("ui.template_default") ?? "Default").desktopUIFont(.body)
+            }
+        }
+        .accessibilityElement(children: .contain)
+    }
+}
