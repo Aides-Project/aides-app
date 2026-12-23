@@ -52,8 +52,8 @@ enum OutlookOAuth {
                 guard Set(granted).count == granted.count else { throw ComponentAdapterError.denied }
                 return Set(granted).union(["openid","offline_access"])
             }, verify:{ proof in
-                let tenant = try await tenant(proof, audience:id)
-                guard proof.subject.hasPrefix(tenant + ":") else { throw ComponentAdapterError.denied }
+                let (tenant,object) = try await identity(proof,audience:id)
+                guard proof.subject == "oauth" || proof.subject.hasPrefix(tenant + ":") else { throw ComponentAdapterError.denied }
                 let endpoint = try ServiceEndpoint(official:origin + "/v1.0")
                 var headers = prefer
                 headers["Authorization"] = "Bearer " + proof.access
@@ -61,7 +61,10 @@ enum OutlookOAuth {
                     url:endpoint.url(segments:["me"], query:[.init(name:"$select",value:"id")]),
                     method:"GET", headers:headers, limit:16384, beforeWrite:proof.check)
                 let user = try json(response).field("id")
-                guard user.wholeMatch(of:/[A-Za-z0-9-]{1,128}/) != nil else { throw ComponentAdapterError.denied }
+                // Graph /me returns the stable object ID. If Entra also
+                // supplied oid, the two proofs must identify the same object.
+                guard user.wholeMatch(of:/[A-Za-z0-9-]{1,128}/) != nil,
+                      object == nil || object == .string(user) else { throw ComponentAdapterError.denied }
                 return tenant + ":" + user
             })
     }
@@ -76,7 +79,7 @@ enum OutlookOAuth {
 
     // Graph access tokens are opaque. Validate the ID token issued alongside
     // the access token, with signing certificates from the fixed Entra JWKS.
-    private static func tenant(_ proof: OAuthProof, audience: String) async throws -> String {
+    private static func identity(_ proof: OAuthProof, audience: String) async throws -> (String,CJ?) {
         let denied = ComponentAdapterError.denied
         let parts = try proof.response.field("id_token").components(separatedBy:".")
         func decode(_ text: String) throws -> Data {
@@ -86,9 +89,9 @@ enum OutlookOAuth {
             else { throw denied }
             return bytes
         }
-        guard parts.count == 3, let head = try? JSONDecoder().decode(CJ.self,from:decode(parts[0])),
+        guard parts.count == 3, let head = try? ComponentJSONDocument.decode(decode(parts[0]),path:"header"),
               head["alg"] == .string("RS256"), head["crit"] == nil, let kid = head["kid"]?.stringValue,
-              let body = try? JSONDecoder().decode(CJ.self,from:decode(parts[1])),
+              let body = try? ComponentJSONDocument.decode(decode(parts[1]),path:"claims"),
               let tid = body["tid"]?.stringValue, UUID(uuidString:tid)?.uuidString.lowercased() == tid,
               body["iss"] == .string(login + "/" + tid + "/v2.0"), body["aud"] == .string(audience),
               body["ver"] == .string("2.0"), body["sub"]?.stringValue?.isEmpty == false,
@@ -108,6 +111,6 @@ enum OutlookOAuth {
               SecKeyVerifySignature(publicKey,.rsaSignatureMessagePKCS1v15SHA256,
                 Data((parts[0] + "." + parts[1]).utf8) as CFData,try decode(parts[2]) as CFData,nil)
         else { throw denied }
-        return tid
+        return (tid,body["oid"])
     }
 }

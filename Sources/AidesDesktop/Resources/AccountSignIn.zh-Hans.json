@@ -1,0 +1,8 @@
+{
+  "Workspace account": "工作区账户",
+  "Add another account": "添加其他账户",
+  "Sign in with the selected account. This service gets only the permissions you choose below.": "请在浏览器登录所选账户。此服务只会获得下方勾选的权限。",
+  "The browser account did not match your selection. Sign in with the selected account or choose Add another account.": "浏览器中的账户与所选账户不符。请登录所选账户，或选择“添加其他账户”。",
+  "Sign in with the account for connection [[1]]. Review its permissions before continuing.": "请使用连接 [[1]] 原有的账户登录。继续前请核对权限。",
+  "Aides will verify your Microsoft account after sign-in.": "登录后，Aides 会核验你的 Microsoft 账户。"
+}

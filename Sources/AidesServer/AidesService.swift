@@ -64,6 +64,7 @@ struct AidesService: Sendable {
         }
         try await ComponentRegistry(workspace: host.directory).bootstrap(store)
         try HostAccountVault(host:host).reconcile(await store.snapshot())
+        try await OAuthCoordinator.current.backfillIdentities(store:store,host:host)
         try await localModels.restoreProfiles()
         let snapshot = await store.snapshot()
         if let selection = snapshot.operationReviewer {

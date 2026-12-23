@@ -536,7 +536,9 @@ extension OperationGateway {
     /// OAuth registration is only reachable from the verified callback. The
     /// public manage route always calls this method without an OAuth secret.
     func registerHostAccount(_ p: CJ, device: UUID, service: AidesService,
-                             oauth: HostAccountSecret? = nil,
+                             login: OAuthIdentityChoice? = nil, oauth: HostAccountSecret? = nil,
+                             oauthGeneration: UUID? = nil,
+                             recovery: AccountReauthorization? = nil,
                              oauthCommit: (@Sendable (ServerState) throws -> Void)? = nil) async throws -> CJ {
         let state = await service.store.snapshot()
         let scope = try policy.page(device,in:state)
@@ -548,7 +550,7 @@ extension OperationGateway {
         else { throw Abort(.conflict) }
         let account: HostAccount
         let old: HostAccount?
-        let generation = UUID()
+        let generation = oauthGeneration ?? UUID()
         if p["action"] == .string("rotateAccount") {
             try p.fields("action revision workspaceID hostCapabilities connection secret scopes expiresAt","rotateAccount")
             let id = try p.identifier("connection")
@@ -559,10 +561,10 @@ extension OperationGateway {
             old = current
         } else {
             try p.fields("action revision workspaceID hostCapabilities installation entry name origin declaration method subject scopes endpoint privateNetwork secret expiresAt","connect")
-            account = try HostAccount(registration:p,id:UUID(),generation:generation,
+            account = try HostAccount(registration:p,id:recovery?.prior.id ?? UUID(),generation:generation,
                                       owner:HostAccount.custodian(in:state),state:state,
                                       oauth:oauth != nil,authorizedBy:device)
-            old = nil
+            old = recovery?.live == true ? recovery?.prior : nil
         }
         let secret: HostAccountSecret
         let approvedProvider: OAuthProvider?
@@ -592,11 +594,24 @@ extension OperationGateway {
                       current.components.connections[account.id] == (try old.map(CJ.encoding))
                 else { throw Abort(.conflict) }
                 try registry.verifyContents(package)
-                if old != nil {
-                    try current.requireActiveConnection(account.id)
+                if let recovery {
+                    guard let approvedProvider, oauthCommit != nil else { throw ComponentAdapterError.denied }
+                    let verified = try OAuthIdentityChoice.proof(account,secret:secret,provider:approvedProvider)
+                    try recovery.commit(account,verified:verified,in:&current)
+                } else if old != nil {
+                    guard current.accounts.links[account.id]?.paused != true,
+                          current.accounts.links[account.id].flatMap({ current.accounts.identities[$0.account] })?.paused != true
+                    else { throw ComponentAdapterError.denied }
                     current.retireAccount(account.id)
+                    current.accounts.links[account.id]?.status = .active
+                    current.accounts.links[account.id]?.generation = UUID()
+                    current.accounts.links[account.id]?.recovery = nil
                 }
                 current.components.connections[account.id] = try .encoding(account)
+                if recovery == nil, let login {
+                    guard let approvedProvider, oauthCommit != nil else { throw ComponentAdapterError.denied }
+                    try login.commit(account,secret:secret,provider:approvedProvider,in:&current)
+                }
                 try vault.stage(secret,for:account)
             }
         } catch {
@@ -605,7 +620,12 @@ extension OperationGateway {
         }
         // OAuth publication is now durable. A late cancellation or lost
         // pairing must not be reported to the coordinator as a failed commit.
-        if oauthCommit != nil { return .object(["connection":.id(account.id)]) }
+        if oauthCommit != nil {
+            // Publication switched the vault generation atomically. Interrupted
+            // removal here is retried by HostAccountVault.reconcile on startup.
+            if let old { try? vault.remove(old.generation) }
+            return .object(["connection":.id(account.id)])
+        }
         if let old { try vault.remove(old.generation) }
         let latest = await service.store.snapshot()
         guard try policy.page(device,in:latest) == scope else { throw Abort(.forbidden) }
