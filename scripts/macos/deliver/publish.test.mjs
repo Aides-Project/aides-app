@@ -137,6 +137,7 @@ function environment(t,githubOnly=false,old=githubOnly?fixture(t,'0.7.4',16,true
   }
   const store=downloads({CLOUDFLARE_ACCOUNT_ID:account,R2_ACCESS_KEY_ID:'test',R2_SECRET_ACCESS_KEY:'test'},request,async()=>{})
   const client=github('example',request,async()=>{},key)
+  state.store=store
   state.publishGitHub=input=>deliverGitHub(input,{github:client,commit})
   state.run=input=>deliver(input,{store,github:client,key,commit,save:async(...x)=>state.saved.push(x)})
   return state
@@ -371,4 +372,31 @@ test('both matching localized changelogs must be public before production writes
     assert.deepEqual(env.writes,[])
     assert.equal(env.draft,null)
   }
+})
+
+test('recover a half-promoted second update without replacing the first bridge or immutable downloads',async t=>{
+  const env=environment(t,false,fixture(t,'0.8.0',17,true))
+  const bridge=fixture(t,'0.8.1',18).input,next=fixture(t,'0.8.2',19).input
+  await env.run(bridge)
+  const savedGitHub=structuredClone(env.live)
+  env.interrupt=(url,o)=>url===origin+'latest.json' && o.method==='PUT'
+  await assert.rejects(env.run(next),/interruption/)
+  env.interrupt=undefined
+  const [savedFeed,savedRecord]=env.saved.at(-1)
+  assert.deepEqual([savedFeed.bytes,savedRecord.bytes],[bridge.xml,bridge.record])
+  const changed=await env.store.get('appcast.xml')
+  assert.deepEqual(changed.bytes,next.xml)
+  assert.deepEqual((await env.store.get('latest.json')).bytes,bridge.record)
+  // Rehearse conditional recovery only in the isolated transport.
+  await assert.rejects(env.store.put('appcast.xml',bridge.xml,savedFeed.etag),/412/)
+  await env.store.put('appcast.xml',savedFeed.bytes,changed.etag)
+  await env.store.confirm('appcast.xml',bridge.xml)
+  await env.store.confirm('latest.json',bridge.record)
+  for (const input of [bridge,next]) {
+    await env.store.confirm(input.m.version+'/'+input.m.filename,input.dmg)
+  }
+  assert.deepEqual(env.live,savedGitHub)
+  assert.equal((await env.run(bridge)).changed,false)
+  assert.equal((await env.run(next)).changed,true)
+  assert.deepEqual(env.live,savedGitHub)
 })
