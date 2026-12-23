@@ -349,6 +349,10 @@ final class ComponentClient {
             body["locale"] = .string(Locale.current.identifier(.bcp47))
         }
         let item = installations.first { $0.fieldID == binding.text("installation") }
+        if item?["hostRequirements"]?["apple"] != nil {
+            body["workspaceID"] = catalog?["workspaceID"]
+            body["project"] = project.map { .string($0.uuidString) }
+        }
         if let requirements = item?["hostRequirements"] {
             guard HostCapability.accepts(requirements,advertised:HostCapability.advertisement),
                   HostCapability.accepts(requirements,advertised:catalog?["hostCapabilities"]) else {

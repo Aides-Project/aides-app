@@ -73,6 +73,8 @@ extension AppleCapabilities {
         switch service.access {
         case .restricted, .denied:
             throw AppleFailure.unauthorized
+        case .notDetermined where !invocation.authorization:
+            throw AppleFailure.unauthorized
         case .writeOnly where !invocation.authorization:
             guard AppleRoute.resolve(profile: invocation.profile, operation: invocation.operation)?.action == "create"
             else { throw AppleFailure.unauthorized }
@@ -84,7 +86,7 @@ extension AppleCapabilities {
 
 extension AppleInvocation {
     func checkEnvelope() throws {
-        guard try JSONEncoder().encode(input).count <= 512 << 10 else { throw AppleFailure.tooLarge }
+        guard try Self.fitsInputBudget(input, profile:profile, operation:operation) else { throw AppleFailure.tooLarge }
         guard !component.isEmpty, component.utf8.count <= 256 else { throw AppleFailure.invalid }
         if authorization {
             guard operation == "selectSource", caller == "view", !mutation, resource.isEmpty,
@@ -99,7 +101,7 @@ extension AppleInvocation {
                   resource.rangeOfCharacter(from: .controlCharacters) == nil,
                   let route = AppleRoute.resolve(profile: profile, operation: operation),
                   route.callers.contains(caller), route.requiresApproval == mutation,
-                  route.accepts(input: input) else { throw AppleFailure.invalid }
+                  !mutation || approver != nil, input["resource"] == nil, route.accepts(input: input) else { throw AppleFailure.invalid }
         }
     }
 }

@@ -315,6 +315,7 @@ struct ComponentPanel: View {
     @ViewState private var waiting: ComponentJSON?
     @ViewState private var busy = false
     @ViewState private var uncertain = false
+    @ViewState private var appleWrite: AppleWriteReceipt?
     @ViewState private var showingSource = false
     @ViewState private var work: Task<Void, Never>?
     @ViewState private var fileSources: PageFileSources?
@@ -403,6 +404,9 @@ struct ComponentPanel: View {
                 Text(message).foregroundStyle(DesktopWarning()).textSelection(.enabled)
                     .id("component-status-" + binding.fieldID)
             }
+            if let appleWrite, form.result == nil, !uncertain, message == nil {
+                Label(appleWrite.message,systemImage:"checkmark.circle").foregroundStyle(.secondary)
+            }
             ForEach(mailReads.failures.keys.sorted(),id:\.self) { id in
                 Text(mailReads.failures[id] ?? "").foregroundStyle(DesktopWarning()).textSelection(.enabled)
             }
@@ -457,7 +461,7 @@ struct ComponentPanel: View {
                                   resetReceived:{ clearReceived() }, selectMessages:selectMessages, highlightedRecord:highlight,
                                   openDay:dayAction,
                                   clearReceipt:{ form.result = nil; fileReceipt = nil }, scroll:scroll, git:gitPage(page,data:data),
-                                  mailReplyMenu:mailReplyMenu,
+                                  completedAppleWrite:completedAppleWrite, mailReplyMenu:mailReplyMenu,
                                   stagedMailRow:ComponentMailProfile(rawValue:binding.text("entry"))?.sending == true
                                     ? form.stagedMailRow(page) : nil)
                     .disabled(busy || waiting != nil || uncertain)
@@ -482,7 +486,8 @@ struct ComponentPanel: View {
         .sheet(isPresented: Binding(get: { waiting != nil }, set: { if !$0 { waiting = nil } })) {
             if let approval = waiting {
                 ComponentApprovalSheet(source: label, approval: approval, waiting: $waiting,
-                                       devices: DecisionDevices.localReview(in: workspace), resolve: resolve)
+                                       devices: approval["executionDevice"] == nil ? DecisionDevices.localReview(in: workspace) :
+                                        DecisionDevices(approval).labels(in:workspace,reviewing:true), resolve: resolve)
                     .interactiveDismissDisabled()
                     .task {
                         guard let result = await client.pickup(approval, binding: binding, visible: {
@@ -491,6 +496,7 @@ struct ComponentPanel: View {
                         waiting = nil
                         if let notice = result.pickupNotice {
                             message = notice
+                            if result.text("status") == "ok" { rememberAppleWrite() }
                             uncertain = result.text("status") == "unknown"
                         } else {
                             launch { await apply(approval: approval["approval"]) { result } }
@@ -744,6 +750,7 @@ struct ComponentPanel: View {
                 fields = folders.resetSelection(in:fields)
             }
         }
+        if fields != previous, appleWrite?.blockedAction != nil { appleWrite = nil }
         form.fields = fields
         guard mailSources == nil, let page, let fileSources else { return }
         let changed = fileSources.changed(from:previous,to:fields)
@@ -953,6 +960,7 @@ struct ComponentPanel: View {
         data = [:]
         offers = [:]
         form = ComponentActionForm()
+        appleWrite = nil
         standaloneWriter = nil
         rss = nil
         page = nil
@@ -1044,8 +1052,17 @@ struct ComponentPanel: View {
         return response.updating("data",value.updating("preview",nil).updating("transfer",nil))
     }
 
+    private var completedAppleWrite: String? { appleWrite?.blockedAction }
+
+    private func rememberAppleWrite() {
+        guard let id = form.actionID, let action = page?.action(id),
+              let operation = client.nativeHostOperation(action,page:binding) else { return }
+        appleWrite = AppleWriteReceipt(form,operation:operation,confirmed:true)
+    }
+
     private func perform(_ id: String, row: ComponentJSON) {
-        guard !uncertain, !busy, waiting == nil, let action = page?.action(id),
+        guard !uncertain, !busy, waiting == nil, row != .null || completedAppleWrite != id,
+              let action = page?.action(id),
               (inbox ?? standaloneWriter)?.operations.contains(action.text("operation")) != false else { return }
         let fields = form.fields, epoch = client.epoch
         launch {
@@ -1056,6 +1073,7 @@ struct ComponentPanel: View {
                 if route == .save { saveReceipt = nil }
             }
             fileReceipt = nil
+            appleWrite = nil
             await apply { try await invoke(action, row: row, readOnly: false) }
         }
     }
@@ -1168,6 +1186,7 @@ struct ComponentPanel: View {
                         form.fields = git.clearSelections(after:action,output:output,page:page,fields:form.fields)
                     }
                     form.result = response["data"]
+                    rememberAppleWrite()
                 }
                 // Loading an editor or staging an attachment changes only its
                 // local fields. Do not replace source rows or handles under it.
@@ -1209,7 +1228,8 @@ struct ComponentPanel: View {
                 client.activityChanged()
                 let status = await client.confirmedStatus(of: approval, for: binding)
                 if status == "ok", inbox == nil || form.actionID.flatMap(InboxAttachmentAction.init(rawValue:)) == nil {
-                    message = L10n.text("Completed")
+                    if epoch == client.epoch, client.bindings.contains(binding) { rememberAppleWrite() }
+                    if appleWrite == nil { message = L10n.text("Completed") }
                     return
                 }
                 if status != "failed" && status != "denied" {
@@ -1233,6 +1253,12 @@ struct ComponentPanel: View {
     }
 
     private func process(_ response: ComponentJSON) throws -> Bool {
+        if let notice = response.appleGatewayNotice {
+            uncertain = response.text("status") == "unknown"
+            form.result = nil
+            message = notice
+            return false
+        }
         switch response.text("status") {
         case "ok", "success", "empty": return true
         case "waiting" where !response.text("approval").isEmpty && !response.text("summary").isEmpty:

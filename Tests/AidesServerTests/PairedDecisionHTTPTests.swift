@@ -6,7 +6,7 @@ import Testing
 import Vapor
 @testable import AidesServer
 
-private actor DecisionPeer {
+actor DecisionPeer {
     private let port: Int
     private let child = Process()
     private let input = Pipe()
@@ -52,7 +52,7 @@ private actor DecisionPeer {
 }
 
 struct PairedDecisionHTTPTests {
-    private func exchange(_ service:AidesService, body:(DecisionPeer,DecisionPeer,UUID,UUID) async throws -> Void) async throws {
+    func exchange(_ service:AidesService, body:(DecisionPeer,DecisionPeer,UUID,UUID) async throws -> Void) async throws {
         let app = try await Application.make(.testing)
         configureRoutes(app,service:service)
         do {
