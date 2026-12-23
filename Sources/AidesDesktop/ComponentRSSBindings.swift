@@ -103,6 +103,7 @@ struct RSSUnsubscribe: View {
     let client: ComponentClient
     let connector: ComponentJSON
     var datasetRevision: Int?
+    var retainHistory: Bool?
     @Binding var error: String?
     @ViewState private var choice: RSSRemoval?
     @ViewState private var destructive: RSSRemoval?
@@ -119,8 +120,7 @@ struct RSSUnsubscribe: View {
             }
             Button(L10n.text("Cancel"),role:.cancel) {}
         } message: { request in
-            Text(verbatim:request.source + "\n" + L10n.text("This revokes the connector and removes its refresh schedules. Other feeds stay connected.") +
-                (request.erase == nil ? "\n" + L10n.text("History is retained. Deletion needs an active, unshared feed with both delete permissions and managed writes.") : ""))
+            Text(verbatim:summary(request))
         }
         .alert(L10n.text("Permanently delete this feed’s history?"),
             isPresented:presenting($destructive),presenting:destructive) { request in
@@ -129,6 +129,17 @@ struct RSSUnsubscribe: View {
         } message: { request in
             Text(verbatim:[request.source,request.datasetName ?? "",L10n.text("This removes this feed’s group, reading history and favorites from the selected dataset. You cannot undo this.")].joined(separator:"\n"))
         }
+    }
+
+    private func summary(_ request: RSSRemoval) -> String {
+        var lines = [request.source, L10n.text("This revokes the connector and removes its refresh schedules. Other feeds stay connected.")]
+        if request.erase == nil {
+            lines.append(L10n.text("History is retained. Deletion needs an active, unshared feed with both delete permissions and managed writes."))
+        } else if let retainHistory {
+            lines.append(retainHistory ? L10n.text("You chose to keep this feed’s history.") :
+                L10n.text("You chose to remove this feed’s history. Confirm deletion separately to do so."))
+        }
+        return lines.joined(separator:"\n")
     }
 
     private func presenting(_ item: Binding<RSSRemoval?>) -> Binding<Bool> {
