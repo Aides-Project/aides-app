@@ -45,14 +45,15 @@ enum WebDAVService: ServiceAdapter {
 
     static func execute(_ session: ServiceSession) async throws -> CJ {
         let client = try WebDAVClient(session)
+        let output: CJ
         do {
             switch session.route.operation {
-            case "capabilities": return try await client.capabilities()
-            case "browse", "inspect": return try await client.list()
-            case "download": return try await client.download()
-            case "upload","replace": return try await client.upload()
-            case "move","copy","mkdir": return try await client.change()
-            case "refresh","snapshot": return try await client.snapshot()
+            case "capabilities": output = try await client.capabilities()
+            case "browse", "inspect": output = try await client.list()
+            case "download": output = try await client.download()
+            case "upload","replace": output = try await client.upload()
+            case "move","copy","mkdir": output = try await client.change()
+            case "refresh","snapshot": output = try await client.snapshot()
             default: throw ComponentAdapterError.denied
             }
         } catch let failure as WebDAVFailure where !session.possibleMutation && session.route.action == "read" {
@@ -61,8 +62,17 @@ enum WebDAVService: ServiceAdapter {
             var fields = client.result(failure.status == "unavailable" && session.route.operation == "inspect"
                 ? "empty" : failure.status)
             fields["retryAfter"] = failure.retryAfter.map(CJ.int)
-            return .object(fields)
+            output = .object(fields)
+        } catch let failure as ServiceTransportError where session.route.action == "read" &&
+                     (failure == .timeout || failure == .connection) {
+            output = .object(client.result("unavailable"))
         }
+        guard session.request.caller == "view", var fields = output.objectValue else { return output }
+        // Render a status row even when the directory or the result is empty.
+        // No descriptor, opaque file handle or nested row is copied here.
+        let keys: Set<String> = ["status","source","path","asOf","methods","retryAfter","digest","stale","next"]
+        fields["summary"] = .array([.object(fields.filter { keys.contains($0.key) })])
+        return .object(fields)
     }
 }
 
