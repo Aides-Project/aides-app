@@ -29,7 +29,7 @@ struct AppleFileIdentity: Equatable, Codable, Sendable {
     let ubiquitous: Bool
     let mounted: Bool
 
-    static func read(_ url: URL, parent: AppleFileIdentity? = nil) throws -> Self {
+    static func read(_ url: URL, parent: AppleFileIdentity? = nil, keynote: KeynoteDestination? = nil) throws -> Self {
         guard url.isFileURL, url.host(percentEncoded: false)?.isEmpty != false,
               FileAction.leaf(url.lastPathComponent), url.path.hasPrefix("/"),
               !url.path.contains("\0"), !url.pathComponents.contains(".."),
@@ -39,7 +39,9 @@ struct AppleFileIdentity: Equatable, Codable, Sendable {
         // Never read content, follow a link (including ancestor links), activate
         // a FIFO, or implicitly open a cloud-only document to obtain metadata.
         do {
-            try ComponentFilePin.validate(url.lastPathComponent)
+            if let keynote {
+                guard parent == nil, keynote.name == url.lastPathComponent else { throw AppleFailure.invalid }
+            } else { try ComponentFilePin.validate(url.lastPathComponent) }
             return try DeviceFileSnapshot.withoutHydration {
                 try ChatAttachmentFiles.withDirectory(in: url.deletingLastPathComponent()) { fd in
                     try inspect(url, at: fd, parent: parent)
@@ -129,7 +131,7 @@ struct AppleFileChain: Sendable, Equatable {
         }
     }
 
-    private static func authorize(_ root: URL, protected: [String]) throws {
+    static func authorize(_ root: URL, protected: [String]) throws {
         func canonical(_ url: URL) -> String {
             var path = url.standardizedFileURL.resolvingSymlinksInPath().path.lowercased()
             let data = "/system/volumes/data"
