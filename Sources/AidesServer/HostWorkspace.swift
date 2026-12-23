@@ -63,7 +63,7 @@ struct HostWorkspace {
         defer { close(pinned) }
         guard fstat(pinned,&current) == 0, current.st_dev == root.st_dev, current.st_ino == root.st_ino,
               let state = try StateStore<ServerState>.readExisting(directory:directory),
-              let id = state.workspaceID, state.schemaVersion == 3,
+              let id = state.workspaceID, state.schemaVersion == ServerState.currentSchema,
               !idle || (!state.runs.contains(where: { $0.status == .running }) &&
                         !state.components.rules.values.contains(where:{ $0["status"]?.text == "running" }) &&
                         !state.components.receipts.values.contains(where:{ $0["status"]?.text == "dispatching" }) &&

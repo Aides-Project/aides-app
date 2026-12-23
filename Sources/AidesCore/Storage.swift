@@ -42,6 +42,12 @@ struct StoreWriteTraffic: Sendable, Equatable {
     var privateRowsChanged = 0
 }
 
+/// Complete derived workspace indexes on the value that will be persisted.
+/// Called after the mutation closure, before publishing either memory or disk.
+package protocol WorkspaceCommit {
+    mutating func prepareWorkspaceCommit()
+}
+
 public actor StateStore<State: Codable & Sendable> {
     public typealias Validate = @Sendable (inout State) throws -> Void
 
@@ -51,6 +57,13 @@ public actor StateStore<State: Codable & Sendable> {
     private(set) var measuredWrites: StoreWriteTraffic?
 
     func beginMeasuringWrites() { measuredWrites = StoreWriteTraffic() }
+
+    private static func prepare(_ state: inout State) throws {
+        guard var workspace = state as? any WorkspaceCommit else { return }
+        workspace.prepareWorkspaceCommit()
+        guard let updated = workspace as? State else { throw StorageError("Invalid workspace commit.") }
+        state = updated
+    }
 
     public init(directory: URL, defaultState: @autoclosure () -> State) throws {
         try FileManager.default.createDirectory(
@@ -82,7 +95,8 @@ public actor StateStore<State: Codable & Sendable> {
                 }
                 let tx = StoreTransaction(database)
                 defer { tx.close() }
-                let initial = defaultState()
+                var initial = defaultState()
+                try Self.prepare(&initial)
                 _ = try Self.save(initial, on: database)
                 var ignored: StoreWriteTraffic?
                 try Self.writeRows(initial, previous: nil, on: database, traffic: &ignored)
@@ -124,6 +138,7 @@ public actor StateStore<State: Codable & Sendable> {
     ) throws -> Result {
         var updated = state
         let result = try change(&updated)
+        try Self.prepare(&updated)
         var traffic = measuredWrites
         try Self.withDatabase(at: url) { database in
             try Self.execute("PRAGMA synchronous=FULL", on: database)

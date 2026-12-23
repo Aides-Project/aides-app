@@ -28,6 +28,7 @@ extension HostRequest {
     func account() async throws -> HostAccount {
         try await check()
         let state = await store.snapshot()
+        try checkConnectionLease(in: state)
         guard let declaration = operation["connection"], let id = settings["connection"]?.uuid,
               let row = state.components.connections[id],
               state.components.settings[binding.id] == settings,
@@ -80,6 +81,9 @@ extension ServerState {
     /// custody only. The actual service must still validate the remote grant.
     func accountStatus(_ id: UUID, host: Host, device: UUID, provider: OAuthProvider?) throws -> CJ {
         guard let row = components.connections[id], row["id"]?.uuid == id else { throw ComponentAdapterError.denied }
+        guard accountState(id) == .active else {
+            return .object(["status":.string(accountState(id).rawValue), "canRotate":.bool(false)])
+        }
         let vault = HostAccountVault(host:host)
         let status: String
         let canRotate: Bool
@@ -123,6 +127,11 @@ extension ServerState {
     }
 
     func checkConnection(_ row: CJ, id: UUID, operation: CJ, definition: CJ) throws {
+        if operation["execution"]?["capability"] == .string("account") {
+            _ = try connectionEpoch(id)
+        } else {
+            try requireActiveConnection(id)
+        }
         guard let declaration = operation["connection"] else { return }
         let host = operation["execution"]?["adapter"] == .string("host")
         if row["generation"] == nil && !host {

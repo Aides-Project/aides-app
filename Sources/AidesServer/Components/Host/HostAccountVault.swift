@@ -63,6 +63,7 @@ struct HostAccountVault: Sendable {
     }
 
     func httpKey(for id: UUID, in state: ServerState) throws -> String {
+        try state.requireActiveConnection(id)
         guard let row = state.components.connections[id], row["id"]?.uuid == id, row["generation"] == nil,
               row["method"] == nil else { throw ComponentAdapterError.denied }
         try state.checkHTTPAccount(row)
@@ -110,6 +111,7 @@ struct HostAccountVault: Sendable {
                  store: StateStore<ServerState>,
                  validate: (@Sendable (ServerState) throws -> Void)? = nil) async throws {
         try await store.inspect { state,_ in
+            try state.requireActiveConnection(account.id)
             try account.validateOwner(in:state)
             guard account.method == "oauth", state.components.connections[account.id] == (try CJ.encoding(account)),
                   try read(account).version == expected else { throw ComponentAdapterError.denied }
