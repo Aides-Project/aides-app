@@ -29,6 +29,11 @@ struct AccountRetirementTests {
                 state.accounts.links[second.id]?.account = id
                 return id
             }
+            let dispatch = UUID()
+            try await f.service.store.update {
+                $0.components.receipts[dispatch] = .object(["binding":.id(first.id), "page":.id(page.id),
+                    "status":.string("dispatching"), "payload":.string("sensitive")])
+            }
             let scope: [String:CJ] = ["account":.id(identity), "workspaceID":.id(account.workspace)]
             var request = scope
             request["connections"] = .array([.id(account.id)])
@@ -52,6 +57,9 @@ struct AccountRetirementTests {
             let state = await f.service.store.snapshot()
             #expect(state.accountState(account.id) == .disconnected)
             #expect(state.recoveryBindings(account.id) == [first.id,other.id])
+            #expect(state.components.receipts[dispatch]?["status"] == .string("unknown"))
+            #expect(state.components.receipts[dispatch]?["payload"] == nil)
+            #expect(state.bindings?.first { $0.id == page.id }?.version == page.version + 1)
             #expect(state.components.connections[account.id] == nil)
             #expect(state.bindings?.first { $0.id == first.id }?.enabled == false)
             #expect(state.components.rules.values.first?["status"] == .string("revoked"))

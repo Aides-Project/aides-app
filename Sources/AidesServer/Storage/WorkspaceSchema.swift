@@ -98,6 +98,7 @@ extension ServerState: WorkspaceMigration {
         if prototype { try result.quarantinePrototype() }
         // Old hosts reject version 4. They cannot discard pause or revocation
         // state by opening this database and writing an earlier schema.
+        result.indexLegacyMailScopes()
         try result.migrateAccounts()
         return try AppJSON.encoder().encode(result)
     }

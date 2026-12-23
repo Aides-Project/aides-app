@@ -154,6 +154,10 @@ extension AccountContentTests {
         let settings = CJ.object(["connection":.id(drive.connection),"resources":.array([.string("restricted folder")]),
                                   "configuration":.object(["root":.string("restricted folder")])])
         state.components.settings[drive.binding.id] = settings
+        state.components.settings[other.binding.id] = .object(["connection":.id(other.connection),"resources":.array([.string("folder")])])
+        let ids: Set<UUID> = [drive.connection,other.connection]
+        #expect(try state.accountCleanupImpact(ids,removing:false)["resourceSelections"] == .int(1))
+        #expect(try state.accountCleanupImpact(ids,removing:true)["resourceSelections"] == .int(2))
         state.retireAccount(drive.connection)
         drive.expectPurged(state)
         #expect(state.components.settings[drive.binding.id] == .object(["connection":.id(drive.connection)]))
@@ -206,3 +210,91 @@ extension AccountContentTests {
         other.expectRetained(reopened)
     }
 }
+
+extension AccountContentTests {
+    @Test func migrationKeepsOnlyProvableOwnershipAndReleasesItAtUninstall() throws {
+        var state = ServerState()
+        let first = try Fixture(&state,service:"imap")
+        let other = try Fixture(&state,service:"imap")
+        let orphan = UUID()
+        state.components.mail?.drafts[orphan] = .init(scope:"unprovable",revision:UUID(),modified:.now,fields:[:])
+        var payload = try #require(try JSONSerialization.jsonObject(with:AppJSON.encoder().encode(state)) as? [String:Any])
+        payload["schemaVersion"] = 3
+        payload["accounts"] = nil
+        let legacy = try JSONSerialization.data(withJSONObject:payload)
+        let migrated = try #require(try ServerState.migrate(legacy,rows:[:]))
+        var updated = try AppJSON.decoder().decode(ServerState.self,from:migrated)
+        #expect(updated.components.mail?.owners?[first.scope]?.binding == first.binding.id)
+        #expect(updated.components.mail?.owners?[other.scope]?.connection == other.connection)
+        #expect(updated.components.mail?.owners?["unprovable"] == nil)
+        #expect(try ServerState.migrate(migrated,rows:[:]) == nil)
+        let identity = try #require(updated.accounts.links[first.connection]?.account)
+        updated.accounts.links[other.connection]?.account = identity
+        updated.accounts.links[first.connection]?.status = .disconnected
+        updated.accounts.links[first.connection]?.recovery = .object(["row":try #require(updated.components.connections[first.connection])])
+        updated.components.connections[first.connection] = nil
+        updated.reconcileAccounts()
+        updated.uninstallComponent(first.installation.uuidString)
+        #expect(updated.accounts.links[first.connection] == nil)
+        #expect(updated.accounts.links[other.connection]?.account == identity)
+        #expect(updated.accounts.identities[identity] != nil)
+        #expect(updated.components.mail?.drafts[orphan] != nil)
+        try updated.validateAccounts()
+        first.expectPurged(updated)
+        other.expectRetained(updated)
+    }
+}
+
+#if DEBUG
+extension AccountContentTests {
+    @Test func suspendAndResumePreserveDraftButRejectStaleWrite() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let fixture = try await AccountFixture(root)
+        let principal = try await fixture.connect()
+        let (binding, _) = try await fixture.bind(principal,in:fixture.area)
+        let store = fixture.service.store
+        let initial = await store.snapshot()
+        let account = try #require(initial.accounts.links[principal.id]?.account)
+        let settings = try #require(initial.components.settings[binding.id])
+        let input = SMTPMessageTests.input(["local":.string(""),"revision":.string("")])
+        let route = ServiceRoute(profile:"main",operation:"localdraft",action:"create",origin:principal.origin,
+            endpoint:.specialized,methods:["token"],scopes:["mail.draft"],callers:["view"],inputs:[])
+        func session(_ state: ServerState) throws -> ServiceSession {
+            var request = HostRequest(input:input,operation:.object(["connection":.string("main")]),
+                execution:.object([:]),settings:settings,action:"create",capability:"service",caller:"view",profile:"main",
+                binding:binding,device:fixture.remote.id,id:UUID(),target:principal.owner,directory:nil,
+                host:fixture.service.host,store:store,selector:nil,localModel:nil,conditional:nil,check:{},credential:{nil})
+            request.accountLease = try state.connectionLease(principal.id)
+            return ServiceSession(request,route:route,transport:.init(),account:principal,endpoint:nil)
+        }
+        let before = try session(initial)
+        let scope = try MailStorage.scope(before)
+        try await store.update { state in
+            state.components.receipts[before.request.id] = .object(["status":.string("dispatching"),"binding":.id(binding.id)])
+        }
+        let saved = try await MailStorage.offline(before)
+        let draft = try saved.identifier("local")
+        let old = await store.snapshot()
+        #expect(old.components.mail?.owners?[scope]?.connection == principal.id)
+        func pause(_ active: Bool) async throws {
+            _ = try await fixture.manage("pauseAccount",["workspaceID":.id(principal.workspace),
+                "account":.id(account),"paused":.bool(active)],as:fixture.remote.id)
+        }
+        try await pause(true)
+        let suspended = await store.snapshot()
+        #expect(suspended.components.mail?.drafts[draft]?.scope == scope)
+        #expect(throws:(any Error).self) { _ = try MailStorage.validateGrant(before,in:suspended) }
+        try await pause(false)
+        let resumed = await store.snapshot()
+        #expect(resumed.components.mail?.drafts[draft]?.scope == scope)
+        #expect(throws:(any Error).self) { _ = try MailStorage.validateGrant(before,in:resumed) }
+        let fresh = try session(resumed)
+        #expect(try MailStorage.validateGrant(fresh,in:resumed).connection == principal.id)
+        await #expect(throws:(any Error).self) {
+            try await MailStorage.remember(.init(scope:scope,origin:nil,digest:"late"),key:"late",session:before)
+        }
+        #expect(await store.snapshot().components.mail?.remote["late"] == nil)
+    }
+}
+#endif

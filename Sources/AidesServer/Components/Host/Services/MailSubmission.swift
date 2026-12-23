@@ -27,6 +27,7 @@ struct MailSubmission: Codable, Sendable {
     func reserve(_ request: HostRequest) async throws -> Self {
         try await request.check()
         return try await request.store.update { state in
+            try request.checkConnectionLease(in:state)
             guard var storage = state.components.mail,
                   state.components.receipts[operation]?["status"] == .string("dispatching"),
                   storage.remote[key]?.scope == scope,
@@ -38,7 +39,11 @@ struct MailSubmission: Codable, Sendable {
             // Workspace date encoding may truncate to seconds. Preserve
             // dispatch order across restarts and concurrent client calls.
             var reserved = self
-            reserved.sequence = storage.submissions.count + 1
+            // Purging a different account can leave holes. Never reuse an
+            // ordering number and accidentally reconcile an older operation.
+            let last = storage.submissions.values.map(\.sequence).max() ?? 0
+            guard last < Int.max else { throw ComponentAdapterError.limit }
+            reserved.sequence = last + 1
             storage.submissions[operation] = reserved
             state.components.mail = storage
             return reserved
@@ -47,6 +52,7 @@ struct MailSubmission: Codable, Sendable {
 
     func record(_ request: HostRequest) async throws -> CJ {
         try await request.store.update { state in
+            try request.checkConnectionLease(in:state)
             guard let prior = state.components.mail?.submissions[operation], prior.scope == scope,
                   prior.key == key else { throw ComponentAdapterError.conflict }
             guard !["verified","rejected"].contains(prior.status),
