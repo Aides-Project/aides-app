@@ -177,6 +177,86 @@ struct OAuthGrantTests {
         }
     }
 
+    @Test(arguments:["renamed","interrupted","withdrawn"])
+    func signedWorkspaceRefresh(_ scenario: String) async throws {
+        try await fixture { root,transport in
+            let f = try await ComponentUpdateTests.Fixture()
+            defer { f.dispose() }
+            let signer = OAuthDeliveryTests.Signer()
+            let service = f.service
+            let store = service.store
+            let workspace = try #require(await store.snapshot().workspaceID)
+            let device = f.device.id
+            let remote = PairedDevice(name:"Other")
+            try await store.update { state in
+                state.app.devices.append(remote)
+                var profile = DeviceProfile(device,alias:"Host",enabled:false)
+                profile.verifiedHost = true
+                state.devices = DeviceBoard()
+                state.devices?.host = device
+                state.devices?.profiles = [profile]
+            }
+            let package = try await OAuthChannelTests.install(signer,service:service,device:device)
+            let example = Example(workspace:workspace,installation:try #require(package.installation),owner:device)
+            let account = try example.account("trusted-user")
+            let vault = HostAccountVault(host:service.host)
+            let coordinator = OAuthCoordinator(transport:transport)
+            let grant = try await example.authorize(root,transport,scenario == "interrupted" ? "slow" : "normal")
+            let state = await store.snapshot()
+            let provider = try #require(await coordinator.profile(for:account,in:state))
+            #expect(provider.accepts(grant,for:account))
+            #expect(OAuthProvider.requiresStandard(entry:"alias",declaration:"alias",origin:"https://elsewhere.example",
+                endpoint:"https://API.Example.Com.:8443/other",in:state))
+            try await store.update { state in
+                state.components.connections[account.id] = try CJ.encoding(account)
+                try vault.stage(grant,for:account)
+            }
+            @Sendable func credential() async throws -> HostAccountSecret {
+                try await coordinator.credential(account,host:service.host,store:store,check:{})
+            }
+            if scenario == "renamed" {
+                try await store.acceptOAuthSnapshot(signer.document(2,fields:["name":.string("Updated")]),
+                                                    keys:signer.keys,workspace:workspace)
+                try await withThrowingTaskGroup(of:UUID.self) { group in
+                    for _ in 0..<12 { group.addTask { try await credential().version } }
+                    var versions = Set<UUID>()
+                    for try await result in group { versions.insert(result) }
+                    #expect(versions.count == 1 && !versions.contains(grant.version))
+                }
+                #expect(try String(contentsOf:root.appending(path:"count"),encoding:.utf8) == "1")
+            } else {
+                let pending = Task { if scenario == "interrupted" { _ = try await credential() } }
+                if scenario == "interrupted" {
+                    for _ in 0..<500 where !FileManager.default.fileExists(atPath:root.appending(path:"count").path) {
+                        try await Task.sleep(for:.milliseconds(10))
+                    }
+                    #expect(try String(contentsOf:root.appending(path:"count"),encoding:.utf8) == "1")
+                }
+                try await store.acceptOAuthSnapshot(signer.document(2,fields:["status":.string("withdrawn")]),
+                                                    keys:signer.keys,workspace:workspace)
+                #expect(await coordinator.profile(for:account,in:await store.snapshot()) == nil)
+                #expect(OAuthProvider.requiresStandard(entry:"demo",declaration:"demo",origin:account.origin,in:state))
+                if scenario == "interrupted" {
+                    await #expect(throws:(any Error).self) { try await pending.value }
+                    #expect(try String(contentsOf:root.appending(path:"revoke"),encoding:.utf8) == "latest")
+                    #expect(try String(contentsOf:root.appending(path:"identity"),encoding:.utf8) == "1")
+                }
+                try await store.acceptOAuthSnapshot(signer.document(3),keys:signer.keys,workspace:workspace)
+                await #expect(throws:(any Error).self) { try await credential() }
+                if scenario == "withdrawn" {
+                    #expect(!FileManager.default.fileExists(atPath:root.appending(path:"count").path))
+                }
+            }
+            let revision = await store.snapshot().contextRevision ?? 0
+            let receipt = try await coordinator.disconnect(account,device:remote.id,service:service,revision:revision)
+            #expect(receipt["local"] == .string("disconnected"))
+            #expect(receipt["provider"] == .string(scenario == "renamed" ? "accepted" : "unconfirmed"))
+            #expect(await store.snapshot().components.connections[account.id] == nil)
+            #expect(throws:ComponentAdapterError.self) { try vault.read(account) }
+            await #expect(throws:(any Error).self) { try await credential() }
+        }
+    }
+
     @Test func decodeLegacyVault() throws {
         let data = Data(#"{"client":"legacy","profile":"original"}"#.utf8)
         let old = try JSONDecoder().decode(OAuthRegistration.self,from:data)
