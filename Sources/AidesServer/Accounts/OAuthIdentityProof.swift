@@ -1,0 +1,71 @@
+import AidesCore
+import Foundation
+
+/// A hint for a future sign-in, never a grant. No raw subject, access token,
+/// email, dynamic client registration or scope is copied into an identity.
+struct OAuthIdentityChoice: Sendable {
+    static func proof(_ account: HostAccount, secret: HostAccountSecret, provider: OAuthProvider) throws -> CJ? {
+        guard account.method == "oauth", account.entry == provider.id,
+              provider.accepts(secret,for:account), let namespace = provider.identityNamespace else { return nil }
+        return try namespace.proof(subject:account.subject, workspace:account.workspace)
+    }
+}
+
+struct OAuthIdentityNamespace: Equatable, Sendable {
+    let provider: String
+    let domain: String
+
+    func proof(subject: String, workspace: UUID) throws -> CJ? {
+        try HostAccount.validate(subject,limit:512)
+        switch domain {
+        case "microsoft-graph":
+            let pair = subject.components(separatedBy:":")
+            guard pair.count == 2, UUID(uuidString:pair[0])?.uuidString.lowercased() == pair[0],
+                  pair[1].wholeMatch(of:/[A-Za-z0-9-]{1,128}/) != nil else { return nil }
+        case "google":
+            guard subject.wholeMatch(of:/[A-Za-z0-9_-]{1,255}/) != nil else { return nil }
+        default:
+            // A standard profile may use a human label as its lookup field.
+            // Never use an email address as a stable identity.
+            guard !subject.contains("@") else { return nil }
+        }
+        // Preserve byte identity even for Unicode canonical equivalents.
+        let digest = try TaskBasis.fingerprint([workspace.uuidString,domain,Data(subject.utf8).base64EncodedString()])
+        return .object(["v":.int(1),"domain":.string(domain),"digest":.string(digest)])
+    }
+
+    func contains(_ proof: CJ) -> Bool {
+        proof["v"] == .int(1) && proof["domain"] == .string(domain) &&
+            proof["digest"]?.stringValue?.wholeMatch(of:/[a-f0-9]{64}/) != nil
+    }
+}
+
+extension OAuthProvider {
+    /// Only adapters with reviewed identity semantics may link installations.
+    /// Profile epochs include the issuer, OAuth client, identity lookup and
+    /// permissions. In particular, a pairwise sub never crosses client IDs.
+    var identityNamespace: OAuthIdentityNamespace? {
+        if let standard {
+            guard let epoch = profileEpoch,
+                  ["sub","subject","id","userid","accountid","uuid"].contains(
+                    standard.identityField.lowercased().replacingOccurrences(of:"_",with:"")),
+                  let host = URL(string:standard.issuer)?.host else { return nil }
+            return .init(provider:host, domain:"standard-\(standard.semanticDigest)-\(epoch)")
+        }
+        guard id == declaration else { return nil }
+        switch id {
+        case "outlook","onedrive":
+            guard origin == OutlookOAuth.origin,
+                  authorizationURL == OutlookOAuth.login + "/common/oauth2/v2.0/authorize" else { return nil }
+            return .init(provider:"Microsoft",domain:"microsoft-graph")
+        case "gmail","gmailagent","googledrive":
+            guard issuer == "https://accounts.google.com",
+                  authorizationURL == "https://accounts.google.com/o/oauth2/v2/auth" else { return nil }
+            return .init(provider:"Google",domain:"google")
+        case "fastmail":
+            guard issuer == JMAPSession.origin, origin == JMAPSession.origin else { return nil }
+            return .init(provider:"Fastmail",domain:"fastmail-jmap")
+        default: return nil
+        }
+    }
+}
