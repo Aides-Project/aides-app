@@ -26,6 +26,14 @@ struct SettingsHistory {
 
     init(entry: SettingsPane) { visits = [Visit(pane: entry)] }
 
+    /// Return to the list without adding a duplicate history entry when the
+    /// current detail was opened from that list. A deep link may have no list.
+    var accountsListTarget: Departure {
+        let list = Visit(pane: .accounts)
+        if accountLocation != nil, position > 0, visits[position - 1] == list { return .revisit(position - 1) }
+        return .pane(.accounts)
+    }
+
     func target(_ direction: Direction, available: (SettingsPane) -> Bool) -> Departure? {
         var index = position + direction.rawValue
         while visits.indices.contains(index) {

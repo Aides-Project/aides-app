@@ -21,6 +21,8 @@ import Testing
         }
         let same = request(.installation(installation))
         #expect(same.choices == [a, b])
+        #expect(identity.connections(in: installation, highlighting: b.id) == [b,a,archived])
+        #expect(identity.connections(in: installation, highlighting: fork.id) == [a,b,archived])
         #expect(same.scope(selection: []) == nil)
         #expect(same.scope(selection: [a.id, fork.id]) == nil)
         #expect(same.scope(selection: [archived.id]) == nil)
