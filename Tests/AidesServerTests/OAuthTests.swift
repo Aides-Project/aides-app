@@ -205,7 +205,10 @@ extension OAuthTests {
             let (_,page) = try await x.f.bind(account,in:x.f.area)
             let (_,other) = try await x.f.bind(account,in:x.f.second)
             await #expect(throws:(any Error).self) { try await x.secret(account) }
-            #expect(await x.f.service.store.snapshot().components.connections.isEmpty)
+            let invalid = await x.f.service.store.snapshot()
+            #expect(invalid.components.connections.isEmpty)
+            #expect(invalid.accountState(account.id) == .reauthorizationRequired)
+            #expect(invalid.recoveryBindings(account.id).count == 2)
             #expect(throws:ComponentAdapterError.self) { try x.f.vault.read(account) }
             await #expect(throws:(any Error).self) { try await x.f.call(page) }
             await #expect(throws:(any Error).self) { try await x.f.call(other) }
@@ -223,6 +226,46 @@ extension OAuthTests {
             #expect(x.read("count") == "1")
             #expect(try x.f.vault.read(account).refreshPending == true)
             #expect(await reopened.store.snapshot().components.connections[account.id] != nil)
+            #expect(await reopened.store.snapshot().accountState(account.id) == .reauthorizationRequired)
+        }
+    }
+
+    @Test func preflightFailureKeepsRefreshUsable() async throws {
+        try await fixture { x in
+            let account = try await x.authorize()
+            let old = try x.f.vault.read(account)
+            let offline = OAuthCoordinator(providers:[try provider(client:.dynamic { _,_ in "sample" })],
+                transport:ServiceTransport(loopbackTestAnchor:try Data(contentsOf:x.root.appending(path:"ca.der")),port:1))
+            await #expect(throws:(any Error).self) {
+                try await offline.credential(account,host:x.f.service.host,store:x.f.service.store,check:{})
+            }
+            #expect(try x.f.vault.read(account).version == old.version)
+            #expect(await x.f.service.store.snapshot().accountState(account.id) == .active)
+            #expect(try await x.secret(account).version != old.version)
+            #expect(x.read("count") == "1")
+        }
+    }
+
+    @Test func pauseAfterRefreshClaimRejectsLateReplyAndDoesNotReplay() async throws {
+        try await fixture("slow") { x in
+            let grant = try await x.authorize()
+            let id = try #require(await x.f.service.store.snapshot().accounts.links[grant.id]?.account)
+            let task = Task { try await x.secret(grant) }
+            for _ in 0..<200 where x.read("count").isEmpty { try await Task.sleep(for:.milliseconds(10)) }
+            try #require(x.read("count") == "1")
+            let command: [String:CJ] = ["workspaceID":.id(x.workspace),"account":.id(id),"connection":.id(grant.id)]
+            _ = try await x.f.manage("pauseAccount",command.merging(["paused":.bool(true)]) { _,new in new },as:x.f.remote.id)
+            #expect(await x.f.service.store.snapshot().accountState(grant.id) == .paused)
+            await #expect(throws:(any Error).self) { try await x.secret(grant) }
+            _ = try await x.f.manage("pauseAccount",command.merging(["paused":.bool(false)]) { _,new in new })
+            await #expect(throws:(any Error).self) { try await task.value }
+            let reopened = try await AidesService(host:x.f.service.host)
+            #expect(await reopened.store.snapshot().accountState(grant.id) == .reauthorizationRequired)
+            #expect(try x.f.vault.read(grant).refreshPending == true)
+            await #expect(throws:(any Error).self) {
+                try await OAuthCoordinator.current.credential(grant,host:reopened.host,store:reopened.store,check:{})
+            }
+            #expect(x.read("count") == "1")
         }
     }
 

@@ -136,8 +136,10 @@ struct ComponentAccountDraft {
                 guard method == "oauth", MailWidgetCounter.validSelection(scopes) else { return nil }
             }
             if let profile = ComponentStorageProfile(rawValue:declaration) {
-                guard ComponentStorageProfile.connector(entry:entry,choices:choices) == profile,
-                      profile.accepts(self) else { return nil }
+                guard ComponentStorageProfile.connector(entry:entry,choices:choices) == profile else { return nil }
+                if verifiedSubject {
+                    guard profile == .onedrive, profile.allows(scopes) else { return nil }
+                } else if !profile.accepts(self) { return nil }
             }
             if method == "oauth" {
                 guard endpoint.isEmpty, !privateNetwork, !limited, Set(scopes).isSubset(of:allowedOAuthScopes) else { return nil }
@@ -173,6 +175,9 @@ struct ComponentAccountEditor: View {
     let item: ComponentJSON
     let entry: ComponentJSON
     var replacing: ComponentJSON?
+    var reauthorizeConnection: UUID?
+    var reauthorizationLabel: String?
+    @ViewState private var selectedIdentity = ComponentSignInIdentity.Target.undecided
     @ViewState private var draft = ComponentAccountDraft()
     @ViewState private var secret = ""
     @ViewState private var access: ComponentAccountAccess?
@@ -246,8 +251,16 @@ struct ComponentAccountEditor: View {
     }
     private var fields: [String:ComponentJSON]? {
         guard access != nil, !unavailable, !blockedEndpoint, !browserRequired || draft.method == "oauth" else { return nil }
-        return draft.fields(installation:item.fieldID,entry:entry.fieldID,choices:choices,replacing:replacing,
-                            allowedOAuthScopes:oauthScopes,standard:standard,verifiesIdentity:verifiesIdentity)
+        guard selectedIdentity.permits(identities),
+              var result = draft.fields(installation:item.fieldID,entry:entry.fieldID,choices:choices,replacing:replacing,
+            allowedOAuthScopes:oauthScopes,standard:standard,verifiesIdentity:verifiesIdentity),
+            ComponentSignInIdentity.attach(selectedIdentity.id,recovery:reauthorizeConnection,profile:profile,to:&result)
+        else { return nil }
+        return result
+    }
+    private var identities: [ComponentSignInIdentity] {
+        guard verifiesIdentity, replacing == nil, reauthorizeConnection == nil else { return [] }
+        return ComponentSignInIdentity.choices(profile)
     }
     private var busy: Bool { client.busy || signIn != nil || saving }
     private var workspaceID: ComponentJSON? {
@@ -272,11 +285,19 @@ struct ComponentAccountEditor: View {
 
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
-            Text(replacing == nil ? L10n.text("Connect account") : L10n.text("Replace credential")).desktopUIFont(.title2)
+            Text(reauthorizeConnection != nil ? L10n.text("Sign in again") :
+                 replacing == nil ? L10n.text("Connect account") : L10n.text("Replace credential")).desktopUIFont(.title2)
             Label(item.packageLabel, systemImage:item.componentSymbol).desktopUIFont(.caption).foregroundStyle(.secondary)
             deviceDescription.desktopUIFont(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal:false,vertical:true)
             Form {
+                if let reauthorizeConnection {
+                    let name = (reauthorizationLabel.map { $0 + " · " } ?? "") + String(reauthorizeConnection.uuidString.prefix(8))
+                    Text(L10n.text("Sign in with the account for connection \(name). Review its permissions before continuing."))
+                        .desktopUIFont(.callout).fixedSize(horizontal:false,vertical:true)
+                } else if !identities.isEmpty {
+                    ComponentSignInIdentityPicker(choices:identities,selected:$selectedIdentity)
+                }
                 if access == nil {
                     if error == nil {
                         ProgressView(L10n.text("Checking account options…")).controlSize(.small)
@@ -291,7 +312,8 @@ struct ComponentAccountEditor: View {
                     ComponentNotionAccount(replacing: replacing, draft: $draft, secret: $secret)
                     expiration
                 } else if let storage {
-                    ComponentStorageForm(profile:storage,replacing:replacing,oauthScopes:oauthScopes,draft:$draft,secret:$secret)
+                    ComponentStorageForm(profile:storage,replacing:replacing,oauthScopes:oauthScopes,draft:$draft,secret:$secret,
+                                         verifiesIdentity:verifiesIdentity)
                     if storage == .webdav { expiration }
                 } else {
                     genericAccount
@@ -335,6 +357,9 @@ struct ComponentAccountEditor: View {
             Button(L10n.text("Discard changes"), role:.destructive) { dismiss() }
         }
         .onAppear {
+            if reauthorizeConnection != nil, let reauthorizationLabel, draft.name.isEmpty {
+                draft.name = reauthorizationLabel
+            }
             if let replacing {
                 draft.scopeText = replacing.strings("scopes").joined(separator:", ")
                 draft.method = replacing.text("method")
@@ -360,6 +385,7 @@ struct ComponentAccountEditor: View {
         }
         .onChange(of:workspace.componentAccountChannel) { _,_ in
             signIn?.cancel()
+            selectedIdentity = .undecided
             secret = ""
             access = nil
             reload = UUID()
@@ -367,6 +393,15 @@ struct ComponentAccountEditor: View {
         .onChange(of:verifiesIdentity) { _,verified in
             if verified { draft.subject = ""; secret = "" }
         }
+        .onChange(of:selectedIdentity) { old,new in
+            let prior = identities.first { $0.id == old.id }?.name
+            if draft.name.isEmpty || draft.name == prior {
+                draft.name = identities.first { $0.id == new.id }?.name ?? ""
+            }
+            draft.scopeText = storage?.required ?? ""
+            error = nil
+        }
+        .onChange(of:draft.declaration) { _,_ in selectedIdentity = .undecided }
         .onChange(of:draft.subject) { _,_ in secret = "" }
         .onDisappear { signIn?.cancel(); secret = "" }
     }
@@ -430,7 +465,7 @@ struct ComponentAccountEditor: View {
                     Text(notice).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
                         .fixedSize(horizontal:false,vertical:true)
                 }
-                let issuer = profile.text("issuer")
+                let issuer = profile["issuer"]?.stringValue ?? URL(string:profile.text("authorizationURL"))?.host ?? profile.text("origin")
                 Text(L10n.text("Sign in at \(issuer). Aides uses the account name only as a label."))
                     .desktopUIFont(.callout)
             }
@@ -548,6 +583,8 @@ struct ComponentAccountEditor: View {
                 try Task.checkCancellation()
                 if authorized { dismiss() }
                 else { error = L10n.text("Authorization denied.") }
+            } catch is ComponentSignInIdentity.Mismatch {
+                error = L10n.text("The browser account did not match your selection. Sign in with the selected account or choose Add another account.")
             } catch {
                 if !Task.isCancelled { self.error = ComponentAccountAccess.Failure.message(error,browser:true) }
             }
@@ -578,9 +615,10 @@ struct ComponentAccountEditor: View {
 #if DEBUG
 extension ComponentAccountEditor {
     init(preview workspace: Workspace, client: ComponentClient, item: ComponentJSON, entry: ComponentJSON,
-         draft: ComponentAccountDraft, profiles: [ComponentJSON]) {
+         draft: ComponentAccountDraft, profiles: [ComponentJSON], identity: UUID? = nil) {
         self.init(workspace:workspace,client:client,revision:1,item:item,entry:entry)
         _draft = ViewState(initialValue:draft)
+        _selectedIdentity = ViewState(initialValue:identity.map(ComponentSignInIdentity.Target.existing) ?? .undecided)
         _access = ViewState(initialValue:ComponentAccountAccess(pairedCallbacks:true,profiles:profiles))
     }
 }

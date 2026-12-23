@@ -17,10 +17,11 @@ extension ServerState {
     /// When the provider refuses the grant, drop the live row and revoke
     /// leases just as on disconnect. An uncertain refresh instead leaves the
     /// claimed credential available solely for a subsequent revocation.
-    mutating func requireReauthorization(_ id: UUID, retired: Bool) throws {
+    mutating func requireReauthorization(_ id: UUID, retired: Bool) throws -> Set<UUID> {
         if accounts.links[id] == nil { reconcileAccounts() }
         guard var link = accounts.links[id], link.status == .active, components.connections[id] != nil
         else { throw ComponentAdapterError.conflict }
+        let operations = try stopConnectionWork([id])
         link.status = .reauthorizationRequired
         link.generation = UUID()
         accounts.links[id] = link
@@ -28,6 +29,7 @@ extension ServerState {
             try captureAccountRecovery(id)
             retireAccount(id)
         }
+        return operations
     }
 }
 
@@ -42,6 +44,8 @@ struct AccountReauthorization: Sendable {
     private let linkGeneration: UUID
     private let proof: CJ
     private let installationGeneration: UUID
+    private let impact: CJ
+    private let bindings: [AccountRecovery.Choice]?
 
     static func begin(_ p: CJ, account: HostAccount, state: ServerState) throws -> Self? {
         guard p["reauthorizeConnection"] != nil else { return nil }
@@ -60,7 +64,9 @@ struct AccountReauthorization: Sendable {
         else { throw ComponentAdapterError.denied }
         let result = Self(prior:prior,live:state.components.connections[id] != nil,
                           identity:identity.id,identityGeneration:identity.generation,linkGeneration:link.generation,
-                          proof:proof,installationGeneration:generation)
+                          proof:proof,installationGeneration:generation,
+                          impact:try state.accountCleanupImpact([id],removing:false),
+                          bindings:state.components.connections[id] == nil ? nil : try AccountRecovery(id,state:state).choices)
         try result.check(state)
         return result
     }
@@ -81,6 +87,9 @@ struct AccountReauthorization: Sendable {
 
     func commit(_ account: HostAccount, verified: CJ?, in state: inout ServerState) throws {
         try check(state)
+        guard try state.accountCleanupImpact([prior.id],removing:false) == impact,
+              try !live || AccountRecovery(prior.id,state:state).choices == bindings
+        else { throw ComponentAdapterError.conflict }
         guard verified == proof, account.id == prior.id, account.generation != prior.generation,
               account.subject.utf8.elementsEqual(prior.subject.utf8), account.method == "oauth",
               account.workspace == prior.workspace, account.owner == prior.owner,
@@ -89,6 +98,7 @@ struct AccountReauthorization: Sendable {
               account.endpoint == prior.endpoint, account.privateNetwork == prior.privateNetwork
         else { throw ComponentAdapterError.denied }
         if live {
+            try state.stopConnectionWork([account.id])
             try state.captureAccountRecovery(account.id)
             state.retireAccount(account.id)
         }
