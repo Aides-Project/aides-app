@@ -70,7 +70,7 @@ struct GitQuery: Sendable {
     }
 
     static func sensitive(_ path: String) -> Bool {
-        path.lowercased().split(separator: "/").contains { part in
+        path == "[sensitive]" || path.lowercased().split(separator: "/").contains { part in
             part.hasPrefix(".env") || part.hasPrefix("id_rsa") || part.hasPrefix("id_ed25519") ||
             ["secret","credential","password","private_key","access_token"].contains(where: part.contains) ||
             [".ssh",".aws",".npmrc",".netrc",".gnupg",".gitconfig",".kube",".pypirc"].contains(String(part)) ||
@@ -212,6 +212,8 @@ struct GitRead: Sendable {
             .object(["path":.string(kind == "sensitive" ? "[sensitive]" : path),"kind":.string(kind),"text":.string(text)])
         }
         if GitQuery.sensitive(path) { return result("sensitive") }
+        if !query.staged && query.from.isEmpty && query.to.isEmpty,
+           let size = snapshot.sizes[path], size > 1 << 20 { return result("large") }
         let flags = ["--no-color","--no-ext-diff","--no-textconv","--no-renames","--ignore-submodules=all"]
         var command = ["diff"] + flags
         var codes: Set<Int32> = [0]

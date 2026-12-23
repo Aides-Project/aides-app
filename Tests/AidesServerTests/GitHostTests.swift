@@ -179,5 +179,168 @@ struct GitHostTests {
         try repo.write(".git","gitdir: ../external")
         await #expect(throws: ComponentAdapterError.denied) { try await repo.snapshot() }
     }
+
+    @Test(arguments: ["sha1","sha256"])
+    func writesOnlyWhatWasReviewed(_ format: String) async throws {
+        let repo = try Repository(format)
+        defer { repo.remove() }
+        let client = try await repo.gateway()
+        try repo.write("seed","original")
+        try repo.git("add","seed")
+        try repo.git("commit","-m","base")
+        let base = try repo.git("rev-parse","HEAD")
+        let name = "-*.txt"
+        try repo.write(name,"initial content")
+        try repo.write("other.txt","unselected")
+        let stage: [String:CJ] = ["paths":.array([.string(name)])]
+        let commit: [String:CJ] = ["paths":.array([.string(name)]),"message":.string("selected only")]
+        let declined = UUID(), stale = UUID(), accepted = UUID(), submit = UUID()
+        _ = try await client.call("stage",stage,id:declined)
+        #expect(try await client.call("approve",id:declined,allow:false)["status"] == .string("denied"))
+        _ = try await client.call("stage",stage,id:stale)
+        try repo.write(name,"after review")
+        await #expect(throws: ComponentAdapterError.conflict) { try await client.call("approve",id:stale) }
+        #expect(try repo.git("diff","--cached","--name-only").isEmpty)
+        let review = try await client.call("stage",stage,id:accepted)
+        #expect(review["status"] == .string("waiting"))
+        #expect(review["review"]?["arguments"]?.text.contains("Synthetic <test@example.invalid>") == true)
+        #expect(review["review"]?["arguments"]?.text.contains(base) == true)
+        #expect(try await client.call("approve",id:accepted)["data"]?["status"] == .string("staged"))
+        #expect(try repo.git("diff","--cached","--name-only") == name)
+        #expect(try await client.call("diff",["path":.string(name),"staged":.bool(true)])["data"]?["text"]?.text.contains("+after review") == true)
+        let staleCommit = UUID()
+        _ = try await client.call("commit",commit,id:staleCommit)
+        try repo.git("config","user.name","Synthetic B")
+        await #expect(throws: ComponentAdapterError.conflict) { try await client.call("approve",id:staleCommit) }
+        #expect(try repo.git("rev-parse","HEAD") == base)
+        let proposal = try await client.call("commit",commit,id:submit)
+        #expect(proposal["review"]?["arguments"]?.text.contains("selected only") == true)
+        #expect(proposal["review"]?["arguments"]?.text.contains("Synthetic B") == true)
+        let completed = try await client.call("approve",id:submit)
+        #expect(completed["data"]?["status"] == .string("committed"))
+        #expect(completed["data"]?["head"] == .string(try repo.git("rev-parse","HEAD")))
+        #expect(try repo.git("rev-parse","HEAD^") == base)
+        #expect(try repo.git("show","-s","--format=%s") == "selected only")
+        #expect(try repo.git("show","-s","--format=%an") == "Synthetic B")
+        #expect(try repo.git("diff-tree","-r","--no-commit-id","--name-only","HEAD") == name)
+        #expect(try repo.git("status","--porcelain") == "?? other.txt")
+        #expect(try await client.call("commit",commit,id:submit)["status"] == .string("ok"))
+        #expect(try repo.git("rev-list","--count","HEAD") == "2")
+        try repo.git("fsck","--strict")
+    }
+
+    @Test func preservesExistingIndexAndRejectsConflictAndRevocation() async throws {
+        let repo = try Repository()
+        defer { repo.remove() }
+        let client = try await repo.gateway()
+        try repo.write("saved","untouched")
+        try repo.write("fresh","new")
+        try repo.git("add","saved")
+        let prior = try repo.git("rev-parse",":saved")
+        let stage: [String:CJ] = ["path":.string("fresh")]
+        let submission: [String:CJ] = ["path":.string("fresh"),"message":.string("not all")]
+        let id = UUID()
+        _ = try await client.call("stage",stage,id:id)
+        _ = try await client.call("approve",id:id)
+        await #expect(throws: ComponentAdapterError.conflict) { try await client.call("commit",submission) }
+        #expect(try repo.git("rev-parse",":saved") == prior)
+        #expect(try repo.git("diff","--cached","--name-only") == "fresh\nsaved")
+        try repo.git("commit","-m","base")
+        try repo.git("mv","saved","renamed")
+        let rename = try await client.call("status")
+        let rows = try #require(rename["data"]?["items"]?.list)
+        #expect(rows.contains { $0["previous"] == .string("saved") })
+        #expect(rows.contains { $0["path"] == .string("saved") })
+        try repo.git("commit","-m","move")
+        try repo.git("checkout","-b","side")
+        try repo.write("fresh","side")
+        try repo.git("add","fresh")
+        try repo.git("commit","-m","side")
+        try repo.git("checkout","main")
+        try repo.write("fresh","main")
+        try repo.git("add","fresh")
+        try repo.git("commit","-m","main")
+        #expect(throws: ComponentAdapterError.failed) { try repo.git("merge","side") }
+        #expect(try await client.call("status")["data"]?["reason"] == .string("conflict"))
+        await #expect(throws: ComponentAdapterError.denied) { try await client.call("stage",stage) }
+        try repo.git("merge","--abort")
+        try repo.write("fresh","proposed")
+        let revoked = UUID()
+        _ = try await client.call("stage",stage,id:revoked)
+        try await client.service.store.update { state in
+            let connector = try state.pageConnector(client.page)
+            state.components.directories[connector.id] = nil
+            state.components.settings[connector.id] = nil
+        }
+        await #expect(throws: (any Error).self) { try await client.call("approve",id:revoked) }
+        #expect(try repo.git("diff","--cached","--name-only").isEmpty)
+    }
+
+    @Test func projectionsAndPolicyBoundaries() async throws {
+        let repo = try Repository()
+        defer { repo.remove() }
+        let client = try await repo.gateway()
+        try repo.write(".env","synthetic")
+        try repo.write("[sensitive]","real file with reserved label")
+        try repo.write("binary.dat","a\0b")
+        try repo.write("large.txt",String(repeating:"line\n",count:230_000))
+        try repo.write("text.txt","sample")
+        let copy = try await repo.snapshot()
+        defer { copy.remove() }
+        #expect(try Data(contentsOf:copy.root.appending(path:".env")).isEmpty)
+        for (name,kind) in [(".env","sensitive"),("[sensitive]","sensitive"),("binary.dat","binary"),("large.txt","large")] {
+            let result = try await client.call("diff",["path":.string(name)])
+            #expect(result["data"]?["kind"] == .string(kind))
+            #expect(result["data"]?["text"] == .string(""))
+        }
+        for path in [".env","[sensitive]","keys/id_ed25519","local/credentials.json"] {
+            await #expect(throws: ComponentAdapterError.denied) { try await client.call("stage",["path":.string(path)]) }
+        }
+        let text = try await client.call("diff",["path":.string("text.txt")])
+        #expect(text["data"]?["text"]?.text.contains("+sample") == true)
+        try repo.git("add","text.txt")
+        try repo.git("commit","-m","one")
+        let first = try repo.git("rev-parse","HEAD")
+        let firstDiff = try await client.call("diff",["path":.string("text.txt"),"to":.string(first)])
+        #expect(firstDiff["data"]?["text"]?.text.contains("+sample") == true)
+        try repo.git("config","commit.gpgSign","true")
+        try repo.write("text.txt","new version")
+        #expect(try await client.call("status")["data"]?["reason"] == .string("policy"))
+        await #expect(throws: ComponentAdapterError.denied) { try await client.call("stage",["path":.string("text.txt")]) }
+        try repo.git("config","--unset","commit.gpgSign")
+        try repo.write(".git/objects/info/alternates","/outside")
+        await #expect(throws: ComponentAdapterError.denied) { try await repo.snapshot() }
+    }
+
+    @Test func refusesIndexChangesAndOutstandingLocks() async throws {
+        let repo = try Repository("sha256")
+        defer { repo.remove() }
+        let client = try await repo.gateway()
+        try repo.write("new","a")
+        try repo.write("other","b")
+        let id = UUID()
+        let stage: [String:CJ] = ["path":.string("new")]
+        _ = try await client.call("stage",stage,id:id)
+        try repo.git("add","other")
+        await #expect(throws: ComponentAdapterError.conflict) { try await client.call("approve",id:id) }
+        #expect(try repo.git("diff","--cached","--name-only") == "other")
+        let blocked = UUID()
+        _ = try await client.call("stage",stage,id:blocked)
+        try repo.write(".git/index.lock","owned by another client")
+        await #expect(throws: ComponentAdapterError.conflict) { try await client.call("approve",id:blocked) }
+        #expect(try Data(contentsOf:repo.folder.appending(path:".git/index.lock")) == Data("owned by another client".utf8))
+        try FileManager.default.removeItem(at:repo.folder.appending(path:".git/index.lock"))
+        let first = UUID(), second = UUID()
+        _ = try await client.call("stage",stage,id:first)
+        _ = try await client.call("stage",stage,id:second)
+        _ = try await client.call("approve",id:first)
+        await #expect(throws: ComponentAdapterError.conflict) { try await client.call("approve",id:second) }
+        #expect(try repo.git("diff","--cached","--name-only") == "new\nother")
+        let commitID = UUID()
+        let args: [String:CJ] = ["paths":.array([.string("new"),.string("other")]),"message":.string("root commit")]
+        _ = try await client.call("commit",args,id:commitID)
+        _ = try await client.call("approve",id:commitID)
+        #expect(try repo.git("rev-list","--count","HEAD") == "1")
+    }
 }
 #endif
