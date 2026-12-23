@@ -122,30 +122,7 @@ extension OAuthCoordinator {
     }
 
     func disconnect(_ account: HostAccount, device: UUID, service: AidesService, revision: Int) async throws -> CJ {
-        let vault = HostAccountVault(host:service.host)
-        let key = Key(store:ObjectIdentifier(service.store),generation:account.generation)
-        let flight = refreshing[key]
-        let prior = try await service.store.update { state -> HostAccountSecret? in
-            guard state.components.connections[account.id] == (try CJ.encoding(account)),
-                  account.workspace == state.workspaceID, account.method == "oauth"
-            else { throw ComponentAdapterError.conflict }
-            try state.editContext(revision,device:device)
-            let old = try? vault.read(account)
-            state.retireAccount(account.id)
-            return old
-        }
-        try vault.remove(account.generation)
-        let status: String
-        if case .withdrawn(let outcome) = await (flight ?? refreshing[key])?.value {
-            status = outcome
-        } else if let prior, let provider = profile(for:account,in:await service.store.snapshot()),
-                  provider.accepts(prior,for:account) {
-            let cleanup = await provider.withdraw(prior,for:account,transport:transport)
-            // A lost rotation response may have left a different credential
-            // outstanding. Acceptance of the previous token is not a receipt for it.
-            status = prior.refreshPending == true ? "unconfirmed" : cleanup
-        } else { status = "unconfirmed" }
-        try await service.store.snapshot().requirePairedDevice(device)
-        return .object(["local":.string("disconnected"),"provider":.string(status)])
+        guard account.method == "oauth" else { throw ComponentAdapterError.denied }
+        return try await legacyRetirement(CJ.encoding(account), device:device, service:service, revision:revision)
     }
 }

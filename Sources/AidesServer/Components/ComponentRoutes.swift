@@ -318,6 +318,8 @@ extension OperationGateway {
             }
         case "recoveryPreview","restoreBindings","reauthorizationImpact": return try await recoverBindings(p,device:device,service:service)
         case "pauseAccount": return try await pauseAccount(p, device: device, service: service)
+        case "accountImpact","accountDisconnect","accountRemove","accountCleanup","accountReceipts":
+            return try await accountRetirement(p, device:device, service:service)
         case "runRule","event": return try await service.triggerAutomation(p,device:device)
         case "index":
             return try await officialIndex(service, scope: principal, distribution: distribution, client: p)
@@ -331,12 +333,10 @@ extension OperationGateway {
            let workspace = p["workspaceID"], workspace.uuid != principal.workspace { throw Abort(.conflict) }
         if action == "disconnect" {
             try p.fields("action revision workspaceID connection hostCapabilities","disconnect")
-        }
-        if action == "disconnect", let id = p["connection"]?.uuid,
-           let row = state.components.connections[id], row["method"] == .string("oauth") {
-            let account = try HostAccount.decode(row)
-            guard account.id == id else { throw ComponentAdapterError.denied }
-            return try await OAuthCoordinator.current.disconnect(account,device:device,service:service,revision:revision)
+            let id = try p.identifier("connection")
+            guard registry.workspace == service.host.directory, let row = state.components.connections[id],
+                  row["id"]?.uuid == id else { throw ComponentAdapterError.denied }
+            return try await OAuthCoordinator.current.legacyRetirement(row,device:device,service:service,revision:revision)
         }
         if action == "probeAccount" { return try await probeAccount(p,device:device,service:service) }
         if action == "accountStatus" {
@@ -411,13 +411,6 @@ extension OperationGateway {
                 let id = try p.identifier("binding")
                 current.detach([id])
                 current.bindings?.removeAll { $0.id == id }
-            case "disconnect":
-                let key = try p.identifier("connection")
-                guard let row = current.components.connections[key] else { throw Abort(.notFound) }
-                guard row == state.components.connections[key], row["method"] != .string("oauth")
-                else { throw Abort(.conflict) }
-                current.retireAccount(key)
-                return .object(["local":.string("disconnected"),"provider":.string("notRequested")])
             case "automate","pauseRule","removeRule":
                 if action == "automate" {
                     let binding = try current.activeBinding(p.identifier("binding"))
@@ -429,7 +422,7 @@ extension OperationGateway {
             return .object([:])
         }
         let latest = await service.store.snapshot()
-        if action == "disconnect" || action == "uninstall" {
+        if action == "uninstall" {
             try service.host.deleteComponentSecrets(state.components.connections.filter { latest.components.connections[$0.key] == nil })
         }
         if action == "deleteDataset" {
