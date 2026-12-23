@@ -80,6 +80,24 @@ struct PairedDecisionHTTPTests {
         try await app.asyncShutdown()
     }
 
+    @Test func lossOfTargetDoesNotInvalidateTheCallersSession() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        try await f.registerResourceHost()
+        try await exchange(f.service) { left, right, first, _ in
+            let choice = try CJ.object(await f.projectChoice())
+            let path = "resource-choices"
+            #expect(try await left.send(path, choice)["status"] == .int(200))
+            #expect(try await right.send("devices/" + f.owner.uuidString, method: "DELETE")["status"] == .int(200))
+            #expect(try await left.send(path, choice)["status"] == .int(409))
+            #expect(try await left.send("state")["status"] == .int(200))
+            #expect(try await right.send("devices/" + first.uuidString, method: "DELETE")["status"] == .int(200))
+            #expect(try await left.send(path, choice)["status"] == .int(401))
+            #expect(try await left.send("state")["status"] == .int(401))
+            #expect(try await right.send("state")["status"] == .int(200))
+        }
+    }
+
     @Test func taskAndServiceDecisionsUseAuthenticatedResponders() async throws {
         let f = try await ActionFixture(cloud:false)
         defer { f.base.cleanup() }
