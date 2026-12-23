@@ -466,6 +466,10 @@ struct OneDriveTests {
         await #expect(throws:(any Error).self) { try await call("browse") }
         let reopened = try await AidesService(host:host)
         #expect(await reopened.store.snapshot().components.connections[id] == nil)
+        // Independent copies belong to the person who saved them. Neither
+        // connection cleanup nor reopening the workspace may remove them.
+        #expect(try Data(contentsOf:peer.root.appending(path:"downloads/note.txt")) == Data("test".utf8))
+        #expect(try Data(contentsOf:peer.root.appending(path:"downloads/report.docx")) == report)
         await #expect(throws:(any Error).self) { try await call("browse",on:reopened) }
         #expect(try await otherBrowse(on:reopened)["data"]?["version"] == otherListing["version"])
         try await service.store.update { state in
