@@ -1,0 +1,16 @@
+{
+  "Completed on another device. The result is no longer available here.": "已在另一台设备上处理完成，此处已无法获取结果。",
+  "Decision by": "处理设备",
+  "Executor": "执行设备",
+  "Reviewing on": "正在此设备上审批",
+  "Service decision by": "服务确认设备",
+  "This approval is no longer pending. Check Activity for the latest result.": "此项已不再等待批准。请到「活动」查看最新结果。",
+  "Requests, decisions and results in this Area across workspace devices.": "查看工作区各设备在此领域的请求、决定与结果。",
+  "Approval unavailable. Check the connection and reload Activity.": "审批暂不可用。请检查连接并重新载入「活动」。",
+  "Review task details…": "核对任务详情…",
+  "Task operation details": "任务操作详情",
+  "This chat’s approval mode applies on every workspace device.": "此聊天的审批模式在工作区所有设备上生效。",
+  "Choose a check folder in Project Settings.": "请前往项目设置选择检查文件夹。",
+  "Send this message and approved context to [[1]] in the cloud once": "仅本次发送这条消息和已批准的上下文到云端模型 [[1]]",
+  "Send to local model [[1]]": "发送到本地模型 [[1]]"
+}

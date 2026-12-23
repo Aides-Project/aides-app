@@ -60,7 +60,8 @@ struct AreaSubscription: ViewModifier {
                 guard let active, phase == .active, active.client.revision != nil else { return }
                 while !Task.isCancelled {
                     await active.readActivity()
-                    do { try await Task.sleep(for: .seconds(20)) } catch { return }
+                    let checking = navigation.page == .activity && active.inbox?.items.isEmpty == false
+                    do { try await Task.sleep(for: .seconds(checking ? 2 : 20)) } catch { return }
                 }
             }
             .task(id: active?.inbox?.items.compactMap(\.expires).min()) {
