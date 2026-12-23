@@ -309,7 +309,8 @@ final class FileLocationSession {
         if call.action == .details {
             guard let selected, let row = data["items"]?.arrayValue?.first ?? (location?.provider == .apple ? data : nil),
                   (row["version"] ?? row["etag"]) == .string(selected.version),
-                  (row["title"] ?? row["name"]) == .string(selected.name) else {
+                  (row["title"] ?? row["name"]) == .string(selected.name),
+                  location?.provider != .apple || selected.matchesDeviceDetails(row) else {
                 invalidate(FileLocationStatus.conflict.locationNotice)
                 return
             }

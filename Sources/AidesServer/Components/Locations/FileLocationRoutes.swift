@@ -75,7 +75,7 @@ extension AidesService {
                 if action == .browse {
                     reply = try await FileLocationProjection.page(output,resolved:scope,request:call,device:device,store:store)
                 } else {
-                    reply = try FileLocationProjection.detail(output,item:scope.item,action:action,ticket:call.item)
+                    reply = try FileLocationProjection.detail(output,provider:scope.provider,item:scope.item,action:action,ticket:call.item)
                 }
             } else {
                 reply = .init(status:FileLocationProjection.status(result))

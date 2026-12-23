@@ -83,6 +83,8 @@ struct ResolvedLocationItem: Equatable, Sendable {
                     presentation.subtract(format.actions)
                 }
                 actions.subtract(presentation)
+                if !(0...FileCopyPlan.maximumBytes).contains(size ?? -1) { actions.remove(.read) }
+                if !(0...FileLocationAction.maximumDeviceDownloadBytes).contains(size ?? -1) { actions.remove(.download) }
                 switch status {
                 case "cloudOnly", "downloading": actions.remove(.read)
                 case "local", "synced", "pendingUpload": actions.remove(.download)
