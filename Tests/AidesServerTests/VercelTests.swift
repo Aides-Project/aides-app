@@ -23,9 +23,9 @@ struct VercelTests {
     @Test func unavailableByDefault() {
         #expect(VercelService.installed == nil)
         #expect(VercelService.routes.isEmpty)
-        #expect(VercelService.matches("alias", origin: "https://API.VERCEL.COM.", endpoint: nil))
-        #expect(VercelService.matches("alias", origin: "https://local.invalid", endpoint: "https://api.vercel.com:443/v9"))
-        #expect(!VercelService.matches("other", origin: "https://api.vercel.com.invalid", endpoint: nil))
+        #expect(ComponentOAuthService.required(entry:"source", declaration:"alias", origin: "https://API.VERCEL.COM.", endpoint: nil))
+        #expect(ComponentOAuthService.required(entry:"source", declaration:"alias", origin: "https://local.invalid", endpoint: "https://api.vercel.com:443/v9"))
+        #expect(!ComponentOAuthService.required(entry:"source", declaration:"other", origin: "https://api.vercel.com.invalid", endpoint: nil))
         #expect(ServiceHost.adapters.flatMap { $0.routes }.allSatisfy { $0.profile != "vercel" })
     }
 
