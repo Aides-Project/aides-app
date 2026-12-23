@@ -3,7 +3,8 @@ import Foundation
 /// Apple v1 is a closed set of (profile, operation) pairs. Neither a manifest
 /// nor a paired client can select an implementation via an input parameter.
 package struct AppleRoute: Sendable, Hashable {
-    package static let minimum = "0.8.1"
+    static let minimumParts = [0, 8, 1]
+    package static let minimum = minimumParts.map(String.init).joined(separator: ".")
 
     package let profile: String
     package let operation: String
