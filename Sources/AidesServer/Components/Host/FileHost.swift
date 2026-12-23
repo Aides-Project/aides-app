@@ -5,6 +5,11 @@ enum FileHost {
     static func execute(_ request: HostRequest) async throws -> CJ {
         let scope = try await HostFiles.scope(request)
         let result: CJ
+        if LogHost.handles(request.execution) {
+            result = try await LogHost.execute(request, scope: scope)
+            try await request.check()
+            return result
+        }
         switch request.action {
         case "list" where request.profile == "pinned": result = try FileMetadataHost.pinned(request, scope: scope)
         case "read" where request.profile == "scope": result = try await FileMetadataHost.scope(request, scope: scope)

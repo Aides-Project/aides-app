@@ -39,6 +39,13 @@ struct ComponentInvocation: Sendable {
               let op = package.definition(binding)?["operations"]?.list.first(where: { $0["id"]?.text == name }),
               OperationEligibility.permits(op,child ? "script" : source.name),
               let execution = op["execution"], let effects = op["effects"]?.strings, !effects.isEmpty else { throw invalid }
+        if LogHost.handles(execution) {
+            guard !child, LogHost.permits(execution, caller: source.name, automatic: payload["readOnly"] == .bool(true)),
+                  state.devices?.host == device else { throw invalid }
+            if case .page(let page) = source, page.kind == .widget {
+                guard page.projects.isEmpty, state.components.widgetLayout?[page.id]?["hidden"] != .bool(true) else { throw invalid }
+            }
+        }
         if execution["adapter"] == .string("host"), execution["capability"] == .string("service"),
            MailAttachmentService.operations.contains(name), ContentUse.mail(execution) {
             guard !child, source.name == "view", payload["readOnly"] != .bool(true) else { throw invalid }
@@ -322,6 +329,7 @@ struct ComponentInvocation: Sendable {
 
     static func needsApproval(_ op:CJ, payload:CJ) -> Bool {
         let effects = Set(op["effects"]?.strings ?? [])
+        if let execution = op["execution"], LogHost.extract(execution) { return true }
         return !effects.isSubset(of:["read","outbound"]) || op["execution"]?["adapter"]?.text == "mcp" ||
             (effects.contains("outbound") && payload["readOnly"] != .bool(true))
     }
@@ -419,8 +427,8 @@ struct ComponentInvocation: Sendable {
                           let attempt = request.attemptID, request.projectWork == nil else { throw Abort(.conflict) }
                     let owner = AttemptToken(workspaceID: request.scope.workspaceID, taskID: request.taskID, attemptID: attempt)
                     let claim = ClaimedReply(owner: owner, run: run, reviewModelID: request.reviewModelID)
-                    if let execution = op["execution"], ContentUse.mail(execution) {
-                        try state.retainMailReview(&pending,id:id,binding:binding,request:request)
+                    if let execution = op["execution"], ContentUse.privateTurn(execution) {
+                        try state.retainMailReview(&pending,id:id,binding:binding,request:request,log:LogHost.extract(execution))
                     }
                     pending["attempt"] = .id(attempt)
                     pending["operationID"] = .id(id)
@@ -440,7 +448,7 @@ struct ComponentInvocation: Sendable {
                     // A completed effect is final even if authority changed during delivery.
                     if state.components.receipts[id]?["status"] == .string("dispatching") {
                         var confirmation = try receipt("ok",result:data,grant:grant,fileJournal:state.components.receipts[id]?["fileJournal"])
-                        if case .agent(let request) = source, let execution = op["execution"], ContentUse.mail(execution) {
+                        if case .agent(let request) = source, let execution = op["execution"], ContentUse.privateTurn(execution) {
                             var fields = confirmation.objectValue ?? [:]
                             fields["serviceApprovals"] = state.components.receipts[id]?["serviceApprovals"]
                             fields["evidence"] = nil
