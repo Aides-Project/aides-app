@@ -440,7 +440,9 @@ struct ComponentAccountEditor: View {
                     .desktopInput(label:L10n.text("Service origin"))
                     .onChange(of:draft.origin) { _,_ in secret = "" }
             } else if browserRequired, choices.count == 1 {
-                Text(verbatim:choices[0].text("origin")).desktopUIFont(.callout)
+                if !verifiesIdentity || choices[0]["origin"] != profile?["issuer"] {
+                    Text(verbatim:choices[0].text("origin")).desktopUIFont(.callout)
+                }
             } else { service }
         }
         if browserRequired && oauthScopes.isEmpty {
@@ -536,6 +538,7 @@ struct ComponentAccountEditor: View {
                 payload["workspaceID"] = id
                 let authorized = try await client.signIn(payload,at:revision,
                     profile:access?.pairedCallbacks == true ? profile : nil,
+                    session:try ComponentOAuthSession.capture(workspace,id:id),
                     exchanging:{ verifying = true }) { NSWorkspace.shared.open($0) }
                 try Task.checkCancellation()
                 if authorized { dismiss() }

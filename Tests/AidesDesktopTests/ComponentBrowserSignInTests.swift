@@ -136,3 +136,38 @@ extension ComponentBrowserSignInTests {
         _ = try await client.request("probeAccount")
     }
 }
+
+extension ComponentBrowserSignInTests {
+    @Test(arguments:[true,false])
+    func switchingWorkspacesOnlyCancelsOnTheOriginalHost(duringBegin: Bool) async throws {
+        let original = ComponentJSON.string(UUID().uuidString)
+        let flow = ComponentJSON.string(UUID().uuidString)
+        var active = true
+        var cancels = [ComponentJSON]()
+        var opened = false
+        let client = ComponentClient(area:nil) { input in
+            guard input["action"] == .string("catalog") else {
+                Issue.record("An old authorization reached the replacement transport.")
+                throw CancellationError()
+            }
+            return .object(["workspaceID":original,"revision":.number(1),"installations":.array([])])
+        }
+        await client.refresh(force:true)
+        let session = ComponentOAuthSession(current:{ active },begin:{ fields in
+            #expect(fields["workspaceID"] == original)
+            if duringBegin { active = false }
+            return .object(["flow":flow,"authorization":.string("https://login.example/authorize")])
+        },cancel:{ cancels.append($0) })
+        let fields = ["workspaceID":original,"method":ComponentJSON.string("oauth")]
+        await #expect(throws:CancellationError.self) {
+            try await client.signIn(fields,at:1,session:session) { _ in
+                opened = true
+                active = false
+                return true
+            }
+        }
+        #expect(opened == !duringBegin)
+        #expect(cancels == [flow])
+        #expect(!client.busy)
+    }
+}
