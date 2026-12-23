@@ -46,7 +46,7 @@ test('a delivery-only retry restores exactly the approved artifact from its run'
   // Only the two read calls below exist in this fake CLI.
   writeFileSync(join(bin,'gh'),`#!/bin/bash
 set -eu
-[[ "$1" == api ]]
+[[ "$1" == api ]] || exit 75
 case "$2" in
   'repos/Aides-Project/aides-app/actions/runs/42/artifacts?name=macos-signed-42') cat "$RUNNER_TEMP/metadata.json" ;;
   'repos/Aides-Project/aides-app/actions/artifacts/55/zip') cat "$RUNNER_TEMP/package.zip" ;;
@@ -58,7 +58,8 @@ esac
     'SHA256SUMS.txt':sha('fixture')+'  '+dmg+'\n'}
   for (const [file,data] of Object.entries(files)) writeFileSync(join(scratch,file),data)
   execFileSync('zip',['-q','package.zip',...Object.keys(files)],{cwd:scratch,env:{PATH:path}})
-  const digest='sha256:'+sha(readFileSync(join(scratch,'package.zip')))
+  const approved=readFileSync(join(scratch,'package.zip'))
+  const digest='sha256:'+sha(approved)
   const commit='0'.repeat(40)
   const env={PATH:bin+':'+path,RUNNER_TEMP:scratch,GITHUB_REPOSITORY_ID:'1467282281',
     GITHUB_REPOSITORY:'Aides-Project/aides-app',GITHUB_RUN_ID:'42',GITHUB_REF_NAME:'v0.6.0',GITHUB_SHA:commit}
@@ -69,10 +70,19 @@ esac
     return run('restore-release.sh',[],env,scratch)
   }
   for (const patch of [{expired:true},{workflow_run:{...artifact.workflow_run,id:43}},
-    {workflow_run:{...artifact.workflow_run,head_sha:'1'.repeat(40)}},{digest:'sha256:'+'0'.repeat(64)}]) {
+    {workflow_run:{...artifact.workflow_run,head_sha:'1'.repeat(40)}},{digest:digest.slice(7)},{digest:'sha256:'+'0'.repeat(64)}]) {
     assert.notEqual(restore(patch).status,0)
     assert.equal(existsSync(join(scratch,'dist')),false)
   }
+  const foreign=123
+  env.GITHUB_REPOSITORY_ID=String(foreign)
+  assert.notEqual(restore({workflow_run:{...artifact.workflow_run,repository_id:foreign}}).status,0)
+  env.GITHUB_REPOSITORY_ID='1467282281'
+  writeFileSync(join(scratch,'extra'),'unapproved')
+  execFileSync('zip',['-q','package.zip','extra'],{cwd:scratch,env:{PATH:path}})
+  assert.notEqual(restore({digest:'sha256:'+sha(readFileSync(join(scratch,'package.zip')))}).status,0)
+  assert.equal(existsSync(join(scratch,'dist')),false)
+  writeFileSync(join(scratch,'package.zip'),approved)
   const result=restore()
   assert.equal(result.status,0,result.stderr)
   for (const [file,value] of Object.entries(files)) assert.equal(readFileSync(join(scratch,'dist',file),'utf8'),value)
