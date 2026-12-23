@@ -66,6 +66,13 @@ class Peer(http.server.BaseHTTPRequestHandler):
                 assert form["token"] == ["synthetic-refresh"]
                 return self.reply({})
             assert self.path == "/token"
+            if agent and form["code"] == ["one-file"]:
+                assert form["redirect_uri"] == ["http://127.0.0.1:50123/oauth/googledriveagent-picker"]
+                assert form["code_verifier"] and "picked_file_ids" not in form
+                assert pathlib.Path("scenario").read_text() in ("picker-same", "picker-other")
+                pathlib.Path("picker-submitted").touch()
+                return self.reply({"access_token": "discard-immediately", "token_type": "Bearer",
+                                   "scope": "https://www.googleapis.com/auth/drive.file", "expires_in": 3600})
             assert form["code"] == ["synthetic"] and form["code_verifier"]
             if agent:
                 assert form["redirect_uri"] == ["http://127.0.0.1:50123/oauth/googledriveagent"]
@@ -227,7 +234,9 @@ class Peer(http.server.BaseHTTPRequestHandler):
             if name == "search_files":
                 assert args == {"query": "title contains 'Agenda' and trashed = false",
                                 "pageSize": 5, "excludeContentSnippets": True}
-                payload = {"files": [file]}
+                if scenario in ("picker-same", "picker-other"):
+                    assert pathlib.Path("picker-submitted").exists()
+                payload = {"files": [] if scenario == "picker-other" else [file]}
             elif name == "get_file_metadata":
                 assert args == {"fileId": "drive-native", "excludeContentSnippets": True}
                 if scenario == "changed" and pathlib.Path("read").exists():

@@ -44,6 +44,7 @@ struct DriveAgentConsentTests {
                 try await OAuthCoordinator.$current.withValue(coordinator) {
                     let profile = try await client.discover(.agent)["profiles"]?.list.first { $0["id"] == .string("googledriveagent") }
                     #expect(profile?["pickerEnabled"] == .bool(true))
+                    #expect(profile?["pickerClientID"] == .string(Picker.review.clientID))
                     let before = await client.f.service.store.snapshot()
                     let payload = try await begin(client,fields)
                     var forged = payload
@@ -97,11 +98,35 @@ struct DriveAgentConsentTests {
             var old = fields
             old["hostCapabilities"] = .object([:])
             await #expect(throws:StorageError.self) { try await begin(client,old) }
+            let expiring = DriveAgentConsent(lifetime:.seconds(1))
+            var request = fields
+            request["action"] = .string(Self.start)
+            request["workspaceID"] = .id(client.workspace)
+            request["port"] = .int(50123)
+            let challenge = try await expiring.manage(.object(request),gateway:client.gateway,
+                device:client.f.remote.id,service:client.f.service)
+            let query = try #require(URLComponents(string:challenge.field("authorization"))?.queryItems)
+            let state = try #require(query.first(where:{ $0.name == "state" })?.value)
+            request["action"] = .string(Self.finish)
+            request["port"] = nil
+            request["flow"] = challenge["flow"]
+            request["response"] = .string(Picker.path + "?state=" + state + "&error=access_denied")
+            try await Task.sleep(for:.milliseconds(1100))
+            await #expect(throws:ComponentAdapterError.denied) {
+                try await expiring.manage(.object(request),gateway:client.gateway,device:client.f.remote.id,service:client.f.service)
+            }
+            let withdrawn = try await begin(client,fields,denied:true)
+            await GoogleDriveAgentReview.$installed.withValue(nil) {
+                await #expect(throws:ComponentAdapterError.unavailable) { try await client.call(Self.finish,withdrawn) }
+            }
             let paused = try await begin(client,fields,denied:true)
             try await client.f.service.store.update { $0.components.pausedAreas = [client.f.area.id] }
             await #expect(throws:(any Error).self) { try await client.call(Self.finish,paused) }
             try await client.f.service.store.update { $0.components.pausedAreas = [] }
             await #expect(throws:ComponentAdapterError.denied) { try await client.call(Self.finish,paused) }
+            let invalidated = try await begin(client,fields,denied:true)
+            await OAuthCoordinator.current.invalidate(store:client.f.service.store,device:client.f.owner.id)
+            await #expect(throws:ComponentAdapterError.denied) { try await client.call(Self.finish,invalidated) }
             let revoked = try await begin(client,fields,denied:true)
             try await client.f.service.store.update { $0.app.devices.removeAll { $0.id == client.f.remote.id } }
             await #expect(throws:(any Error).self) { try await client.call(Self.finish,revoked) }

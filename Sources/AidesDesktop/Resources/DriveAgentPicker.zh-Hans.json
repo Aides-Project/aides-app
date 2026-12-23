@@ -1,0 +1,11 @@
+{
+  "Google Drive Agent file access": "Google 云端硬盘智能体的文件访问权限",
+  "Check the account in your browser. Google grants drive.file to the Agent app for one file, including possible edits. Aides only supports approved reads. This grant is separate from the account above and from Files.": "请在浏览器中核对账号。Google 会向智能体应用授予单个文件的 drive.file 权限，可能包含编辑权限。Aides 仅支持经批准的读取。此次授权独立于上方连接和“文件”。",
+  "Check your Google permissions before trying again.": "请在重试前检查 Google 授权状态。",
+  "Choose a file for Google Drive Agent…": "为 Google 云端硬盘智能体选择文件…",
+  "If you chose the wrong account, revoke the Agent app in your Google Account. Other Agent connections for that account may need to sign in again.": "如果选错账号，请在 Google 账号中撤销智能体应用的授权。该账号的其他智能体连接可能需要重新登录。",
+  "The host has no approved Google Picker configuration for Drive Agent.": "主机还没有为云端硬盘智能体配置已批准的 Google 文件选择器。",
+  "Google processed the request. Aides could not verify the browser account. In a private task, choose the matching Agent connection and approve a search to check file eligibility.": "Google 已处理请求。Aides 无法核对浏览器账号。请在私密任务中选择对应的智能体连接并批准搜索，以确认文件是否可用。",
+  "Google file selection was cancelled.": "已取消 Google 文件选择。",
+  "Could not confirm the request. Check your Google permissions and reopen the binding before trying again.": "无法确认操作结果。请检查 Google 授权状态并重新打开绑定，然后重试。"
+}
