@@ -13,7 +13,7 @@ struct FormatRegistration: Sendable {
     var byteLimit = FormatRegistration.maxBytes
 
     static let all: [Self] = [.text, .docx, .xlsx, .pptx, .pdf, .data]
-    static let maxBytes = 32 << 20
+    static let maxBytes = FilePreviewSupport.renderedLimit
 
     func executable(in directory: URL) throws -> String {
         let url = directory.resolvingSymlinksInPath().appendingPathComponent(engine.rawValue)

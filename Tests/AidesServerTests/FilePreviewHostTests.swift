@@ -78,6 +78,18 @@ extension FilePreviewHostTests {
 }
 
 extension FilePreviewHostTests {
+    @Test func previewBudgetsAreFormatSpecific() {
+        for name in ["doc.PDF","art.png","photo.Jpg","photo.jpeg"] {
+            #expect(FilePreviewSupport.maximumBytes(for:name) == FormatRegistration.maxBytes)
+        }
+        for name in ["sheet.CSV","text.txt","日志.LOG","draft.md"] {
+            #expect(FilePreviewSupport.maximumBytes(for:name) == 128 << 10)
+        }
+        for name in ["payload.html","note.txt.exe","unknown","binary.bin"] {
+            #expect(FilePreviewSupport.maximumBytes(for:name) == nil)
+        }
+    }
+
     @Test func boundedProjectionForInlineData() async throws {
         let table = try await FilePreviewHost.project(name:"sheet.tsv",page:1,token:"inline",check:{}) { limit in
             #expect(limit == 128 << 10)

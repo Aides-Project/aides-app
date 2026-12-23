@@ -56,7 +56,7 @@ enum FilePreviewHost {
                         read: @escaping @Sendable (Int) async throws -> Data) async throws -> CJ {
         try await check()
         let ext = (name as NSString).pathExtension.lowercased()
-        if ["png","jpg","jpeg","pdf"].contains(ext) {
+        if FilePreviewSupport.requiresRenderer(name) {
             guard page > 0, page == 1 || ext == "pdf",
                   let server = Bundle.main.executableURL else { throw ComponentAdapterError.invalid }
             return try await FormatCapacity.shared.withSlot {
@@ -73,10 +73,9 @@ enum FilePreviewHost {
     }
 
     private static func readText(_ name:String, read:(Int) async throws -> Data) async throws -> String {
-        let ext = (name as NSString).pathExtension.lowercased()
-        guard ["txt","md","csv","tsv","json","xml","log","yaml","yml","diff","patch"].contains(ext)
+        guard FilePreviewSupport.supportsText(name)
         else { throw ComponentAdapterError.unavailable }
-        return try await plainText(read(128 << 10))
+        return try await plainText(read(FilePreviewSupport.textLimit))
     }
 
     static func plainText(_ bytes:Data) throws -> String {
