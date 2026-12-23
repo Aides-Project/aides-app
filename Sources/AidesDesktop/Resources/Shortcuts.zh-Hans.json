@@ -1,0 +1,14 @@
+{
+  "No input": "无输入",
+  "Selected TXT file": "选取的 TXT 文件",
+  "Discard result": "丢弃结果",
+  "Choose a shortcut": "选择快捷指令",
+  "Pass copy and run": "传入副本并运行",
+  "Choose one local UTF-8 .txt file up to 128 KiB. The shortcut may send its contents outside this Mac.": "请选择一个不超过 128 KiB 的本机 UTF-8 .txt 文件。快捷指令可能会将文件内容发送到这台 Mac 之外。",
+  "Choose a shortcut…": "选择快捷指令…",
+  "View in Shortcuts": "在快捷指令中查看",
+  "Briefly describe what this shortcut is for (up to 64 UTF-8 bytes).": "简述这条快捷指令的用途（最多 64 个 UTF-8 字节）。",
+  "Shortcut input": "快捷指令输入",
+  "Aides cannot verify this shortcut’s steps or destinations. It may send data externally or change files. Review its current steps before approving this run.": "Aides 无法核实这条快捷指令的步骤和目标。它可能向外发送数据或修改文件。请在批准本次运行前核对当前步骤。",
+  "Use this shortcut": "使用这条快捷指令"
+}
