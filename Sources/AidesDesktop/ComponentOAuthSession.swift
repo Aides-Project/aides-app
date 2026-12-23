@@ -13,7 +13,7 @@ struct ComponentOAuthSession {
         guard current() else { throw CancellationError() }
     }
 
-    static func capture(_ workspace: Workspace, id: ComponentJSON) throws -> Self {
+    static func capture(_ workspace: Workspace, id: ComponentJSON, picker: GoogleDriveChoiceScope? = nil) throws -> Self {
         guard let channel = workspace.componentAccountChannel, let device = workspace.deviceID,
               let expected = UUID(uuidString:id.stringValue ?? ""),
               workspace.currentWorkspaceID == expected || (channel == .local && workspace.currentWorkspaceID == nil)
@@ -32,12 +32,19 @@ struct ComponentOAuthSession {
             // during the request. The caller will only use it to cancel.
             guard input["workspaceID"] == id else { throw CancellationError() }
             var payload = input
-            payload["action"] = .string("oauthBegin")
+            if let picker {
+                guard picker.workspace == id, input.filter({ $0.key != "port" }) == picker.fields else { throw CancellationError() }
+                payload["action"] = .string("googleDrivePickerStart")
+            } else {
+                payload["action"] = .string("oauthBegin")
+            }
             payload["hostCapabilities"] = HostCapability.advertisement
             return try await client.post(route,body:payload)
         },cancel:{ flow in
             let cleanup = ServerClient(endpoint:client.endpoint,credential:client.credential)
-            let payload = ["action":ComponentJSON.string("oauthCancel"),"workspaceID":id,"flow":flow]
+            var payload = picker?.fields ?? ["workspaceID":id]
+            payload["flow"] = flow
+            payload["action"] = .string(picker == nil ? "oauthCancel" : "googleDrivePickerCancel")
             let _: ComponentJSON? = try? await cleanup.post(route,body:payload)
         })
     }

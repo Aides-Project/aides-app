@@ -206,6 +206,22 @@ private struct ComponentBindingEditor: View {
             host:workspace.files.board.host,device:workspace.deviceID)) == nil
     }
     @ViewState private var fileChoices = ComponentFileChoices()
+    @ViewState private var driveSelection: GoogleDriveSelection?
+    @ViewState private var choosingDrive = false
+    @ViewState private var verifyingDrive = false
+    private var driveScope: GoogleDriveChoiceScope? {
+        guard storage == .googledrive, workspace.componentAccountChannel != nil else { return nil }
+        return GoogleDriveChoiceScope(client:client,binding:draft.value,revision:revision)
+    }
+    private var checkedDriveItem: GoogleDriveSelection? {
+        guard let driveSelection, driveSelection.matches(driveScope,binding:draft.value) else { return nil }
+        return driveSelection
+    }
+    private var storageRoles: Set<String>? {
+        if TranslationSession.recognizes(connector) { return ["source","output"] }
+        if storage == .googledrive { return checkedDriveItem?.roles(selectedAccount) ?? [] }
+        return storage.map { $0.acceptsResources(draft.value.strings("resources")) ? $0.fileRoles(selectedAccount) : [] }
+    }
     private var metricOnly: Bool { ComponentCellMetric.resource(in: connector) != nil }
     private var logs: Bool { kind == "connector" && ComponentLogAccess.declared(in: connector) }
     private var systemAccess: Bool { kind == "connector" && SystemSelection.operation(in: connector) != nil }
@@ -252,7 +268,7 @@ private struct ComponentBindingEditor: View {
     }
     private var storage: ComponentStorageProfile? {
         guard kind == "connector" else { return nil }
-        return ComponentStorageProfile.connector(entry:entry.fieldID,choices:ComponentAccountDraft.declarations(connector))
+        return ComponentStorageProfile.binding(entry:entry.fieldID,choices:ComponentAccountDraft.declarations(connector))
     }
     private var notion: Bool {
         kind == "connector" && NotionConnection.matches(entry: entry.fieldID, choices: ComponentAccountDraft.declarations(connector))
@@ -287,12 +303,21 @@ private struct ComponentBindingEditor: View {
             guard let selectedAccount, oauthMail.matches(selectedAccount) else { return [] }
             return InboxAccount.authorized(Set(operations.map(\.fieldID)),scopes:selectedAccount.strings("scopes"))
         }
+        if storage == .googledrive {
+            guard let choice = checkedDriveItem else { return [] }
+            let available = ComponentStorageProfile.googledrive.permitted(operations,account:selectedAccount)
+            if choice.item.folder { return available }
+            return available.subtracting(choice.roles(selectedAccount).isEmpty ? ["upload","read","list"] : ["upload","read"])
+        }
         return storage?.permitted(operations,account:selectedAccount) ?? mail?.permitted(operations,account:selectedAccount)
     }
     private var invalidAccountSelection: Bool {
         if draft.value["connection"] != nil && selectedAccount == nil { return true }
         if let standard { return !standard.valid(draft.value,account:selectedAccount) }
         if gmailAgent && draft.value.flag("eligible") && !allowsCloud { return true }
+        if storage == .googledrive {
+            guard let choice = checkedDriveItem, choice.problem(draft.value,files:fileChoices) == nil else { return true }
+        }
         if let storage, !draft.validStorage(storage,account:selectedAccount,files:fileChoices) { return true }
         guard let permitted else { return false }
         let operations = Set(draft.value.strings("operations"))
@@ -307,6 +332,7 @@ private struct ComponentBindingEditor: View {
         return AppleSourceScope.operations(connector).first?["execution"]?["profile"]?["id"]?.stringValue
     }
     private var blockedSelection: Bool {
+        if storage == .googledrive && choosingDrive { return true }
         if appleProfile != nil && !draft.canSaveAppleSource(connector) { return true }
         if staleScope { return true }
         if gitAccess { return !draft.canSaveRepository(selected: directory != nil, local: workspace.isLocalMode,
@@ -402,14 +428,14 @@ private struct ComponentBindingEditor: View {
                         DesktopSectionHeader(L10n.text("Limit to projects"))
                     }
                 }
-            }.formStyle(.grouped)
+            }.formStyle(.grouped).disabled(verifyingDrive)
             HStack {
                 Button(L10n.text("Cancel")) {
                     if hasEdits { confirmDiscard = true } else { dismiss() }
-                }.keyboardShortcut(.cancelAction).disabled(client.busy)
+                }.keyboardShortcut(.cancelAction).disabled(client.busy || verifyingDrive)
                 Spacer()
                 Button(L10n.text("Save")) { save() }.buttonStyle(.desktopFlatProminent)
-                    .disabled(client.busy || draft.value.text("name").trimmed.isEmpty || fileChoices.metric?.isValid == false || invalidSystemAccess || blockedSelection)
+                    .disabled(client.busy || verifyingDrive || draft.value.text("name").trimmed.isEmpty || fileChoices.metric?.isValid == false || invalidSystemAccess || blockedSelection)
             }
         }.padding(18).frame(width: 540, height: 500)
         .onAppear { if original == nil { original = draft.value } }
@@ -423,7 +449,7 @@ private struct ComponentBindingEditor: View {
             for value in scopedResources { workspace.discardResource(value) }
             if let old = draft.appleTicket { client.cancelAppleSelection(old.id, workspace: old.workspace) }
         }
-        .interactiveDismissDisabled(client.busy || hasEdits)
+        .interactiveDismissDisabled(client.busy || verifyingDrive || hasEdits)
         .alert(L10n.text("Discard unsaved changes?"), isPresented: $confirmDiscard) {
             Button(L10n.text("Keep editing"), role: .cancel) {}
             Button(L10n.text("Discard changes"), role: .destructive) { dismiss() }
@@ -445,7 +471,16 @@ private struct ComponentBindingEditor: View {
                 if notion, let selectedAccount {
                     ComponentNotionResources(draft: $draft).id(selectedAccount.fieldID)
                 }
-                if let storage {
+                if storage == .googledrive {
+                    if let scope = driveScope {
+                        GoogleDriveResourcePicker(workspace:workspace,client:client,scope:scope,
+                            draft:$draft,files:$fileChoices,selection:$driveSelection,choosing:$choosingDrive)
+                            .id(scope.connection + scope.epoch.uuidString)
+                    } else {
+                        Text(L10n.text("Choose an active Google Drive connection for this Area."))
+                            .desktopUIFont(.caption).foregroundStyle(.secondary)
+                    }
+                } else if let storage {
                     ComponentStorageResources(profile:storage,account:selectedAccount,draft:$draft,files:$fileChoices)
                 }
                 if mail != nil || oauthMail != nil || gmailAgent {
@@ -458,7 +493,7 @@ private struct ComponentBindingEditor: View {
                         Text(L10n.text("Choose at least one available operation for this Notion resource."))
                             .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
                     }
-                } else if standard == nil && invalidAccountSelection && (selectedAccount == nil || storage?.acceptsResources(draft.value.strings("resources")) != false) {
+                } else if storage != .googledrive && standard == nil && invalidAccountSelection && (selectedAccount == nil || storage?.acceptsResources(draft.value.strings("resources")) != false) {
                     Text(L10n.text("Select the matching account and turn off operations outside its permissions."))
                         .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
                 }
@@ -485,7 +520,7 @@ private struct ComponentBindingEditor: View {
                 ComponentFilePicker(workspace:workspace, binding:fileBinding, metricOnly:metricOnly,
                                     current: draft.value["fileSelections"] ?? .object([:]),
                                     choices: $fileChoices, error: $error, attachmentOperations: mail == nil ? nil : permitted,
-                                    storageRoles:TranslationSession.recognizes(connector) ? ["source","output"] : storage.map { $0.acceptsResources(draft.value.strings("resources")) ? $0.fileRoles(selectedAccount) : [] },
+                                    storageRoles:storageRoles,
                                     logs: logs)
             }
             if gitAccess {
@@ -617,6 +652,7 @@ private struct ComponentBindingEditor: View {
                 return
             }
             if key == "connection", let storage {
+                if value != draft.value.text("connection") { driveSelection = nil }
                 draft.selectStorage(storage,account:value,files:&fileChoices)
                 return
             }
@@ -645,6 +681,19 @@ private struct ComponentBindingEditor: View {
                     throw ServerError.response(status: 403, message: L10n.text("Device unavailable. Check access and reconnect."))
                 }
                 guard !blockedSelection else { throw ServerError.invalidResponse }
+                if storage == .googledrive && draft.value.flag("enabled") {
+                    guard !verifyingDrive, let selection = checkedDriveItem else { return }
+                    verifyingDrive = true
+                    defer { verifyingDrive = false }
+                    do {
+                        try await selection.verify(client)
+                        guard selection == checkedDriveItem, !blockedSelection else { throw CancellationError() }
+                    } catch {
+                        driveSelection = nil
+                        self.error = GoogleDriveChoicePage.Status.unavailable.message
+                        return
+                    }
+                }
                 var binding = (gitOnly || logs || driveAgent) ? fileBinding.updating("eligible", .bool(false)) : fileBinding
                 if driveAgent { binding = binding.updating("manual",.bool(true)) }
                 if let standard, binding["connection"] != nil {
@@ -723,7 +772,10 @@ extension ComponentClient {
             guard let title else { return label }
             return identity + " · " + title
         }
-        let folder = account.flatMap { ComponentStorageProfile.account($0) == .onedrive ? row.strings("resources").first : nil }
+        let folder = account.flatMap { account -> String? in
+            guard let profile = ComponentStorageProfile.account(account), profile != .webdav else { return nil }
+            return row.strings("resources").first
+        }
         return [accountName, folder, names.isEmpty ? nil : names, row["directoryName"]?.stringValue]
             .compactMap { $0 }.joined(separator: " · ")
     }

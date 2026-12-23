@@ -227,3 +227,37 @@ private struct Browser {
         }
     }
 }
+
+extension OAuthLoopbackReceiverTests {
+    @Test func drivePickerAcceptsOnlySingleItemBrowserConsentAtItsOwnCallback() async throws {
+        let listener = try await Listener(.googleDrivePicker,timeout:.seconds(15))
+        defer { listener.close() }
+        let path = "/oauth/googledrive-picker"
+        let scope = "https://www.googleapis.com/auth/drive.file"
+        let endpoint = "https://accounts.google.com/o/oauth2/v2/auth"
+        let base = endpoint + "?client_id=1234-test.apps.googleusercontent.com&state=" + state +
+            "&response_type=code&code_challenge_method=S256&code_challenge=" + String(repeating:"a",count:43) +
+            "&redirect_uri=http://127.0.0.1:\(listener.port)" + path + "&scope=" + scope +
+            "&prompt=consent&trigger_onepick=true&allow_folder_selection=true"
+        for bad in [base + "&access_type=offline",base + "&scope=openid",base + "&allow_multiple=true",
+                    base + "&include_granted_scopes=true",base + "&login_hint=extra",base + "&client_secret=extra",
+                    base.replacingOccurrences(of:endpoint,with:issuer),base.replacingOccurrences(of:path,with:"/oauth/googledrive"),
+                    base.replacingOccurrences(of:"onepick=true",with:"onepick=false")] {
+            let url = try #require(URL(string:bad))
+            #expect(throws:Listener.Failure.invalidRequest) { try listener.arm(authorizationURL:url) }
+        }
+        try listener.arm(authorizationURL:#require(URL(string:base + "&access_type=online&allow_multiple=false&include_granted_scopes=false")))
+        let browser = Browser(port:listener.port)
+        let target = path + "?state=" + state + "&scope=" + scope + "&code=synthetic&picked_file_ids=Ab_cd"
+        for bad in [target + ",another",target + "&access_token=secret",target + "&iss=https://other.example",
+                    target + "&state=bad",target + "&picked_file_ids=x",target + "&error=access_denied",
+                    target.replacingOccurrences(of:scope,with:"openid"),target.replacingOccurrences(of:"Ab_cd",with:"root"),
+                    target.replacingOccurrences(of:path,with:"/oauth/googledrive")] {
+            #expect(browser.get(bad)?.contains("400") == true)
+        }
+        let response = try #require(browser.get(target))
+        #expect(response.contains("200 OK") && !response.contains("Ab_cd") && !response.contains("synthetic"))
+        #expect(try await listener.receive().rawTarget == target)
+        #expect(browser.get(target)?.contains("200 OK") != true)
+    }
+}
