@@ -114,8 +114,12 @@ struct LogReaderTests {
         scope = f.scope
         scope.generation = UUID()
         #expect(throws: ComponentAdapterError.denied) { try LogReader(scope: scope, grant: f.grant).excerpt(args) }
+        scope = f.scope
         scope.device = UUID()
-        #expect(throws: ComponentAdapterError.denied) { try LogReader(scope: scope, grant: f.grant) }
+        let peer = try LogReader(scope: scope, grant: f.grant)
+        #expect(throws: ComponentAdapterError.denied) { try peer.excerpt(args) }
+        #expect(throws: ComponentAdapterError.denied) { try peer.page(.object(["handle": f.handle])) }
+        #expect(try peer.list(.object([:]))["items"]?.list.count == 1)
         try f.append("INFO new\n")
         #expect(throws: ComponentAdapterError.conflict) { try reader.excerpt(args) }
     }
