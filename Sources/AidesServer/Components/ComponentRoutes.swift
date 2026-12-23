@@ -219,6 +219,15 @@ func registerComponentRoutes(_ api: RoutesBuilder, service: AidesService) {
         let edit = try decode(ComponentEdit.self, request)
         do {
             let (removed, retired) = try await service.store.update { state in
+                // Only a desktop proven local can redeem a workspace-local
+                // staging token. Paired devices submit explicit copies instead.
+                switch edit.change {
+                case .importFiles,.importCopies:
+                    guard state.devices?.profiles.contains(where:{
+                        $0.id == device && $0.verifiedHost == true
+                    }) == true else { throw Abort(.forbidden) }
+                default: break
+                }
                 let prior = state.components.connections
                 let files = try gateway.apply(edit, device: device, state: &state)
                 return (files, prior.filter { state.components.connections[$0.key] == nil })
@@ -268,6 +277,7 @@ extension OperationGateway {
                 return try state.componentCatalog(p,invalid:Set(invalid), iconRegistry: registry, device:device)
             }
             return try state.componentCatalog(p, iconRegistry: p["includeIcons"] == .bool(true) ? registry : nil, device:device)
+        case "importDocuments": return try await importDocuments(p,device:device,service:service)
         case "share","unshare","shares": return try await manageShares(p,device:device,service:service)
         case "activity": return try state.projectedActivity(area:p.identifier("area"),device:device)
         case "receipts": return try state.projectedReceipts(area:p.identifier("area"),device:device)
