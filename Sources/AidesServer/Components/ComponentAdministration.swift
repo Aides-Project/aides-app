@@ -272,6 +272,7 @@ extension ServerState {
             if let connection = raw["connection"]?.uuid {
                 guard let owner = components.connections[connection], owner["installation"]?.uuid == installation,
                       owner["entry"]?.text == entry else { throw Abort(.forbidden) }
+                if b.enabled { try requireActiveConnection(connection) }
                 if b.enabled, let definition {
                     for op in definition["operations"]?.list ?? [] where raw["operations"]?.strings.contains(op["id"]?.text ?? "") == true {
                         try checkConnection(owner,id:connection,operation:op,definition:definition)

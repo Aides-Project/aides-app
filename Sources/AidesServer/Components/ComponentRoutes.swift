@@ -314,6 +314,7 @@ extension OperationGateway {
                 guard try policy.page(device,in:current) == principal else { throw Abort(.forbidden) }
                 return try current.notices(p,device:device,now:now)
             }
+        case "pauseAccount": return try await pauseAccount(p, device: device, service: service)
         case "runRule","event": return try await service.triggerAutomation(p,device:device)
         case "index":
             return try await officialIndex(service, scope: principal, distribution: distribution, client: p)
@@ -503,6 +504,7 @@ extension OperationGateway {
                 if let old {
                     guard let prior = current.components.connections[old], prior["generation"] == nil,
                           prior["method"] == nil, prior["id"]?.uuid == old else { throw Abort(.conflict) }
+                    try current.requireActiveConnection(old)
                     try current.checkHTTPAccount(prior)
                     source = prior
                 } else { source = p }
@@ -590,7 +592,10 @@ extension OperationGateway {
                       current.components.connections[account.id] == (try old.map(CJ.encoding))
                 else { throw Abort(.conflict) }
                 try registry.verifyContents(package)
-                if old != nil { current.retireAccount(account.id) }
+                if old != nil {
+                    try current.requireActiveConnection(account.id)
+                    current.retireAccount(account.id)
+                }
                 current.components.connections[account.id] = try .encoding(account)
                 try vault.stage(secret,for:account)
             }

@@ -31,7 +31,7 @@ extension ServerState {
     }
 
     func componentsAllowed(_ binding: ComponentBinding) -> Bool {
-        componentsEnabled(binding.area) &&
+        componentsEnabled(binding.area) && connectionEnabled(for: binding.id) &&
             (components.areaMembers == nil || components.areaMembers?[binding.area]?.contains(binding.component) == true)
     }
 
