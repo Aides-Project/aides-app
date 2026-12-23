@@ -123,7 +123,7 @@ struct WebDAVTests {
             return try connected.identifier("connection")
         }
         for bad in ["http://origin.test","https://127.0.0.1","https://192.168.254.253",
-                    "https://webdav.invalid",endpoint + "%2e%2e"] {
+                    "https://webdav.invalid",endpoint + "%2e%2e",endpoint + "%E2%80%AEspoof",endpoint + "%E2%80%8B"] {
             await #expect(throws: (any Error).self) { try await connect(bad) }
         }
         let id = try await connect(endpoint, scopes:Array(Set(routes.flatMap(\.scopes))) + ["dav.agent","dav.local","dav.cloud"])
@@ -210,6 +210,14 @@ struct WebDAVTests {
         #expect(try await call("browse", ["path":.string("forbidden")])["data"]?["status"] == .string("restricted"))
         await #expect(throws:(any Error).self) { try await call("browse", ["path":.string("redirect")]) }
         await #expect(throws:(any Error).self) { try await call("browse", ["path":.string("malice")]) }
+        for path in ["no-tag/hidden.txt", "alias/hidden.txt"] {
+            await #expect(throws:ComponentAdapterError.denied) {
+                try await call("inspect",["path":.string(path)])
+            }
+        }
+        let inspected = try String(contentsOf:calls,encoding:.utf8)
+        #expect(inspected.contains("PROPFIND \nPROPFIND 子目录\nPROPFIND 子目录/图 100%.txt\n"))
+        #expect(!inspected.contains("hidden.txt"))
         let localFiles = try await call("filelist")
         let token = try #require(localFiles["data"]?["items"]?.list.first?["handle"])
         let directory = try #require(localFiles["data"]?["directory"])

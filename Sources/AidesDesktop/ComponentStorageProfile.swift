@@ -76,7 +76,7 @@ enum ComponentStorageProfile: String, CaseIterable {
             guard let name = part.removingPercentEncoding, name != ".", name != "..",
                   name.rangeOfCharacter(from: CharacterSet(charactersIn: "/\\;").union(.controlCharacters)) == nil,
                   name.range(of: "%[0-9a-fA-F]{2}", options: .regularExpression) == nil,
-                  !name.unicodeScalars.contains(where: { $0.properties.isBidiControl }) else { return false }
+                  !name.unicodeScalars.contains(where: { $0.properties.isBidiControl || $0.properties.isDefaultIgnorableCodePoint }) else { return false }
         }
         if let ip = IPv4Address(host) {
             let b = ip.rawValue

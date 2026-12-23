@@ -79,7 +79,8 @@ struct ServiceSession: Sendable {
         }
         do {
             let result = try await transport.send(endpoint, url: url, method: plan.method,
-                                                  headers: fields, body: plan.body, limit: limit)
+                                                  headers: fields, body: plan.body, limit: limit,
+                                                  beforeWrite: { try await check() })
             if plan.mutating {
                 if [409, 412].contains(result.status) { mutation.withLock { $0 = .conflict } }
                 if result.status >= 500 || result.status == 408 { throw ComponentAdapterError.unknown }

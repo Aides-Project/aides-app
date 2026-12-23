@@ -29,7 +29,10 @@ enum WebDAVService: ServiceAdapter {
               !account.subject.contains(":"), account.scopes.contains("dav.list"),
               let address = account.endpoint else { throw ComponentAdapterError.denied }
         let target = try ServiceEndpoint(bound: address, privateNetwork: account.privateNetwork)
-        guard target.scheme == "https", target.host != "webdav.invalid" else { throw ComponentAdapterError.denied }
+        let root = try target.url().path(percentEncoded:false)
+        guard target.scheme == "https", target.host != "webdav.invalid",
+              !root.unicodeScalars.contains(where: { $0.properties.isBidiControl || $0.properties.isDefaultIgnorableCodePoint })
+        else { throw ComponentAdapterError.denied }
         return target
     }
 
@@ -145,6 +148,22 @@ struct WebDAVClient: Sendable {
     }
 
     func find(_ target: WebDAVPath, depth: Int) async throws -> (selfItem: WebDAVEntry, children: [WebDAVEntry]) {
+        try await checkParents(of:target)
+        return try await lookup(target,depth:depth)
+    }
+
+    /// A manually entered path may skip the browser. Require an exact
+    /// collection at each prefix, starting at this account's bound root.
+    /// Depth zero never enumerates unrelated files along the way.
+    func checkParents(of target: WebDAVPath) async throws {
+        for length in target.parts.indices {
+            let parent = try WebDAVPath(target.parts.prefix(length).joined(separator:"/"),root:true)
+            let entry = try await lookup(parent,depth:0).selfItem
+            guard entry.kind == "folder", !entry.partial else { throw ComponentAdapterError.denied }
+        }
+    }
+
+    private func lookup(_ target: WebDAVPath, depth: Int) async throws -> (selfItem: WebDAVEntry, children: [WebDAVEntry]) {
         let response = try await session.send(.propfind(depth:depth), path:target.parts)
         guard response.status == 207 else { throw try WebDAVFailure(response) }
         let endpoint = try session.endpoint()

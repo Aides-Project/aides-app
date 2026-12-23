@@ -19,7 +19,7 @@ extension WebDAVClient {
     }
 
     private func read(_ item: WebDAVEntry) async throws -> Data {
-        guard item.kind == "file" else { throw ComponentAdapterError.invalid }
+        guard item.kind == "file", !item.partial else { throw ComponentAdapterError.invalid }
         guard item.size <= Self.limit else { throw ComponentAdapterError.limit }
         let headers = item.etag.isEmpty ? [:] : ["If-Match":item.etag]
         let response = try await session.send(.get, path:item.path.parts, headers:headers, limit:Self.limit)
@@ -65,6 +65,7 @@ extension WebDAVClient {
     }
 
     func vacant(_ target: WebDAVPath) async throws {
+        try await checkParents(of:target)
         let response = try await session.send(.propfind(depth:0),path:target.parts)
         if response.status == 404 { return }
         if response.status == 207 || response.status == 200 { throw ComponentAdapterError.conflict }
@@ -80,7 +81,7 @@ extension WebDAVClient {
             // error on read-back after COPY is still an unknown outcome.
             throw ComponentAdapterError.conflict
         }
-        guard item.kind == "file", item.etag == tag else { throw ComponentAdapterError.conflict }
+        guard item.kind == "file", !item.partial, item.etag == tag else { throw ComponentAdapterError.conflict }
         return item
     }
 
