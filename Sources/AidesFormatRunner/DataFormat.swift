@@ -3,11 +3,15 @@ import AidesCore
 
 enum DataFormat {
     static func run(_ job: FormatJob) throws -> FormatResult {
-        let allowed: Set<String> = ["text", "format", "delimiter"]
-        guard job.action == "inspect", let raw = job.params.objectValue,
+        let allowed: Set<String> = ["text", "format", "delimiter", "filterField", "filterOp", "filterValue",
+                                    "sortField", "direction", "compare", "renameFrom", "renameTo", "columns"]
+        guard ["inspect", "transform"].contains(job.action), let raw = job.params.objectValue,
               Set(raw.keys).isSubset(of: allowed), raw.values.allSatisfy({ $0.stringValue != nil }),
               job.files.count == (job.hasSource ? 1 : 0), job.hasSource != (raw["text"] != nil)
         else { throw FormatFailure.invalid }
+        guard raw.allSatisfy({ $0.key == "text" || ($0.value.stringValue?.utf8.count ?? 0) <= 4096 }) else {
+            throw FormatFailure.limit
+        }
         let params = raw.compactMapValues(\.stringValue).filter { !$0.value.isEmpty }
         var format = params["format"] ?? "auto"
         let delimiter = params["delimiter"] ?? "auto"
@@ -23,8 +27,20 @@ enum DataFormat {
             if format == "auto" { format = DataTable.detect(source) }
             var table = try DataTable.parse(source, format: format, delimiter: delimiter)
             if bom { table.notices.append("bomRemoved") }
-            return FormatResult(table.project(format: format, encoding: encoding, sourceCount: table.rows.count))
+            let sourceCount = table.rows.count
+            try table.apply(params)
+            var output: String?
+            var destination = ""
+            if job.action == "transform" {
+                guard let ext = job.extensionName else { throw FormatFailure.invalid }
+                destination = ext == "yml" ? "yaml" : ext
+                output = try table.export(format: destination)
+            }
+            let result = table.project(format: format, encoding: encoding, sourceCount: sourceCount,
+                                       destination: destination, output: output)
+            return FormatResult(result, bytes: output.map { Data($0.utf8) })
         } catch let error as TableIssue {
+            guard job.action == "inspect" else { throw FormatFailure.invalid }
             return FormatResult(DataTable().project(format: format, encoding: error.code == "encoding" ? "" : encoding,
                                                    sourceCount: 0, issue: error))
         }
@@ -58,14 +74,15 @@ extension DataTable {
         }
         let summary = issue.map { "\($0.code) · \($0.line):\($0.column)" }
             ?? "\(format.uppercased()) · \(encoding) · \(sourceCount) → \(rows.count) × \(names.count)"
+        let stats = statistics()
         return .object([
             "valid": .bool(issue == nil), "format": .string(format), "encoding": .string(encoding),
             "delimiter": .string(delimiter), "destination": .string(destination),
             "count": .number(Double(rows.count)), "sourceCount": .number(Double(sourceCount)),
             "summary": .string(summary), "warning": .string(warnings.joined(separator: ",")),
-            "preview": .string(preview), "statistics": .string(""), "error": .string(issue?.code ?? ""),
+            "preview": .string(preview), "statistics": .string(stats.text), "error": .string(issue?.code ?? ""),
             "line": .number(Double(issue?.line ?? 0)), "column": .number(Double(issue?.column ?? 0)),
-            "rows": .array(items), "fields": .array([])
+            "rows": .array(items), "fields": .array(stats.fields)
         ])
     }
 }
