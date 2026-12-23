@@ -1,0 +1,20 @@
+{
+  "Unsupported chart or formula.": "不支持此图表或公式。",
+  "Intersections": "交点",
+  "Zoom in": "放大",
+  "Zoom out": "缩小",
+  "Reset plot range": "重置图表范围",
+  "Export chart as PNG…": "导出图表为 PNG…",
+  "Export all data as CSV…": "导出全部数据为 CSV…",
+  "Expand the data table to inspect all coordinates.": "展开数据表可查看所有坐标。",
+  "Axis ranges": "坐标范围",
+  "Data table": "数据表",
+  "Series": "数据系列",
+  "Could not export the chart. Choose a new filename and try again.": "无法导出图表。请更换文件名后重试。",
+  "Minimum x": "x 最小值",
+  "Maximum x": "x 最大值",
+  "Minimum y": "y 最小值",
+  "Maximum y": "y 最大值",
+  "Apply ranges": "应用范围",
+  "Use increasing ranges at least 1e−9 wide, within ±1e12.": "请输入 ±1e12 以内的递增范围，跨度至少为 1e−9。"
+}
