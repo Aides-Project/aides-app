@@ -1,4 +1,5 @@
 {
+  "Could not open the Apple Weather link. Check the connection and try again.": "无法打开 Apple 天气链接，请检查网络连接后重试。",
   "The forecast is incomplete. Reload to try again.": "预报信息不完整，请重新加载。",
   "The forecast has expired. Reload for current conditions.": "预报已过期，请重新加载以查看实况。",
   "Could not load Apple Weather attribution. Check the connection and reload.": "无法加载 Apple 天气来源标识，请检查网络连接后重新加载。",
