@@ -138,24 +138,42 @@ package struct ComponentMessages: Sendable {
                 }
             }
         }
-        var viewLinks = Set<String>()
-        for view in manifest?["views"]?.arrayValue ?? [] {
-            let required = (view["requires"]?.arrayValue ?? []).compactMap(\.stringValue).filter { $0.hasPrefix("connector:") }
-            let references = required.isEmpty ? (view["optionalRequires"]?.arrayValue ?? []).compactMap(\.stringValue) : required
-            if let path = view["entry"]?.stringValue, let page = definitions[path], NativePresentation.localized(page) {
-                viewLinks.formUnion(references)
-            }
-            for reference in references where reference.hasPrefix("connector:") {
-                for (key,values) in Self.driveLabels(String(reference.dropFirst("connector:".count))) {
-                    labels += values.map { "ui." + key + "." + $0 }
+        func linkedConnectors(_ collection: String) -> Set<String> {
+            var links = Set<String>()
+            for item in manifest?[collection]?.arrayValue ?? [] {
+                guard let path = item["entry"]?.stringValue, let page = definitions[path],
+                      NativePresentation.localized(page) else { continue }
+                func connectors(_ field: String) -> [String] {
+                    (item[field]?.arrayValue ?? []).compactMap { reference in
+                        guard let ref = reference.stringValue, ref.hasPrefix("connector:") else { return nil }
+                        return String(ref.dropFirst("connector:".count))
+                    }
                 }
+                let required = connectors("requires")
+                links.formUnion(required.isEmpty ? connectors("optionalRequires") : required)
             }
+            return links
         }
+        let viewLinks = linkedConnectors("views")
+        let widgetLinks = linkedConnectors("widgets")
+        var panelLabels = Set<String>()
         for connector in manifest?["connectors"]?.arrayValue ?? [] {
-            guard let id = connector["id"]?.stringValue, viewLinks.contains("connector:" + id),
+            guard let id = connector["id"]?.stringValue, viewLinks.contains(id) || widgetLinks.contains(id),
                   let path = connector["entry"]?.stringValue else { continue }
             for op in definitions[path]?["operations"]?.arrayValue ?? [] {
+                if widgetLinks.contains(id), let route = AppleRoute.resolve(op, caller: "widget") {
+                    panelLabels.formUnion(route.panelLabels(for: "widget"))
+                }
+                guard viewLinks.contains(id) else { continue }
+                if let execution = op["execution"], execution["adapter"] == .string("host"),
+                   execution["capability"] == .string("service"), let profile = execution["profile"]?["id"]?.stringValue,
+                   op["availability"]?.arrayValue?.contains(.string("view")) == true {
+                    for (key,values) in Self.driveLabels(profile) {
+                        panelLabels.formUnion(values.map { "ui." + key + "." + $0 })
+                    }
+                }
                 guard let route = AppleRoute.resolve(op, caller: "view") else { continue }
+                panelLabels.formUnion(route.panelLabels(for: "view"))
                 if route.operation == "templates" {
                     labels += ["ui.template_default","ui.template_clear","ui.template_next"]
                 }
@@ -164,6 +182,7 @@ package struct ComponentMessages: Sendable {
                 }
             }
         }
+        labels += panelLabels
         for key in labels where signatures[key]?.isEmpty == false { throw Self.invalid(key) }
         for (tag, table) in tables {
             guard ComponentLanguage.canonical(tag) == tag, let fields = table.objectValue else { throw Self.invalid(tag) }

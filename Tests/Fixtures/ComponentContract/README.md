@@ -24,6 +24,7 @@ pre-0.8.1 compatibility. These tests never request macOS access.
 
 | Local fixture | Source in Aides-Project/components |
 | --- | --- |
+| apple-panel-labels.json | specifications/v1/apple-panel-labels.json |
 | apple-routes.json | specifications/v1/apple-routes.json |
 | apple.json | conformance/apple/vectors.json |
 | apple-weather-pages.json | conformance/apple/weather-pages.json |

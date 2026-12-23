@@ -1,0 +1,112 @@
+{
+  "apple.contacts": {
+    "view": [
+      "contacts.createHint", "ui.contacts.append", "ui.contacts.back", "ui.contacts.cancel",
+      "ui.contacts.conflict", "ui.contacts.create", "ui.contacts.duplicates", "ui.contacts.email",
+      "ui.contacts.familyName", "ui.contacts.givenName", "ui.contacts.matches", "ui.contacts.name",
+      "ui.contacts.newContact", "ui.contacts.newValue", "ui.contacts.next", "ui.contacts.noMatches",
+      "ui.contacts.noValues", "ui.contacts.organization", "ui.contacts.phone", "ui.contacts.previous",
+      "ui.contacts.query", "ui.contacts.refresh", "ui.contacts.rename", "ui.contacts.replace",
+      "ui.contacts.review", "ui.contacts.search", "ui.contacts.select", "ui.contacts.separate",
+      "ui.contacts.verified"
+    ]
+  },
+  "apple.notes": {
+    "view": [
+      "ui.notes.append", "ui.notes.back", "ui.notes.cancel", "ui.notes.compare", "ui.notes.conflict",
+      "ui.notes.create", "ui.notes.current", "ui.notes.discard", "ui.notes.draft", "ui.notes.edit",
+      "ui.notes.empty", "ui.notes.error", "ui.notes.extra", "ui.notes.get", "ui.notes.hint", "ui.notes.limit",
+      "ui.notes.list", "ui.notes.modified", "ui.notes.new", "ui.notes.next", "ui.notes.notice", "ui.notes.open",
+      "ui.notes.previous", "ui.notes.query", "ui.notes.readonly", "ui.notes.refresh", "ui.notes.search",
+      "ui.notes.text", "ui.notes.truncated", "ui.notes.unknown", "ui.notes.update", "ui.notes.verified"
+    ]
+  },
+  "apple.photos": {
+    "view": [
+      "ui.photos.addHint", "ui.photos.addtoalbum", "ui.photos.albumHint", "ui.photos.albumName",
+      "ui.photos.classify", "ui.photos.classifyHint", "ui.photos.clear", "ui.photos.cloudOnly",
+      "ui.photos.confidence", "ui.photos.createHint", "ui.photos.createalbum", "ui.photos.date", "ui.photos.empty",
+      "ui.photos.error", "ui.photos.expired", "ui.photos.export", "ui.photos.exportHint", "ui.photos.file",
+      "ui.photos.fileSource", "ui.photos.filename", "ui.photos.from", "ui.photos.height", "ui.photos.import",
+      "ui.photos.importHint", "ui.photos.invalidAlbumName", "ui.photos.invalidDates", "ui.photos.invalidFilename",
+      "ui.photos.label", "ui.photos.list", "ui.photos.local", "ui.photos.next", "ui.photos.noLabels",
+      "ui.photos.photosSource", "ui.photos.pick", "ui.photos.pickHint", "ui.photos.preview",
+      "ui.photos.previewAlt", "ui.photos.previous", "ui.photos.removeHint", "ui.photos.removefromalbum",
+      "ui.photos.select", "ui.photos.selected", "ui.photos.submitted", "ui.photos.to", "ui.photos.unknown",
+      "ui.photos.verified", "ui.photos.width"
+    ]
+  },
+  "apple.music": {
+    "view": [
+      "ui.music.album", "ui.music.append", "ui.music.appendHint", "ui.music.artist", "ui.music.back",
+      "ui.music.clear", "ui.music.conflict", "ui.music.createHint", "ui.music.createplaylist", "ui.music.denied",
+      "ui.music.empty", "ui.music.expired", "ui.music.get", "ui.music.isPrivate", "ui.music.isPublic",
+      "ui.music.kind", "ui.music.list", "ui.music.name", "ui.music.next", "ui.music.noItems", "ui.music.open",
+      "ui.music.opened", "ui.music.playlist", "ui.music.previous", "ui.music.query", "ui.music.readOnly",
+      "ui.music.refresh", "ui.music.search", "ui.music.selectPlaylist", "ui.music.selectSong",
+      "ui.music.selectedPlaylist", "ui.music.selectedSong", "ui.music.song", "ui.music.unavailable",
+      "ui.music.unknown", "ui.music.verified", "ui.music.video"
+    ]
+  },
+  "apple.translation": {
+    "view": [
+      "guide.copy", "guide.privacy", "guide.retry", "ui.translator.add", "ui.translator.apple",
+      "ui.translator.appleCheck", "ui.translator.appleDownload", "ui.translator.appleInstalled",
+      "ui.translator.appleMissing", "ui.translator.appleScope", "ui.translator.appleSource",
+      "ui.translator.appleUnavailable", "ui.translator.appleUnsupported", "ui.translator.appleValidation",
+      "ui.translator.busy", "ui.translator.cancel", "ui.translator.casual", "ui.translator.characters",
+      "ui.translator.choose", "ui.translator.clear", "ui.translator.cloud", "ui.translator.cloudAI",
+      "ui.translator.copy", "ui.translator.detected", "ui.translator.discard", "ui.translator.edit",
+      "ui.translator.empty", "ui.translator.engine", "ui.translator.export", "ui.translator.failed",
+      "ui.translator.file", "ui.translator.formal", "ui.translator.format", "ui.translator.glossary",
+      "ui.translator.input", "ui.translator.inspect", "ui.translator.limit", "ui.translator.list",
+      "ui.translator.local", "ui.translator.localAI", "ui.translator.model", "ui.translator.name",
+      "ui.translator.neutral", "ui.translator.next", "ui.translator.output", "ui.translator.pages",
+      "ui.translator.pdf", "ui.translator.pick", "ui.translator.pickEngine", "ui.translator.previous",
+      "ui.translator.remove", "ui.translator.replacement", "ui.translator.reset", "ui.translator.retry",
+      "ui.translator.saved", "ui.translator.scope", "ui.translator.segments", "ui.translator.select",
+      "ui.translator.source", "ui.translator.target", "ui.translator.term", "ui.translator.text",
+      "ui.translator.tokens", "ui.translator.tone", "ui.translator.translate", "ui.translator.unavailable",
+      "ui.translator.unknown", "ui.translator.validation"
+    ]
+  },
+  "apple.weather": {
+    "view": [
+      "ui.weather.alertTitle", "ui.weather.alertsUnavailable", "ui.weather.alertsUnsupported", "ui.weather.cached",
+      "ui.weather.chance", "ui.weather.checked", "ui.weather.condition.blizzard",
+      "ui.weather.condition.blowingDust", "ui.weather.condition.blowingSnow", "ui.weather.condition.breezy",
+      "ui.weather.condition.clear", "ui.weather.condition.cloudy", "ui.weather.condition.drizzle",
+      "ui.weather.condition.flurries", "ui.weather.condition.foggy", "ui.weather.condition.freezingDrizzle",
+      "ui.weather.condition.freezingRain", "ui.weather.condition.frigid", "ui.weather.condition.hail",
+      "ui.weather.condition.haze", "ui.weather.condition.heavyRain", "ui.weather.condition.heavySnow",
+      "ui.weather.condition.hot", "ui.weather.condition.hurricane", "ui.weather.condition.isolatedThunderstorms",
+      "ui.weather.condition.mostlyClear", "ui.weather.condition.mostlyCloudy", "ui.weather.condition.partlyCloudy",
+      "ui.weather.condition.rain", "ui.weather.condition.scatteredThunderstorms", "ui.weather.condition.sleet",
+      "ui.weather.condition.smoky", "ui.weather.condition.snow", "ui.weather.condition.strongStorms",
+      "ui.weather.condition.sunFlurries", "ui.weather.condition.sunShowers", "ui.weather.condition.thunderstorms",
+      "ui.weather.condition.tropicalStorm", "ui.weather.condition.windy", "ui.weather.condition.wintryMix",
+      "ui.weather.daily", "ui.weather.details", "ui.weather.direction", "ui.weather.expires", "ui.weather.feels",
+      "ui.weather.fresh", "ui.weather.high", "ui.weather.hourly", "ui.weather.humidity", "ui.weather.legal",
+      "ui.weather.low", "ui.weather.missing", "ui.weather.noAlerts", "ui.weather.noForecast", "ui.weather.now",
+      "ui.weather.rainRate", "ui.weather.sunrise", "ui.weather.sunset", "ui.weather.updated", "ui.weather.uv",
+      "ui.weather.visibility", "ui.weather.wind"
+    ],
+    "widget": [
+      "ui.weather.alertTitle", "ui.weather.alertsUnavailable", "ui.weather.alertsUnsupported", "ui.weather.cached",
+      "ui.weather.condition.blizzard", "ui.weather.condition.blowingDust", "ui.weather.condition.blowingSnow",
+      "ui.weather.condition.breezy", "ui.weather.condition.clear", "ui.weather.condition.cloudy",
+      "ui.weather.condition.drizzle", "ui.weather.condition.flurries", "ui.weather.condition.foggy",
+      "ui.weather.condition.freezingDrizzle", "ui.weather.condition.freezingRain", "ui.weather.condition.frigid",
+      "ui.weather.condition.hail", "ui.weather.condition.haze", "ui.weather.condition.heavyRain",
+      "ui.weather.condition.heavySnow", "ui.weather.condition.hot", "ui.weather.condition.hurricane",
+      "ui.weather.condition.isolatedThunderstorms", "ui.weather.condition.mostlyClear",
+      "ui.weather.condition.mostlyCloudy", "ui.weather.condition.partlyCloudy", "ui.weather.condition.rain",
+      "ui.weather.condition.scatteredThunderstorms", "ui.weather.condition.sleet", "ui.weather.condition.smoky",
+      "ui.weather.condition.snow", "ui.weather.condition.strongStorms", "ui.weather.condition.sunFlurries",
+      "ui.weather.condition.sunShowers", "ui.weather.condition.thunderstorms",
+      "ui.weather.condition.tropicalStorm", "ui.weather.condition.windy", "ui.weather.condition.wintryMix",
+      "ui.weather.details", "ui.weather.fresh", "ui.weather.legal", "ui.weather.noAlerts", "ui.weather.now",
+      "ui.weather.updated"
+    ]
+  }
+}
