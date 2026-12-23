@@ -6,6 +6,7 @@ import SwiftUI
 struct AccountRecoveryControls: View {
     let workspace: Workspace
     let client: ComponentClient
+    let workspaceID: UUID
     let revision: Int
     let account: WorkspaceAccountSummary
     let connection: AccountConnectionSummary
@@ -34,19 +35,21 @@ struct AccountRecoveryControls: View {
         let reviews = impact["reviews"]?.intValue ?? 0
         let checkpoints = impact["checkpoints"]?.intValue ?? 0
         let submissions = impact["submissions"]?.intValue ?? 0
-        return L10n.text("Replacing this credential stops its rules and clears local drafts (\(drafts)), remote references (\(references)), submission records (\(submissions)), sync checkpoints (\(checkpoints)) and reviews (\(reviews)). It leaves provider originals untouched.")
+        let summary = L10n.text("Replacing this credential stops its rules and clears local drafts (\(drafts)), remote references (\(references)), submission records (\(submissions)), sync checkpoints (\(checkpoints)) and reviews (\(reviews)). It leaves provider originals untouched.")
+        let resources = impact["resourceSelections"]?.intValue ?? 0
+        let notice = resources > 0 ? L10n.text("Resource selections to clear: \(resources)") : ""
+        return [connection.reviewLabel, summary, notice].filter { !$0.isEmpty }.joined(separator: "\n\n")
     }
 
     private func checkImpact() {
-        guard let workspace = client.catalog?["workspaceID"], client.revision == revision else { return }
+        guard !checking else { return }
         warning = nil
         checking = true
         Task {
             defer { checking = false }
             do {
-                let result = try await client.request("reauthorizationImpact", [
-                    "workspaceID":workspace,"revision":.number(Double(revision)),"connection":.string(connection.id.uuidString)])
-                guard result["drafts"]?.intValue != nil else { throw ServerError.invalidResponse }
+                let result = try await client.reauthorizationImpact(workspace: workspaceID, revision: revision,
+                                                                    account: account, connection: connection)
                 impact = result
                 confirming = true
             } catch { warning = L10n.text("Access changed or the host is unavailable. Close and review again.") }
@@ -79,7 +82,7 @@ struct AccountRecoveryControls: View {
         } message: {
             Text(impactMessage)
         }
-        .disabled(checking || account.paused || connection.paused || client.busy || client.revision != revision || item == nil)
+        .disabled(checking || account.paused || connection.paused || connection.status == .paused || client.busy || client.revision != revision || item == nil)
         .sheet(isPresented:$editing,onDismiss:completion) {
             if let item {
                 ComponentAccountEditor(workspace:workspace,client:client,revision:revision,item:item,
