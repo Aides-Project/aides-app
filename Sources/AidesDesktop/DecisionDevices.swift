@@ -54,6 +54,7 @@ struct DecisionLabels: View {
         if !lines.isEmpty {
             Text(verbatim: lines.joined(separator: "\n"))
                 .desktopUIFont(.callout)
+                .lineLimit(nil)
                 .fixedSize(horizontal: false, vertical: true)
                 .foregroundStyle(.secondary)
                 .accessibilityElement(children: .combine)
