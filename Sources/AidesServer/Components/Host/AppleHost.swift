@@ -137,7 +137,12 @@ struct AppleHost: Sendable {
         }
         do {
             try Task.checkCancellation()
-            let result = try await AppleBroker.shared.execute(execution, in:call.store) { current in
+            var pageKey: String?
+            if route.profile == "apple.translation", case .page(let page) = call.source, page.kind == .view {
+                pageKey = try state.applePageKey(call.id, operation:route.operation, device:call.device, project:project,
+                                                 page:page,binding:call.binding)
+            }
+            let result = try await AppleBroker.shared.execute(execution, in:call.store, pageKey:pageKey) { current in
                 try validate(current, op:op, approver:approver)
             }
             try validate(await call.store.snapshot(), op:op, approver:approver)

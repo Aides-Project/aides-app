@@ -29,6 +29,7 @@ actor AppleBroker {
         let endpoint: Endpoint
         let incarnation: UUID
         let handoff: Date
+        let pageKey: String?
         let validate: @Sendable (ServerState) throws -> Void
         let deadline: Instant
         let expires: Date
@@ -50,6 +51,9 @@ actor AppleBroker {
         let operation: UUID
     }
     private var dispatched = [Dispatch: Instant]()
+    // A closed View may beat its own read request to the server. Keep only
+    // the digest of its exact device, request, page, source and project.
+    private var stopped = [String: Instant]()
     private let lifetime: Duration
 
     init(lifetime: Duration = .seconds(12)) {
@@ -102,8 +106,30 @@ actor AppleBroker {
         try peer.capabilities.permit(call)
     }
 
+    func stopPage(_ pageKey: String, request: UUID, workspace: UUID, in store: StateStore<ServerState>) throws -> AppleFailure {
+        let key = Dispatch(store:ObjectIdentifier(store),workspace:workspace,operation:request)
+        let now = Instant.now
+        if let (id, ticket) = pending.first(where: {
+            $0.value.endpoint.store == key.store && $0.value.endpoint.workspace == workspace &&
+                $0.value.invocation.id == request
+        }) {
+            guard ticket.pageKey == pageKey else { throw AppleFailure.unauthorized }
+            // A result already in flight wins. Never replace an effect with
+            // a false cancellation. An executing download needs reconciliation.
+            if let result = ticket.delivery { return result.failure ?? .unknown }
+            let failure = ticket.interrupted(.cancelled)
+            pending[id]?.delivery = AppleResult(failure:failure)
+            return failure
+        }
+        if let expiry = dispatched[key], expiry > now { return .unknown }
+        stopped = stopped.filter { $0.value > now }
+        guard stopped.count < 512 || stopped[pageKey] != nil else { throw AppleFailure.busy }
+        stopped[pageKey] = now.advanced(by:.seconds(120))
+        return .cancelled
+    }
+
     func execute(_ invocation: AppleInvocation, in store: StateStore<ServerState>, timeout: TimeInterval = 60,
-                 validate: @escaping @Sendable (ServerState) throws -> Void) async throws -> ComponentJSON {
+                 pageKey: String? = nil, validate: @escaping @Sendable (ServerState) throws -> Void) async throws -> ComponentJSON {
         guard timeout.isFinite, timeout > 0, timeout <= 300 else { throw AppleFailure.invalid }
         try invocation.checkEnvelope()
         let state = await store.snapshot()
@@ -113,12 +139,13 @@ actor AppleBroker {
         guard !Task.isCancelled else { throw AppleFailure.cancelled }
         dispatched = dispatched.filter { $0.value > .now }
         guard dispatched[key] == nil else { throw AppleFailure.conflict }
+        if let pageKey, let expiry = stopped[pageKey], expiry > .now { throw AppleFailure.cancelled }
         guard pending.count < 64, pending.values.filter({ $0.endpoint == endpoint }).count < 8,
               dispatched.count < 4096 else { throw AppleFailure.busy }
         guard let peer = peers[endpoint] else { throw AppleFailure.offline }
         let cancelled = Mutex(false)
         let ticket = Ticket(invocation: invocation, endpoint: endpoint, incarnation: peer.incarnation,
-                            handoff: state.context.resourceHandoffFloor, validate: { state in
+                            handoff: state.context.resourceHandoffFloor, pageKey:pageKey, validate: { state in
                                 try validate(state)
                                 guard !cancelled.withLock({ $0 }) else { throw AppleFailure.cancelled }
                             },

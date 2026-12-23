@@ -688,6 +688,9 @@ extension AidesService {
         try state.installed?[page.component]?.requireClient(p)
         if p["action"]?.text == "approve" {
             guard let key = p["approval"]?.uuid else { throw Abort(.badRequest) }
+            if p["appleOperation"] != nil {
+                return try await stopTranslation(key, payload:p, device:device, page:page, binding:binding, state:state)
+            }
             let receipt = try state.pageReceipt(key,payload:p,device:device)
             if p["pickup"] == .bool(true) || p["inspect"] == .bool(true) {
                 guard p["allow"] == nil, p["cancel"] == nil, p["reviewDigest"] == nil,
