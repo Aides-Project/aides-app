@@ -718,7 +718,9 @@ struct ComponentPanel: View {
             }
         }
         let fileAction = client.nativeFileAction(action,page:binding)
-        let interactive = fileAction == "preview" || (fileAction == "read" && input.flag("transfer"))
+        let transfer = fileAction == "read" && input.flag("transfer")
+        let interactive = fileAction == "preview" || transfer || client.isDrivePreview(action,page:binding) ||
+            (action.text("operation") == "download" && client.storageRead(action,page:binding))
         guard !readOnly || (!interactive && !client.nativeContentAction(action,page:binding))
         else { throw ComponentPage.Invalid.unsupported }
         let response = try await client.pageRequest("invoke", binding: binding, fields: [
@@ -726,7 +728,7 @@ struct ComponentPanel: View {
             "input": input, "source": .string(action.fieldID),
             "requestID": .string(UUID().uuidString), "readOnly": .bool(readOnly)
         ])
-        guard interactive, response.text("status") == "ok", let fileAction, let value = response["data"] else {
+        guard transfer, response.text("status") == "ok", let fileAction, let value = response["data"] else {
             return response
         }
         // Never make pixels, private text or a transfer continuation available
@@ -826,6 +828,20 @@ struct ComponentPanel: View {
                     return
                 }
                 let action = form.actionID.flatMap { page?.action($0) }
+                if let action, client.nativeFileAction(action,page:binding) == "preview" || client.isDrivePreview(action,page:binding) {
+                    guard submitted == form.fields, form.submittedFields == submitted, var output = response["data"],
+                          workspace.isConnected, workspace.connectionError == nil, !workspace.hasPendingTransition
+                    else { throw CancellationError() }
+                    do {
+                        filePreview = try client.consumeFilePreview(&output,action:action,page:binding,submittedEpoch:epoch)
+                    } catch is CancellationError { throw CancellationError() }
+                    catch {
+                        message = L10n.text("File preview unavailable. Reload and try again.")
+                        return
+                    }
+                    form.result = output
+                    return
+                }
                 if var output = response["data"], output["contentPreview"] != nil {
                     guard submitted == form.fields, epoch == client.epoch,
                           let action, client.nativeContentAction(action,page:binding) else { throw CancellationError() }
@@ -844,6 +860,7 @@ struct ComponentPanel: View {
                 // local fields. Do not replace source rows or handles under it.
                 if let editor = page?.editor, let action,
                    editor.fill.contains(action.fieldID) || editor.append?.action == action.fieldID { return }
+                if let action, client.storageRead(action,page:binding) { return }
                 let execution = action.flatMap { client.nativeDocumentExecution($0,page:binding) }
                 // A read/stage never changes the original. A committed write
                 // must refresh; its receipt outlives the invalidated row.
