@@ -19,12 +19,34 @@ extension ApprovalMode {
     }
 }
 
+/// A confirmation remains valid only for the original chat, policy version,
+/// and authenticated connection, including when a second device edits it.
+@MainActor
+struct ApprovalModeTarget {
+    let chat: Chat
+    let session: ChatSession
+    let saved: Bool
+
+    init?(_ chat: Chat, workspace: Workspace) {
+        guard let session = ChatSession(workspace) else { return nil }
+        self.chat = chat
+        self.session = session
+        saved = workspace.state.chats.contains { $0.id == chat.id }
+    }
+
+    func available(in workspace: Workspace) -> Bool {
+        guard ChatSession(workspace) == session else { return false }
+        let live = workspace.state.chats.first { $0.id == chat.id }
+        return (live != nil) == saved && live?.archivedAt == nil && live?.approval?.version == chat.approval?.version
+    }
+}
+
 struct ApprovalMenu: View {
     let workspace: Workspace
     let chat: Chat
     let model: ModelProfile?
     @ViewState private var choosing = false
-    @ViewState private var prompt: Chat?
+    @ViewState private var prompt: ApprovalModeTarget?
     @ViewState private var proposal: ProjectSelection?
 
     var body: some View {
@@ -38,13 +60,20 @@ struct ApprovalMenu: View {
         .accessibilityIdentifier("approval-menu")
         .popover(isPresented: $choosing, arrowEdge: .bottom) {
             VStack(alignment: .leading, spacing: 12) {
+                Text(L10n.text("This chat’s approval mode applies on every workspace device."))
+                    .desktopUIFont(.callout).foregroundStyle(.secondary)
                 Text(workspace.executionDevice).desktopUIFont(.callout).foregroundStyle(.secondary)
                 ForEach(ApprovalMode.allCases, id: \.self) { option in
                     Button {
                         choosing = false
-                        guard mode != option else { return }
-                        if option == .full { prompt = current }
-                        else { Task { await workspace.chooseApproval(option, for: current) } }
+                        guard mode != option, let target = ApprovalModeTarget(current, workspace: workspace) else { return }
+                        if option == .full { prompt = target }
+                        else {
+                            Task {
+                                guard target.available(in: workspace) else { return }
+                                await workspace.chooseApproval(option, for: target.chat)
+                            }
+                        }
                     } label: {
                         HStack(alignment: .firstTextBaseline) {
                             Image(systemName: "checkmark").opacity(mode == option ? 1 : 0)
@@ -62,7 +91,7 @@ struct ApprovalMenu: View {
                 if chat.projectID != nil {
                     Divider()
                     if workspace.project(for: chat)?.checkBinding == nil {
-                        Text(L10n.text("Choose a check folder in Project Settings on the server Mac."))
+                        Text(L10n.text("Choose a check folder in Project Settings."))
                     } else if model?.kind.isLocal != true {
                         Text(L10n.text("Choose a local model for a project check."))
                     } else if let project = workspace.project(for: chat), let area = chat.areaID,
@@ -80,14 +109,17 @@ struct ApprovalMenu: View {
             .fixedSize(horizontal: false, vertical: true)
         }
         .alert(L10n.text("Allow full access for this chat?"), isPresented: Binding(
-            get: { prompt != nil }, set: { if !$0 { prompt = nil } }
+            get: { prompt?.available(in: workspace) == true }, set: { if !$0 { prompt = nil } }
         ), presenting: prompt) { original in
             Button(L10n.text("Allow full access"), role: .destructive) {
-                Task { await workspace.chooseApproval(.full, for: original, confirmed: true) }
+                Task {
+                    guard original.available(in: workspace) else { return }
+                    await workspace.chooseApproval(.full, for: original.chat, confirmed: true)
+                }
             }
             Button(L10n.text("Cancel"), role: .cancel) {}
         } message: { _ in
-            Text(workspace.executionDevice + "\n" + L10n.text("Aides can run eligible steps without asking each time. Access stays within this chat’s authorized scope. Area limits, denials, outbound checks, isolation and required human approvals still apply."))
+            Text(L10n.text("This chat’s approval mode applies on every workspace device.") + "\n" + workspace.executionDevice + "\n" + L10n.text("Aides can run eligible steps without asking each time. Access stays within this chat’s authorized scope. Area limits, denials, outbound checks, isolation and required human approvals still apply."))
         }
         .sheet(item: $proposal) { selection in
             if workspace.canUse(selection, for: chat, model: model), let project = workspace.project(for: chat) {

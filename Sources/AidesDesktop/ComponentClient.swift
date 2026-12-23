@@ -345,7 +345,8 @@ final class ComponentClient {
         }
         body["presentationVersion"] = .number(Double(required ?? NativePresentation.version))
         let result = try await request(action, body)
-        if action == "approve" || result.text("status") == "waiting" || result.text("status") == "unknown" {
+        if body["inspect"] == nil, body["pickup"] == nil,
+           action == "approve" || result.text("status") == "waiting" || result.text("status") == "unknown" {
             activityChanged()
         }
         if widgetRead { _ = try visibleWidget(matching: original) }
