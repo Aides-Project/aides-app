@@ -13,7 +13,14 @@ enum GmailAgentService: ServiceAdapter {
               endpoint:.specialized,methods:["oauth"],scopes:extra.union(["mail.agent","mail.list"]),
               callers:["agent"],inputs:inputs,requiresResource:false)
     }
-    static let operations = [
+    static let writing = [
+        route("draft",["mail.draft"],["to","cc","subject","body"],"create"),
+        route("send",["mail.draft","mail.send"],["id","version"],"send"),
+        route("reply",["mail.draft","mail.send","mail.body"],["id","version","sourceID","sourceVersion"],"send"),
+        route("forward",["mail.draft","mail.send","mail.body","mail.forward","mail.attachment"],
+              ["id","version","sourceID","sourceVersion"],"send")
+    ]
+    static let operations = writing + [
         route("find",[],["folder","keyword","sender","after","before","unread","cursor"]),
         route("extract",["mail.body"],["id","version"]),
         route("change",["mail.organize"],["id","version","change"],"update"),
@@ -34,6 +41,11 @@ enum GmailAgentService: ServiceAdapter {
               receipt["device"]?.uuid == request.device, receipt["binding"]?.uuid == request.binding.id,
               receipt["status"] == .string("dispatching"), let task = receipt["task"]?.uuid,
               state.context.mail[task]?.pending[request.id] != nil else { throw ComponentAdapterError.denied }
+        let writing = Self.writing.contains { $0.operation == session.route.operation }
+        if writing {
+            guard state.context.mail[task]?.permits(request.binding.id,operation:session.route.operation,
+                                                   input:request.input) == true else { throw ComponentAdapterError.conflict }
+        }
         let address = ServiceApprovals.Address(request.store,task:task,device:request.device)
         let check: @Sendable () async throws -> Void = {
             try review.validate()
@@ -48,7 +60,7 @@ enum GmailAgentService: ServiceAdapter {
         try await check()
         let config = GmailMCPConfiguration(pins:review.pins,reviewedAt:review.firstObtained,ask:{ form in
             let prompt = ServiceApprovalPrompt(id:form.id,operationID:form.operationID,
-                provider:"Google · Gmail",account:account.name,tool:form.tool,
+                provider:form.tool.hasPrefix("Aides · ") ? "Aides · Gmail" : "Google · Gmail",account:account.name,tool:form.tool,
                 message:form.message,question:form.question,choices:form.choices.map {
                     .init(id:$0.id,label:$0.label,persistent:$0.id.hasSuffix("_ALWAYS"),denies:$0.id == "DENY_ONCE")
                 },expiresAt:form.expiresAt)
@@ -72,7 +84,7 @@ enum GmailAgentService: ServiceAdapter {
         do {
             let reader = try await GmailAgentReader(session:session,refs:FastmailReferences(session),
                                                     client:GmailMCPClient.open(session,configuration:config))
-            let output = try await reader.run()
+            let output = try await writing ? reader.write(task:task) : reader.run()
             try await check()
             return output
         } catch GmailMCPError.rateLimited(let seconds) {
@@ -81,6 +93,8 @@ enum GmailAgentService: ServiceAdapter {
             if let seconds { fields["retryAfter"] = .int(seconds) }
             if session.route.operation == "find" { fields["items"] = .array([]) }
             return .object(fields)
+        } catch where writing && !session.possibleMutation {
+            throw ComponentAdapterError.conflict
         } catch ComponentAdapterError.denied where !session.possibleMutation {
             // Definitive refusal before any effect must not become an
             // "unknown write" receipt. The gateway records conflicts as failed.
@@ -89,7 +103,7 @@ enum GmailAgentService: ServiceAdapter {
     }
 }
 
-private struct GmailAgentReader {
+struct GmailAgentReader: Sendable {
     let session: ServiceSession
     let refs: FastmailReferences
     let client: GmailMCPClient
@@ -98,7 +112,7 @@ private struct GmailAgentReader {
     // Gmail messages are immutable except for labels. Drafts are different
     // and never accepted. Bind the exact label set, including private labels,
     // without exposing any native identifier in the reference or version.
-    private struct Version: Codable {
+    struct Version: Codable {
         let digest: String
         let history: String?
 

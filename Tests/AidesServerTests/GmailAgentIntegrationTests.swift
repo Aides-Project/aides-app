@@ -35,12 +35,19 @@ extension GmailMCPTests {
         }
     }
 
+    private static let writeTrials = ["send","reply","forward","denyDraft","denySend","denyGoogle","edited","hidden",
+                                      "stale","lost","lostConfirmation","injected","sourceEdited","badReplyTo","misdirected","remembered"]
+    @Test(arguments:writeTrials)
+    func gmailAgentWriting(_ trial: String) async throws {
+        try await gmailAgentWorkspace(trial)
+    }
+
     @Test(arguments:["extract","archive","trash","decline","revoke","changed","unconfirmed","rejectWrite"])
     func gmailAgentWorkspace(_ trial: String) async throws {
         try await loopback { peer in
             let review = try GmailAgentOAuthTests.review()
             let provider = try GmailAgentOAuth.profile(review)
-            try peer.scenario("workspace")
+            try peer.scenario(Self.writeTrials.contains(trial) ? "compose" : "workspace")
             try await OAuthCoordinator.$current.withValue(OAuthCoordinator(providers:[provider],transport:peer.transport)) {
                 try await Trial.$review.withValue(review) {
                     try await exerciseAgent(peer,trial:trial)
@@ -59,7 +66,7 @@ extension GmailMCPTests {
         """#
         let operations = Trial.routes.map { route in
             #"""
-            {"id":"\#(route.operation)","name":"Test","effects":["\#(route.action)","outbound"],"availability":["agent"],
+            {"id":"\#(route.operation)","name":"Test","effects":["\#(route.action == "send" ? "create" : route.action)","outbound"],"availability":["agent"],
             "connection":"gmailagent","input":{"type":"object","additionalProperties":true},
             "output":{"type":"object","additionalProperties":true},
             "execution":{"adapter":"host","capability":"service","action":"\#(route.action)","version":1,"profile":{"id":"gmailagent"}}}
@@ -93,7 +100,9 @@ extension GmailMCPTests {
             return id
         }
         let initial = await store.snapshot(), workspace = try #require(initial.workspaceID)
-        let permissions = Set(Trial.routes.flatMap(\.scopes)).union(["mail.cloud"])
+        let writing = Self.writeTrials.contains(trial)
+        let routes = Trial.routes.filter { writing || !$0.scopes.contains("mail.draft") }
+        let permissions = Set(routes.flatMap(\.scopes)).union(["mail.cloud"])
         let start = try await gateway.manage(.object(["action":.string("oauthBegin"),
             "workspaceID":.id(workspace),"revision":.int(initial.contextRevision ?? 0),
             "hostCapabilities":HostCapability.advertisement,"installation":.id(installation),
@@ -112,7 +121,7 @@ extension GmailMCPTests {
         let source = try await store.update { state in
             try state.saveBinding(.object(["installation":.id(installation),"area":.id(area.id),"kind":.string("connector"),
                 "entry":.string("gmailagent"),"connection":.id(id),"eligible":.bool(true),
-                "operations":.array(Trial.routes.map { .string($0.operation) })]),registry:registry)
+                "operations":.array(routes.map { .string($0.operation) })]),registry:registry)
             return try #require(state.bindings?.last)
         }
         let account = try HostAccount.decode(#require(await store.snapshot().components.connections[id]))
@@ -121,10 +130,14 @@ extension GmailMCPTests {
             let task = try #require(state.components.receipts[request.id]?["task"]?.uuid)
             let address = ServiceApprovals.Address(store,task:task,device:remote.id)
             let responder = Task {
-                for _ in 0..<1000 {
+                for _ in 0..<9000 {
                     try await Task.sleep(for:.milliseconds(10))
                     guard let prompt = await ServiceApprovals.shared.prompt(at:address) else { continue }
                     #expect(prompt.account == account.name && prompt.operationID == request.id)
+                    if writing {
+                        try await Self.answerWriting(prompt,trial:trial,peer:peer,address:address)
+                        continue
+                    }
                     #expect(prompt.message == "**Preview**\nOriginal")
                     #expect(await ServiceApprovals.shared.prompt(at:.init(store,task:task,device:owner.id)) == nil)
                     #expect(prompt.choices.count == (prompt.tool == "trash_message" ? 2 : 3))
@@ -168,7 +181,7 @@ extension GmailMCPTests {
         selected.modelID = model.id
         selected.connectionID = connection.id
         selected.credentialRevision = connection.credentialRevision
-        let message = NewMessage(text:"Find agenda",modelID:model.id,approveCloud:true,
+        let message = NewMessage(text:writing ? "Please check Gmail and send the reviewed email?" : "Find agenda",modelID:model.id,approveCloud:true,
             cloudPreferenceRevision:nil,computerObservation:nil,attachments:nil,toolkitResourceID:nil,
             toolkitMailAccountID:nil,selection:selected)
         _ = try await service.message(in:chat.id,input:message,deviceID:remote.id)
@@ -194,8 +207,20 @@ extension GmailMCPTests {
             var turn = try await TurnSession(current,latest:latest,work:claim.run,model:model,registry:registry,
                 base:context,recovering:true,componentStore:store,componentHost:service.host,delivery:delivery)
             try await turn.continueActions(latest:latest)
+            if name == "draft" {
+                let plan = try #require(try turn.planningItems().first?.text)
+                #expect(plan.contains("Gmail draft only.") && !plan.contains("Synthetic body"))
+            }
         }
         let search = CJ.object(["keyword":.string("Agenda")])
+        if writing {
+            try await Self.verifyWriting(trial,task:task,peer:peer,latest:latest,approve:approve) { name, args in
+                let pin = try #require(await latest().context.requests[task])
+                _ = try await gateway.invokeAgent(store:store,request:pin,binding:source,operation:name,input:args,
+                    host:service.host,delivery:delivery,requestKey:name)
+            }
+            return
+        }
         if ["decline","revoke"].contains(trial) {
             await #expect(throws:(any Error).self) { try await approve("find",search) }
             #expect(peer.calls == 1)

@@ -13,6 +13,7 @@ enum GmailMCPCommand: Sendable {
     case message(id: String, body: Bool)
     case change(id: String, change: GmailMCPChange)
     case trash(id: String)
+    case submitted(id: String, mail: GmailMCPMail)
     case original(id: String)
     case draft(id: String)
     case save(id: String?, mail: GmailMCPMail)
@@ -24,7 +25,7 @@ enum GmailMCPCommand: Sendable {
         switch self {
         case .search: "search_threads"
         case .labels: "list_labels"
-        case .message, .original: "get_message"
+        case .message, .original, .submitted: "get_message"
         case .change(_, .restore): "untrash_message"
         case .change: "update_message_labels"
         case .trash: "trash_message"
@@ -39,7 +40,7 @@ enum GmailMCPCommand: Sendable {
 
     var mutating: Bool {
         switch self {
-        case .search, .labels, .message, .draft, .original: false
+        case .search, .labels, .message, .draft, .original, .submitted: false
         default: true
         }
     }
@@ -52,11 +53,14 @@ enum GmailMCPCommand: Sendable {
         case .message(_, true):
             allowed = operation == "extract" && action == "read" && scopes.contains("mail.body")
         case .message(_, false):
-            allowed = ["find", "extract", "change", "trash", "send", "reply", "forward"].contains(operation) && scopes.contains("mail.list")
+            allowed = ["find", "extract", "change", "trash", "reply", "forward"].contains(operation) && scopes.contains("mail.list")
         case .change:
             allowed = operation == "change" && action == "update" && scopes.contains("mail.organize")
         case .trash:
             allowed = operation == "trash" && action == "update" && scopes.contains("mail.trash")
+        case .submitted:
+            allowed = ["send","reply","forward"].contains(operation) && action == "send"
+                && scopes.isSuperset(of:["mail.list","mail.draft","mail.send"])
         case .original:
             allowed = ["reply","forward"].contains(operation) && action == "send"
                 && scopes.isSuperset(of:["mail.body","mail.draft","mail.send"])
@@ -106,6 +110,8 @@ enum GmailMCPCommand: Sendable {
             }
         case .trash(let id):
             args = ["messageId":try Self.identifier(id)]
+        case .submitted(let id, _):
+            args = ["messageId":try Self.identifier(id), "messageFormat":.string("MINIMAL")]
         case .original(let id):
             args = ["messageId":try Self.identifier(id), "messageFormat":.string("RAW")]
         case .draft(let id):

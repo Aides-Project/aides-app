@@ -8,6 +8,8 @@ struct MailTurn: Sendable {
     // This flag is set only by the gateway, never decoded from payloads.
     let log: Bool
     let binding: UUID
+    private let gmailAgent: Bool
+    var gmailSubmission: UUID?
     let stamp: String
     let expires: Date
     let installationGeneration: UUID?
@@ -18,6 +20,7 @@ struct MailTurn: Sendable {
     init(_ binding: ComponentBinding, request: ContextRequest, state: ServerState, log: Bool = false) throws {
         self.log = log
         self.binding = binding.id
+        gmailAgent = binding.entry == "gmailagent"
         installationGeneration = state.installed?[binding.component]?.generation
         stamp = try state.actionStamp(request)
         expires = Date.now.addingTimeInterval(900)
@@ -53,6 +56,29 @@ struct MailTurn: Sendable {
         guard !log, self.binding == binding else { return false }
         // A model that saw mail may only refer to exact versions from this
         // approved result. No arbitrary strings to another service or dataset.
+        if gmailAgent {
+            guard gmailSubmission == nil else { return false }
+            // Never continue planning after extracting message contents or
+            // mutating a message. A draft is a reviewed external disclosure.
+            let found = evidence.values.filter { $0["items"]?.arrayValue != nil }
+            let drafts = evidence.values.filter { $0["status"] == .string("verified") && $0["id"]?.stringValue != nil }
+            if operation == "draft" {
+                return evidence.count == found.count && found.count <= 1 && (try? GmailMCPMail.proposal(input)) != nil
+            }
+            if !drafts.isEmpty {
+                guard drafts.count == 1, found.count <= 1, evidence.count == drafts.count + found.count,
+                      let draft = drafts.first, let fields = input.objectValue,
+                      draft["id"] == input["id"], draft["version"] == input["version"] else { return false }
+                if found.isEmpty {
+                    return operation == "send" && Set(fields.keys) == ["id","version"]
+                }
+                return ["reply","forward"].contains(operation)
+                    && Set(fields.keys) == ["id","version","sourceID","sourceVersion"]
+                    && found.first?["items"]?.list.contains {
+                        $0["id"] == input["sourceID"] && $0["version"] == input["sourceVersion"]
+                    } == true
+            }
+        }
         if evidence.isEmpty { return operation == "find" }
         guard ["extract","change","trash"].contains(operation),
               let id = input["id"]?.stringValue, let version = input["version"]?.stringValue,

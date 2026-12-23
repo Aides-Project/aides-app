@@ -43,9 +43,17 @@ enum ContentUse {
               ["fastmail","outlook","gmailagent","icloud","imap"].contains(profile),
               let row, let account = try? HostAccount.decode(row), !account.expired,
               account.declaration == profile, op["connection"] == .string(profile),
-              let name = op["id"]?.stringValue, let permission = rights[name],
-              account.scopes.isSuperset(of: ["mail.agent", permission]),
+              let name = op["id"]?.stringValue, account.scopes.contains("mail.agent"),
               op["effects"]?.strings.contains("outbound") == true else { return false }
+        if let permission = rights[name] {
+            guard account.scopes.contains(permission) else { return false }
+        } else {
+            guard profile == "gmailagent", account.entry == profile,
+                  let route = GmailAgentService.writing.first(where:{ $0.operation == name }),
+                  execution["action"] == .string(route.action), route.scopes.isSubset(of:account.scopes),
+                  op["availability"] == .array([.string("agent")]), HostContract.permits(op,"agent")
+            else { return false }
+        }
         if profile == "gmailagent" {
             guard account.origin == "https://gmailmcp.googleapis.com", account.method == "oauth",
                   account.endpoint == nil else { return false }
@@ -97,7 +105,8 @@ enum ContentUse {
     static func projection(_ result: CJ, operation: String) throws -> CJ {
         let denied = ComponentAdapterError.denied
         guard let status = result["status"]?.stringValue,
-              ["ok","verified","partial","empty","unavailable","rateLimited","restricted","unsupported"].contains(status)
+              ["ok","verified","partial","empty","unavailable","rateLimited","restricted","unsupported"].contains(status) ||
+              (["send","reply","forward"].contains(operation) && status == "accepted")
         else { throw denied }
         var data = ["status":CJ.string(status)]
         func field(_ row: CJ, _ name: String, limit: Int) throws -> CJ {
@@ -115,6 +124,13 @@ enum ContentUse {
             })
         case "extract":
             if ["ok","partial"].contains(status) { data["text"] = try field(result,"text",limit:8192) }
+        case "draft":
+            if status == "verified" {
+                data["id"] = try field(result,"id",limit:1024)
+                data["version"] = try field(result,"version",limit:1024)
+            } else if status != "rateLimited" { throw denied }
+        case "send","reply","forward":
+            guard ["accepted","rateLimited"].contains(status) else { throw denied }
         case "change","trash": break
         default: throw denied
         }
