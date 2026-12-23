@@ -5,14 +5,35 @@ import Network
 /// Matches a host protocol, not a package name or account label. The host
 /// independently checks the account, network peer, resource and operation.
 enum ComponentStorageProfile: String, CaseIterable {
-    case onedrive, webdav
+    case onedrive, webdav, googledrive
 
-    var title: String { self == .onedrive ? "OneDrive" : "WebDAV" }
-    var origin: String { self == .onedrive ? "https://graph.microsoft.com" : "https://webdav.invalid" }
-    var method: String { self == .onedrive ? "oauth" : "appPassword" }
-    var required: String { self == .onedrive ? "drive.read" : "dav.list" }
+    var title: String {
+        switch self {
+        case .onedrive: "OneDrive"
+        case .webdav: "WebDAV"
+        case .googledrive: "Google Drive"
+        }
+    }
 
+    var origin: String {
+        switch self {
+        case .onedrive: "https://graph.microsoft.com"
+        case .webdav: "https://webdav.invalid"
+        case .googledrive: "https://www.googleapis.com"
+        }
+    }
+
+    var method: String { self == .webdav ? "appPassword" : "oauth" }
+    var required: String { permissions[0] }
+
+    /// Google Drive sign-in has a dedicated reviewed profile. Only its
+    /// resource binding uses the storage editor, never manual credentials.
     static func connector(entry: String, choices: [ComponentJSON]) -> Self? {
+        guard entry != Self.googledrive.rawValue else { return nil }
+        return binding(entry:entry, choices:choices)
+    }
+
+    static func binding(entry: String, choices: [ComponentJSON]) -> Self? {
         guard let profile = Self(rawValue: entry), choices.count == 1, choices[0].fieldID == entry,
               choices[0].text("origin") == profile.origin else { return nil }
         return profile
@@ -27,6 +48,7 @@ enum ComponentStorageProfile: String, CaseIterable {
 
     var permissions: [String] {
         switch self {
+        case .googledrive: ["drive.list","drive.read","drive.export","drive.write"]
         case .onedrive: ["drive.read","drive.download","drive.write","drive.upload","drive.sync","drive.agent"]
         case .webdav: ["dav.list","dav.read","dav.create","dav.replace","dav.move","dav.sync","dav.agent","dav.local","dav.cloud"]
         }
@@ -34,6 +56,7 @@ enum ComponentStorageProfile: String, CaseIterable {
 
     func prerequisites(_ scope: String) -> Set<String> {
         switch scope {
+        case "drive.export": ["drive.read"]
         case "drive.upload": ["drive.write"]
         case "dav.replace": ["dav.read"]
         case "dav.local", "dav.cloud": ["dav.agent"]
@@ -51,6 +74,7 @@ enum ComponentStorageProfile: String, CaseIterable {
         guard draft.method == method, allows(draft.scopes) else { return false }
         let subject = draft.subject.trimmed
         switch self {
+        case .googledrive: return false
         case .onedrive:
             let ids = subject.components(separatedBy: ":")
             return ids.count == 2 && UUID(uuidString: ids[0])?.uuidString.lowercased() == ids[0] &&
@@ -76,7 +100,7 @@ enum ComponentStorageProfile: String, CaseIterable {
             guard let name = part.removingPercentEncoding, name != ".", name != "..",
                   name.rangeOfCharacter(from: CharacterSet(charactersIn: "/\\;").union(.controlCharacters)) == nil,
                   name.range(of: "%[0-9a-fA-F]{2}", options: .regularExpression) == nil,
-                  !name.unicodeScalars.contains(where: { $0.properties.isBidiControl }) else { return false }
+                  !name.unicodeScalars.contains(where: { $0.properties.isBidiControl || $0.properties.isDefaultIgnorableCodePoint }) else { return false }
         }
         if let ip = IPv4Address(host) {
             let b = ip.rawValue

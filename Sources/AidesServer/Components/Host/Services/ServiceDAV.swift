@@ -40,6 +40,7 @@ private final class DAVDecoder: NSObject, XMLParserDelegate {
     private var failures: [String: Int] = [:]
     private var propStatus: Int?
     private var group: [String: String] = [:]
+    private var resourceType = ""
     private var hasGroup = false
     private var hasProperties = false
     private(set) var items: [ServiceDAVItem] = []
@@ -62,12 +63,23 @@ private final class DAVDecoder: NSObject, XMLParserDelegate {
             parser.abortParsing()
             return
         }
+        // Only an empty type (ordinary file) or a single DAV:collection
+        // identifies a resource we can traverse. Keep other rows visible as
+        // partial, without granting access to redirects or extension types.
+        if path.count >= 5, path[3] == "prop", path[4] == "resourcetype" {
+            resourceType = path.count == 5 && element == "collection" && resourceType.isEmpty
+                ? "collection" : "unsupported"
+        }
         path.append(element)
         text = ""
     }
 
     func parser(_ parser: XMLParser, foundCharacters string: String) {
         guard text.utf8.count + string.utf8.count <= 16_384 else { parser.abortParsing(); return }
+        if path.count >= 5, path[3] == "prop", path[4] == "resourcetype",
+           !string.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
+            resourceType = "unsupported"
+        }
         text += string
     }
 
@@ -99,8 +111,6 @@ private final class DAVDecoder: NSObject, XMLParserDelegate {
         case ["multistatus", "response", "propstat", "status"]:
             guard propStatus == nil, let code = code() else { parser.abortParsing(); return }
             propStatus = code
-        case ["multistatus", "response", "propstat", "prop", "resourcetype", "collection"]:
-            group["collection"] = "true"
         case ["multistatus", "response", "propstat"]:
             guard let code = propStatus, hasProperties else { parser.abortParsing(); return }
             for (name, value) in group {
@@ -128,7 +138,8 @@ private final class DAVDecoder: NSObject, XMLParserDelegate {
             if path.count == 5, path.prefix(4).elementsEqual(["multistatus", "response", "propstat", "prop"]),
                ["displayname", "resourcetype", "getcontentlength", "getcontenttype", "getlastmodified", "getetag"].contains(path[4]) {
                 guard group[path[4]] == nil else { parser.abortParsing(); return }
-                group[path[4]] = path[4] == "resourcetype" ? (group.removeValue(forKey: "collection") == nil ? "" : "collection") : text
+                group[path[4]] = path[4] == "resourcetype" ? resourceType : text
+                if path[4] == "resourcetype" { resourceType = "" }
             }
         }
     }
