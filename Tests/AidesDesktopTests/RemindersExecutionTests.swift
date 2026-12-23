@@ -114,6 +114,59 @@ struct RemindersExecutionTests {
         #expect(await store.grants == 1)
     }
 
+    @Test func titleOnlyHandoffCannotInheritAnAlarmOrReplay() async throws {
+        let registry = AppleServiceRegistry([adapter], session: { .interactive }, permits: { _, _ in true })
+        let grant = fixture.call("selectSource", ["actions": .array([.string("create")])])
+        let selection = await registry.invoke(grant, workspace: fixture.workspace, device: fixture.target,
+                                              expires: .now.addingTimeInterval(10), lease: {})
+        let list = try #require(selection.value?["resourceID"]?.stringValue)
+        #expect(list == fixture.cloud.resource(grant))
+        let create = fixture.call("create", ["title": .string("Follow up")], resource: list)
+        func execute(_ target: UUID) async -> AppleResult {
+            await registry.invoke(create, workspace: fixture.workspace, device: target,
+                                  expires: .now.addingTimeInterval(10), lease: {})
+        }
+        #expect(await execute(UUID()).failure == .unauthorized)
+        let result = await execute(fixture.target)
+        #expect(result.value?["notificationOwner"] == .string("system"))
+        let row = try #require(result.value?["items"]?.arrayValue?.first)
+        for field in ["date", "time", "zone", "alarm"] {
+            #expect(row[field] == .string(""))
+        }
+        #expect(row["minutesBefore"] == .number(-1))
+        #expect(row["frequency"] == .string("none"))
+        #expect(await execute(fixture.target).failure == .conflict)
+        #expect(await store.submissions == 1)
+        let records = await store.records
+        #expect(records[fixture.local.listID] == nil)
+        let item = try #require(records[fixture.cloud.listID]?.first)
+        #expect(item.values.makeAlarms() == nil)
+        #expect(try item.values.makeRules() == nil)
+    }
+
+    @Test func lockedAndHeadlessRegistryCannotPromptOrDispatch() async throws {
+        for session in [AppleSession.locked, .headless] {
+            let registry = AppleServiceRegistry([adapter], session: { session }, permits: { _, _ in true })
+            let call = fixture.call("selectSource", ["actions": .array([.string("create")])])
+            let result = await registry.invoke(call, workspace: fixture.workspace, device: fixture.target,
+                                               expires: .now.addingTimeInterval(10), lease: {})
+            #expect(result.failure == (session == .locked ? .locked : .headless))
+            #expect(await store.grants == 0)
+            #expect(picker.labels.isEmpty)
+        }
+        _ = try await choose()
+        for session in [AppleSession.locked, .headless] {
+            let registry = AppleServiceRegistry([adapter], session: { session }, permits: { _, _ in true })
+            let call = fixture.call("create", ["title": .string("Follow up")],
+                                    resource: fixture.cloud.resource(fixture.call("selectSource")))
+            let result = await registry.invoke(call, workspace: fixture.workspace, device: fixture.target,
+                                               expires: .now.addingTimeInterval(10), lease: {})
+            #expect(result.failure == (session == .locked ? .locked : .headless))
+        }
+        #expect(await store.submissions == 0)
+        #expect(await store.grants == 1)
+    }
+
     @Test func lifecycleAndSingleNotificationOwner() async throws {
         _ = try await choose()
         let created = try await run("create", [
