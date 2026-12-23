@@ -19,6 +19,7 @@ final class TranslationSession {
     let binding: ComponentJSON
     let page: ComponentPage
     let epoch: UUID
+    private let connector: ComponentJSON?
     let app: () -> AppState
     let connected: () -> Bool
     var draft = TranslationDraft()
@@ -34,7 +35,12 @@ final class TranslationSession {
     private(set) var stopping = false
     private(set) var uncertain = false
     private(set) var saving = false
+    enum Engine: String, CaseIterable { case apple, localAI, cloudAI }
+    private(set) var engine: Engine?
+    private var checked: (TranslationLanguages, TranslationLanguages.Availability)?
     private var running: ComponentJSON?
+    private var appleRunning: (operation: String, id: ComponentJSON)?
+    private var cancellation: Task<Void, Never>?
     private enum Resolution { case local(Bool), remote(ComponentJSON) }
     private var review: CheckedContinuation<Resolution,Never>?
     private var closed = false
@@ -43,6 +49,7 @@ final class TranslationSession {
          app: @escaping () -> AppState, connected: @escaping () -> Bool) {
         self.client = client
         self.binding = binding
+        connector = client.bindings.first { $0["id"] == binding["connector"] }
         self.page = page
         self.app = app
         self.connected = connected
@@ -51,6 +58,7 @@ final class TranslationSession {
 
     static func recognizes(_ connector: ComponentJSON?) -> Bool {
         connector?.items("operations").contains {
+            AppleRoute.resolve($0, caller: "view")?.profile == "apple.translation" ||
             $0["execution"]?.text("adapter") == "host" &&
             $0["execution"]?.text("capability") == "model" &&
             $0["execution"]?["profile"]?.text("id") == "translation"
@@ -60,9 +68,67 @@ final class TranslationSession {
     func label(_ key: String) -> String { page.copy.message("ui.translator." + key) ?? "—" }
     var current: Bool {
         !closed && client.epoch == epoch && connected() && client.areaEnabled &&
-            client.bindings.contains(binding) && !client.pagePresentation(binding).needsReview
+            client.bindings.contains(binding) && !client.pagePresentation(binding).needsReview &&
+            connector == client.bindings.first { $0["id"] == binding["connector"] }
     }
-    var models: [ModelProfile] { TranslationDraft.models(in:app()) }
+    // Older packages have one explicit picker containing both model kinds.
+    var hasEnginePicker: Bool { page.action("translate") != nil }
+    var models: [ModelProfile] {
+        let all = TranslationDraft.models(in: app())
+        guard hasEnginePicker else { return all }
+        switch engine {
+        case .localAI: return all.filter { $0.kind.isLocal }
+        case .cloudAI: return all.filter { !$0.kind.isLocal }
+        case .apple, nil: return []
+        }
+    }
+    var appleDevice: UUID? {
+        guard let connector, let source = connector["apple"], source.text("profile") == "apple.translation",
+              source["revision"] == connector["version"], connector.strings("resources").contains("apple")
+        else { return nil }
+        return UUID(uuidString: source.text("device"))
+    }
+    var allowsApple: Bool { permits("availability") && permits("translate") }
+    var allowsText: Bool { permits("translate-text") || allowsApple }
+    var allowsDocument: Bool {
+        permits("list-files") && (permits("translate-file") || (allowsApple &&
+            ["inspect-text", "inspect-pdf", "inspect-docx"].contains(where: permits)))
+    }
+    var languages: TranslationLanguages? { engine == .apple ? TranslationLanguages(draft) : nil }
+    var availability: TranslationLanguages.Availability? {
+        guard let checked, checked.0 == languages else { return nil }
+        return checked.1
+    }
+
+    func choose(_ value: Engine?) {
+        guard current, hasEnginePicker, !busy, !uncertain, result == nil, value != engine else { return }
+        engine = value
+        draft.model = nil
+        if value == .apple && draft.source == "auto" { draft.source = "" }
+        if value != .apple && draft.source.isEmpty { draft.source = "auto" }
+        checked = nil
+        message = nil
+    }
+
+    func prefill(_ text: String) {
+        guard current, allowsText, !busy, result == nil, draft.text.isEmpty, draft.file == nil else { return }
+        draft.text = text
+        draft.segments = TranslationSegment.lines(text)
+        if draft.segments.count <= 32 { draft.selected = Set(draft.segments.map(\.id)) }
+    }
+
+    func checkLanguages(download: Bool = false) {
+        let name = download ? "download" : "availability"
+        guard allowsApple, let languages, permits(name), !download || availability == .supported else { return }
+        launch {
+            self.checked = nil
+            let reply = try await self.call(name, languages.input)
+            let status = try languages.status(reply)
+            guard self.languages == languages, !download || status == .installed else { throw ServerError.invalidResponse }
+            self.checked = (languages, status)
+        }
+    }
+
     var files: [ComponentJSON] {
         listing?.items("items").filter { item in
             item.text("kind") == "external" && item.text("handle").utf8.count == 64 &&
@@ -80,7 +146,12 @@ final class TranslationSession {
     func permits(_ id: String) -> Bool {
         guard let action = page.action(id), action.text("operation") == id,
               let op = client.nativeHostOperation(action,page:binding),
-              op.strings("availability") == ["view"], let execution = op["execution"] else { return false }
+              let execution = op["execution"] else { return false }
+        if ["availability", "translate", "download"].contains(id) {
+            return appleDevice != nil && connector?["apple"]?.strings("actions").contains(id) == true &&
+                AppleRoute.resolve(op, caller: "view")?.profile == "apple.translation"
+        }
+        guard op.strings("availability") == ["view"] else { return false }
         let capability = execution.text("capability")
         let verb = execution.text("action")
         let profile = execution["profile"]?.text("id")
@@ -137,11 +208,30 @@ final class TranslationSession {
         }
     }
 
-    var operation: String { draft.file == nil ? "translate-text" : "translate-file" }
-    var input: ComponentJSON? { draft.input(for:result?.retry ?? draft.selection,models:models) }
+    var operation: String { engine == .apple ? "translate" : draft.file == nil ? "translate-text" : "translate-file" }
+    var input: ComponentJSON? {
+        if engine == .apple {
+            guard allowsApple, result == nil, availability == .installed else { return nil }
+            return languages?.request(draft)
+        }
+        return draft.input(for:result?.retry ?? draft.selection,models:models)
+    }
 
     func translate() {
-        guard let input else { return }
+        guard let input, permits(operation) else { return }
+        if let languages {
+            launch {
+                do {
+                    let reply = try await self.call("translate", input)
+                    guard self.input == input else { throw CancellationError() }
+                    self.result = try TranslationResult(apple: reply, languages: languages, draft: self.draft)
+                } catch {
+                    self.checked = nil
+                    throw error
+                }
+            }
+            return
+        }
         let requested = draft.selection
         launch {
             let reply = try await self.call(self.operation,input)
@@ -201,7 +291,20 @@ final class TranslationSession {
         guard busy, !stopping, !saving else { return }
         stopping = true
         if let waiting { decide(waiting,allow:false) }
-        if let running {
+        if let active = appleRunning {
+            cancellation = Task {
+                guard client.epoch == epoch, client.bindings.contains(binding) else { return }
+                let response = try? await client.pageRequest("approve", binding: binding, fields: [
+                    "cancel": .bool(true), "approval": active.id, "appleOperation": .string(active.operation)
+                ])
+                guard current else { return }
+                if response?.text("status") == "cancelled" {
+                    message = L10n.text("Cancelled")
+                } else {
+                    message = response?.appleGatewayNotice ?? L10n.text("Stopped. Check Activity before retrying.")
+                }
+            }
+        } else if let running {
             // Do not cancel the transport in place of revoking a dispatched task.
             Task {
                 do {
@@ -216,6 +319,8 @@ final class TranslationSession {
     func close() {
         cancel()
         closed = true
+        checked = nil
+        engine = nil
         draft = TranslationDraft()
         result = nil
         listing = nil
@@ -236,10 +341,11 @@ final class TranslationSession {
         stopping = false
         message = nil
         Task {
-            defer { busy = false; running = nil; saving = false }
+            defer { busy = false; running = nil; appleRunning = nil; cancellation = nil; saving = false }
             do {
                 try await operation()
             } catch {
+                await cancellation?.value
                 guard !closed else { return }
                 if !current { close(); return }
                 if case let ServerError.response(status,_) = error, [401,403,404].contains(status) {
@@ -248,6 +354,11 @@ final class TranslationSession {
                     return
                 }
                 guard !stopping, !uncertain, message == nil else { return }
+                if let active = appleRunning {
+                    message = active.operation == "download" ? L10n.text("Stopped. Check Activity before retrying.") :
+                        label("appleUnavailable")
+                    return
+                }
                 if let running {
                     let status = await client.confirmedStatus(of:running,for:binding)
                     guard current else { close(); return }
@@ -259,7 +370,8 @@ final class TranslationSession {
     }
 
     private func approve(_ id: ComponentJSON, _ allow: Bool) async throws -> ComponentJSON {
-        try await client.pageRequest("approve",binding:binding,fields:["approval":id,"allow":.bool(allow)])
+        guard client.epoch == epoch else { throw CancellationError() }
+        return try await client.pageRequest("approve",binding:binding,fields:["approval":id,"allow":.bool(allow)])
     }
 
     private func call(_ operation: String, _ input: ComponentJSON) async throws -> ComponentJSON {
@@ -267,14 +379,21 @@ final class TranslationSession {
         let model = operation.hasPrefix("translate-")
         guard !model || self.input == input else { throw ComponentPage.Invalid.missingValue }
         let id = ComponentJSON.string(UUID().uuidString)
+        let download = operation == "download"
+        let apple = ["availability", "translate", "download"].contains(operation)
+        if apple && !download { appleRunning = (operation, id) }
         var response = try await client.pageRequest("invoke",binding:binding,fields:[
             "source":.string(operation),"operation":.string(operation),"readOnly":.bool(false),
             "requestID":id,"input":input
         ])
-        if model || operation == "save-copy" {
+        if apple, current, !stopping, let notice = response.appleGatewayNotice {
+            message = notice
+            throw CancellationError()
+        }
+        if model || operation == "save-copy" || download {
             guard response.text("status") == "waiting", response["approval"] == id,
                   !response.text("summary").isEmpty else { throw ServerError.invalidResponse }
-            if !current || stopping {
+            if !current || stopping || (download && (DecisionDevices(response).executor != appleDevice || languages?.input != input)) {
                 _ = try? await approve(id,false)
                 throw CancellationError()
             }
@@ -282,7 +401,8 @@ final class TranslationSession {
                 review = continuation
                 waiting = response
             }
-            let valid = current && !stopping && permits(operation) && (!model || self.input == input)
+            let valid = current && !stopping && permits(operation) && (!model || self.input == input) &&
+                (!download || languages?.input == input)
             switch resolution {
             case .local(let allow):
                 guard allow && valid else {
@@ -290,12 +410,15 @@ final class TranslationSession {
                     if !stopping { message = L10n.text("Permission denied.") }
                     throw CancellationError()
                 }
-                if model { running = id } else { saving = true }
+                if download { appleRunning = (operation, id) }
+                else if model { running = id }
+                else { saving = true }
                 response = try await approve(id,true)
             case .remote(let picked):
                 guard valid else { throw CancellationError() }
                 if let notice = picked.pickupNotice {
-                    uncertain = picked.text("status") == "unknown"
+                    // A language download can only be offered again after a fresh availability check.
+                    uncertain = !download && picked.text("status") == "unknown"
                     message = notice
                     throw CancellationError()
                 }
@@ -303,6 +426,10 @@ final class TranslationSession {
             }
         }
         guard current, !stopping else { throw CancellationError() }
+        if apple, let notice = response.appleGatewayNotice {
+            message = notice
+            throw CancellationError()
+        }
         guard response.text("status") == "ok", let data = response["data"] else {
             if response.text("status") == "denied" { throw ServerError.response(status:403,message:"") }
             if response.text("status") == "unknown" { unconfirmed() }
