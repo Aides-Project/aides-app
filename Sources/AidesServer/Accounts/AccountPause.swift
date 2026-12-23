@@ -26,11 +26,17 @@ extension ServerState {
     }
 
     func connectionEnabled(for binding: UUID) -> Bool {
+        func enabled(_ value: CJ?) -> Bool {
+            guard let value else { return true }
+            guard let id = value.uuid else { return false }
+            return (try? connectionEpoch(id)) != nil
+        }
+        // An extra connector reference in legacy settings must never mask a
+        // direct grant, or let a page bypass its connector's effective state.
         let settings = components.settings[binding]
-        let connector = settings?["connector"]?.uuid ?? binding
-        guard let value = components.settings[connector]?["connection"] else { return true }
-        guard let id = value.uuid else { return false }
-        return (try? connectionEpoch(id)) != nil
+        guard enabled(settings?["connection"]) else { return false }
+        guard let connector = settings?["connector"]?.uuid else { return true }
+        return enabled(components.settings[connector]?["connection"])
     }
 
     /// Keep the connector's revision and credential generation. They also

@@ -40,6 +40,12 @@ struct AccountPauseTests {
         #expect(paused.accountState(school.id) == .paused && paused.accountState(drive.id) == .paused)
         #expect(paused.accounts.links[school.id]?.paused == false && paused.accounts.links[drive.id]?.paused == true)
         #expect(paused.components.settings[grant.id] == start.components.settings[grant.id])
+        var mixed = paused
+        var mixedGrant = try #require(mixed.components.settings[grant.id]?.objectValue)
+        mixedGrant["connector"] = .id(untouched.id)
+        mixed.components.settings[grant.id] = .object(mixedGrant)
+        #expect(!mixed.connectionEnabled(for: grant.id))
+        #expect(!mixed.connectionEnabled(for: page.id))
         #expect(try f.vault.read(school).access == "synthetic-access")
         for old in [page, otherArea, otherService] {
             await #expect(throws: (any Error).self) { try await f.call(old, on: reopened) }
