@@ -3,6 +3,13 @@ import Foundation
 
 /// A gateway-only step. No public page, widget or agent can pass bytes here.
 struct FileCopyEndpoint: Sendable {
+    #if DEBUG
+    // Provider tests use the existing loopback-only TLS transport.
+    @TaskLocal static var transport = ServiceTransport()
+    #else
+    private static let transport = ServiceTransport()
+    #endif
+
     let service: AidesService
     let scope: FileCopyScope
     let id: UUID
@@ -81,7 +88,7 @@ struct FileCopyEndpoint: Sendable {
             }
             guard request.selector == location.resource else { throw ComponentAdapterError.denied }
             try await request.check()
-            return try await route.authorize(request,transport:.init())
+            return try await route.authorize(request,transport:Self.transport)
         }
     }
 

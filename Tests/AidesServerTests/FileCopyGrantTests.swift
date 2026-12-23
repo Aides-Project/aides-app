@@ -49,13 +49,17 @@ struct FileCopyGrantTests {
         for secret in [plan.name,plan.item,firstReview.approval,firstReview.original,root.path,"folderVersion"] {
             #expect(!String(decoding:disk,as:UTF8.self).contains(secret))
         }
-        for change in 0..<5 {
+        for change in 0..<7 {
             var altered = state
             switch change {
             case 0: altered.app.devices.removeAll { $0.id == f.first }
             case 1: altered.app.devices.removeAll { $0.id == f.second }
             case 2: altered.components.pausedAreas = [f.page.area]
             case 3: altered.devices?.host = f.second
+            case 4: altered.context.fileLocationTickets.revoke([plan.source.binding])
+            case 5:
+                altered.devices?.host = f.second
+                altered.devices?.host = f.first
             default: altered.components.fileCopies?[grant.id]?.step = UUID()
             }
             #expect(throws:(any Error).self) { try grant.check(altered,status:.writing,approver:f.first) }
