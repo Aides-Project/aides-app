@@ -163,6 +163,22 @@ def add_model(client, name, kind, model, endpoint=""):
     return find(state["models"], name=name)["id"]
 
 
+def register_local_desktop(server, client, device_id):
+    workspace = client.request("GET", "/sync/bootstrap")["cursor"]["workspaceID"]
+    proof = subprocess.run(
+        [str(server.binary), "desktop-proof", workspace, device_id],
+        env=server.environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=10,
+    )
+    require(proof.returncode == 0, "Could not create a local desktop proof")
+    reply = client.post("/device-files", {
+        "action": "register", "workspace": workspace, "localProof": proof.stdout.strip(),
+        "profile": {"id": device_id, "alias": "Local", "enabled": False, "version": 1,
+                    "lastSeen": "2025-01-01T00:00:00Z"},
+    })
+    require(reply["board"].get("host") == device_id, "The server did not verify the local desktop")
+    return workspace
+
+
 def exercise(server):
     invite = server.invite()
     anonymous = server.start()
@@ -174,17 +190,7 @@ def exercise(server):
     anonymous.post("/models/chatgpt/sign-in", {}, status=401)
     # Even an exact loopback Host header is insufficient for the old server-side callback.
     client.post("/models/chatgpt/sign-in", {}, status=403)
-    workspace = client.request("GET", "/sync/bootstrap")["cursor"]["workspaceID"]
-    proof = subprocess.run(
-        [str(server.binary), "desktop-proof", workspace, owner["deviceID"]],
-        env=server.environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=10,
-    )
-    require(proof.returncode == 0, "Could not create a local desktop proof")
-    client.post("/device-files", {
-        "action": "register", "workspace": workspace, "localProof": proof.stdout.strip(),
-        "profile": {"id": owner["deviceID"], "alias": "Local", "enabled": False, "version": 1,
-                    "lastSeen": "2025-01-01T00:00:00Z"},
-    })
+    register_local_desktop(server, client, owner["deviceID"])
     address = urlsplit(client.post("/models/chatgpt/sign-in", {})["url"])
     auth = parse_qs(address.query)
     require(address.hostname == "auth.openai.com" and address.path == "/api/accounts/authorize",
