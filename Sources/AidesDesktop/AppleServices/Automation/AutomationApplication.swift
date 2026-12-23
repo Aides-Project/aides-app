@@ -81,18 +81,53 @@ struct AutomationDictionary: Sendable {
         case (.pages, "style"): return codes.isSuperset(of: ["font", "ptsz"])
         case (.pages, "paragraph"): return codes.contains("cpar")
         case (.numbers, _): return supportsNumbers(operation)
-        case (.keynote, "export"): return commands["export"] == "Knstexpo" && codes.contains("Kpdf")
-        case (.keynote, "chart"): return commands["add chart"] == "KntcAddc"
-        case (.keynote, "present"): return commands["start"] == "KnstplaY"
-        case (.keynote, "next"): return commands["show next"] == "KntcsteF"
-        case (.keynote, "previous"): return commands["show previous"] == "KntcsteB"
-        case (.keynote, "stop"): return commands["stop"] == "KnststoP"
-        case (.keynote, "notes"): return codes.contains("ksnt")
+        case (.keynote, _): return supportsKeynote(operation)
         case (.notes, "open"): return commands["show"] == "noteshow"
         case (.notes, "create"), (.notes, "append"), (.notes, "update"): return codes.contains("body")
         case (_, "image"): return codes.contains("imag")
         case (_, "table"): return codes.contains("NmTb")
         default: return true // still requires a matching closed AppleRoute
+        }
+    }
+
+    private func supportsKeynote(_ operation: String) -> Bool {
+        if operation == "templates" { return codes.isSuperset(of: ["Knth", "pnam"]) }
+        guard codes.isSuperset(of: ["Plng", "pwpt", "aupy"]) else { return false }
+        let text = codes.isSuperset(of: ["Kbsh", "Ktsh", "sdbi", "sdti", "pDTx"])
+        let editText = text && writable.isSuperset(of: ["Kbsh", "Ktsh", "pDTx"])
+        let layout = codes.isSuperset(of: ["pnam", "smas"])
+        let show = codes.isSuperset(of: ["Kskp", "crsl", "KSdN"])
+        switch operation {
+        case "open": return true
+        case "inspect", "duplicate", "reorder", "savecopy":
+            return layout && text && codes.isSuperset(of: ["Kndt", "ksnt", "Kskp", "imag", "NmTb", "shct", "sitw", "sith"])
+        case "present": return show && commands["start"] == "KnstplaY" && codes.contains("kfro")
+        case "next": return show && commands["show next"] == "KntcsteF"
+        case "previous": return show && commands["show previous"] == "KntcsteB"
+        case "stop": return show && commands["stop"] == "KnststoP"
+        case "export":
+            return text && commands["export"] == "Knstexpo" &&
+                codes.isSuperset(of: ["Kskp", "ksnt", "shct", "KxRC", "Kxps", "Kxpw", "Kpwi",
+                                       "Kxif", "Kifp", "Kpdf", "Kimg", "Kppt", "kfil", "exft", "expr"])
+        default: break
+        }
+        // Every native save checks the theme of the newly reopened copy.
+        guard codes.contains("Kndt") else { return false }
+        switch operation {
+        case "create", "addslide":
+            return layout && editText && codes.contains("Kskp") && writable.isSuperset(of: ["smas", "ksnt"])
+        case "text": return editText
+        case "notes": return writable.contains("ksnt")
+        case "layout": return layout && writable.contains("smas")
+        case "image": return codes.isSuperset(of: ["imag", "file"]) && writable.isSuperset(of: ["sitw", "sith", "sipo"])
+        case "table":
+            return codes.isSuperset(of: ["NmTb", "NMRw", "NmCl", "ctxt"]) &&
+                writable.isSuperset(of: ["NmTr", "NmTc", "NmHr", "NmHC", "NMCT", "NMCv"])
+        case "chart":
+            return commands["add chart"] == "KntcAddc" &&
+                codes.isSuperset(of: ["shct", "sitw", "sith", "KCrn", "KCcn", "KCdt", "KCct",
+                                       "KCgb", "KCgr", "vbr2", "pie2", "lin2"])
+        default: return false
         }
     }
 
