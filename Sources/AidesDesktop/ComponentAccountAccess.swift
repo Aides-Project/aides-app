@@ -11,6 +11,7 @@ struct ComponentAccountAccess {
     let pairedCallbacks: Bool
     let profiles: [ComponentJSON]
     var reservedOrigins: Set<String> = []
+    var reservedIDs: Set<String> = []
     var profileStatus = ""
     var availability: String?
     var refreshStatus = "idle"
@@ -32,7 +33,8 @@ struct ComponentAccountAccess {
         guard result["profiles"]?.arrayValue != nil, current == result.flag("clientCallback"),
               client.revision == revision, workspace == client.catalog?["workspaceID"] else { throw Failure.invalidService }
         return Self(pairedCallbacks:current,profiles:result.items("profiles"),
-                    reservedOrigins:Set(result.strings("reservedOrigins")),profileStatus:result.text("profileStatus"),
+                    reservedOrigins:Set(result.strings("reservedOrigins")),reservedIDs:Set(result.strings("reservedIDs")),
+                    profileStatus:result.text("profileStatus"),
                     availability:result["availability"]?.stringValue,refreshStatus:result.text("refreshStatus"))
     }
 
@@ -42,7 +44,8 @@ struct ComponentAccountAccess {
         } == true
     }
 
-    func reserves(_ address: String) -> Bool {
+    func reserves(_ address: String, entry: String = "", declaration: String = "") -> Bool {
+        if reservedIDs.contains(entry.lowercased()) || reservedIDs.contains(declaration.lowercased()) { return true }
         guard let host = URLComponents(string:address)?.host?.lowercased()
             .trimmingCharacters(in:CharacterSet(charactersIn:".")) else { return false }
         return reservedOrigins.contains("https://" + host)
@@ -82,6 +85,7 @@ struct ComponentAccountAccess {
               endpoint?.string == profile.text("authorizationURL"),
               profile["callbackPath"] == response["callbackPath"],
               profile.text("callbackPath").wholeMatch(of: /\/oauth\/[a-z][a-z0-9-]{0,62}/) != nil,
+              profile.flag("verifiesIdentity") == response.flag("verifiesIdentity"),
               profile["issuer"] == response["issuer"] else { throw Failure.invalidService }
         return url
     }
