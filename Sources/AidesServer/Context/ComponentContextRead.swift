@@ -195,11 +195,21 @@ extension TurnCatalog {
                   default: return false
                   }
               }) else { return false }
-        let labels = selected.map {
-            $0.component.trimmingCharacters(in: .whitespacesAndNewlines).folding(
-                options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: Locale(identifier:"en_US_POSIX"))
+        // The IDs above are authoritative. Visible names may only veto
+        // ambiguous choices, including names clipped in the operation title.
+        func visible(_ item: ComponentContextRead) -> String? {
+            let label = item.component
+            guard item.title.hasPrefix(label + " · "), !label.unicodeScalars.contains(where: {
+                $0.properties.isDefaultIgnorableCodePoint ||
+                    [.control, .format, .lineSeparator, .paragraphSeparator].contains($0.properties.generalCategory)
+            }) else { return nil }
+            let folded = label.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive],
+                                       locale: Locale(identifier: "en_US_POSIX"))
+            let text = folded.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            return text.isEmpty ? nil : text
         }
-        return !labels.contains("") && labels[0] != labels[1] && selected[0].title != selected[1].title
+        guard let first = visible(selected[0]), let second = visible(selected[1]) else { return false }
+        return first != second
     }
 
     func ranked(_ query: String, all: Bool = false, binding: UUID? = nil) -> [ComponentContextRead] {
