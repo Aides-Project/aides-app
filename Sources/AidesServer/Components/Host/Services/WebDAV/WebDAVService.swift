@@ -59,7 +59,7 @@ enum WebDAVService: ServiceAdapter {
         } catch let failure as WebDAVFailure where !session.possibleMutation && session.route.action == "read" {
             // A missing item is useful reconciliation evidence. A missing
             // collection must not masquerade as an empty successful listing.
-            var fields = client.result(failure.status == "unavailable" && session.route.operation == "inspect"
+            var fields = client.result(failure.code == 404 && session.route.operation == "inspect"
                 ? "empty" : failure.status)
             fields["retryAfter"] = failure.retryAfter.map(CJ.int)
             output = .object(fields)
@@ -77,10 +77,12 @@ enum WebDAVService: ServiceAdapter {
 }
 
 struct WebDAVFailure: Error {
+    let code: Int
     let status: String
     var retryAfter: Int?
 
     init(_ response: ServiceResponse) throws {
+        code = response.status
         switch response.status {
         case 401, 403: status = "restricted"
         case 404: status = "unavailable"

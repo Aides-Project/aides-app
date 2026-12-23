@@ -73,7 +73,13 @@ extension WebDAVClient {
 
     func existing(_ target: WebDAVPath) async throws -> WebDAVEntry {
         let tag = try expectedTag()
-        let item = try await find(target,depth:0).selfItem
+        let item: WebDAVEntry
+        do { item = try await find(target,depth:0).selfItem }
+        catch let missing as WebDAVFailure where missing.code == 404 {
+            // The selected version disappeared before dispatch. An identical
+            // error on read-back after COPY is still an unknown outcome.
+            throw ComponentAdapterError.conflict
+        }
         guard item.kind == "file", item.etag == tag else { throw ComponentAdapterError.conflict }
         return item
     }

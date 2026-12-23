@@ -194,6 +194,13 @@ struct WebDAVTests {
         let listing = try await call("browse", ["path":.string("")])
         #expect(listing["data"]?["items"]?.list.count == 2)
         #expect(try await call("browse", ["path":.string("missing")])["data"]?["status"] == .string("unavailable"))
+        let firstPage = try await call("browse",["path":.string("paged")])
+        #expect(firstPage["data"]?["items"]?.list.count == 50)
+        #expect(firstPage["data"]?["summary"]?.list.first?["next"] == .int(50))
+        let nextPage = try await call("browse",["path":.string("paged"),"offset":.int(50)])
+        #expect(nextPage["data"]?["items"]?.list.count == 5)
+        #expect(nextPage["data"]?["items"]?.list.first?["name"] == .string("report-50"))
+        #expect(nextPage["data"]?["next"] == nil)
         let nested = try await call("browse", ["path":.string("子目录")])
         #expect(nested["data"]?["status"] == .string("partial"))
         #expect(nested["data"]?["items"]?.list.contains { $0["code"] == .int(403) } == true)
@@ -277,6 +284,12 @@ struct WebDAVTests {
             #expect(try await call("move",["path":target,"destination":.string(name),"etag":etag],key:key)["status"] == .string("waiting"))
             await #expect(throws:outcome) { try await call("approve",key:key) }
         }
+        let missing = UUID()
+        let disappeared: [String:CJ] = ["path":.string("vanished.bin"),"destination":.string("other.bin"),"etag":etag]
+        #expect(try await call("move",disappeared,key:missing)["status"] == .string("waiting"))
+        await #expect(throws:ComponentAdapterError.conflict) { try await call("approve",key:missing) }
+        #expect(try await call("move",disappeared,key:missing)["status"] == .string("failed"))
+        #expect(try !String(contentsOf:calls,encoding:.utf8).contains("MOVE vanished.bin"))
         let move = UUID()
         #expect(try await call("move",["path":target,"destination":.string("moved.bin"),"etag":etag],key:move)["status"] == .string("waiting"))
         #expect(try await call("approve",key:move)["data"]?["status"] == .string("verified"))
