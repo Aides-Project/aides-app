@@ -34,7 +34,8 @@ struct ApplePagesAdapter: AppleServiceAdapter {
         else { throw AppleFailure.unauthorized }
         let plan = try PagesPlan(operation: call.operation, input: call.input)
         if case .templates(let offset) = plan.action {
-            return try await AppleAutomation.perform(.pages, operation: plan.operation, check: { try await request.check() }) {
+            let check = try await IWorkAccess.grantCheck(request)
+            return try await AppleAutomation.perform(.pages, operation: plan.operation, check: check) {
                 try PagesTemplates(ae: $0, generation: call.generation).list(offset: offset)
             }
         }

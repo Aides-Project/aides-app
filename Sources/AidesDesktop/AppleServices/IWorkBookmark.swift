@@ -12,6 +12,25 @@ struct IWorkAccess: Sendable {
         self.vault = vault
         self.protected = protected
     }
+
+    /// Templates and presentation controls do not stage files. Pin their
+    /// checks to this device session just as a staged operation would.
+    @MainActor
+    static func grantCheck(_ request: AppleServiceRequest, roots: AppleFileRoots = .shared) async throws
+        -> @Sendable () async throws -> Void {
+        let call = request.invocation
+        let access = try roots.iWorkAccess(call)
+        let check: @Sendable () async throws -> Void = {
+            try await request.check()
+            _ = try await access.protected()
+            do { _ = try await access.vault.load(call, as: IWorkBookmark.self) }
+            catch { throw AppleFailure.revoked }
+            try await request.check()
+            _ = try await access.protected()
+        }
+        try await check()
+        return check
+    }
 }
 
 struct IWorkChoice: Sendable {

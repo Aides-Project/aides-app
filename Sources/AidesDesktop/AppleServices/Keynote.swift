@@ -40,15 +40,16 @@ final class AppleKeynoteAdapter: AppleServiceAdapter {
         let session = epoch
         switch plan.action {
         case .themes(let offset):
-            return try await AppleAutomation.perform(.keynote, operation: call.operation,
-                check: { try await Self.checkGrant(request) }) { ae in
+            let check = try await IWorkAccess.grantCheck(request)
+            return try await AppleAutomation.perform(.keynote, operation: call.operation, check: check) { ae in
                 try KeynoteDocument.themes(ae, generation: call.generation, offset: offset)
             }
         case .control(let command):
             guard show == KeynoteShowScope(call) else { throw AppleFailure.conflict }
             do {
+                let check = try await IWorkAccess.grantCheck(request)
                 let receipt = try await AppleAutomation.perform(.keynote, operation: call.operation,
-                    binding: call.generation, check: { try await Self.checkGrant(request) }) { ae in
+                    binding: call.generation, check: check) { ae in
                     try KeynoteDocument.control(ae, command)
                 }
                 guard session == epoch else { throw AppleFailure.unknown }
@@ -69,17 +70,6 @@ final class AppleKeynoteAdapter: AppleServiceAdapter {
         default:
             return try await Self.run(plan, request: request)
         }
-    }
-
-    // Templates and interactive controls need no staging directory, but
-    // still require the same device-side capability on every lease refresh.
-    private nonisolated static func checkGrant(_ request: AppleServiceRequest) async throws {
-        try await request.check()
-        let access = try await AppleFileRoots.shared.iWorkAccess(request.invocation)
-        do { _ = try await access.vault.load(request.invocation, as: IWorkBookmark.self) }
-        catch { throw AppleFailure.revoked }
-        _ = try await access.protected()
-        try await request.check()
     }
 
     private nonisolated static func run(_ plan: KeynotePlan, request: AppleServiceRequest) async throws -> ComponentJSON {
