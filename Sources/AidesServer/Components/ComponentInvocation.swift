@@ -483,8 +483,7 @@ struct ComponentInvocation: Sendable {
                     let machine = state.devices?.profiles.first { $0.id == state.devices?.host }?.alias ?? ProcessInfo.processInfo.hostName
                     let details = [machine, package.manifest.name + " " + package.manifest.version,
                         execution["capability"]?.stringValue, execution["action"]?.stringValue,
-                        execution["profile"]?["id"]?.stringValue, account?["endpoint"]?.stringValue ?? account?["origin"]?.stringValue,
-                        account?["subject"]?.stringValue,
+                        execution["profile"]?["id"]?.stringValue, account?["origin"]?.stringValue,
                         state.components.directories[binding.id]].compactMap { $0 }
                     target = details.joined(separator:" · ")
                 }
@@ -501,7 +500,8 @@ struct ComponentInvocation: Sendable {
                     let set = try state.grantedDataset(binding,execution:execution)
                     target += "\n" + set.name + " · " + set.id.uuidString
                 }
-                let account = settings["connection"]?.uuid.flatMap { state.components.connections[$0]?["name"]?.text } ?? ""
+                let account = op["execution"]?["capability"] == .string("apple") ? "" :
+                    (settings["connection"]?.uuid.flatMap(state.connectionLabel) ?? "")
                 let resources = service.map { [$0.source.label] } ?? settings["resources"]?.strings ?? []
                 if op["execution"]?["adapter"] == .string("cli"), case .page = source {
                     target = ProcessInfo.processInfo.hostName + "\n" + target

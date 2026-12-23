@@ -24,6 +24,14 @@ extension ServerState {
         let visible = (bindings ?? []).filter {
             $0.area == area && (project == nil || $0.projects.isEmpty || $0.projects.contains(where:{ $0 == project }))
         }
+        let connectors = Dictionary(visible.filter { $0.kind == .connector }.map { ($0.id, $0) },
+                                    uniquingKeysWith: { first,_ in first })
+        let unavailable = visible.compactMap { page -> CJ? in
+            guard page.kind == .view || page.kind == .widget,
+                  let connector = components.settings[page.id]?["connector"]?.uuid.flatMap({ connectors[$0] }),
+                  unavailablePage(page,connector:connector) else { return nil }
+            return .id(page.id)
+        }
         let configured = Set(visible.filter { bindingInTime($0.id) }.map(\.id))
         let ids = Set(visible.filter { componentsAllowed($0) && configured.contains($0.id) }.map(\.id))
         let active = visible.filter { $0.enabled && ids.contains($0.id) }
@@ -190,6 +198,8 @@ extension ServerState {
                         "revision":.int(contextRevision ?? 0),"installations":.array(packages),"bindings":.array(rows),
                         "widgetRevision":.int(components.widgetRevision ?? 0),"activity":.bool(true),
                         "datasets":.array(sets),"connections":.array(connections),
+                        "unavailablePages":.array(unavailable),
+                        "accountAccess":accountAccess(scopedAccounts.union(connections.compactMap { $0["id"]?.uuid })),
                         "rules":.array(components.rules.values.filter { $0["binding"]?.uuid.map(configured.contains) == true }.compactMap { automationProjection($0,device:device) }),
                         "copies":.array(copies),"documents":.array(projected),"copyImportVersion":.int(1)])
     }

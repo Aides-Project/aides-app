@@ -26,11 +26,19 @@ extension ServerState {
                   let name = item["name"]?.stringValue, name.count <= 80, name.utf8.count <= 512,
                   !name.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
                   let hidden = item["hidden"]?.boolValue else { throw Abort(.badRequest) }
-            let widget = try activeBinding(id)
-            guard widget.area == area, widget.kind == .widget, widget.projects.isEmpty,
+            guard let widget = bindings?.first(where: { $0.id == id }), widget.area == area, widget.kind == .widget, widget.projects.isEmpty,
                   widget.version == item["version"]?.intValue,
                   let definition = installed?[widget.component]?.definition(widget) else { throw Abort(.conflict) }
-            try checkPageDependencies(widget, definition: definition)
+            if let connector = components.settings[widget.id]?["connector"]?.uuid,
+               let source = bindings?.first(where: { $0.id == connector }),
+               unavailablePage(widget, connector: source) {
+                // A disabled account only permits edits to this existing
+                // placeholder's presentation, never an operation or rebind.
+                try requireMember(widget.component, in: area)
+            } else {
+                _ = try activeBinding(id)
+                try checkPageDependencies(widget, definition: definition)
+            }
             layout[id] = .object(["order": .int(order), "size": .string(size), "hidden": .bool(hidden),
                                   "name": .string(name.trimmingCharacters(in: .whitespacesAndNewlines))])
         }
