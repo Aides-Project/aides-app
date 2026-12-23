@@ -200,37 +200,8 @@ struct AppleHost: Sendable {
     var appleNotice: String? { Self.impact(route, input:executionInput) }
 
     static func impact(_ route: AppleRoute, input: CJ) -> String? {
-        if route.profile == MapControl.profile {
-            switch route.operation {
-            case "locate": return "Request the selected Mac’s location once. You can choose a point manually instead."
-            case "open": return "Open this point in Apple Maps on the selected Mac."
-            default: return "Send this request to Apple Maps from the selected Mac."
-            }
-        }
-        guard route.requiresApproval else { return nil }
-        if route.profile == "apple.shortcuts", route.operation == "run" {
-            return "Aides cannot verify this shortcut’s steps or destinations. It may send data externally or change files. Review its current steps before approving this run."
-        }
-        if route.profile == "apple.notes" {
-            return route.operation == "open" ? "Notes will open on the selected Mac." :
-                "Changes to Apple Notes may sync to other devices."
-        }
-        if route.profile == "apple.reminders" {
-            let warning = "Apple Reminders handles alerts. Changes may sync to other devices and be visible to anyone sharing the list."
-            switch route.operation {
-            case "complete": return warning + "\nCompleting a repeating reminder may create the next occurrence."
-            case "delete": return warning + "\nDeleting a repeating reminder may affect future occurrences."
-            default: return warning
-            }
-        }
-        guard route.profile == "apple.calendar" else { return nil }
-        let warning = "Changes may sync to other devices and notify people who share the calendar."
-        if route.operation == "create" { return warning }
-        switch input["span"] {
-        case .string("this"): return "This occurrence only\n" + warning
-        case .string("future"): return "This occurrence and all following occurrences\n" + warning
-        default: return warning
-        }
+        let lines = AppleImpact.lines(route, input:input)
+        return lines.isEmpty ? nil : lines.map(\.rawValue).joined(separator:"\n")
     }
 
     func review() throws -> String {

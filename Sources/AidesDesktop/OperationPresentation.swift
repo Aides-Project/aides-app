@@ -108,39 +108,17 @@ struct OperationReview {
                      account, resources.joined(separator: ", "), arguments]
         guard !operation.isEmpty, !effects.isEmpty, !target.isEmpty, !arguments.isEmpty,
               lines.joined(separator: "\n").utf8.elementsEqual(summary.utf8) else { return nil }
-        if let notice = detail["appleNotice"]?.stringValue,
-           target.hasSuffix("\n" + notice) {
-            // Localize only exact, host-authored warning lines already in
-            // the validated summary. Never translate user-supplied text.
-            let localized = notice.components(separatedBy:"\n").map { line -> String in
-                switch line {
-                case "Aides cannot verify this shortcut’s steps or destinations. It may send data externally or change files. Review its current steps before approving this run.":
-                    L10n.text("Aides cannot verify this shortcut’s steps or destinations. It may send data externally or change files. Review its current steps before approving this run.")
-                case "Notes will open on the selected Mac.":
-                    L10n.text("Notes will open on the selected Mac.")
-                case "Changes to Apple Notes may sync to other devices.":
-                    L10n.text("Changes to Apple Notes may sync to other devices.")
-                case "Request the selected Mac’s location once. You can choose a point manually instead.":
-                    L10n.text("Request the selected Mac’s location once. You can choose a point manually instead.")
-                case "Open this point in Apple Maps on the selected Mac.":
-                    L10n.text("Open this point in Apple Maps on the selected Mac.")
-                case "Send this request to Apple Maps from the selected Mac.":
-                    L10n.text("Send this request to Apple Maps from the selected Mac.")
-                case "This occurrence only": L10n.text("This occurrence only")
-                case "This occurrence and all following occurrences": L10n.text("This occurrence and all following occurrences")
-                case "Changes may sync to other devices and notify people who share the calendar.":
-                    L10n.text("Changes may sync to other devices and notify people who share the calendar.")
-                case "Apple Reminders handles alerts. Changes may sync to other devices and be visible to anyone sharing the list.":
-                    L10n.text("Apple Reminders handles alerts. Changes may sync to other devices and be visible to anyone sharing the list.")
-                case "Completing a repeating reminder may create the next occurrence.":
-                    L10n.text("Completing a repeating reminder may create the next occurrence.")
-                case "Deleting a repeating reminder may affect future occurrences.":
-                    L10n.text("Deleting a repeating reminder may affect future occurrences.")
-                default: line
-                }
-            }
-            destination = String(target.dropLast(notice.count)) + localized.joined(separator:"\n")
-        } else { destination = target }
+        // Keep the signed-off English text intact for unknown notices and
+        // translate only the exact host-issued suffix, never the operands.
+        guard let notice = detail["appleNotice"]?.stringValue, !notice.isEmpty,
+              target.utf8.suffix(notice.utf8.count + 1).elementsEqual(("\n" + notice).utf8)
+        else { destination = target; return }
+        let localized = notice.components(separatedBy:"\n").map { line -> String in
+            guard let known = AppleImpact(rawValue:line),
+                  known.rawValue.utf8.elementsEqual(line.utf8) else { return line }
+            return L10n.lookup(known.rawValue)
+        }
+        destination = String(target.dropLast(notice.count)) + localized.joined(separator:"\n")
     }
 
     static func label(_ effect: String) -> String {
