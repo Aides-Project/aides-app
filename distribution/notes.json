@@ -110,5 +110,183 @@
         "此版本使用临时签名，未经 Apple 公证。首次打开时，macOS 可能显示安全警告。应用内更新由 Sparkle 验证签名。"
       ]
     }
+  },
+  {
+    "version": "0.7.0",
+    "tag": "0.7.0",
+    "commit": "91cae1e4b6b5296629c495c9dd90439b29122486",
+    "publishedAt": "2026-12-19T03:48:47Z",
+    "en": {
+      "added": [
+        "When switching servers, choose Keep on this Mac to stop the local service and keep your workspace. Restore it in Settings → Server. Deleting it requires separate confirmation.",
+        "Manage paired devices and their folder access in Settings → Devices. Review planned file operations before approving changes on a paired device.",
+        "Choose a preferred interface language for components that include translations."
+      ],
+      "improved": [],
+      "fixed": [
+        "Project folders in the sidebar once again use the badges and indentation from 0.5.0."
+      ],
+      "upgrade": [
+        "If you use 0.6.1 or earlier, update before switching servers to avoid losing local data.",
+        "Requires macOS 15 or later on Apple silicon. Check for updates in Aides. For a manual install, verify Aides-0.7.0-arm64.dmg against SHA256SUMS.txt.",
+        "This build uses ad hoc signing and has no Apple notarization. macOS may show a warning on first launch. Sparkle verifies the signature of in-app updates."
+      ]
+    },
+    "zh": {
+      "added": [
+        "切换服务器时，选择「保留在这台 Mac 上」即可停止本地服务并保留工作区。之后可在「设置 → 服务器」中恢复。删除本地工作区需要单独确认。",
+        "在「设置 → 设备」中管理配对设备和它们可访问的文件夹。批准对配对设备的更改前，可先查看计划执行的文件操作。",
+        "提供翻译的组件可按你选择的语言显示界面。"
+      ],
+      "improved": [],
+      "fixed": [
+        "侧栏中的项目文件夹恢复了 0.5.0 的徽标和缩进。"
+      ],
+      "upgrade": [
+        "如果你使用的是 0.6.1 或更早版本，请先升级再切换服务器，以免丢失本地数据。",
+        "需要搭载 Apple 芯片且运行 macOS 15 或更高版本的 Mac。可在 Aides 内检查更新。手动安装前，请用 SHA256SUMS.txt 核对 Aides-0.7.0-arm64.dmg 的校验和。",
+        "此版本使用临时签名，未经 Apple 公证。首次打开时，macOS 可能显示安全警告。应用内更新由 Sparkle 验证签名。"
+      ]
+    }
+  },
+  {
+    "version": "0.7.1",
+    "tag": "0.7.1",
+    "commit": "9f2700574e554ffa91f06bd321a2e036bdcc54f7",
+    "publishedAt": "2026-12-19T04:50:26Z",
+    "en": {
+      "added": [],
+      "improved": [
+        "Accent colors stay consistent as windows gain and lose focus. The opaque sidebar hides windows and the desktop behind it.",
+        "New and existing chats use a solid background in both light and dark modes, without dots or gradients.",
+        "These changes aim to reduce redraws when switching desktops or returning to full screen. Their effect on reported freezes is still under evaluation."
+      ],
+      "fixed": [],
+      "upgrade": [
+        "Requires macOS 15 or later on Apple silicon. Check for updates in Aides. For a manual install, verify Aides-0.7.1-arm64.dmg against SHA256SUMS.txt.",
+        "This build uses ad hoc signing and has no Apple notarization. macOS may show a warning on first launch. Sparkle verifies the signature of in-app updates."
+      ]
+    },
+    "zh": {
+      "added": [],
+      "improved": [
+        "窗口获得或失去焦点时，强调色保持一致。侧栏改为不透明背景，不再透出桌面和其他窗口。",
+        "浅色和深色模式下，新旧对话均使用纯色背景，移除了点阵和渐变。",
+        "这些调整旨在减少切换桌面或返回全屏窗口时的重绘。能否缓解用户反馈的卡顿仍在评估中。"
+      ],
+      "fixed": [],
+      "upgrade": [
+        "需要搭载 Apple 芯片且运行 macOS 15 或更高版本的 Mac。可在 Aides 内检查更新。手动安装前，请用 SHA256SUMS.txt 核对 Aides-0.7.1-arm64.dmg 的校验和。",
+        "此版本使用临时签名，未经 Apple 公证。首次打开时，macOS 可能显示安全警告。应用内更新由 Sparkle 验证签名。"
+      ]
+    }
+  },
+  {
+    "version": "0.7.2",
+    "tag": "0.7.2",
+    "commit": "e3213fea60080b8aa46ee271b2073176d0c75cd1",
+    "publishedAt": "2026-12-21T02:25:16Z",
+    "en": {
+      "added": [],
+      "improved": [
+        "Aides uses a persistent volume identifier and verifies older workspace records. If the volume is remounted during a switch, Aides asks you to confirm again. Deletion safeguards still apply.",
+        "Error messages are clearer when Aides cannot verify a workspace."
+      ],
+      "fixed": [
+        "After a Mac restart or a volume remount, Aides could fail to recognize a local workspace or pair with a remote server."
+      ],
+      "upgrade": [
+        "Requires macOS 15 or later on Apple silicon. Check for updates in Aides. For a manual install, verify Aides-0.7.2-arm64.dmg against SHA256SUMS.txt.",
+        "This build uses ad hoc signing and has no Apple notarization. macOS may show a warning on first launch. Sparkle verifies the signature of in-app updates."
+      ]
+    },
+    "zh": {
+      "added": [],
+      "improved": [
+        "Aides 使用持久的卷标识符并核验旧工作区记录。如果切换期间卷被重新挂载，Aides 会请你再次确认。删除工作区的保护措施仍然有效。",
+        "无法核验工作区时，错误提示更清晰。"
+      ],
+      "fixed": [
+        "修复了 Mac 重启或卷重新挂载后，Aides 可能无法识别本地工作区或与远程服务器配对的问题。"
+      ],
+      "upgrade": [
+        "需要搭载 Apple 芯片且运行 macOS 15 或更高版本的 Mac。可在 Aides 内检查更新。手动安装前，请用 SHA256SUMS.txt 核对 Aides-0.7.2-arm64.dmg 的校验和。",
+        "此版本使用临时签名，未经 Apple 公证。首次打开时，macOS 可能显示安全警告。应用内更新由 Sparkle 验证签名。"
+      ]
+    }
+  },
+  {
+    "version": "0.7.3",
+    "tag": "0.7.3",
+    "commit": "02983276242c59f03a65c9a9484e66e9f7407f43",
+    "publishedAt": "2026-12-21T05:14:05Z",
+    "en": {
+      "added": [],
+      "improved": [
+        "Startup errors include more details. If switching servers and restoring the previous workspace both fail, Aides preserves the original error."
+      ],
+      "fixed": [
+        "Aides waits for macOS to unload the previous local service so that switching servers or restoring a local workspace can proceed reliably.",
+        "When an update replaces the server executable, Aides registers the new copy with macOS."
+      ],
+      "upgrade": [
+        "Requires macOS 15 or later on Apple silicon. Check for updates in Aides. For a manual install, verify Aides-0.7.3-arm64.dmg against SHA256SUMS.txt.",
+        "This build uses ad hoc signing and has no Apple notarization. macOS may show a warning on first launch. Sparkle verifies the signature of in-app updates."
+      ]
+    },
+    "zh": {
+      "added": [],
+      "improved": [
+        "启动错误包含更多诊断信息。如果切换服务器失败，且恢复原工作区也失败，Aides 会保留最初的错误信息。"
+      ],
+      "fixed": [
+        "切换服务器或恢复本地工作区时，Aides 会等待 macOS 卸载原本地服务，避免服务尚未停止导致操作失败。",
+        "更新替换服务器可执行文件后，Aides 会向 macOS 注册新版本。"
+      ],
+      "upgrade": [
+        "需要搭载 Apple 芯片且运行 macOS 15 或更高版本的 Mac。可在 Aides 内检查更新。手动安装前，请用 SHA256SUMS.txt 核对 Aides-0.7.3-arm64.dmg 的校验和。",
+        "此版本使用临时签名，未经 Apple 公证。首次打开时，macOS 可能显示安全警告。应用内更新由 Sparkle 验证签名。"
+      ]
+    }
+  },
+  {
+    "version": "0.7.4",
+    "tag": "0.7.4",
+    "commit": "81b0cb30a0ccc1001c27535df63a83ce53644174",
+    "publishedAt": "2026-12-22T06:30:17Z",
+    "en": {
+      "added": [
+        "Manage official components in the Components view. Pause components and their automations for an entire Area without losing settings or data.",
+        "Choose Automatic, Notify or Manual for each official component. Automatic is the default if you have no saved preference. The workspace server can apply verified updates even with the desktop app closed. Permission changes still require review.",
+        "Check for Updates… in the Aides menu or About Aides checks both the Mac app and official components in the connected workspace. A manual check does not approve installation."
+      ],
+      "improved": [
+        "Keyboard input is more reliable. Aides rechecks file access before running an action."
+      ],
+      "fixed": [
+        "After you switch Macs or retry a chat, Aides now correctly identifies which device sent each message."
+      ],
+      "upgrade": [
+        "Requires macOS 15 or later on Apple silicon. Check for updates in Aides. For a manual install, verify Aides-0.7.4-arm64.dmg against SHA256SUMS.txt.",
+        "This build uses ad hoc signing and has no Apple notarization. macOS may show a warning on first launch. Sparkle verifies the signature of in-app updates."
+      ]
+    },
+    "zh": {
+      "added": [
+        "可在独立的「组件」页面管理官方组件。暂停整个领域的组件和相关自动化时，设置和数据都会保留。",
+        "每个官方组件均可选择「自动」「通知」或「手动」。未设置时默认为「自动」。即使桌面应用已关闭，工作区服务器也可安装通过验证的更新。权限变化仍须复核。",
+        "在 Aides 菜单或「关于 Aides」中选择「检查更新…」，可同时检查 Mac 应用和当前连接工作区的官方组件。手动检查不等于批准安装。"
+      ],
+      "improved": [
+        "改进了键盘操作。执行操作前，Aides 会再次核验文件访问权限。"
+      ],
+      "fixed": [
+        "切换 Mac 或重试对话后，Aides 现在能正确识别每条消息的发起设备。"
+      ],
+      "upgrade": [
+        "需要搭载 Apple 芯片且运行 macOS 15 或更高版本的 Mac。可在 Aides 内检查更新。手动安装前，请用 SHA256SUMS.txt 核对 Aides-0.7.4-arm64.dmg 的校验和。",
+        "此版本使用临时签名，未经 Apple 公证。首次打开时，macOS 可能显示安全警告。应用内更新由 Sparkle 验证签名。"
+      ]
+    }
   }
 ]
