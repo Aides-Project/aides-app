@@ -106,8 +106,37 @@ import Testing
                     local.language = .english
                     let english = profile.label(scope)
                     local.language = .simplifiedChinese
-                    #expect(profile.label(scope) != english && english != scope)
+                    #expect(profile.label(scope) != english && english != scope, "\(profile.rawValue) · \(scope)")
+                    #expect(profile.label(scope).unicodeScalars.contains { $0.properties.isIdeographic })
+                    local.language = .english
+                    #expect(profile.label(scope) == english)
                 }
+            }
+        }
+    }
+
+    @Test func driveConsentUsesTheSameBilingualPermissionsAsStorage() throws {
+        let suite = "aides.drive-consent." + UUID().uuidString
+        let prefs = try #require(UserDefaults(suiteName:suite))
+        defer { prefs.removePersistentDomain(forName:suite) }
+        let local = DesktopLocalization(preferences:prefs)
+        DesktopLocalization.$shared.withValue(local) {
+            for language in [AppLanguage.english, .simplifiedChinese, .english] {
+                local.language = language
+                for purpose in GoogleDrivePurpose.allCases {
+                    for scope in purpose.scopes {
+                        let label = purpose.permissionLabel(scope)
+                        #expect(label != scope)
+                        #expect(label.unicodeScalars.contains { $0.properties.isIdeographic } == (language == .simplifiedChinese))
+                        if purpose == .view { #expect(label == Profile.googledrive.label(scope)) }
+                    }
+                }
+                #expect(GoogleDrivePurpose.view.permissionLabel("drive.export") ==
+                    (language == .english ? "Export supported Google documents" : "导出支持的 Google 文档"))
+                #expect(GoogleDrivePurpose.agent.permissionLabel("drive.export") == "drive.export")
+                #expect(GoogleDrivePurpose.agent.permissionLabel("drive.read") != Profile.googledrive.label("drive.read"))
+                #expect(Profile.onedrive.label("drive.read") != Profile.googledrive.label("drive.read"))
+                #expect(Profile.webdav.label("drive.read") == "drive.read")
             }
         }
     }
