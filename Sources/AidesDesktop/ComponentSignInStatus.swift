@@ -1,0 +1,39 @@
+import Foundation
+
+extension ComponentAccountAccess.Failure {
+    /// Never echo a response body or an underlying URL into the form.
+    static func message(_ error: Error, browser: Bool) -> String {
+        switch error {
+        case Self.upgrade:
+            L10n.text("Update Aides on the workspace host to connect this account from here.")
+        case Self.offline:
+            L10n.text("Reconnect to the workspace before managing this account.")
+        case Self.expired, OAuthLoopbackReceiver.Failure.timedOut, ServerError.response(401,_),
+             ServerError.response(403,_), ServerError.response(409,_), is CancellationError:
+            L10n.text("This authorization expired or changed. Reload the account and try again.")
+        case Self.invalidService, OAuthLoopbackReceiver.Failure.invalidRequest:
+            L10n.text("The sign-in service could not be verified. Reload the component before signing in.")
+        case OAuthLoopbackReceiver.Failure.unavailable:
+            L10n.text("Aides could not receive a browser response on this Mac. Try signing in again.")
+        case Self.browser:
+            L10n.text("The browser could not open on this Mac. Check your default browser and try again.")
+        case Self.unknownResult:
+            L10n.text("The host did not confirm sign-in. Check workspace accounts before trying again.")
+        case is URLError:
+            L10n.text("Could not reach the workspace host. Check your connection and try again.")
+        default:
+            browser ? L10n.text("Sign-in failed or expired. Check the account and permissions, then try again.")
+                : L10n.text("The host could not save this credential. Check the account and permissions, then try again.")
+        }
+    }
+
+    static func unavailable(standard: Bool, status: String?) -> String {
+        guard standard else { return L10n.text("Browser sign-in is unavailable for this service on the host.") }
+        switch status {
+        case "expired": return L10n.text("The trusted service list expired. Check for updates before signing in.")
+        case "invalid": return L10n.text("The host could not verify the service list. Check for updates before signing in.")
+        case "missing": return L10n.text("The host has no trusted service list yet. Check for updates before signing in.")
+        default: return L10n.text("This installation has no active sign-in service. Check for component updates.")
+        }
+    }
+}
