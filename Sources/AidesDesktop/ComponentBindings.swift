@@ -245,6 +245,9 @@ private struct ComponentBindingEditor: View {
     private var missing: Bool {
         guard requiresConnector || draft.value["connector"] != nil else { return false }
         guard let current = dependencies.first(where: { $0.fieldID == draft.value.text("connector") }) else { return true }
+        if kind == "widget", let mail = MailWidget(entry:entry,package:item) {
+            return mail.account(for:current,client:client) == nil
+        }
         if let resource = draft.value["configuration"]?["resource"]?.stringValue {
             return !current.strings("resources").contains(resource)
         }
@@ -283,7 +286,12 @@ private struct ComponentBindingEditor: View {
                     }
                     if kind != "connector" && (requiresConnector || !dependencies.isEmpty) {
                         link("connector", L10n.text("Connector"), dependencies)
-                        if missing { Text(L10n.text("Missing dependency")).foregroundStyle(DesktopWarning()) }
+                        if missing {
+                            if kind == "widget", MailWidget(entry:entry,package:item) != nil {
+                                Text(L10n.text("Choose an account with access to this count and an active refresh schedule."))
+                                    .foregroundStyle(DesktopWarning())
+                            } else { Text(L10n.text("Missing dependency")).foregroundStyle(DesktopWarning()) }
+                        }
                     }
                 }
                 if kind == "connector", let connector { access(connector) }

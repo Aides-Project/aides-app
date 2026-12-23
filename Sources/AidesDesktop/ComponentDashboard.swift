@@ -156,7 +156,7 @@ struct AreaDashboard: View {
         let title = client.destinations(item.text("kind")).first { $0.id == item.fieldID }?.name ?? item.fieldName
         return ComponentPanel(workspace: workspace, client: client, binding: item, alias: title,
                               label: client.pagePresentation(item).label, inbox:inbox, scroll:scroll) { target in
-            guard let id = ComponentPage.destination(target, from: item, in: client.pages("view")) else { return false }
+            guard let id = client.pageDestination(target, from:item) else { return false }
             show(.component(id))
             return true
         }
@@ -300,7 +300,7 @@ struct ComponentPanel: View {
 
     private var destination: String? {
         guard isWidget, let target = page?.content["target"]?.stringValue,
-              ComponentPage.destination(target, from: binding, in: client.pages("view")) != nil else { return nil }
+              client.pageDestination(target, from:binding) != nil else { return nil }
         return target
     }
 
@@ -353,6 +353,11 @@ struct ComponentPanel: View {
                 InboxReviewView(review:batch,page:page,folders:data["folders"]?.items("items") ?? [],
                     pending:busy || waiting != nil,submit:submitReviewed,close:closeReview)
                     .disabled(busy || waiting != nil)
+            } else if let page, let mail = client.mailWidget(binding) {
+                if let connector = client.bindings.first(where:{ $0["id"] == binding["connector"] }),
+                   let account = mail.account(for:connector,client:client) {
+                    MailWidgetContent(counter:mail.counter,account:account,page:page,response:data[mail.counter.rawValue])
+                }
             } else if let page, !isMetric || canRead {
                 if inbox == nil && !page.sources.isEmpty && !busy && message == nil &&
                     data.values.allSatisfy({ ComponentPage.rows($0).isEmpty }) {
@@ -509,7 +514,15 @@ struct ComponentPanel: View {
     }
 
     private func open(_ target: String) {
-        if !navigate(target) { message = L10n.text("Choose a compatible view in Area Settings.") }
+        if client.mailWidget(binding) != nil {
+            launch {
+                guard await client.confirmMailDestination(target,from:binding), navigate(target) else {
+                    data = [:]
+                    message = L10n.text("Choose a compatible view in Area Settings.")
+                    return
+                }
+            }
+        } else if !navigate(target) { message = L10n.text("Choose a compatible view in Area Settings.") }
     }
 
     private func stopReading() {
@@ -579,6 +592,7 @@ struct ComponentPanel: View {
     private func refresh() async {
         guard !busy, !isMetric || canRead else { return }
         if isMetric { clearMetric() }
+        if client.mailWidget(binding) != nil { data = [:] }
         clearReceived()
         stopReading()
         busy = true
