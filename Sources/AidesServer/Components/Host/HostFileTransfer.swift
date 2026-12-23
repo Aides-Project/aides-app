@@ -70,6 +70,7 @@ actor HostFileTransfer {
 }
 
 func registerHostFileTransfer(_ api: RoutesBuilder, service: AidesService) {
+    registerFileCopy(api, service: service)
     api.on(.POST, "components", "file-confirm", body: .collect(maxSize: "2kb")) { request in
         let device = try await service.authenticatedDevice(request)
         let input = try decode(CJ.self, request)
