@@ -1,0 +1,23 @@
+{
+  "Review previous access…": "检查原有访问权限…",
+  "Review previous access": "检查原有访问权限",
+  "Reauthorize connection…": "重新授权此连接…",
+  "Sign in with the same account. Choose which access to restore after signing in.": "请用原账户登录，然后选择要恢复的访问权限。",
+  "After replacing this credential, set up access again for each area.": "替换凭据后，请重新设置每个领域的访问权限。",
+  "Create separate connection…": "新建独立连接…",
+  "The provider cannot verify the original identity. Set up access again for each area.": "服务商无法核实原身份。请重新设置每个领域的访问权限。",
+  "Only selected bindings will resume. Rules and pending actions stay off.": "仅恢复选中的绑定。原有规则和待处理操作不会恢复执行。",
+  "Access changed or the host is unavailable. Close and review again.": "权限已改变或主机不可用。请关闭后重新检查。",
+  "New permissions: [[1]]": "新增权限：[[1]]",
+  "Permissions removed: [[1]]": "已失去的权限：[[1]]",
+  "No previous bindings to restore.": "没有可恢复的原有绑定。",
+  "Leave all off": "全部保持关闭",
+  "Restore selected": "恢复所选绑定",
+  "Binding removed or changed.": "绑定已移除或发生变化。",
+  "This binding was turned off.": "此绑定原先已关闭。",
+  "Select the local resource again.": "请重新选择本机资源。",
+  "The new grant does not cover all previous actions.": "新授权未涵盖原有的全部操作。",
+  "Replace access for this connection?": "要替换此连接的访问凭据吗？",
+  "Continue to sign-in": "继续授权",
+  "Replacing this credential stops its rules and clears local drafts ([[1]]), remote references ([[2]]), submission records ([[3]]), sync checkpoints ([[4]]) and reviews ([[5]]). It leaves provider originals untouched.": "更换凭据后，相关规则将停止，并清除本机草稿（[[1]]）、远端引用（[[2]]）、提交记录（[[3]]）、同步检查点（[[4]]）和待复核项（[[5]]）。服务商保存的原件会保留。"
+}
