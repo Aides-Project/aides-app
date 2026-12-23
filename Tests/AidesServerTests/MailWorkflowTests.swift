@@ -47,7 +47,7 @@ struct MailWorkflowTests {
             try peer.scenario("compose-pdf")
             try await OAuthCoordinator.$current.withValue(OAuthCoordinator(transport:peer.transport)) {
                 try await mail.exercise(peer,incoming:true,selectedMail:archive("email")) { inbox in
-                    let agent = try await MailPlan(inbox)
+                    var agent = try await MailPlan(inbox)
                     try await agent.find()
                     let file = try await save(inbox,root:peer.root,expected:pdf)
                     let log = peer.root.appending(path:"calls")
@@ -57,6 +57,10 @@ struct MailWorkflowTests {
                     let copy = try await importCopy(file,inbox:inbox)
                     #expect(copy.digest == LocalImport.digest(pdf))
                     try await agent.readSelection(copy)
+                    let tasks = try await agent.install("tasks",archive:archive("tasks"),title:"Create or update tasks")
+                    let calendar = try await agent.install("calendar",archive:archive("calendar"),title:"Schedule or move a meeting")
+                    let finance = try await agent.install("finance",archive:archive("finance"),title:"Save reviewed records")
+                    try await agent.propose(copy,tasks:tasks,calendar:calendar,finance:finance)
                     #expect(try String(contentsOf:log,encoding:.utf8) == calls)
                 }
             }
