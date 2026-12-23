@@ -40,7 +40,11 @@ struct WebDAVTests {
          "widgets":[{"id":"recent","name":"Recent","entry":"widgets/recent.json","requires":["connector:source"]}],
          "views":[{"id":"panel","name":"Panel","entry":"views/panel.json","requires":["connector:source"]}]}
         """#
-        let routes = WebDAVService.routes
+        let path = ProcessInfo.processInfo.environment["AIDES_TEST_WEBDAV_ARCHIVE"]
+        let supplied = try path.map { try ComponentArchive.unpack(Data(contentsOf:URL(filePath:$0))) }
+        let connector = try supplied.map { try JSONDecoder().decode(CJ.self,from:#require($0.files["connector/webdav.json"])) }
+        let remotePreview = connector?["operations"]?.list.contains { $0["id"] == .string("previewfile") } ?? true
+        let routes = WebDAVService.routes.filter { remotePreview || $0.operation != "previewfile" }
         let fileActions = ["filelist":"list","digest":"read","preview":"preview","save":"create"]
         let names = routes.map(\.operation) + fileActions.keys.sorted()
         let descriptors = routes.map { route in
@@ -53,11 +57,14 @@ struct WebDAVTests {
                  "execution":{"adapter":"host","capability":"sync","action":"refresh","version":1,"profile":{"id":"webdav"}}}
                 """#
             }
+            let schema = route.operation == "previewfile"
+                ? #"{"type":"object","properties":{"name":{"type":"string"},"kind":{"type":"string"},"size":{"type":"integer"},"mediaType":{"type":"string"},"preview":{"type":"object","additionalProperties":true}},"additionalProperties":true}"#
+                : #"{"type":"object","additionalProperties":true}"#
             let availability = route.callers.sorted().map { "\"" + $0 + "\"" }.joined(separator:",")
             return #"""
             {"id":"\#(route.operation)","name":"Test","effects":["\#(action)","outbound"],"availability":[\#(availability)],
              "connection":"webdav","resources":["item"],"input":{"type":"object","additionalProperties":true},
-             "output":{"type":"object","additionalProperties":true},
+             "output":\#(schema),
              "execution":{"adapter":"host","capability":"service","action":"\#(action)","version":1,"profile":{"id":"webdav"}}}
             """#
         }
@@ -74,8 +81,8 @@ struct WebDAVTests {
         {"connections":[{"id":"webdav","origin":"https://webdav.invalid"}],"resources":[{"id":"item"}],
          "operations":[\#((descriptors + local).joined(separator:","))]}
         """#
-        let sources = routes.filter { $0.action == "read" && $0.operation != "download" }.map { #"{"id":"\#($0.operation)","operation":"\#($0.operation)"}"# }
-        let actions = routes.filter { !["read","refresh"].contains($0.action) || $0.operation == "download" }.map { #"{"id":"\#($0.operation)","operation":"\#($0.operation)"}"# }
+        let sources = routes.filter { $0.action == "read" && !["download","previewfile"].contains($0.operation) }.map { #"{"id":"\#($0.operation)","operation":"\#($0.operation)"}"# }
+        let actions = routes.filter { !["read","refresh"].contains($0.action) || ["download","previewfile"].contains($0.operation) }.map { #"{"id":"\#($0.operation)","operation":"\#($0.operation)"}"# }
         let view = #"""
         {"title":"Panel","dataSources":[{"id":"filelist","operation":"filelist"},\#(sources.joined(separator:","))],"actions":[{"id":"digest","operation":"digest"},{"id":"preview","operation":"preview"},{"id":"save","operation":"save"},\#(actions.joined(separator:","))],
          "layout":[{"type":"text","text":"WebDAV"}]}
@@ -84,9 +91,8 @@ struct WebDAVTests {
         {"title":"Recent","dataSources":[{"id":"snapshot","operation":"snapshot"}],
          "layout":[{"type":"text","text":"Recent"}]}
         """#
-        let path = ProcessInfo.processInfo.environment["AIDES_TEST_WEBDAV_ARCHIVE"]
         let archive: LocalImport
-        if let path { archive = try ComponentArchive.unpack(Data(contentsOf:URL(filePath:path))) }
+        if let supplied { archive = supplied }
         else {
             archive = LocalImport(source:"test",files:["component.json":Data(manifest.utf8),
                 "connector/source.json":Data(body.utf8),"views/panel.json":Data(view.utf8),"widgets/recent.json":Data(widget.utf8)])
@@ -194,6 +200,11 @@ struct WebDAVTests {
         let listing = try await call("browse", ["path":.string("")])
         #expect(listing["data"]?["items"]?.list.count == 2)
         #expect(try await call("browse", ["path":.string("missing")])["data"]?["status"] == .string("unavailable"))
+        let browseSchema = connector?["operations"]?.list.first { $0["id"] == .string("browse") }?["output"]
+        let offline = try await call("browse",["path":.string("offline")])
+        let supportsOffline = browseSchema?["properties"]?["status"]?["enum"]?.strings.contains("offline") == true
+        #expect(offline["data"]?["status"] == .string(supportsOffline ? "offline" : "unavailable"))
+        #expect(offline["data"]?["summary"]?.list.first?["status"] == offline["data"]?["status"])
         let firstPage = try await call("browse",["path":.string("paged")])
         #expect(firstPage["data"]?["items"]?.list.count == 50)
         #expect(firstPage["data"]?["summary"]?.list.first?["next"] == .int(50))
@@ -218,6 +229,25 @@ struct WebDAVTests {
         let inspected = try String(contentsOf:calls,encoding:.utf8)
         #expect(inspected.contains("PROPFIND \nPROPFIND 子目录\nPROPFIND 子目录/图 100%.txt\n"))
         #expect(!inspected.contains("hidden.txt"))
+        let who = try #require(await service.store.snapshot().workspaceID)
+        let visible = try await service.fileLocation(.init(workspace:who,area:area.id),device:remote.id)
+        let location = try #require(visible.locations.first { $0.provider == .webdav })
+        #expect(location.actions.contains(.preview) == remotePreview)
+        if remotePreview {
+            let selection: [String:CJ] = ["path":.string("子目录/图 100%.txt"),"etag":.string("\"version-1\""),"page":.int(1)]
+            let preview = try await call("previewfile",selection)
+            let output = try #require(preview["data"]?.objectValue)
+            #expect(Set(output.keys) == ["name","kind","size","mediaType","preview"])
+            #expect(output["preview"]?["text"] == .string("example"))
+            for tag in ["W/\"weak\"","\"stale\""] {
+                var stale = selection
+                stale["etag"] = .string(tag)
+                await #expect(throws:ComponentAdapterError.conflict) { try await call("previewfile",stale) }
+            }
+            var badPage = selection
+            badPage["page"] = .int(501)
+            await #expect(throws:(any Error).self) { try await call("previewfile",badPage) }
+        }
         let localFiles = try await call("filelist")
         let token = try #require(localFiles["data"]?["items"]?.list.first?["handle"])
         let directory = try #require(localFiles["data"]?["directory"])
@@ -401,6 +431,13 @@ struct WebDAVTests {
         let secondPages = try await bindSecond()
         #expect(try await call("browse",group:secondPages)["data"]?["status"] == .string("empty"))
         #expect(try await call("snapshot",group:secondPages)["data"]?["status"] == .string("unavailable"))
+        let restricted = try await service.fileLocation(.init(workspace:who,area:second.id),device:remote.id)
+        let metadataOnly = try #require(restricted.locations.first { $0.provider == .webdav })
+        #expect(metadataOnly.actions.isDisjoint(with:[.preview,.read,.create]))
+        if remotePreview {
+            let selected: [String:CJ] = ["path":.string("report.txt"),"etag":.string("\"version-1\"")]
+            await #expect(throws:ComponentAdapterError.denied) { try await call("previewfile",selected,group:secondPages) }
+        }
         await #expect(throws:ComponentAdapterError.denied) { try await call("upload",upload,group:secondPages) }
         await #expect(throws:ComponentAdapterError.denied) { try await call("preview",["handle":textFile],group:secondPages) }
         let secondState = await service.store.snapshot()

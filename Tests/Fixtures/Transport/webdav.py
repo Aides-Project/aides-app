@@ -93,6 +93,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             assert depth in ("0", "1") and b"getetag" in data
             if path == "redirect":
                 return self.respond(302, Location="https://download.test/other")
+            if path == "offline":
+                return
             if path == "busy":
                 return self.respond(429, **{"Retry-After": "17"})
             if path == "forbidden":
