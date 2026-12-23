@@ -38,7 +38,8 @@ if [[ -n "${AIDES_LINUX_VM_ASSETS:-}" ]]; then
     destination="$contents/Resources/LinuxVM"
     mkdir -p "$destination"
     for name in kernel init.tgz alpine.tgz; do
-        [[ ! -L "$AIDES_LINUX_VM_ASSETS/$name" && -f "$AIDES_LINUX_VM_ASSETS/$name" ]]
+        [[ ! -L "$AIDES_LINUX_VM_ASSETS/$name" && -f "$AIDES_LINUX_VM_ASSETS/$name" ]] ||
+            { echo "Missing or symlinked VM asset: $name." >&2; exit 1; }
         install -m 644 "$AIDES_LINUX_VM_ASSETS/$name" "$destination/$name"
     done
     python3 "$here/prepare-linux-vm.py" --verify "$destination"

@@ -163,3 +163,59 @@ test('CI restore requests a rebuild instead of reusing mismatched or stale produ
   assert.equal(restore().status,1)
   assert.equal(existsSync(join(destination,'products')),false)
 })
+
+test('Office build rejects a wrong host or SDK before restore',mac,t=>{
+  const {dir,write,stub,run} = fixture(t)
+  stub('uname','echo "$ARCH"')
+  stub('curl','echo unexpected-download; exit 70')
+  stub('codesign')
+  stub('lipo')
+  stub('dotnet',`case "$1" in
+    --version)
+      if [[ -f "$TMPDIR/probed" ]]; then echo "$SDK"
+      else touch "$TMPDIR/probed"; echo 10.0.405; fi ;;
+    restore) echo restored ;;
+    publish) mkdir -p "$6"; echo helper > "$6/AidesOffice" ;;
+    *) exit 70 ;;
+  esac`)
+  const runtime = 'packages/microsoft.netcore.app.runtime.osx-arm64/10.0.16/'
+  write(runtime+'LICENSE.TXT')
+  write(runtime+'THIRD-PARTY-NOTICES.TXT')
+  write('packages/system.io.packaging/10.0.2/THIRD-PARTY-NOTICES.TXT')
+  const build = (ARCH,SDK)=>run('build-office.sh',[join(dir,'products')],{
+    ARCH,SDK,NUGET_PACKAGES:join(dir,'packages')
+  })
+  for (const result of [build('x86_64','10.0.405'),build('arm64','10.0.404')]) {
+    assert.equal(result.status,1,result.stderr)
+    assert.doesNotMatch(result.stdout,/restored|unexpected-download/)
+  }
+  const valid = build('arm64','10.0.405')
+  assert.equal(valid.status,0,valid.stderr)
+  assert.equal(existsSync(join(dir,'products/AidesOffice')),true)
+})
+
+test('optional VM packaging refuses symlinked assets before copying them',mac,t=>{
+  const {dir,write,stub,run} = fixture(t)
+  stub('uname','echo arm64')
+  stub('sw_vers','echo 26.0')
+  stub('swift','echo "$TMPDIR"')
+  stub('codesign')
+  stub('python3','echo checked')
+  write('AidesLinuxVM')
+  write('target')
+  write('assets/init.tgz')
+  write('assets/alpine.tgz')
+  symlinkSync(join(dir,'target'),join(dir,'assets/kernel'))
+  mkdirSync(join(dir,'Helpers'))
+  const install = ()=>run('install-linux-vm.sh',[dir,'-'],{
+    AIDES_LINUX_VM_ASSETS:join(dir,'assets'),AIDES_LINUX_VM_SWIFTPM_DIR:dir
+  })
+  const refused = install()
+  assert.equal(refused.status,1,refused.stderr)
+  assert.equal(existsSync(join(dir,'Resources/LinuxVM/kernel')),false)
+  rmSync(join(dir,'assets/kernel'))
+  write('assets/kernel')
+  const valid = install()
+  assert.equal(valid.status,0,valid.stderr)
+  assert.match(valid.stdout,/checked/)
+})
