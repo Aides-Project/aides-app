@@ -102,6 +102,34 @@ struct KeynoteDocumentTests {
         #expect(peer.changes.isEmpty)
     }
 
+    @Test func chosenThemeMustMatchTheCreatedDocument() throws {
+        for changed in [false, true] {
+            let peer = try KeynotePeer()
+            let generation = UUID()
+            let list = try peer.session("templates").run { try KeynoteDocument.themes($0, generation: generation, offset: 0) }
+            let id = try #require(list["items"]?.arrayValue?.first?["id"]?.stringValue)
+            peer.override = { [weak peer] command, args in
+                guard command == .make else { return nil }
+                let peer = try #require(peer)
+                let theme = try #require(args["prdt"]?.forKeyword(automationCode("Kndt")))
+                #expect(try AEReply(descriptor: theme).selector(.theme) == .id(peer.id))
+                if changed { peer.id = "unexpected" }
+                return try AutomationDescriptor.aeReference(peer.document)
+            }
+            let create = try peer.session("create")
+            func run() throws -> AEObject {
+                try create.run { ae in
+                    let result = try KeynoteDocument.create(ae, theme: id, generation: generation)
+                    try ae.confirm(try ae.get(.id, of: result).text() == peer.id)
+                    return result
+                }
+            }
+            if changed { #expect(throws: AppleFailure.unknown) { try run() } }
+            else { #expect(try run() == peer.document) }
+            #expect(peer.changes == [.make])
+        }
+    }
+
     @Test func notesOnlyReadOnExplicitRequest() throws {
         for notes in [true, false] {
             let peer = try KeynotePeer()
@@ -135,6 +163,21 @@ struct KeynoteDocumentTests {
         }
         #expect(peer.changes == [.open, .start, .next, .previous, .stop])
         #expect(session.presenting == nil)
+    }
+
+    @Test func aLostStartReceiptDoesNotRepeatTheForegroundCommand() throws {
+        let peer = try KeynotePeer()
+        peer.override = { command, _ in
+            if command == .start { throw AppleFailure.timeout }
+            return nil
+        }
+        let session = try peer.session("present")
+        func run() throws -> ComponentJSON {
+            try session.run { ae in try KeynoteDocument(ae, ae.open(peer.source)).present(1) }
+        }
+        #expect(throws: AppleFailure.unknown) { try run() }
+        #expect(throws: AppleFailure.revoked) { try run() }
+        #expect(peer.changes == [.open, .start])
     }
 
     @Test func rejectHiddenAutoPlayingAmbiguousAndReplacedShows() throws {

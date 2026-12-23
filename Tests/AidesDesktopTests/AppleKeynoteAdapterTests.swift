@@ -28,6 +28,22 @@ struct AppleKeynoteAdapterTests {
         #expect(KeynoteShowScope(call) != KeynoteShowScope(sample.work("next", "bound", target: UUID(), profile: "apple.keynote")))
     }
 
+    @Test func presentationRequiresTheSpecifiedUnlockedConsoleAndCannotReplay() async throws {
+        for (session, failure) in [(AppleSession.locked, AppleFailure.locked), (.headless, .headless)] {
+            let registry = AppleServiceRegistry([AppleKeynoteAdapter()], session: { session }, permits: { _, _ in true })
+            let call = KeynoteFixture.invocation("present", ["version": .string("pin"), "slide": .number(1)])
+            func attempt(on device: UUID) async -> AppleFailure? {
+                await registry.invoke(call, workspace: call.workspace, device: device, expires: .distantFuture) {
+                    Issue.record("The request reached the lease despite a missing console")
+                    throw AppleFailure.revoked
+                }.failure
+            }
+            #expect(await attempt(on: UUID()) == .unauthorized)
+            #expect(await attempt(on: call.target) == failure)
+            #expect(await attempt(on: call.target) == .conflict)
+        }
+    }
+
     @Test func stageRealFileAndReopenBeforePublishingOnce() async throws {
         let sample = FileDeviceSample()
         try sample.setup()
