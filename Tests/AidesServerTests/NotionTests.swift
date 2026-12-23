@@ -152,7 +152,14 @@ struct NotionTests {
             let reply = try await call("page", selected)["data"]
             #expect(reply?["status"] == .string(status))
             #expect(reply?["items"]?.list.isEmpty == true)
-            if flag == "429" { #expect(reply?["retryAfter"] == .int(21)) }
+            if flag == "429" {
+                #expect(reply?["retryAfter"] == .int(1))
+                let count = try Data(contentsOf:calls).count
+                try mode("")
+                #expect(try await call("schema", records)["data"]?["status"] == .string("rateLimited"))
+                #expect(try Data(contentsOf:calls).count == count)
+                try await Task.sleep(for:.milliseconds(1050))
+            }
         }
         try mode("")
         let snapshot = try #require(try await call("page",selected)["data"])
@@ -170,6 +177,7 @@ struct NotionTests {
         #expect(try await call("blocks", search)["data"]?["items"]?.list.count == 1)
         try mode("partial")
         #expect(try await call("blocks", selected)["data"]?["status"] == .string("partial"))
+        try await Task.sleep(for:.milliseconds(1050))
         try mode("foreign")
         await #expect(throws: ComponentAdapterError.denied) { try await call("query", records) }
         try mode("")
@@ -216,6 +224,10 @@ struct NotionTests {
         let append: [String:CJ] = ["resource":.string(page),"version":version,"type":.string("to_do"),"text":.string("Review")]
         let refusal = try await propose("append", append)
         #expect(try await call("approve", key:refusal, allow:false)["status"] == .string("denied"))
+        let rejected = try await propose("append", append)
+        try mode("reject-append")
+        await #expect(throws:ComponentAdapterError.denied) { try await call("approve",key:rejected) }
+        try mode("")
         let stale = try await propose("append", append.merging(["version":.string("stale")]) { $1 })
         await #expect(throws: ComponentAdapterError.conflict) { try await call("approve",key:stale) }
         let edit: [String:CJ] = ["resource":.string(page),"version":version,"type":.string("to_do"),"text":.string("Reviewed"),
@@ -260,7 +272,7 @@ struct NotionTests {
         let observed = try #require(try await call("blocks",selected)["data"]?["items"]?.list)
         #expect(observed.filter { $0["title"] == .string("Check result") }.count == 1)
         let activity = try String(contentsOf:calls,encoding:.utf8).split(separator:"\n")
-        #expect(activity.filter { $0.hasPrefix("PATCH") }.count == 5)
+        #expect(activity.filter { $0.hasPrefix("PATCH") }.count == 6)
         #expect(activity.filter { $0.hasPrefix("POST /v1/pages") }.count == 2)
         #expect(!activity.contains(where: { $0.contains(uid(99)) || $0.contains(uid(12)) }))
         let secondArea = Area(name:"Second",icon:.book,sortOrder:1)

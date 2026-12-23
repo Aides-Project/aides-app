@@ -92,7 +92,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Length", str(len(raw)))
         if status == 429:
-            self.send_header("Retry-After", "21")
+            self.send_header("Retry-After", "1")
         self.end_headers()
         self.wfile.write(raw)
 
@@ -139,6 +139,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 item["properties"][name][typ] = data[typ]
             return self.respond(200, item)
         if url.path == "/v1/blocks/" + page + "/children" and self.command == "PATCH":
+            if case == "reject-append":
+                return self.respond(403, {})
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             assert list(body) == ["children"] and len(body["children"]) == 1
             child = body["children"][0]
