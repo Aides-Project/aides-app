@@ -1,6 +1,6 @@
 """Isolated synthetic API. The only listener is a loopback socket."""
 import json
-from urllib.parse import urlsplit, parse_qs
+from urllib.parse import urlsplit, parse_qs, unquote_plus
 import http.server
 import pathlib
 import ssl
@@ -54,6 +54,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         with open("calls", "a") as f:
             print(self.command, url.path, file=f)
         assert self.command == "GET"
+        assert self.headers.get("Content-Length", "0") == "0" and "Transfer-Encoding" not in self.headers
+        wire = unquote_plus(self.path) + self.headers.as_string()
+        for marker in ("private-marker", "neighbor-only", "run-deploy", "missing compiler module", "never-raw"):
+            assert marker not in wire
         assert self.headers["Host"] == "api.vercel.com"
         query = parse_qs(url.query)
         account = {"Bearer fixture": "team_alpha", "Bearer beta": "team_beta",
@@ -87,10 +91,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if url.path == "/v7/deployments":
             assert query.pop("projectId") == [project]
             if "ids" in query:
+                assert set(query) == {"limit", "ids"}
                 assert query["limit"] == ["1"]
                 uid = query["ids"][0]
                 item = dict(uid=uid, projectId="prj_Other" if uid == "dpl_Other" else project)
                 return self.respond(dict(deployments=[item]))
+            assert set(query).issubset({"limit", "since", "until", "target", "state"})
             assert query["limit"] == ["20"]
             since, until = int(query["since"][0]), int(query["until"][0])
             if mode == "empty":

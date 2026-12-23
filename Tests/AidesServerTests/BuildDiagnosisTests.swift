@@ -242,6 +242,8 @@ private extension VercelFixture {
         }
         let revoked = await latest()
         #expect(throws: (any Error).self) { try policy.validate(revoked) }
+        // End the revoked turn without dispatching its now-invalid model plan.
+        _ = try await store.update { try $0.cancelReply(task) }
     }
 
     func readLog(_ installation: UUID, deployment: String) async throws -> String {
@@ -335,7 +337,63 @@ private extension VercelFixture {
         #expect(try FileManager.default.contentsOfDirectory(atPath: output.path) == [name])
     }
 
-    func sample(_ installation: UUID, grant: UUID) async throws {
+    /// A second turn has its own selection. The private log excerpt must be
+    /// unavailable here, including to the only network-capable connector.
+    func crossCheck(_ summary: [String: String]) async throws {
+        let store = service.store
+        let snapshot = await store.snapshot()
+        let model = try #require(snapshot.app.models.first { $0.kind == .mock })
+        let chat = Chat(title: "Verify selected sources", role: .area, areaID: area.id)
+        let chosen = ["git", "vercel", "data", "system"]
+        let bindings = (snapshot.bindings ?? []).filter { $0.kind == .connector && chosen.contains($0.entry) }
+        try #require(Set(bindings.map(\.entry)) == Set(chosen))
+        try await store.update { state in
+            state.app.chats.append(chat)
+            state.revise()
+        }
+        var selection = TurnSelection(revision: await store.snapshot().contextRevision ?? 0)
+        selection.lookup = true
+        selection.approved = bindings.map(\.id)
+        selection.modelID = model.id
+        let message = NewMessage(text: "Verify the current revision, deployments, report and host resources.",
+            modelID: model.id, approveCloud: false, cloudPreferenceRevision: nil, computerObservation: nil,
+            attachments: nil, toolkitResourceID: nil, toolkitMailAccountID: nil, selection: selection,
+            targetDevice: owner.id)
+        _ = try await service.message(in: chat.id, input: message, deviceID: owner.id)
+        let claim = try #require(try await store.claimQueuedReply())
+        let state = await store.snapshot()
+        let pin = try #require(state.context.requests[claim.run.id])
+        let gateway = OperationGateway(registry: registry)
+        let (_, catalog) = try gateway.runCatalog(for: pin, in: state, local: true, checking: nil)
+        #expect(!catalog.operations.contains { $0.binding.entry == "logs" || $0.id == "stage" })
+        func read(_ entry: String, _ name: String, input: [String: CJ] = [:], using driver: ComponentDelivery = .init()) async throws -> CJ {
+            let operation = try #require(catalog.operations.first { $0.id == name && $0.binding.entry == entry })
+            return try await gateway.invokeAgent(store: store, request: pin, binding: operation.binding,
+                operation: name, input: .object(input), host: host, delivery: driver)
+        }
+        let before = try calls()
+        let revision = try await read("git", "status")
+        let week = try await read("vercel", "deployments", using: delivery)
+        let item = try #require(week["items"]?.list.first { $0["id"]?.text == summary["deployment"] })
+        try #require(item["commit"] == revision["head"] && revision["head"]?.text == summary["revision"])
+        let capacity = FormatCapacity()
+        let path = Bundle(for: DiagnosisBundle.self).bundleURL.deletingLastPathComponent()
+        let driver = ComponentDelivery(testHostHandler: {
+            try await FormatHost.execute($0, directory: path, capacity: capacity)
+        })
+        let text = String(decoding: try JSONEncoder().encode([summary]), as: UTF8.self)
+        let preview = try await read("data", "convert-text", input: [
+            "name": .string("preview.json"), "params": .object(["text": .string(text), "format": .string("json")])
+        ], using: driver)
+        #expect(preview["file"]?["kind"] == .string("staged"))
+        #expect(!FileManager.default.fileExists(atPath: root.appending(path: "report/preview.json").path))
+        let stats = try await read("system", "sample")
+        #expect(stats["items"]?.list.count == 1 && stats["items"]?.list.first?["device"] == .string("host"))
+        #expect(try calls() == before + ["GET /v9/projects/prj_Example", "GET /v7/deployments"])
+        _ = try await store.update { try $0.cancelReply(claim.run.id) }
+    }
+
+    func sample(_ installation: UUID, grant: UUID) async throws -> ComponentBinding {
         let scope = SystemSelection(device: owner.id, grant: grant, cloud: false)
         let page = try await page(installation, connector: "system", view: "overview", resource: scope.selector,
                                   operations: ["sample"])
@@ -353,6 +411,10 @@ private extension VercelFixture {
         for marker in ["Selected host", owner.id.uuidString, remote.id.uuidString, grant.uuidString, "process"] {
             #expect(!text.contains(marker))
         }
+        return page
+    }
+
+    func revokeSystem(_ page: ComponentBinding) async throws {
         try await service.store.update { state in state.devices?.profiles[0].systemGrant = nil }
         await #expect(throws: (any Error).self) {
             try await request(page, "sample", automatic: true, sender: remote.id)
@@ -372,8 +434,12 @@ extension BuildDiagnosisTests {
             let calls = try f.calls()
             result["evidence"] = try await f.readLog(#require(ids["log-viewer"]), deployment: #require(result["deployment"]))
             try await f.export(#require(ids["data-tools"]), summary: result)
-            try await f.sample(#require(ids["system-monitor"]), grant: grant)
             #expect(try f.calls() == calls)
+            let monitor = try await f.sample(#require(ids["system-monitor"]), grant: grant)
+            try await f.crossCheck(result)
+            try await f.revokeSystem(monitor)
+            #expect(!FileManager.default.fileExists(atPath: repo.root.appending(path: "unexpected").path))
+            #expect(try f.calls() == calls + ["GET /v9/projects/prj_Example", "GET /v7/deployments"])
             try await f.checkSafety()
             let final = await f.service.store.snapshot()
             let records = try [final.workspaceSnapshot()] + Array(final.workspaceRows().values)
