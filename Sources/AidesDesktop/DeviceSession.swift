@@ -15,6 +15,10 @@ final class DeviceSession {
     var warning: String?
     private(set) var folder: DeviceFolder?
     private(set) var enabled = false
+    private(set) var systemGrant: UUID?
+    private(set) var updatingSystemGrant = false
+    private let sampler = SystemSampler()
+    private var systemKey: String { "aides.systemMonitor." + key }
     private(set) var alias = ""
     private var epoch = UUID()
     private var waitingForHostProof = false
@@ -47,6 +51,8 @@ final class DeviceSession {
         warning = nil
         folder = nil
         enabled = false
+        systemGrant = nil
+        updatingSystemGrant = false
         scopedURL?.stopAccessingSecurityScopedResource()
         scopedURL = nil
     }
@@ -56,6 +62,7 @@ final class DeviceSession {
         self.workspace = workspace
         self.workspaceID = id
         self.device = device
+        systemGrant = UserDefaults.standard.string(forKey:systemKey).flatMap(UUID.init(uuidString:))
         waitingForHostProof = workspace.isLocalMode
         let generation = epoch
         worker = Task { [weak self] in
@@ -67,7 +74,10 @@ final class DeviceSession {
                     continue
                 }
                 do {
-                    _ = try await self.call(.init(.poll,workspace:id))
+                    let poll = try await self.call(.init(.poll,workspace:id))
+                    if let probe = poll.systemProbe {
+                        try await self.answer(probe)
+                    }
                     if first {
                         if let p = self.board.profiles.first(where:{ $0.id == device }) {
                             self.alias = p.alias
@@ -144,7 +154,34 @@ final class DeviceSession {
         if prove { request.localProof = try await LocalService.run("desktop-proof",arguments:[workspaceID.uuidString,device.uuidString]) }
         guard expected == epoch else { throw CancellationError() }
         request.profile = DeviceProfile(device,alias:alias,enabled:enabled,grant:folder?.grant,description:.current)
+        request.profile?.systemGrant = systemGrant
         _ = try await call(request)
+    }
+
+    private func answer(_ probe: SystemProbe) async throws {
+        // A remote registration cannot turn on this Mac's local permission.
+        guard probe.grant == systemGrant, (1...16).contains(probe.tickets.count),
+              board.profiles.first(where:{ $0.id == device })?.systemGrant == probe.grant else { return }
+        let expected = epoch
+        let sample = await sampler.read(grant:probe.grant)
+        guard expected == epoch, probe.grant == systemGrant, !Task.isCancelled else { return }
+        var reply = DeviceCall(.poll, workspace:workspaceID)
+        reply.systemDelivery = SystemDelivery(probe:probe, sample:sample)
+        _ = try await call(reply)
+    }
+
+    func allowSystemSampling(_ enabled: Bool) async {
+        guard workspace != nil, !updatingSystemGrant, enabled != (systemGrant != nil) else { return }
+        let generation = epoch
+        updatingSystemGrant = true
+        systemGrant = enabled ? UUID() : nil
+        UserDefaults.standard.set(systemGrant?.uuidString, forKey:systemKey)
+        defer { if generation == epoch { updatingSystemGrant = false } }
+        do { try await register(); warning = nil }
+        catch {
+            guard generation == epoch else { return }
+            warning = "Device unavailable. Check access and reconnect."
+        }
     }
 
     func configure(alias:String,enabled:Bool,clear:Bool = false) async {

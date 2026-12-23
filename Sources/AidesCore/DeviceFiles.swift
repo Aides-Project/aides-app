@@ -204,6 +204,7 @@ package struct DeviceCall: Codable, Sendable {
     package let action: Action
     package let workspace: UUID
     package var profile: DeviceProfile?
+    package var systemDelivery: SystemDelivery?
     package var localProof: String?
     package var run: UUID?
     package var target: UUID?
@@ -222,6 +223,7 @@ package struct DeviceCall: Codable, Sendable {
 }
 
 package struct DeviceReply: Codable, Sendable {
+    package var systemProbe: SystemProbe?
     package var board: DeviceBoard
     package var data: Data?
     package init(_ board:DeviceBoard,data:Data? = nil) { self.board = board; self.data = data }

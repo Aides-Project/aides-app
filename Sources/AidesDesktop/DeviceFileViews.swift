@@ -22,6 +22,11 @@ struct DeviceControls: View {
     @ViewState private var alias = ""
     private var files: DeviceSession { workspace.files }
     var body: some View {
+        Toggle(L10n.text("Allow system monitoring on this Mac"), isOn: Binding(
+            get: { files.systemGrant != nil }, set: { value in Task { await files.allowSystemSampling(value) } }
+        )).toggleStyle(.switch).disabled(files.updatingSystemGrant)
+        Text(L10n.text("Allow selected components to read CPU, memory and startup data volume usage. Turning this off invalidates previous selections."))
+            .desktopUIFont(.caption).foregroundStyle(.secondary)
         Toggle(L10n.text("Allow file actions on this Mac"),isOn:Binding(get:{ files.enabled },set:{ enabled in
             Task { await files.configure(alias:files.alias,enabled:enabled) }
         })).toggleStyle(.switch)
