@@ -219,6 +219,8 @@ if [[ "$notarize" == 1 ]]; then
     notarize_file "$dmg"
     xcrun stapler staple "$dmg" >&2
     xcrun stapler validate "$dmg" >&2
+elif [[ "$identity" == "Apple Development: "* ]]; then
+    printf 'This DMG is for local testing with Apple Development signing only.\n' >&2
 elif [[ "$identity" != - ]]; then
     printf 'This DMG is signed with Developer ID and has no Apple notarization.\n' >&2
 fi

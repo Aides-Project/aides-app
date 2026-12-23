@@ -41,10 +41,15 @@ def configuration():
     music = enabled("AIDES_ENABLE_MUSICKIT")
     profile = os.getenv("AIDES_WEATHERKIT_PROFILE", "")
     require(bool(profile) == weather, "AIDES_WEATHERKIT_PROFILE is required only for WeatherKit")
+    identity = os.getenv("AIDES_CODESIGN_IDENTITY", "")
+    development = identity.startswith("Apple Development: ")
     if weather or music:
-        require(os.getenv("AIDES_CODESIGN_IDENTITY", "").startswith("Developer ID Application: "),
-                "Apple services require Developer ID signing")
-    return weather, music, profile
+        require(development or identity.startswith("Developer ID Application: "),
+                "Apple services require an Apple Development or Developer ID signature")
+        if development:
+            require(not os.getenv("AIDES_UPDATE_FEED_URL") and not os.getenv("AIDES_UPDATE_PUBLIC_KEY")
+                    and not enabled("AIDES_NOTARIZE"), "Apple Development is for local testing only")
+    return weather, music, profile, development
 
 
 def output(*args):
@@ -52,13 +57,20 @@ def output(*args):
     return subprocess.run(args, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout
 
 
-def profile_grants(profile, team=None, certificate=None):
+def profile_grants(profile, team=None, certificate=None, *, development=False):
     teams = profile.get("TeamIdentifier")
     require(isinstance(teams, list) and len(teams) == 1 and re.fullmatch("[A-Z0-9]{10}", teams[0]),
             "Expected one team in the WeatherKit profile")
     require(team is None or team == teams[0], "WeatherKit profile team mismatch")
-    require("OSX" in profile.get("Platform", []) and profile.get("ProvisionsAllDevices") is True,
-            "WeatherKit requires a macOS Developer ID profile")
+    require("OSX" in profile.get("Platform", []), "Expected a macOS profile")
+    devices = profile.get("ProvisionedDevices")
+    if development:
+        # macOS checks this Mac's membership on launch. Don't collect hardware identifiers.
+        require(isinstance(devices, list) and devices and not profile.get("ProvisionsAllDevices"),
+                "Local Apple Development requires a device-bound provisioning profile")
+    else:
+        require(not devices and profile.get("ProvisionsAllDevices") is True,
+                "WeatherKit distribution requires a macOS Developer ID profile")
     expires = profile.get("ExpirationDate")
     require(isinstance(expires, datetime.datetime) and expires > datetime.datetime.utcnow(),
             "Expired WeatherKit profile")
@@ -85,7 +97,7 @@ def validate_info(info):
 
 
 def prepare(app, target):
-    weather, music, profile = configuration()
+    weather, music, profile, development = configuration()
     contents = app / "Contents"
     plist = contents / "Info.plist"
     info = plistlib.loads(plist.read_bytes())
@@ -93,7 +105,7 @@ def prepare(app, target):
     grants = DESKTOP.copy()
     if weather:
         shutil.copyfile(profile, contents / PROFILE)
-        grants.update(profile_grants(load_profile(contents / PROFILE)))
+        grants.update(profile_grants(load_profile(contents / PROFILE), development=development))
     if music:
         info["AidesMusicKitEnabled"] = True
         plist.write_bytes(plistlib.dumps(info))
@@ -136,8 +148,13 @@ def verify(app):
     profile = contents / PROFILE
     expected = DESKTOP.copy()
     if profile.exists() or "AidesMusicKitEnabled" in info:
-        require("Authority=Developer ID Application: " in signature and hardened,
-                "Apple services require a hardened Developer ID signature")
+        development = bool(re.search(r"^Authority=Apple Development: ", signature, re.MULTILINE))
+        distribution = bool(re.search(r"^Authority=Developer ID Application: ", signature, re.MULTILINE))
+        require(hardened and (development or distribution),
+                "Apple services require a hardened Apple Development or Developer ID signature")
+        if development:
+            require("SUFeedURL" not in info and "SUPublicEDKey" not in info,
+                    "Apple Development cannot sign an update-enabled app")
         output("/usr/bin/codesign", "--verify", "-R=anchor apple generic", app)
         require(info.get("AidesMusicKitEnabled", True) is True, "Invalid MusicKit configuration")
         if profile.exists():
@@ -146,7 +163,7 @@ def verify(app):
             with tempfile.TemporaryDirectory() as folder:
                 output("/usr/bin/codesign", "-d", "--extract-certificates=" + folder + "/cert", app)
                 leaf = (Path(folder) / "cert0").read_bytes()
-            expected.update(profile_grants(load_profile(profile), team[1], leaf))
+            expected.update(profile_grants(load_profile(profile), team[1], leaf, development=development))
     require(entitlements(app) == expected, "Unexpected desktop entitlements")
     for helper in ("AidesServer", "AidesComponentRunner", "AidesFormatRunner", "AidesOffice", "AidesLinuxVM"):
         path = contents / "Helpers" / helper
