@@ -6,6 +6,20 @@ struct ComponentStorageContext: Equatable {
     let account: ComponentJSON
     let binding: ComponentJSON
 
+    /// The selected row is transient. Do not preview a folder, a failed
+    /// multistatus item or a result left over from another directory.
+    func canPreviewWebDAV(_ row: ComponentJSON, listing: ComponentJSON?, fields: ComponentJSON) -> Bool {
+        guard profile == .webdav, binding.strings("operations").contains("previewfile"),
+              account.strings("scopes").contains("dav.read"),
+              let listing, ["ok","partial"].contains(listing.text("status")),
+              let folder = listing["path"]?.stringValue,
+              folder.utf8.elementsEqual(fields.text("path").utf8), listing.items("items").contains(row),
+              row.text("kind") == "file", row["code"]?.intValue == 200 else { return false }
+        let name = row.text("name")
+        return row.text("path").utf8.elementsEqual((folder.isEmpty ? name : folder + "/" + name).utf8)
+            && WebDAVPreviewSupport.permits(name:name,size:row["size"]?.intValue,tag:row.text("etag"))
+    }
+
     func accepts(_ operation: ComponentJSON) -> Bool {
         binding.strings("operations").contains(operation.fieldID) &&
             operation.strings("availability").contains("view") &&

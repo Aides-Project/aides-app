@@ -104,6 +104,26 @@ import Testing
         }
     }
 
+    @Test func webDAVPreviewIsOnlyOfferedOnTheCurrentReadableFile() async throws {
+        let row = ComponentJSON.object(["name":.string("report.txt"),"path":.string("Work/report.txt"),
+            "kind":.string("file"),"code":.number(200),"size":.number(123),"etag":.string("\"v1\"")])
+        let fields = ComponentJSON.object(["path":.string("Work")])
+        for granted in [true,false] {
+            let (client,page) = try await setup(.webdav,granted:granted,remote:true)
+            let storage = try #require(client.storageContext(page))
+            func offered(_ value: ComponentJSON, path: String = "Work") -> Bool {
+                let listing = ComponentJSON.object(["status":.string("partial"),"path":.string(path),"items":.array([value])])
+                return storage.canPreviewWebDAV(value,listing:listing,fields:fields)
+            }
+            #expect(offered(row) == granted)
+            #expect(!offered(row,path:"Other"))
+            for (key,value) in ["kind":ComponentJSON.string("folder"),"code":.number(403),
+                               "etag":.string("W/\"v1\""),"size":.number(131073),"path":.string("Work/b.txt")] {
+                #expect(!offered(row.updating(key,value)))
+            }
+        }
+    }
+
     @Test func webDAVRemotePreviewRequiresReadAndCannotGrantSave() async throws {
         let remote = action.updating("operation",.string("previewfile"))
         for granted in [true,false] {
