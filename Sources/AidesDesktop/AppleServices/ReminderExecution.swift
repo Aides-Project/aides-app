@@ -44,7 +44,7 @@ struct SystemReminderChange: Sendable {
             return
         }
         guard let item, item.nativeID == nativeID, item.completed == after.completed,
-              item.values == after.values else { throw AppleFailure.unknown }
+              item.complex == after.complex, item.values == after.values else { throw AppleFailure.unknown }
     }
 }
 
@@ -158,7 +158,9 @@ final class AppleRemindersAdapter: AppleServiceAdapter {
             let item = try await store.readBack(nativeID, in: list)
             try change.verify(item, nativeID: nativeID)
             try await request.check()
-            guard await store.access() == .authorized else { throw AppleFailure.revoked }
+            guard await store.access() == .authorized, try await store.lists().contains(list) else {
+                throw AppleFailure.revoked
+            }
             if let item {
                 output["items"] = .array([try item.projection(call, in: list)])
             } else {

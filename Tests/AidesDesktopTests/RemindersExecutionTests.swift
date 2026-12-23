@@ -4,7 +4,7 @@ import Testing
 @testable import AidesDesktop
 
 private actor TestReminderStore: SystemReminderStore {
-    enum Fault { case staleAtCommit, lostReadback, alteredReadback, revokedAtFetch }
+    enum Fault { case staleAtCommit, lostReadback, alteredReadback, revokedAtFetch, extraRule, listRemoved }
     var permission = AppleAccess.notDetermined
     var selections: [SystemReminderList]
     var records = [String: [SystemReminderRecord]]()
@@ -50,6 +50,8 @@ private actor TestReminderStore: SystemReminderStore {
         if fault == .lostReadback { throw AppleFailure.offline }
         var row = records[list.listID]?.first { $0.nativeID == nativeID }
         if fault == .alteredReadback { row?.values.title = "Different" }
+        if fault == .extraRule { row?.complex = true }
+        if fault == .listRemoved { selections.removeAll { $0 == list } }
         return row
     }
 }
@@ -198,6 +200,21 @@ struct RemindersExecutionTests {
         await store.fail(.alteredReadback)
         await #expect(throws: AppleFailure.unknown) { try await run("create", ["title": .string("Two")]) }
         #expect(await store.submissions == 2)
+    }
+
+    @Test func unexpectedRuleAndDisappearingListCannotVerifyAWrite() async throws {
+        _ = try await choose()
+        let draft: [String: ComponentJSON] = [
+            "title": .string("Repeat"), "date": .string("2028-02-29"), "frequency": .string("weekly")
+        ]
+        // For example, the store returned an end condition on what should
+        // have been an unbounded weekly series. All simple fields still match.
+        await store.fail(.extraRule)
+        await #expect(throws: AppleFailure.unknown) { try await run("create", draft) }
+        await store.fail(.listRemoved)
+        await #expect(throws: AppleFailure.unknown) { try await run("create", draft) }
+        #expect(await store.submissions == 2)
+        #expect(await store.records[fixture.local.listID] == nil)
     }
 
     @Test func duplicateTitlesAndPreviewMismatch() async throws {
