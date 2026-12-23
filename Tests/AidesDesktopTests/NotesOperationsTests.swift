@@ -167,6 +167,31 @@ struct NotesOperationsTests {
         }
     }
 
+    @Test func sourceOrNoteChangesDuringLastLeaseCheckStopBeforeAnySideEffect() throws {
+        for operation in ["create", "open", "append", "update"] {
+            for change in ["folder", "title", "text"] {
+                if operation == "create" && change != "folder" || operation == "open" && change == "text" { continue }
+                let p = try Pipeline()
+                let fields: [String: ComponentJSON] = switch operation {
+                case "create": ["text": .string("New")]
+                case "open": ["id": .string(p.id), "currentTitle": .string("Meeting")]
+                default: try p.change("New")
+                }
+                p.m.beforeWrite = { [weak events = p.m] in
+                    switch change {
+                    case "folder": events?.folderName = "Reassigned"
+                    case "title": events?.title = "Renamed"
+                    default: events?.text = "Changed in the same second"
+                    }
+                }
+                #expect(throws: change == "folder" ? AppleFailure.revoked : AppleFailure.conflict) {
+                    try p.run(operation, fields)
+                }
+                #expect(p.m.sideEffects == 0 && p.m.write == nil)
+            }
+        }
+    }
+
     @Test func conflictsNeverMutateAndAmbiguousEffectsNeverRetry() throws {
         let p = try Pipeline()
         let change = try p.change("edit")

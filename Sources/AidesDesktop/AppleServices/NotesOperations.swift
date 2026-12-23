@@ -29,7 +29,9 @@ struct NotesOperations {
         case "create":
             guard !source.shared else { throw AppleFailure.unauthorized }
             // The first line of the HTML body supplies the Notes title.
-            let note = try ae.make(.note, in: scope.folder, properties: [.body: .text(NotesText.html(input.text))])
+            let note = try ae.make(.note, in: scope.folder, properties: [.body: .text(NotesText.html(input.text))]) {
+                guard try !scope.verify(ae).shared else { throw AppleFailure.unauthorized }
+            }
             return try verify(note, expected: input.text, previous: nil)
         case "get", "update", "append", "open":
             let id = try handles.nativeID(input)
@@ -39,7 +41,11 @@ struct NotesOperations {
             if ae.operation == "open" {
                 let modified = try ae.get(.modificationDate, of: note).date()
                 guard try title(note) == input.title else { throw AppleFailure.conflict }
-                try ae.show(note)
+                try ae.show(note) {
+                    _ = try scope.verify(ae)
+                    guard try title(note) == input.title, try ae.get(.modificationDate, of: note).date() == modified
+                    else { throw AppleFailure.conflict }
+                }
                 try ae.confirm(try ae.get(.id, of: note).text() == id &&
                     ae.get(.modificationDate, of: note).date() == modified && title(note) == input.title)
                 return verified
@@ -70,7 +76,14 @@ struct NotesOperations {
                 html += NotesText.html("")
             }
             html += NotesText.html(input.text)
-            try ae.replaceNote(note, html: html, expectedHTML: record.html, modified: record.modified)
+            // The binding label and plain text may change during the final
+            // network lease refresh, independently of the body and timestamp.
+            try ae.replaceNote(note, html: html, expectedHTML: record.html, modified: record.modified) {
+                guard try !scope.verify(ae).shared else { throw AppleFailure.unauthorized }
+                guard try title(note) == record.title,
+                      try NotesText.normalize(ae.get(.plaintext, of: note).text()).utf8.elementsEqual(record.text.utf8)
+                else { throw AppleFailure.conflict }
+            }
             return try verify(note, expected: combined, previous: record.modified)
         default: throw AppleFailure.unsupported
         }
