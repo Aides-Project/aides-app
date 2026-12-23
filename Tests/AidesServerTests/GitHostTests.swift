@@ -275,5 +275,72 @@ struct GitHostTests {
         await #expect(throws: (any Error).self) { try await client.call("approve",id:revoked) }
         #expect(try repo.git("diff","--cached","--name-only").isEmpty)
     }
+
+    @Test func projectionsAndPolicyBoundaries() async throws {
+        let repo = try Repository()
+        defer { repo.remove() }
+        let client = try await repo.gateway()
+        try repo.write(".env","synthetic")
+        try repo.write("[sensitive]","real file with reserved label")
+        try repo.write("binary.dat","a\0b")
+        try repo.write("large.txt",String(repeating:"line\n",count:230_000))
+        try repo.write("text.txt","sample")
+        let copy = try await repo.snapshot()
+        defer { copy.remove() }
+        #expect(try Data(contentsOf:copy.root.appending(path:".env")).isEmpty)
+        for (name,kind) in [(".env","sensitive"),("[sensitive]","sensitive"),("binary.dat","binary"),("large.txt","large")] {
+            let result = try await client.call("diff",["path":.string(name)])
+            #expect(result["data"]?["kind"] == .string(kind))
+            #expect(result["data"]?["text"] == .string(""))
+        }
+        for path in [".env","[sensitive]","keys/id_ed25519","local/credentials.json"] {
+            await #expect(throws: ComponentAdapterError.denied) { try await client.call("stage",["path":.string(path)]) }
+        }
+        let text = try await client.call("diff",["path":.string("text.txt")])
+        #expect(text["data"]?["text"]?.text.contains("+sample") == true)
+        try repo.git("add","text.txt")
+        try repo.git("commit","-m","one")
+        let first = try repo.git("rev-parse","HEAD")
+        let firstDiff = try await client.call("diff",["path":.string("text.txt"),"to":.string(first)])
+        #expect(firstDiff["data"]?["text"]?.text.contains("+sample") == true)
+        try repo.git("config","commit.gpgSign","true")
+        try repo.write("text.txt","new version")
+        #expect(try await client.call("status")["data"]?["reason"] == .string("policy"))
+        await #expect(throws: ComponentAdapterError.denied) { try await client.call("stage",["path":.string("text.txt")]) }
+        try repo.git("config","--unset","commit.gpgSign")
+        try repo.write(".git/objects/info/alternates","/outside")
+        await #expect(throws: ComponentAdapterError.denied) { try await repo.snapshot() }
+    }
+
+    @Test func refusesIndexChangesAndOutstandingLocks() async throws {
+        let repo = try Repository("sha256")
+        defer { repo.remove() }
+        let client = try await repo.gateway()
+        try repo.write("new","a")
+        try repo.write("other","b")
+        let id = UUID()
+        let stage: [String:CJ] = ["path":.string("new")]
+        _ = try await client.call("stage",stage,id:id)
+        try repo.git("add","other")
+        await #expect(throws: ComponentAdapterError.conflict) { try await client.call("approve",id:id) }
+        #expect(try repo.git("diff","--cached","--name-only") == "other")
+        let blocked = UUID()
+        _ = try await client.call("stage",stage,id:blocked)
+        try repo.write(".git/index.lock","owned by another client")
+        await #expect(throws: ComponentAdapterError.conflict) { try await client.call("approve",id:blocked) }
+        #expect(try Data(contentsOf:repo.folder.appending(path:".git/index.lock")) == Data("owned by another client".utf8))
+        try FileManager.default.removeItem(at:repo.folder.appending(path:".git/index.lock"))
+        let first = UUID(), second = UUID()
+        _ = try await client.call("stage",stage,id:first)
+        _ = try await client.call("stage",stage,id:second)
+        _ = try await client.call("approve",id:first)
+        await #expect(throws: ComponentAdapterError.conflict) { try await client.call("approve",id:second) }
+        #expect(try repo.git("diff","--cached","--name-only") == "new\nother")
+        let commitID = UUID()
+        let args: [String:CJ] = ["paths":.array([.string("new"),.string("other")]),"message":.string("root commit")]
+        _ = try await client.call("commit",args,id:commitID)
+        _ = try await client.call("approve",id:commitID)
+        #expect(try repo.git("rev-list","--count","HEAD") == "1")
+    }
 }
 #endif

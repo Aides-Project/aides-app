@@ -9,6 +9,7 @@ struct GitSnapshot: Sendable {
     let root: URL
     var stamps = [String: String]()
     var directories = [String: String]()
+    var sizes = [String: Int]()
     var policy = GitPolicy()
     private var count = 0
     private var bytes = 0
@@ -76,6 +77,15 @@ struct GitSnapshot: Sendable {
                 }
             }
             if leaf.lowercased() == ".gitattributes" { policy.restricted = true }
+            // The private copy needs only a redacted path marker. Do not
+            // open a local token file or descend into a credentials folder.
+            if !path.hasPrefix(".git/"), GitQuery.sensitive(path) {
+                var info = stat()
+                guard fstatat(fd, leaf, &info, AT_SYMLINK_NOFOLLOW) == 0,
+                      [S_IFREG, S_IFDIR].contains(info.st_mode & S_IFMT) else { throw ComponentAdapterError.denied }
+                try Data().write(to: root.appending(path: path), options: .withoutOverwriting)
+                continue
+            }
             let file = openat(fd, leaf, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW)
             guard file >= 0 else { throw ComponentAdapterError.denied }
             defer { close(file) }
@@ -91,6 +101,7 @@ struct GitSnapshot: Sendable {
                 guard bytes <= 256 << 20 else { throw ComponentAdapterError.limit }
                 let (data, stamp) = try Self.contents(file)
                 stamps[path] = stamp
+                sizes[path] = data.count
                 if path == ".git/config" {
                     try policy.parse(data)
                 } else {

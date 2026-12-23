@@ -30,6 +30,15 @@ struct GitPlan: Sendable {
         guard query.action.write, repo.reason.isEmpty, let identity = repo.snapshot.policy.identity,
               GitQuery.valid(repo.branch), repo.branch != "HEAD",
               repo.snapshot.directories[".git/refs/heads"] != nil else { throw ComponentAdapterError.denied }
+        // Only a direct local HEAD is eligible. A symbolic branch chain
+        // must never turn a reviewed change into a different ref update.
+        let ref = ".git/refs/heads/" + repo.branch
+        guard try Data(contentsOf: repo.snapshot.root.appending(path: ".git/HEAD"))
+                == Data(("ref: refs/heads/" + repo.branch + "\n").utf8) else { throw ComponentAdapterError.denied }
+        if repo.snapshot.stamps[ref] != nil {
+            guard try Data(contentsOf: repo.snapshot.root.appending(path: ref)) == Data((repo.head + "\n").utf8)
+            else { throw ComponentAdapterError.denied }
+        }
         self.repo = repo
         self.query = query
         let stage = query.action == .stage
@@ -48,13 +57,8 @@ struct GitPlan: Sendable {
                      "Identity " + identity]
         if !stage { lines.append("Message " + String(reflecting: query.message)) }
         let selected = query.paths.sorted()
-        for path in selected {
-            guard repo.snapshot.directories[path] == nil else { throw ComponentAdapterError.denied }
-            let stamp = repo.snapshot.stamps[path] ?? ""
-            lines.append("Path " + String(reflecting: path) + " · " +
-                         (stamp.split(separator: ":").last.map(String.init) ?? "(absent)"))
-        }
         var args = ["diff","--cached","--no-renames","--no-textconv","--no-ext-diff","--stat","--"]
+        let resultingIndex: [Data:Data]
         if stage {
             // Rehearse exactly the selected literal paths in the private copy.
             let before = try await Self.entries(repo.tool)
@@ -64,6 +68,16 @@ struct GitPlan: Sendable {
             guard delta == chosen, try await Self.staged(repo.tool) == staged.union(chosen) else {
                 throw ComponentAdapterError.conflict
             }
+            resultingIndex = after
+        } else {
+            resultingIndex = try await Self.entries(repo.tool)
+        }
+        for path in selected {
+            guard repo.snapshot.directories[path] == nil else { throw ComponentAdapterError.denied }
+            let stamp = repo.snapshot.stamps[path] ?? ""
+            let blob = resultingIndex[Data(path.utf8)].map { String(decoding: $0, as: UTF8.self) } ?? "(deleted)"
+            lines.append("Path " + String(reflecting: path) + " · index " + blob + " · worktree SHA-256 " +
+                         (stamp.split(separator: ":").last.map(String.init) ?? "(absent)"))
         }
         args += selected
         let summary = try await repo.tool.run(args, limit: 12 << 10)
