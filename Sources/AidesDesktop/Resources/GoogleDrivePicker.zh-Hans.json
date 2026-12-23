@@ -1,4 +1,22 @@
 {
   "Browse authorized Google Drive items": "浏览已授权的 Google 云端硬盘项目",
-  "Export supported Google documents": "导出支持的 Google 文档"
+  "Export supported Google documents": "导出支持的 Google 文档",
+  "Choose an active Google Drive connection for this Area.": "请为此领域选择有效的 Google 云端硬盘连接。",
+  "Allow browsing to open this location.": "请允许浏览以打开此位置。",
+  "Choose a Google Drive folder to upload files.": "如要上传文件，请选择 Google 云端硬盘文件夹。",
+  "Choose a host source and allow listing and reading in both the source and operations.": "选择主机上的来源，并在来源权限和允许的操作中分别开启列出和读取。",
+  "Choose a host output folder and allow the list operation to save a new copy.": "如要保存新副本，请选择主机上的输出文件夹并允许列出操作。",
+  "Only items authorized for Aides appear here. Choosing a folder does not grant access to all its contents.": "这里只显示已向 Aides 授权的项目。选择文件夹不会授予其中所有文件的访问权限。",
+  "Choose one item in your browser with the same Google account.": "请在浏览器中使用同一个 Google 账户选择一项。",
+  "Google Drive requires a reviewed connection on the workspace host.": "工作区主机需要已通过审核的 Google 云端硬盘连接。",
+  "Choose from authorized items…": "从已授权项目中选择…",
+  "Authorize another Google Drive item…": "授权其他 Google 云端硬盘项目…",
+  "Google Picker is unavailable on this host. You can still select previously authorized items.": "此主机无法使用 Google 选择器，仍可选择此前已授权的项目。",
+  "Changing the item clears previous operation and file permissions. Uploads and downloads create new files only.": "更改项目会清除原有操作和文件权限。上传和下载仅创建新文件。",
+  "Authorized files and folders": "已授权的文件和文件夹",
+  "No authorized items were found. Other files may still exist in Google Drive.": "未找到已授权项目。Google 云端硬盘中可能还有其他文件。",
+  "Only some authorized items could be listed. Try again for the rest.": "仅列出了部分已授权项目，请重试以查看其他项目。",
+  "Check this Google Drive connection and its file permissions, then try again.": "请检查 Google 云端硬盘连接和文件访问权限后重试。",
+  "Google Drive has limited requests. Try again later.": "Google 云端硬盘已限制请求，请稍后重试。",
+  "The choice could not be verified. Reload authorized items before trying again.": "无法验证所选项目，请重新加载已授权项目后再试。"
 }
