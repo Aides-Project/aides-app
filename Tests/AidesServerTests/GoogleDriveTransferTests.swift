@@ -50,6 +50,30 @@ struct GoogleDriveTransferTests {
         await #expect(throws:ComponentAdapterError.invalid) { try await invalid.bytes(row,format:"pdf") }
     }
 
+    @Test func projectionAndPreviewRespectActualLimitsBeforeTransfer() async throws {
+        let catalog = GoogleDriveCatalog(scope:"view") { _, _, _ in
+            Issue.record("Ineligible preview downloaded content")
+            throw ComponentAdapterError.failed
+        }
+        for (name, size, page, actions) in [
+            ("Note.txt", 5, 2, Set<FileLocationAction>([.details,.preview,.read])),
+            ("Archive.zip", 5, 1, [.details,.read]),
+            ("Oversize.csv", FilePreviewSupport.textLimit + 1, 1, [.details,.read]),
+            ("Oversize.pdf", FilePreviewSupport.renderedLimit + 1, 1, [.details]),
+            ("Large.pdf", FileCopyPlan.maximumBytes + 1, 501, [.details,.preview]),
+            ("Shortcut.GDOC", 5, 1, [.details])
+        ] {
+            var fields = try #require(GoogleDriveCatalogTests.file("A").objectValue)
+            fields["name"] = .string(name)
+            fields["size"] = .string(String(size))
+            let item = try GoogleDriveItem(.object(fields),scope:"view")
+            let ticket = try ResolvedLocationItem(row:item.row(folder:""),provider:.googledrive,folder:"",
+                                                  allowed:[.preview,.read,.details,.create])
+            #expect(ticket.actions == actions)
+            await #expect(throws:(any Error).self) { try await catalog.previewBytes(item,page:page) }
+        }
+    }
+
     @Test func createOnlyAndReadback() async throws {
         let bytes = Data("hello".utf8)
         let plan = try GoogleDriveUpload.multipart(parent:"Folder",name:"File.txt",data:bytes)

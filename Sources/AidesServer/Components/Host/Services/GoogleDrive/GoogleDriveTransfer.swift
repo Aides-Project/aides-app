@@ -31,6 +31,15 @@ extension GoogleDriveCatalog {
         return response.body
     }
 
+    /// Validate the preview request before fetching any file content.
+    func previewBytes(_ entry: GoogleDriveItem, page: Int) async throws -> Data {
+        guard let limit = FilePreviewSupport.maximumBytes(for:entry.name),
+              (1...500).contains(page),
+              page == 1 || (entry.name as NSString).pathExtension.lowercased() == "pdf"
+        else { throw ComponentAdapterError.unavailable }
+        return try await bytes(entry,limit:min(limit,Self.downloadLimit))
+    }
+
     func vacant(root: String, folder: String, name: String, version: String?) async throws -> GoogleDriveItem {
         _ = try GoogleDriveItem.leaf(name)
         guard !GoogleDriveItem.desktopReference(name) else { throw ComponentAdapterError.denied }
@@ -96,10 +105,10 @@ extension GoogleDrive {
             guard try input.field("name").utf8.elementsEqual(name.utf8) else { throw ComponentAdapterError.conflict }
             _ = try await destination()
         }
-        let data = try await catalog.bytes(entry,format:format)
-        _ = try await selection()
         if operation == "preview" {
-            guard let page = (input["page"] ?? .int(1)).intValue, page > 0 else { throw ComponentAdapterError.invalid }
+            guard let page = (input["page"] ?? .int(1)).intValue else { throw ComponentAdapterError.invalid }
+            let data = try await catalog.previewBytes(entry,page:page)
+            _ = try await selection()
             let preview = try await FilePreviewHost.project(name:name,page:page,token:"inline",
                                                             check:{ try await session.check() }) { limit in
                 guard data.count <= limit else { throw ComponentAdapterError.limit }
@@ -108,6 +117,8 @@ extension GoogleDrive {
             return .object(["name":.string(name),"kind":.string("staged"),"size":.int(data.count),
                             "mediaType":.string(entry.mime),"preview":preview])
         }
+        let data = try await catalog.bytes(entry,format:format)
+        _ = try await selection()
         return try await save(data,name:name)
     }
 }
