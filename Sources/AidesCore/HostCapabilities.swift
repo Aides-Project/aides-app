@@ -21,13 +21,20 @@ package enum HostCapability: String, CaseIterable, Sendable {
             parts.map(String.init).joined(separator: ".") == release && !parts.lexicographicallyPrecedes(minimum)
     }
 
+    // Wire support for Drive's manual and agent connectors. This is never
+    // an executable adapter. Pre-0.8.1 clients only understand generic service
+    // reads and cannot safely display a Drive preview or resolve an export.
+    package static let driveView = "driveView"
+
     package static let advertisement = capabilities(for: componentVersion)
 
     package static func capabilities(for release: String) -> ComponentJSON {
         guard supportsHost(release) else { return .object([:]) }
         let supportsApple = supportsHost(release, minimum: AppleRoute.minimumParts)
         let available = allCases.filter { $0 != .apple || supportsApple }
-        return .object(Dictionary(uniqueKeysWithValues: available.map { ($0.rawValue, .number(Double(version))) }))
+        var result = Dictionary(uniqueKeysWithValues: available.map { ($0.rawValue, ComponentJSON.number(Double(version))) })
+        if supportsHost(release, minimum: [0, 8, 1]) { result[driveView] = .number(Double(version)) }
+        return .object(result)
     }
 
     package static func isSync(_ execution: ComponentJSON?) -> Bool {
@@ -38,7 +45,7 @@ package enum HostCapability: String, CaseIterable, Sendable {
     package static func accepts(_ requirements: ComponentJSON, advertised: ComponentJSON?) -> Bool {
         guard let fields = requirements.objectValue else { return false }
         return fields.allSatisfy { key, value in
-            HostCapability(rawValue: key) != nil && value.intValue == version && advertised?[key] == value
+            (HostCapability(rawValue: key) != nil || key == driveView) && value.intValue == version && advertised?[key] == value
         }
     }
 }

@@ -21,7 +21,7 @@ import Testing
             let manifest = try read("component.json")
             let connector = try read("connector/" + name + ".json")
             let choices = ComponentAccountDraft.declarations(connector)
-            #expect(ComponentStorageProfile.connector(entry:name,choices:choices) == profile)
+            #expect(ComponentStorageProfile.binding(entry:name,choices:choices) == profile)
             let account = ComponentJSON.object(["entry":.string(name),"declaration":.string(name),"method":.string(profile.method),
                 "origin":.string(profile.origin),"scopes":.array(profile.permissions.map(ComponentJSON.string))])
             let ops = connector.items("operations")
@@ -36,7 +36,7 @@ import Testing
                 #expect(en.title != zh.title && !en.title.contains("@l10n:") && !zh.title.contains("@l10n:"))
                 if path.hasPrefix("views/") {
                     let source = try #require(en.sources.first { $0.text("operation") == "browse" })
-                    let key = profile == .onedrive ? "folder" : "path"
+                    let key = profile != .webdav ? "folder" : "path"
                     let args = try ComponentPage.parameters(source,state:page["state"] ?? .null,row:.null)
                     #expect(args[key] == .string(""))
                 }
@@ -49,20 +49,20 @@ import Testing
 
 extension ComponentStoragePackageTests {
     @Test func noLocalGrantDoesNotRequestAnOptionalHostFileList() async throws {
-        let op = ComponentJSON.object(["id":.string("filelist"),"availability":.array([.string("view")]),
+        let op = ComponentJSON.object(["id":.string("list"),"availability":.array([.string("view")]),
             "execution":.object(["adapter":.string("host"),"capability":.string("file"),
                 "version":.number(1),"action":.string("list")])])
         let connector = ComponentJSON.object(["operations":.array([op])])
         let page = try ComponentPage(.object(["title":.string("Files"),
             "dataSources":.array([.object(["id":.string("cloud"),"operation":.string("browse")]),
-                                   .object(["id":.string("host"),"operation":.string("filelist")])]),
+                                   .object(["id":.string("host"),"operation":.string("list")])]),
             "layout":.array([.object(["type":.string("text"),"text":.string("Select")])])]))
         for profile in ComponentStorageProfile.allCases {
             let root = profile == .onedrive ? "D/F" : "dav"
             let account = ComponentJSON.object(["declaration":.string(profile.rawValue),"entry":.string(profile.rawValue),
                 "origin":.string(profile.origin),"method":.string(profile.method),
                 "scopes":.array(profile.permissions.map(ComponentJSON.string))])
-            let binding = ComponentJSON.object(["operations":.array([.string("filelist"),.string("browse")]),
+            let binding = ComponentJSON.object(["operations":.array([.string("list"),.string("browse")]),
                 "resources":.array([.string(root)])])
             let grant = ComponentJSON.object(["actions":.array([.string("create")]),"resource":.string(root)])
             func allowed(_ value: ComponentJSON) -> Set<String> {

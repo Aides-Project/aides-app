@@ -93,12 +93,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
             assert depth in ("0", "1") and b"getetag" in data
             if path == "redirect":
                 return self.respond(302, Location="https://download.test/other")
+            if path == "offline":
+                return
             if path == "busy":
                 return self.respond(429, **{"Retry-After": "17"})
             if path == "forbidden":
                 return self.respond(403)
             if path == "malice":
                 body = "<d:response><d:href>/forbidden</d:href><d:status>HTTP/1.1 200 OK</d:status></d:response>"
+            elif path == "alias":
+                body = self.item("").replace(root, root + "alias/").replace(
+                    "<d:collection/>", "<d:collection/><d:redirectref/>")
             elif path == "paged":
                 assert depth == "1"
                 body = self.item("").replace(root, root + "paged/")

@@ -9,6 +9,10 @@ extension ComponentStorageProfile {
     func acceptsResources(_ resources: [String]) -> Bool {
         guard resources.count == 1 else { return false }
         if self == .webdav { return resources == ["dav"] }
+        if self == .googledrive {
+            return resources[0].lowercased() != "root" &&
+                resources[0].wholeMatch(of: /[A-Za-z0-9_-]{1,200}/) != nil
+        }
         let ids = resources[0].components(separatedBy:"/")
         return ids.count == 2 && ids[1].lowercased() != "root" &&
             ids.allSatisfy { $0.wholeMatch(of: /[A-Za-z0-9_!=-]{1,200}/) != nil }
@@ -16,6 +20,7 @@ extension ComponentStorageProfile {
 
     func allowsCloud(_ account: ComponentJSON?) -> Bool {
         guard let account, Self.account(account) == self else { return false }
+        guard self != .googledrive else { return false }
         let required = self == .onedrive ? ["drive.agent"] : ["dav.agent","dav.cloud"]
         return Set(account.strings("scopes")).isSuperset(of:required)
     }
@@ -27,7 +32,11 @@ extension ComponentStorageProfile {
         let scopes = Set(account.strings("scopes"))
         guard scopes.contains(required) else { return [] }
         var roles = Set<String>()
-        if self == .onedrive {
+        if self == .googledrive {
+            guard allows(account.strings("scopes")) else { return [] }
+            if scopes.contains("drive.write") { roles.insert("source") }
+            if scopes.contains("drive.read") { roles.insert("output") }
+        } else if self == .onedrive {
             if scopes.isSuperset(of:["drive.upload","drive.write"]) { roles.insert("source") }
             if scopes.contains("drive.download") { roles.insert("output") }
         } else if scopes.contains("dav.read") {
@@ -41,11 +50,18 @@ extension ComponentStorageProfile {
         guard let account, Self.account(account) == self else { return [] }
         let scopes = Set(account.strings("scopes"))
         guard scopes.contains(required) else { return [] }
+        if self == .googledrive && !allows(account.strings("scopes")) { return [] }
         let roles = fileRoles(account)
         return Set(operations.filter { op in
             guard let exec = op["execution"], exec.text("adapter") == "host",
                   exec["version"]?.intValue == 1 else { return false }
             let action = exec.text("action")
+            if self == .googledrive {
+                guard op.strings("availability") == ["view"] else { return false }
+                if exec.text("capability") == "file" {
+                    guard op.fieldID == action else { return false }
+                } else if exec.text("capability") != "service" { return false }
+            }
             if exec.text("capability") == "file" {
                 guard op["connection"] == nil, exec["profile"] == nil,
                       op.strings("availability") == ["view"] else { return false }
@@ -65,10 +81,15 @@ extension ComponentStorageProfile {
             }
             guard exec.text("capability") == "service" else { return false }
             switch (self,action,op.fieldID) {
+            case (.googledrive,"read","browse"), (.googledrive,"read","details"): return true
+            case (.googledrive,"read","preview"), (.googledrive,"create","download"): return scopes.contains("drive.read")
+            case (.googledrive,"create","export"): return scopes.isSuperset(of:["drive.read","drive.export"])
+            case (.googledrive,"create","upload"): return roles.contains("source")
             case (.onedrive,"read","browse"), (.onedrive,"read","details"), (.onedrive,"read","versions"),
                  (.onedrive,"read","recent"), (.webdav,"read","browse"), (.webdav,"read","capabilities"),
                  (.webdav,"read","inspect"): return true
-            case (.onedrive,"read","preview"), (.onedrive,"create","download"), (.webdav,"read","download"):
+            case (.onedrive,"read","preview"), (.onedrive,"create","download"), (.webdav,"read","download"),
+                 (.webdav,"read","previewfile"):
                 return roles.contains("output")
             case (.onedrive,"create","upload"): return roles.contains("source")
             case (.onedrive,"create","mkdir"), (.onedrive,"update","rename"), (.onedrive,"update","move"):

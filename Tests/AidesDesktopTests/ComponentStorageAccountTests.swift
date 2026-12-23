@@ -56,6 +56,7 @@ import Testing
         for invalid in ["", "http://example.org/", "https://webdav.invalid/", "https://me@example.org/",
                         "https://example.org:0/", "https://example.org/%2e./", "https://example.org/%252E%252E/",
                         "https://example.org//archive/", "https://example.org/a%2fb", "https://example.org/?folder",
+                        "https://example.org/%E2%80%AEabc", "https://example.org/%E2%80%8B",
                         "https://example.org/#fragment", "https://127.0.0.1/", "https://169.254.169.254/",
                         "https://[::1]/", "https://192.168.1.8:8443/archive/"] {
             draft.endpoint = invalid

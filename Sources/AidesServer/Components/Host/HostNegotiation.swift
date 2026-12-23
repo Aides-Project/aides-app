@@ -13,6 +13,10 @@ extension InstalledComponent {
             for op in definitions?[entry.entry]?["operations"]?.list ?? [] {
                 guard let execution = op["execution"], execution["adapter"] == .string("host") else { continue }
                 let key = execution["capability"]?.text ?? ""
+                if key == "service", let profile = execution["profile"]?["id"]?.stringValue,
+                   ["googledrive","googledriveagent"].contains(profile) {
+                    required[HostCapability.driveView] = .int(HostCapability.version)
+                }
                 let version = execution["version"] ?? .null
                 if let existing = required[key], existing != version { required[key] = .null }
                 else { required[key] = version }
