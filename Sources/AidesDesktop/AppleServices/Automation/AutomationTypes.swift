@@ -132,10 +132,11 @@ private extension AEObject.Step {
 
 enum AutomationFile: Sendable, Equatable {
     case document(URL), image(URL), output(URL)
+    case verification(URL, AutomationVerification)
 
     var url: URL {
         switch self {
-        case let .document(url), let .image(url), let .output(url): url
+        case let .document(url), let .image(url), let .output(url), let .verification(url, _): url
         }
     }
 }
@@ -164,6 +165,28 @@ struct AutomationFiles {
         guard stat.st_dev == pin.device, stat.st_ino == pin.inode else { throw AppleFailure.conflict }
     }
 
+    /// A staged destination is not an input capability. Only its matching,
+    /// host-issued validator can convert a completed save to a readable copy.
+    func savedCopy(_ output: URL, target: AutomationTarget) throws -> AutomationCopy {
+        let checks = pins.compactMap { pin -> AutomationVerification? in
+            guard case let .verification(url, verify) = pin.item, url == output else { return nil }
+            return verify
+        }
+        guard checks.count == 1, let check = checks.first,
+              let destination = pins.first(where: { $0.item == .output(output) }) else {
+            throw AppleFailure.unauthorized
+        }
+        var parent = stat()
+        guard lstat(output.deletingLastPathComponent().path, &parent) == 0,
+              parent.st_dev == destination.device, parent.st_ino == destination.inode else {
+            throw AppleFailure.conflict
+        }
+        let copy = try AutomationCopy(output, target: target)
+        try check.verify(copy.bytes())
+        try copy.requireUnchanged()
+        return copy
+    }
+
     private static func inspect(_ item: AutomationFile, target: AutomationTarget) throws -> stat {
         let url = item.url
         guard url.isFileURL, url.baseURL == nil, url.host == nil || url.host == "",
@@ -178,7 +201,7 @@ struct AutomationFiles {
         let ext = url.pathExtension.lowercased()
         var meta = stat()
         switch item {
-        case .output:
+        case .output, .verification:
             guard lstat(url.path, &meta) != 0, errno == ENOENT, lstat(parent.path, &meta) == 0,
                   meta.st_mode & S_IFMT == S_IFDIR, parent.resolvingSymlinksInPath().path == parent.path else {
                 throw AppleFailure.conflict

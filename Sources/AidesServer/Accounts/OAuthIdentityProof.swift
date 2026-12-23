@@ -67,7 +67,7 @@ extension OAuthProvider {
             guard origin == OutlookOAuth.origin,
                   authorizationURL == OutlookOAuth.login + "/common/oauth2/v2.0/authorize" else { return nil }
             return .init(provider:"Microsoft",domain:"microsoft-graph")
-        case "gmail","gmailagent","googledrive":
+        case "gmail","gmailagent","googledrive","googledriveagent":
             guard issuer == "https://accounts.google.com",
                   authorizationURL == "https://accounts.google.com/o/oauth2/v2/auth" else { return nil }
             return .init(provider:"Google",domain:"google")

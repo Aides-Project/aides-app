@@ -7,6 +7,8 @@ extension OAuthProvider {
     static let installed: [OAuthProvider] = [
         try? CloudflareOAuth.profile(CloudflareOAuth.reviewed), try? FastmailOAuth.profile(),
         try? GmailAgentOAuth.profile(GmailAgentReview.installed),
+        try? GoogleDriveOAuth.profile(GoogleDriveOAuth.reviewed),
+        try? GoogleDriveAgentOAuth.profile(GoogleDriveAgentReview.installed),
         try? OneDriveOAuth.profile(OneDriveOAuth.reviewed),
         try? OutlookOAuth.profile(OutlookOAuth.reviewed), GmailOAuth.installed
     ].compactMap { $0 }

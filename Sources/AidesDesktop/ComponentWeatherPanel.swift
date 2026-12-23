@@ -11,7 +11,9 @@ struct ComponentWeatherPanel: View {
     let alias: String
     let navigate: (String) -> Bool
 
-    @ViewState private var visible = false
+    @ViewState private var inWindow = false
+    @ViewState private var inViewport = false
+    private var visible: Bool { inWindow && inViewport }
     @ViewState private var restart = UUID()
     @ViewState private var loaded: WeatherSession?
     @ViewState private var page: ComponentPage?
@@ -88,7 +90,8 @@ struct ComponentWeatherPanel: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .lineLimit(nil)
-        .onScrollVisibilityChange(threshold: 0.001) { visible = $0 }
+        .background { MonitorWindowVisibility { inWindow = $0 }.allowsHitTesting(false).accessibilityHidden(true) }
+        .onScrollVisibilityChange(threshold: 0.001) { inViewport = $0 }
         .task(id: active) {
             clear()
             guard let active else { return }
