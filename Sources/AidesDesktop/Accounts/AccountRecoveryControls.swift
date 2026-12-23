@@ -127,10 +127,10 @@ private struct AccountRecoveryReview: View {
                 ScrollView {
                     VStack(alignment:.leading,spacing:10) {
                         if !preview.strings("added").isEmpty {
-                            Text(L10n.text("New permissions: \(preview.strings("added").joined(separator:", "))"))
+                            Text(L10n.text("New permissions: \(connection.scopeSummary(preview.strings("added")))"))
                         }
                         if !preview.strings("lost").isEmpty {
-                            Text(L10n.text("Permissions removed: \(preview.strings("lost").joined(separator:", "))"))
+                            Text(L10n.text("Permissions removed: \(connection.scopeSummary(preview.strings("lost")))"))
                         }
                         if preview.items("choices").isEmpty {
                             Text(L10n.text("No previous bindings to restore."))

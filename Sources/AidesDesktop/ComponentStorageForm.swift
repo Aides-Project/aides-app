@@ -2,6 +2,23 @@ import AidesCore
 import SwiftUI
 
 extension ComponentStorageProfile {
+    /// Scope identifiers overlap across providers. Resolve them only in the
+    /// declared service and purpose, retaining unknown grants verbatim.
+    static func scopeSummary(_ scopes: [String], entry: String, declaration: String,
+                             method: String, origin: String? = nil) -> String {
+        let names: [String]
+        if entry == declaration, let purpose = GoogleDrivePurpose(rawValue:entry),
+           method == "oauth", origin == nil || origin == purpose.origin {
+            names = scopes.map(purpose.permissionLabel)
+        } else if entry == declaration, let profile = Self(rawValue:entry),
+                  method == profile.method, origin == nil || origin == profile.origin {
+            names = scopes.map(profile.label)
+        } else {
+            return scopes.joined(separator:", ")
+        }
+        return names.joined(separator:" · ")
+    }
+
     func label(_ scope: String) -> String {
         guard permissions.contains(scope) else { return scope }
         if self == .googledrive { return GoogleDrivePurpose.view.permissionLabel(scope) }

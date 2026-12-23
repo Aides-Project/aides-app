@@ -12,7 +12,9 @@ extension ComponentJSON {
         let title = NotionConnection.matches(self) ? "Notion" : ComponentMailProfile.account(self)?.title ?? ComponentStorageProfile.account(self)?.title
         let purpose = GoogleDrivePurpose(rawValue:text("entry"))
         let service = (purpose?.title ?? title).map { [$0] } ?? [text("origin"), text("declaration")]
-        return (service + [strings("scopes").joined(separator:", ")])
+        let permissions = ComponentStorageProfile.scopeSummary(strings("scopes"), entry:text("entry"),
+            declaration:text("declaration"), method:text("method"), origin:text("origin"))
+        return (service + [permissions])
             .filter { !$0.isEmpty }.joined(separator:" · ")
     }
 }

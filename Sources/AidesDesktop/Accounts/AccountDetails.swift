@@ -1,6 +1,12 @@
 import AidesCore
 import SwiftUI
 
+extension AccountConnectionSummary {
+    func scopeSummary(_ values: [String]) -> String {
+        ComponentStorageProfile.scopeSummary(values, entry:entry, declaration:declaration, method:method)
+    }
+}
+
 struct AccountDetails: View {
     let workspace: Workspace
     let client: ComponentClient
@@ -94,8 +100,9 @@ struct AccountDetails: View {
                 Text(L10n.text("Managed on \(workspace.deviceLabel(owner))")).desktopUIFont(.callout).foregroundStyle(.secondary)
             }
             if !connection.scopes.isEmpty {
-                Text(L10n.text("Granted scopes · \(connection.scopes.joined(separator: ", "))"))
+                Text(L10n.text("Granted scopes · \(connection.scopeSummary(connection.scopes))"))
                     .desktopUIFont(.callout).textSelection(.enabled)
+                    .help(connection.scopes.joined(separator: ", "))
             }
             if connection.bindings.isEmpty {
                 Text(L10n.text("No Area bindings.")).desktopUIFont(.callout).foregroundStyle(.secondary)
