@@ -23,5 +23,18 @@
   "Enter the drive ID and folder item ID separated by a single slash.": "请输入云盘 ID 和文件夹项目 ID，中间用一个斜杠分隔。",
   "Uploads create new files only. A name conflict stops the upload.": "上传仅创建新文件。同名时停止上传。",
   "Only the WebDAV folder registered with this account is available. Replacement requires a matching version and approval.": "仅可访问此账户登记的 WebDAV 文件夹。版本一致且获批后才可替换文件。",
-  "Choose upload files and download folders on the host Mac.": "请在工作区主机 Mac 上选择上传文件和下载文件夹。"
+  "Choose upload files and download folders on the host Mac.": "请在工作区主机 Mac 上选择上传文件和下载文件夹。",
+  "Public RSS or Atom URL": "公开 RSS 或 Atom 地址",
+  "Use one public HTTPS feed per connector. Changing the URL clears operation and cloud permissions.": "每个连接器绑定一个公开 HTTPS 订阅源。更换地址会清除操作权限与云端授权。",
+  "Enter a direct HTTPS URL without credentials, private addresses, tracking parameters or fragments.": "请输入直接可用的 HTTPS 地址，不能包含凭据、私有地址、跟踪参数或片段。",
+  "For reading history, choose a dataset and allow reading and saving marks. Enable background refresh separately in Automations.": "如需保存阅读记录，请选择数据集并允许读取和保存标记。如需后台刷新，请在自动化中单独启用。",
+  "Unsubscribe…": "退订…",
+  "Unsubscribe from this feed?": "退订这个订阅源？",
+  "Unsubscribe and keep history": "退订并保留记录",
+  "Delete history too…": "同时删除阅读记录…",
+  "This revokes the connector and removes its refresh schedules. Other feeds stay connected.": "将撤销此连接器授权并移除其刷新计划，其他订阅源不受影响。",
+  "History is retained. Deletion needs an active, unshared feed with both delete permissions and managed writes.": "将保留记录。删除记录需启用订阅源、允许管理写入并授予两项删除权限，且没有其他绑定共享此来源的记录。",
+  "Permanently delete this feed’s history?": "永久删除此订阅源的阅读记录？",
+  "Unsubscribe and delete history": "退订并删除记录",
+  "This removes this feed’s group, reading history and favorites from the selected dataset. You cannot undo this.": "将从所选数据集删除该订阅源的分组、阅读记录与收藏。此操作无法撤销。"
 }
