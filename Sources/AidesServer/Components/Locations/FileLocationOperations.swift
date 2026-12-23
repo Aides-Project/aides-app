@@ -119,7 +119,7 @@ enum FileLocationProjection {
         var next = output["next"]?.intValue
         if output["more"] == .bool(true) { next = output["offset"]?.intValue }
         if let next {
-            guard (1...10000).contains(next), next > request.offset, !rows.isEmpty else { throw ComponentAdapterError.limit }
+            guard (1...10000).contains(next), next > request.offset, !rows.isEmpty || status == .partial else { throw ComponentAdapterError.limit }
         } else if output["more"] == .bool(true) || output["next"] != nil { throw ComponentAdapterError.invalid }
         var values = [ResolvedLocationItem](), partial = status == .partial
         var seen = Set<String>()
@@ -129,7 +129,7 @@ enum FileLocationProjection {
             let value = try ResolvedLocationItem(row:row, provider:resolved.provider, folder:resolved.directory,
                                                  allowed:resolved.location.actions)
             guard seen.insert(value.object).inserted else { throw ComponentAdapterError.conflict }
-            if request.query.isEmpty || value.name.localizedCaseInsensitiveContains(request.query) { values.append(value) }
+            if request.query.isEmpty || value.name.range(of:request.query,options:[.caseInsensitive,.diacriticInsensitive]) != nil { values.append(value) }
         }
         let items = try await FileLocationTickets.shared.issue(values,reference:resolved.location.reference,device:device)
         return .init(status:partial ? .partial : items.isEmpty && next == nil ? .empty : .available,
@@ -137,7 +137,7 @@ enum FileLocationProjection {
     }
 
     static func detail(_ output:CJ, item:ResolvedLocationItem?, action:FileLocationAction, ticket:String?) throws -> FileLocationReply {
-        let status = status(output)
+        let status: FileLocationStatus = action == .details && output["kind"] != nil ? .available : Self.status(output)
         guard status == .available || status == .partial else { return .init(status:status) }
         if action == .preview {
             guard let preview = output["preview"] ?? output["contentPreview"], preview.objectValue != nil else {

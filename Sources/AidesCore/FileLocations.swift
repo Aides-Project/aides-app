@@ -62,15 +62,17 @@ package struct FileLocationItem: Codable, Identifiable, Equatable, Sendable {
     package let id, name, kind, version: String
     package let size: Int?
     package let status: String?
+    package let issue: String?
     package let actions: Set<FileLocationAction>
 
     package init(id: String, name: String, kind: String, version: String, size: Int? = nil,
-                 status: String? = nil, actions: Set<FileLocationAction>) {
+                 status: String? = nil, actions: Set<FileLocationAction>, issue: String? = nil) {
         self.id = id
         self.name = name
         self.kind = kind
         self.version = version
         self.size = size
+        self.issue = issue
         self.status = status
         self.actions = actions
     }
