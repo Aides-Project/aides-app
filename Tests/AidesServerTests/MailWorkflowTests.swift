@@ -38,8 +38,8 @@ struct MailWorkflowTests {
         return bytes as Data
     }
 
-    @Test(.enabled(if:packs != nil))
-    func selectOnePDF() async throws {
+    @Test(.enabled(if:packs != nil),arguments:[true,false])
+    func selectOnePDF(rejectCalendar:Bool) async throws {
         let mail = FastmailTests()
         try await mail.loopback { peer in
             let pdf = try invoice()
@@ -60,7 +60,7 @@ struct MailWorkflowTests {
                     let tasks = try await agent.install("tasks",archive:archive("tasks"),title:"Create or update tasks")
                     let calendar = try await agent.install("calendar",archive:archive("calendar"),title:"Schedule or move a meeting")
                     let finance = try await agent.install("finance",archive:archive("finance"),title:"Save reviewed records")
-                    try await agent.propose(copy,tasks:tasks,calendar:calendar,finance:finance)
+                    try await agent.propose(copy,tasks:tasks,calendar:calendar,finance:finance,rejectCalendar:rejectCalendar)
                     #expect(try String(contentsOf:log,encoding:.utf8) == calls)
                 }
             }
@@ -131,7 +131,7 @@ struct MailWorkflowTests {
                 "name":.string("Invoices")]),in:registry).identifier("dataset")
             let access = CJ.object(["dataset":.id(docs),"permissions":.array(["list","search","read","reference"].map(CJ.string))])
             try state.saveBinding(.object(["installation":.string(key),"area":.id(area),"entry":.string("documents"),
-                "kind":.string("connector"),"slots":.object(["documents":access]),
+                "kind":.string("connector"),"manual":.bool(true),"slots":.object(["documents":access]),
                 "operations":.array([.string("list"),.string("search")])]),registry:registry)
             let connector = try #require(state.bindings?.last)
             try state.saveBinding(.object(["installation":.string(key),"area":.id(area),"entry":.string("library"),
