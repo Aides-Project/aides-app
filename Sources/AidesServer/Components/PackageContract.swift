@@ -172,7 +172,7 @@ struct PackageContract {
                         try body.fields("configuration connections resources datasets operations events automations notices",path+"#")
                         try OAuthServiceProfile.validateConnector(body, entry: id)
                         for name in ["connections","resources","events","automations"] { _ = try body.entries(name,path+"#") }
-                        try PackageSchema.datasets(body,path:path+"#")
+                        try PackageSchema.datasets(body,path:path+"#",minimum:manifest.field("minAidesVersion"))
                         let modern = try !Self.precedes(manifest.field("minAidesVersion"),"0.8.0")
                         try OperationEligibility.notices(body, modern:modern, path:path+"#")
                         for (j,op) in try body.entries("operations",path+"#").enumerated() {

@@ -66,14 +66,95 @@ enum PackageSchema {
         }
     }
 
-    static func datasets(_ body:CJ,path:String) throws {
+    static func datasets(_ body:CJ,path:String,minimum:String? = nil) throws {
         for (i,set) in try body.entries("datasets",path).enumerated() {
             let at = path + "/datasets/\(i)"
             guard let version = set["version"]?.intValue, (1...9_007_199_254_740_991).contains(version),
                   set["collections"]?.arrayValue != nil else { throw StorageError("dataset: " + at) }
-            _ = try CivilTimeFields.rules(for:set)
-            for (j,item) in try set.entries("collections",at).enumerated() {
+            let civilTimes = try CivilTimeFields.rules(for:set)
+            let collections = try set.entries("collections",at)
+            for (j,item) in collections.enumerated() {
                 try validate(item["schema"],path:at+"/collections/\(j)/schema")
+            }
+            if let migration = set["migration"] {
+                try validateMigration(migration, version:version, collections:collections,
+                    civilTimes:civilTimes, minimum:minimum, path:at+"/migration")
+            }
+        }
+    }
+
+    /// An update cannot silently make previously required fields optional by
+    /// omitting the migration and reusing the installed dataset version.
+    static func checkReplacement(from prior:CJ, to updated:CJ) throws {
+        for set in updated["datasets"]?.list ?? [] {
+            guard let old = prior["datasets"]?.list.first(where:{
+                $0["id"] == set["id"] && $0["version"] == set["version"]
+            }) else { continue }
+            for item in set["collections"]?.list ?? [] {
+                guard let previous = old["collections"]?.list.first(where:{ $0["id"] == item["id"] }) else { continue }
+                let required = Set(previous["schema"]?["required"]?.strings ?? [])
+                guard required.isSubset(of:item["schema"]?["required"]?.strings ?? []) else {
+                    throw StorageError("Use a new dataset version to relax required fields.")
+                }
+            }
+        }
+    }
+
+    // A fresh installation has no previous dataset. Validate the plan against
+    // the target now, then compare both schemas again at preview and commit.
+    private static func validateMigration(_ migration:CJ, version:Int, collections:[CJ],
+                                          civilTimes:[CivilTimeFields], minimum:String?, path:String) throws {
+        try migration.fields("from changes",path)
+        guard version > 1, migration["from"]?.intValue == version-1,
+              let changes = migration["changes"]?.arrayValue, (1...16).contains(changes.count)
+        else { throw StorageError("migration: " + path) }
+        var seen = Set<String>()
+        var total = 0
+        for (i,step) in changes.enumerated() {
+            let at = path + "/changes/\(i)"
+            let invalid = StorageError("migration: " + at)
+            try step.fields("collection rename add optional",at)
+            let name = try step.field("collection")
+            guard seen.insert(name).inserted,
+                  let item = collections.first(where:{ $0["id"] == .string(name) }),
+                  let schema = item["schema"], let properties = schema["properties"]?.objectValue,
+                  properties["id"] != nil, properties["version"] == nil,
+                  let rename = (step["rename"] ?? .object([:])).objectValue else { throw invalid }
+            let add = step["add"] == nil ? [] : try step.packageArray("add",at)
+            let optional = step["optional"] == nil ? [] : try step.packageArray("optional",at)
+            let count = rename.count + add.count + optional.count
+            total += count
+            guard count > 0, total <= 16 else { throw invalid }
+            var touched:Set<String> = ["id","version"]
+            for (from,to) in rename {
+                guard from.wholeMatch(of:/[A-Za-z][A-Za-z0-9_-]{0,63}/) != nil,
+                      properties[from] == nil, properties[to.text] != nil,
+                      touched.insert(from).inserted, touched.insert(to.text).inserted else { throw invalid }
+            }
+            for key in add {
+                guard touched.insert(key).inserted, let field = properties[key], field["default"] != nil,
+                      ["string","integer","number","boolean"].contains(field["type"]?.text ?? ""),
+                      field["format"] == nil || ["date","date-time","decimal"].contains(field["format"]?.text ?? "")
+                else { throw invalid }
+            }
+            guard step["optional"] != nil else { continue }
+            if let minimum, try PackageContract.precedes(minimum,"0.8.1") {
+                throw StorageError("version: " + at + "/optional")
+            }
+            let unique = item["unique"] ?? .array([])
+            guard !optional.isEmpty, unique.arrayValue?.count == unique.strings.count,
+                  item["references"] == nil || item["references"]?.objectValue != nil else { throw invalid }
+            touched.formUnion(schema["required"]?.strings ?? [])
+            touched.formUnion(unique.strings)
+            for fields in civilTimes where fields.collection == name {
+                touched.formUnion([fields.date,fields.time,fields.zone])
+            }
+            for key in optional {
+                guard touched.insert(key).inserted, item["references"]?[key] == nil,
+                      let field = properties[key],
+                      ["string","integer","number","boolean"].contains(field["type"]?.text ?? ""),
+                      field["format"] == nil || ["date","date-time","decimal","uuid"].contains(field["format"]?.text ?? "")
+                else { throw invalid }
             }
         }
     }

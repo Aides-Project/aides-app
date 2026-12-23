@@ -81,6 +81,11 @@ struct ComponentRegistry: Sendable {
                   previous.github?.repositoryID == origin?.repositoryID, previous.github?.ownerID == origin?.ownerID else {
                 throw Abort(.conflict,reason:"Installation or repository identity changed.")
             }
+            for entry in manifest.connectors ?? [] {
+                guard let oldEntry = previous.manifest.connectors?.first(where:{ $0.id == entry.id }),
+                      let prior = previous.definitions?[oldEntry.entry], let updated = definitions[entry.entry] else { continue }
+                try PackageSchema.checkReplacement(from:prior, to:updated)
+            }
         }
         if let origin {
             guard origin.version == manifest.version, origin.digest == package.source,
