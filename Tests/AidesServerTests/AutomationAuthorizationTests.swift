@@ -4,7 +4,7 @@ import Testing
 @testable import AidesServer
 
 struct AutomationAuthorizationTests {
-    private struct Fixture {
+    struct Fixture {
         let root: URL
         let service: AidesService
         let host = PairedDevice(name:"Studio")
