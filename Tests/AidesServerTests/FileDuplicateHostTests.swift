@@ -59,7 +59,7 @@ struct FileDuplicateHostTests {
             Issue.record("A duplicate check requesting a transfer reached the file host")
             throw ComponentAdapterError.invalid
         })
-        await #expect(throws: ComponentAdapterError.denied) {
+        await #expect(throws: ComponentAdapterError.invalid) {
             try await f.call("duplicates", .object(["handles": .array([a,b]), "transfer": .bool(true)]),
                              delivery: unexpectedTransfer)
         }
