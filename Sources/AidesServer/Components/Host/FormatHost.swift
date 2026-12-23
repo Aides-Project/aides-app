@@ -234,10 +234,19 @@ struct FormatViewProjection {
 }
 
 enum FormatHost {
+    #if DEBUG
+    // SwiftPM's main executable is the test helper, outside the build products.
+    // Scope worker discovery to one test task without replacing the host or its approval checks.
+    @TaskLocal static var testDirectory: URL?
+    #endif
+
     static func execute(_ request: HostRequest) async throws -> CJ {
         guard request.capability == "format", let server = Bundle.main.executableURL else {
             throw ComponentAdapterError.denied
         }
+        #if DEBUG
+        if let testDirectory { return try await execute(request, directory: testDirectory) }
+        #endif
         let directory = server.resolvingSymlinksInPath().deletingLastPathComponent()
         return try await execute(request, directory: directory)
     }

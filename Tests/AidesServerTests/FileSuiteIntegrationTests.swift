@@ -242,7 +242,7 @@ struct FileSuiteIntegrationTests {
         }
     }
 
-    @Test func jointFileWorkflow() async throws {
+    @Test(FormatWorkers(.docx, .xlsx, .pptx, .pdf)) func jointFileWorkflow() async throws {
         let root = URL(fileURLWithPath:try #require(ProcessInfo.processInfo.environment["AIDES_FILE_SUITE"]))
         let f = try await OperationFixture()
         defer { f.cleanup() }

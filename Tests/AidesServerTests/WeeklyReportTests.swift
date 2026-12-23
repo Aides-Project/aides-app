@@ -554,7 +554,7 @@ private extension WeeklyWorkspace {
 }
 
 struct WeeklyReportTests {
-    @Test(.enabled(if: archives != nil)) func report() async throws {
+    @Test(.enabled(if: archives != nil), FormatWorkers(.docx)) func report() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let workspace = try await WeeklyWorkspace(f)
