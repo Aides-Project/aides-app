@@ -30,9 +30,10 @@ struct LegacyOAuthCompatibilityTests {
         let f = try await AccountFixture(root)
         let state = await f.service.store.snapshot()
         let workspace = try #require(state.workspaceID)
-        let isolated = OAuthCoordinator(providers:examples.map { $0.0 })
+        let isolated = OAuthCoordinator(providers:examples.map { $0.0 },
+            transport:ServiceTransport(loopbackTestAnchor:Data(),port:0))
         let production = OAuthCoordinator()
-        for (provider,permissions,_) in examples {
+        for (provider,permissions,original) in examples {
             let row: CJ = .object(["id":.id(UUID()),"generation":.id(UUID()),
                 "workspace":.id(workspace),"owner":.id(f.owner.id),"installation":.id(f.installation),
                 "entry":.string(provider.id),"declaration":.string(provider.id),"origin":.string(provider.origin),
@@ -43,9 +44,27 @@ struct LegacyOAuthCompatibilityTests {
             #expect(await production.profile(for:account,in:state) == nil)
             let match = try #require(await isolated.profile(for:account,in:state))
             #expect(match.id == provider.id)
+            let google = provider.id == "gmail" || provider.id == "gmailagent"
             for (other,_,pin) in examples {
                 let secret = try HostAccountSecret(access:"synthetic",oauth:pin)
-                #expect(match.accepts(secret,for:account) == (other.id == provider.id))
+                #expect(match.accepts(secret,for:account) == (!google && other.id == provider.id))
+            }
+            // The old Google profile did not require the response issuer.
+            // Preserve its data for removal, but never use or forward its secret.
+            if google {
+                let secret = try HostAccountSecret(access:"synthetic",
+                    expiresAt:Int(Date.now.timeIntervalSince1970) + 3600,oauth:original)
+                try f.vault.stage(secret,for:account)
+                try await f.service.store.update { $0.components.connections[account.id] = row }
+                await #expect(throws:ComponentAdapterError.unavailable) {
+                    try await isolated.credential(account,host:f.service.host,store:f.service.store,check:{})
+                }
+                let latest = await f.service.store.snapshot()
+                #expect(latest.components.connections[account.id] == row)
+                let disconnected = try await isolated.disconnect(account,device:f.remote.id,
+                    service:f.service,revision:latest.contextRevision ?? 0)
+                #expect(disconnected == .object(["local":.string("disconnected"),"provider":.string("unconfirmed")]))
+                #expect(throws:ComponentAdapterError.self) { try f.vault.read(account) }
             }
         }
     }
@@ -80,7 +99,8 @@ struct LegacyOAuthCompatibilityTests {
                     let reply = try await reopened.invokePage(.object([
                         "action":.string("invoke"),"hostCapabilities":HostCapability.advertisement,
                         "binding":.id(inbox.page.id),"version":.int(inbox.page.version),"area":.id(inbox.page.area),
-                        "operation":.string("folders"),"requestID":.id(UUID()),"readOnly":.bool(true),"input":.object([:])
+                        "operation":.string("folders"),"requestID":.id(UUID()),"presentationVersion":.int(4),
+                        "readOnly":.bool(true),"input":.object([:])
                     ]),device:inbox.device,delivery:inbox.delivery)
                     #expect(reply["data"]?["items"]?.list.count == 4)
                     let renewed = try vault.read(old)

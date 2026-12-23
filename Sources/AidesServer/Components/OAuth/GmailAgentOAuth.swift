@@ -88,7 +88,7 @@ enum GmailAgentOAuth {
         return try OAuthProvider(id:"gmailagent",origin:origin,declaration:"gmailagent",
             authorize:"https://accounts.google.com/o/oauth2/v2/auth",
             token:"https://oauth2.googleapis.com/token",revoke:"https://oauth2.googleapis.com/revoke",
-            client:.registered(review.clientID),scopes:scopes,rotating:false,
+            issuer:"https://accounts.google.com",client:.registered(review.clientID),scopes:scopes,rotating:false,
             parameters:["access_type":"offline","include_granted_scopes":"false","prompt":"select_account consent"],
             requested:{ selected in
                 try review.validate()
@@ -99,16 +99,17 @@ enum GmailAgentOAuth {
                 return Set(granted)
             }, verify:{ proof in
                 try review.validate()
-                let info = try await identity(proof.access,transport:proof.transport)
+                let info = try await identity(proof.access,transport:proof.transport,beforeWrite:proof.check)
                 if proof.requested.contains(email) { _ = try address(info) }
                 return try info.field("sub")
             })
     }
 
-    static func identity(_ token: String, transport: ServiceTransport) async throws -> CJ {
+    static func identity(_ token: String, transport: ServiceTransport,
+                         beforeWrite: @escaping @Sendable () async throws -> Void) async throws -> CJ {
         let endpoint = try ServiceEndpoint(official:"https://openidconnect.googleapis.com/v1/userinfo")
         let response = try await transport.send(endpoint,url:endpoint.url(),method:"GET",
-            headers:["Authorization":"Bearer " + token],limit:16_384)
+            headers:["Authorization":"Bearer " + token],limit:16_384,beforeWrite:beforeWrite)
         guard response.status == 200,
               response.headers["content-type"]?.lowercased().split(separator:";").first == "application/json",
               let user = try? ComponentJSONDocument.decode(response.body,path:"userinfo"),

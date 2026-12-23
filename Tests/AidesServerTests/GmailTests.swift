@@ -39,6 +39,18 @@ struct GmailTests {
     static let client = "123-fixture.apps.googleusercontent.com"
     static let subject = "1234567890"
 
+    @Test func identityRechecksTheLeaseAfterTLS() async throws {
+        try await loopback { peer in
+            let revoked: @Sendable () async throws -> Void = { throw ComponentAdapterError.conflict }
+            await #expect(throws:ComponentAdapterError.conflict) {
+                try await GmailOAuth.userInfo("unpublished",transport:peer.transport,beforeWrite:revoked)
+            }
+            await #expect(throws:ComponentAdapterError.conflict) {
+                try await GmailAgentOAuth.identity("unpublished",transport:peer.transport,beforeWrite:revoked)
+            }
+        }
+    }
+
     @Test func permissions() throws {
         #expect(GmailOAuth.installed == nil)
         #expect(!ServiceHost.adapters.flatMap { $0.routes }.contains { $0.profile == "gmail" })
@@ -216,7 +228,8 @@ struct GmailTests {
         let items = try #require(URLComponents(string:start.field("authorization"))?.queryItems)
         let redirect = try #require(items.first(where: { $0.name == "redirect_uri" })?.value)
         let nonce = try #require(items.first(where: { $0.name == "state" })?.value)
-        let callback = try #require(URL(string: redirect + (compose ? "?code=compose&state=" : "?code=approved&state=") + nonce))
+        let callback = try #require(URL(string: redirect + (compose ? "?code=compose&state=" : "?code=approved&state=") + nonce
+            + "&iss=https%3A%2F%2Faccounts.google.com"))
         let (_, response) = try await URLSession(configuration:.ephemeral).data(from:callback)
         #expect((response as? HTTPURLResponse)?.statusCode == 200)
         let linked = try await gateway.manage(.object(["action":.string("oauthPoll"),
