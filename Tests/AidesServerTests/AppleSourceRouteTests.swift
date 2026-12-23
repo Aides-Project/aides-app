@@ -107,6 +107,36 @@ struct AppleSourceRouteTests {
         #expect(await f.service.store.snapshot().components.settings[current.id]?["apple"] == nil)
     }
 
+    @Test func revokingEitherParticipantFencesAnOpenPickerEvenAfterSameNameRePairing() async throws {
+        for revokeOrigin in [false, true] {
+            let f = try await OperationFixture()
+            defer { f.cleanup() }
+            let pair = try await ApplePair(f)
+            let (id, claim) = try await pair.begin()
+            let removed = revokeOrigin ? f.peer : f.owner
+            let survivor = revokeOrigin ? f.owner : f.peer
+            _ = try await pair.service.revoke(removed, deviceID: survivor)
+            let replacement = try await pair.service.pair(code: pair.service.host.createInvite(),
+                                                          name: revokeOrigin ? "Peer" : "Host").deviceID
+            #expect(replacement != removed)
+            await #expect(throws: (any Error).self) {
+                try await pair.receive(.check, ticket: claim.ticket, lease: claim.lease)
+            }
+            await #expect(throws: (any Error).self) {
+                try await pair.receive(.complete, ticket: claim.ticket, lease: claim.lease,
+                    result: .init(value: .object(["resourceID": .string("late"), "label": .string("Demo")])))
+            }
+            for actor in [survivor, replacement] {
+                await #expect(throws: (any Error).self) { try await pair.poll(id, actor: actor) }
+                #expect(try await pair.grants(actor).isEmpty)
+            }
+            let state = await pair.service.store.snapshot()
+            #expect(state.context.appleChoices[id] == nil)
+            #expect(state.bindings?.isEmpty != false)
+            if revokeOrigin { try await pair.receive(.disconnect) }
+        }
+    }
+
     @Test func cancellingTheRequestRejectsALateNativePickerReply() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
