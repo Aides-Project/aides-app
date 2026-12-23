@@ -344,7 +344,7 @@ extension LocalImport {
 
 extension ComponentJSON {
     var permissionLabel: String {
-        var title = fieldName
+        var title = GitPermission(self)?.label ?? fieldName
         let provider = text("connection")
         if MailOAuthProvider(rawValue:provider) != nil || ComponentMailProfile(rawValue:provider)?.sending == false {
             if fieldID == "refresh", MailWidgetCounter.isService(self,provider:provider,action:"refresh",caller:"automation") {

@@ -285,16 +285,8 @@ extension OperationGateway {
             }
             var assets = [String:CJ]()
             if definition["presentationVersion"] != nil, let connector = try? state.pageConnector(page),
-               let directory = state.components.directories[connector.id],
-               let allowed = state.components.settings[connector.id]?["operations"]?.strings,
-               package.definition(connector)?["operations"]?.list.contains(where: {
-                   $0["execution"]?["adapter"]?.text == "cli" && allowed.contains($0["id"]?.text ?? "")
-               }) == true {
-                // Packaged image paths must start with assets/. Never disclose the absolute path here.
-                if let id = state.devices?.host, let profile = state.devices?.profiles.first(where: { $0.id == id && $0.enabled }) {
-                    assets["$workspaceHost"] = .string(profile.alias)
-                }
-                assets["$directoryName"] = .string(URL(fileURLWithPath: directory).lastPathComponent)
+               let operations = package.definition(connector)?["operations"]?.list {
+                assets = state.pageDirectoryAssets(connector: connector.id, operations: operations, isView: page.kind == .view)
             }
             for path in package.hashes.keys where path.hasPrefix("assets/") {
                 assets[path] = .string(try ComponentRead.entry(package,path:path,registry:registry).base64EncodedString())
@@ -522,5 +514,27 @@ extension OperationGateway {
         let latest = await service.store.snapshot()
         guard try policy.page(device,in:latest) == scope else { throw Abort(.forbidden) }
         return .object(["connection":.id(account.id)])
+    }
+}
+
+extension ServerState {
+    /// Called after checking the page's pinned connector. Never surface the absolute path.
+    func pageDirectoryAssets(connector: UUID, operations: [CJ], isView: Bool) -> [String:CJ] {
+        guard let directory = components.directories[connector],
+              let allowed = components.settings[connector]?["operations"]?.strings else { return [:] }
+        let executions = operations.compactMap { op in
+            allowed.contains(op["id"]?.text ?? "") ? op["execution"] : nil
+        }
+        let git = isView && executions.contains {
+            $0["adapter"] == .string("host") && $0["version"]?.intValue == 1 &&
+                $0["capability"] == .string("command") && $0["profile"]?["id"] == .string("git")
+        }
+        guard git || executions.contains(where: { $0["adapter"] == .string("cli") }) else { return [:] }
+        var assets: [String:CJ] = ["$directoryName":.string(URL(fileURLWithPath: directory).lastPathComponent)]
+        // Git's folder grant is separate from the device's general file action switch.
+        if let id = devices?.host, let profile = devices?.profiles.first(where: { $0.id == id && (git || $0.enabled) }) {
+            assets["$workspaceHost"] = .string(profile.alias)
+        }
+        return assets
     }
 }

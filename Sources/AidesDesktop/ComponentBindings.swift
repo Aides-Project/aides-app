@@ -202,6 +202,14 @@ private struct ComponentBindingEditor: View {
     @ViewState private var fileChoices = ComponentFileChoices()
     private var metricOnly: Bool { ComponentCellMetric.resource(in: connector) != nil }
     private var systemAccess: Bool { kind == "connector" && SystemSelection.operation(in: connector) != nil }
+    private var gitAccess: Bool { kind == "connector" && GitPermission.repository(connector) }
+    private var gitOnly: Bool {
+        if gitAccess { return true }
+        let required = entry.strings("requires").filter { $0.hasPrefix("connector:") }
+        return kind == "skill" && !required.isEmpty && required.allSatisfy {
+            GitPermission.repository(item["connectors"]?[String($0.dropFirst("connector:".count))])
+        }
+    }
     private var invalidSystemAccess: Bool {
         systemAccess && !draft.canSaveSystem(profiles: workspace.systemMonitorProfiles)
     }
@@ -251,6 +259,7 @@ private struct ComponentBindingEditor: View {
         return selectedAccount == nil || !operations.isSubset(of:permitted) || !MailWidgetCounter.validBinding(operations)
     }
     private var blockedSelection: Bool {
+        if gitAccess { return !draft.canSaveRepository(selected: directory != nil, local: workspace.isLocalMode) }
         if storage != nil && !fileChoices.pins.isEmpty { return invalidAccountSelection }
         return draft.value.flag("enabled") && (missing || invalidAccountSelection)
     }
@@ -286,7 +295,7 @@ private struct ComponentBindingEditor: View {
                             set: { put("expires", .number($0.timeIntervalSince1970.rounded())) })).desktopSelectionControl()
                     }
                     if kind == "skill" { Toggle(L10n.text("Manual only"), isOn: flag("manual")).toggleStyle(.switch) }
-                    if kind == "skill" || (kind == "connector" && !metricOnly && !systemAccess) {
+                    if !gitOnly && (kind == "skill" || (kind == "connector" && !metricOnly && !systemAccess)) {
                         Toggle(L10n.text("Eligible for cloud approval"), isOn: flag("eligible")).toggleStyle(.switch)
                             .disabled(storage?.allowsCloud(selectedAccount) == false && !draft.value.flag("eligible"))
                     }
@@ -383,7 +392,10 @@ private struct ComponentBindingEditor: View {
                                     choices: $fileChoices, error: $error, attachmentOperations: mail == nil ? nil : permitted,
                                     storageRoles:storage.map { $0.acceptsResources(draft.value.strings("resources")) ? $0.fileRoles(selectedAccount) : [] })
             }
-            if systemAccess {
+            if gitAccess {
+                ComponentGitPicker(local: workspace.isLocalMode, host: workspace.deviceLabel(workspace.files.board.host),
+                                   draft: $draft, directory: $directory)
+            } else if systemAccess {
                 ComponentSystemPicker(workspace: workspace, draft: $draft)
             } else if storage == nil && !offersFilePicker && connector.items("resources").contains(where: { $0.text("type") != "documents" }) {
                 TextField("", text: Binding(
@@ -391,7 +403,7 @@ private struct ComponentBindingEditor: View {
                     set: { put("resources", .array($0.components(separatedBy: "\n").map(ComponentJSON.string))) }
                 ), axis: .vertical).lineLimit(2...6).desktopInput(.multiline, label: L10n.text("Resource identifiers, one per line"))
             }
-            if connector.items("operations").contains(where: {
+            if !gitAccess && connector.items("operations").contains(where: {
                 ["files","cli","mcp"].contains($0["execution"]?.text("adapter") ?? "") ||
                     ($0["execution"]?["adapter"] == .string("host") && $0["execution"]?["capability"] == .string("command"))
             }) {
@@ -421,7 +433,9 @@ private struct ComponentBindingEditor: View {
             }
             ForEach(connector.items("operations"), id: \.fieldID) { operation in
                 Toggle(operation.permissionLabel, isOn: includes("operations", operation.fieldID)).toggleStyle(.switch)
-                    .disabled(allowed?.contains(operation.fieldID) == false && !draft.value.strings("operations").contains(operation.fieldID))
+                    .disabled((gitAccess && (draft.value.flag("revokeDirectory") ||
+                              (directory == nil && draft.value.text("directoryName").isEmpty))) ||
+                              (allowed?.contains(operation.fieldID) == false && !draft.value.strings("operations").contains(operation.fieldID)))
             }
         } header: {
             DesktopSectionHeader(L10n.text("Allowed operations"))
@@ -485,7 +499,7 @@ private struct ComponentBindingEditor: View {
                     throw ServerError.response(status: 403, message: L10n.text("Device unavailable. Check access and reconnect."))
                 }
                 guard !blockedSelection else { throw ServerError.invalidResponse }
-                var binding = draft.value
+                var binding = gitOnly ? draft.value.updating("eligible", .bool(false)) : draft.value
                 var resources = binding.strings("resources").map(\.trimmed).filter { !$0.isEmpty }
                 if storage == nil && offersFilePicker && resources.isEmpty {
                     resources = [connector?.items("resources").first?.fieldID ?? "files"]
@@ -505,7 +519,9 @@ private struct ComponentBindingEditor: View {
                     let root = try await workspace.componentHandoff().appending(path: "Context")
                     try LocalImport.makeDirectory(root)
                     let data = try JSONEncoder().encode(["path": directory.path])
-                    try data.write(to: root.appending(path: token.uuidString + ".directory"), options: .withoutOverwriting)
+                    let file = root.appending(path: token.uuidString + ".directory")
+                    try data.write(to: file, options: .withoutOverwriting)
+                    staged.append(file)
                     binding = binding.updating("directoryToken", .string(token.uuidString))
                 }
                 try await client.change("bind", ["binding": binding], at: revision)
