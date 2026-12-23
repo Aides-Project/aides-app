@@ -185,10 +185,6 @@ extension InboxAccount {
         return allowed
     }
 
-    func allowedSources(_ page: ComponentPage) -> Set<String> {
-        Set(page.sources.filter { operations.contains($0.text("operation")) }.map(\.fieldID))
-    }
-
     /// These controls were written for older renderers that expose opaque
     /// continuation tokens. Replace only that exact fallback, not other hints.
     static func filterControls(_ nodes:[ComponentJSON], result:ComponentJSON?) -> [ComponentJSON] {

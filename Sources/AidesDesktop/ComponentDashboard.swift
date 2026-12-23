@@ -259,6 +259,8 @@ struct ComponentPanel: View {
     let label: String
     let inbox: InboxAccount?
     @ViewState private var standaloneWriter: InboxAccount?
+    @ViewState private var mailSources: InboxSources?
+    @ViewState private var mailReads = InboxSourceReads()
     var scroll: ScrollViewProxy? = nil
     let navigate: (String) -> Bool
     @ViewState private var page: ComponentPage?
@@ -332,7 +334,8 @@ struct ComponentPanel: View {
                     Button { open(destination) } label: { heading }.buttonStyle(.plain)
                         .help(L10n.text("Open view"))
                 } else { heading }
-                ProgressView().controlSize(.small).opacity(busy || selectionRead != nil ? 1 : 0).accessibilityHidden(!busy && selectionRead == nil)
+                let loading = busy || selectionRead != nil || mailReads.loading
+                ProgressView().controlSize(.small).opacity(loading ? 1 : 0).accessibilityHidden(!loading)
                 Button { showingSource.toggle() } label: {
                     Label(L10n.text("Source details"), systemImage: "info.circle")
                 }.labelStyle(.iconOnly).help(L10n.text("Source details"))
@@ -355,8 +358,11 @@ struct ComponentPanel: View {
                 Text(message).foregroundStyle(DesktopWarning()).textSelection(.enabled)
                     .id("component-status-" + binding.fieldID)
             }
+            ForEach(mailReads.failures.keys.sorted(),id:\.self) { id in
+                Text(mailReads.failures[id] ?? "").foregroundStyle(DesktopWarning()).textSelection(.enabled)
+            }
             if let page, let batch = Binding($review) {
-                InboxReviewView(review:batch,page:page,folders:data["folders"]?.items("items") ?? [],
+                InboxReviewView(review:batch,page:page,folders:mailReads.data["folders"]?.items("items") ?? [],
                     pending:busy || waiting != nil,submit:submitReviewed,close:closeReview)
                     .disabled(busy || waiting != nil)
             } else if let page, let mail = client.mailWidget(binding) {
@@ -365,7 +371,7 @@ struct ComponentPanel: View {
                     MailWidgetContent(counter:mail.counter,account:account,page:page,response:data[mail.counter.rawValue])
                 }
             } else if let page, !isMetric || canRead {
-                if inbox == nil && !page.sources.isEmpty && !busy && message == nil &&
+                if inbox == nil && standaloneWriter == nil && !page.sources.isEmpty && !busy && message == nil &&
                     data.values.allSatisfy({ ComponentPage.rows($0).isEmpty }) {
                     Text(page.emptyMessage ?? L10n.text("No results")).foregroundStyle(.secondary)
                 }
@@ -411,6 +417,7 @@ struct ComponentPanel: View {
                     workspace.isConnected && workspace.connectionError == nil && !workspace.hasPendingTransition
             }
         }
+        .onChange(of:visibleMailSources) { updateMailReads() }
         .onChange(of:uncertain) {
             if uncertain && page?.editor != nil { scroll?.scrollTo("component-status-" + binding.fieldID,anchor:.top) }
         }
@@ -480,7 +487,15 @@ struct ComponentPanel: View {
         guard let inbox, let page,
               let draft = InboxReview(epoch:client.epoch,account:inbox,rows:data["inbox"]?.items("items") ?? [],
                                       actions:page.content.items("actions"),controls:page.controls) else { return nil }
-        return { clearReceived(); form.result = nil; review = draft }
+        return {
+            clearReceived()
+            form.result = nil
+            // Returning from review creates a fresh list with no expanded row.
+            if let list = page.controls.first(where:{ $0.text("source") == "inbox" && $0.text("type") == "list" }) {
+                form.fields = ComponentPage.reset(list.items("children"),in:form.fields,defaults:page.content["state"])
+            }
+            review = draft
+        }
     }
 
     private func closeReview() {
@@ -502,9 +517,25 @@ struct ComponentPanel: View {
         perform(action.fieldID,row:row)
     }
 
+    private var visibleMailSources: Set<String> {
+        guard let page, let mailSources else { return [] }
+        return mailSources.visible(on:page,fields:form.fields,review:review)
+    }
+
+    private func updateMailReads() {
+        guard let page, mailSources != nil else { return }
+        mailReads.update(visibleMailSources,page:page,invoke:{ source in
+            try await invoke(source,row:.null,readOnly:true)
+        },revoke:revoke)
+    }
+
+    private var actionData: [String:ComponentJSON] {
+        mailSources == nil ? data : data.merging(mailReads.data) { _,new in new }
+    }
+
     private var displayData: [String:ComponentJSON] {
-        guard let inbox else { return data }
-        var shown = data
+        guard let inbox else { return actionData }
+        var shown = actionData
         shown["inbox"] = inbox.labeled(data["inbox"])
         return shown
     }
@@ -532,6 +563,8 @@ struct ComponentPanel: View {
     }
 
     private func stopReading() {
+        mailSources = nil
+        mailReads.reset()
         selectionRead?.cancel()
         selectionRead = nil
         pendingReads = []
@@ -555,7 +588,7 @@ struct ComponentPanel: View {
             if fields["incoming"] != nil { fields = fields.updating("incoming",.string("")) }
         }
         form.fields = fields
-        guard let page, let fileSources else { return }
+        guard mailSources == nil, let page, let fileSources else { return }
         let changed = fileSources.changed(from:previous,to:fields)
         guard !changed.isEmpty else { return }
         // Remove the old rows synchronously, including record references.
@@ -637,8 +670,11 @@ struct ComponentPanel: View {
             }
             standaloneWriter = inbox == nil ? client.standaloneWriter(loaded,binding:binding) : nil
             let account = inbox ?? standaloneWriter
+            let sources = account.map { InboxSources(page:loaded,account:$0) }
+            // The primary grant is resolved first. A denial may close the
+            // editor before any dependent reads are scheduled.
             let batch = try await PageReadBatch.load(loaded, fields: form.fields, files:files,
-                only:account?.allowedSources(loaded), invoke: { source in
+                only:sources?.visible(on:loaded,fields:form.fields).intersection(["inbox"]), invoke: { source in
                 let first = try await invoke(source,row:.null,readOnly:true)
                 if account != nil, source.fieldID == "inbox", first["data"]?.text("status") == "restricted" {
                     form.purge(source.fieldID,on:loaded,inbox:true)
@@ -664,22 +700,17 @@ struct ComponentPanel: View {
                 if !batch.data.isEmpty { metricLease = UUID() }
             }
             data = batch.data
-            if account != nil {
-                for id in ["folders","inbox"] {
-                    if let value = data[id], !["ok","empty","partial"].contains(value.text("status")) {
-                        data[id] = value.updating("items",.array([])).updating("next",nil)
-                        if id == "inbox" {
-                            clearReceived(revoke:true)
-                            form.result = nil
-                            contentPreview = nil
-                        }
-                    }
+            if let sources {
+                if let value = data["inbox"], !["ok","empty","partial"].contains(value.text("status")) {
+                    data["inbox"] = value.updating("items",.array([])).updating("next",nil)
+                    clearReceived(revoke:true)
+                    form.result = nil
+                    contentPreview = nil
                 }
-                if let notice = InboxAccount.notice(for:data["folders"]) {
-                    message = loaded.localize(loaded.sources.first { $0.fieldID == "folders" }?.fieldName ?? "") + " · " + notice
-                }
+                mailSources = sources
+                updateMailReads()
             }
-            offers = inbox == nil ? batch.offers : [:]
+            offers = account == nil ? batch.offers : [:]
             highlight = nil
             if let notice, pendingSelection == notice {
                 if let target, let result = data[target], notice.matches(result) {
@@ -725,8 +756,28 @@ struct ComponentPanel: View {
 
     private func invoke(_ action: ComponentJSON, row: ComponentJSON, readOnly: Bool,
                         readInput: ComponentJSON? = nil) async throws -> ComponentJSON {
+        var values = actionData
+        // A received attachment can be previewed without listing the host's
+        // files. Obtain the output directory only on the user's Save command.
+        if !readOnly, inbox != nil, InboxAttachmentAction.save.matches(action) {
+            guard let source = mailSources?.directory, let received,
+                  received.selected(form.fields,row:row) != nil,
+                  displayData["inbox"]?.items("items").contains(row) == true
+            else { throw ComponentPage.Invalid.missingValue }
+            if values["filelist"] == nil {
+                guard !visibleMailSources.contains("filelist") else { throw ComponentPage.Invalid.missingValue }
+                let submitted = form.fields
+                let response = try await invoke(source,row:.null,readOnly:true)
+                try Task.checkCancellation()
+                guard form.fields == submitted, self.received?.epoch == client.epoch,
+                      self.received?.selected(submitted,row:row) != nil else { throw CancellationError() }
+                guard response.text("status") == "ok", let directory = response["data"]?["directory"]?.stringValue,
+                      directory.utf8.count == 64 else { throw ComponentPage.Invalid.missingValue }
+                values["filelist"] = .object(["directory":.string(directory)])
+            }
+        }
         var input = try readOnly ? readInput ?? ComponentPage.parameters(action, state: form.fields, row: row)
-            : form.begin(action, row: row, data: data, page:page)
+            : form.begin(action, row: row, data: values, page:page)
         if let route = InboxAttachmentAction(rawValue:action.text("operation")),
            inbox != nil || client.nativeHostOperation(action,page:binding)?["execution"]?["capability"] == .string("service") {
             guard !readOnly, route.matches(action), let inbox, inbox.operations.contains(route.rawValue),
@@ -872,7 +923,7 @@ struct ComponentPanel: View {
                 if submitted == form.fields, epoch == client.epoch, client.bindings.contains(binding) {
                     if let editor = page?.editor, let action {
                         guard form.submittedFields == submitted, let output = response["data"] else { return }
-                        form.fields = try editor.applying(action.fieldID,output:output,to:submitted,data:data)
+                        form.fields = try editor.applying(action.fieldID,output:output,to:submitted,data:actionData)
                     }
                     form.result = response["data"]
                 }
