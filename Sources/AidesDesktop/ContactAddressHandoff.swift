@@ -1,0 +1,193 @@
+import AidesCore
+import SwiftUI
+
+struct ContactAddressHandoff: View {
+    let workspace: Workspace
+    let client: ComponentClient
+    let binding: ComponentJSON
+    let selection: ContactAddressSelection
+    @ViewState private var delivery: ContactDelivery?
+
+    var body: some View {
+        let choices = client.contactDestinations(from: binding)
+        Group {
+            if choices.isEmpty {
+                Text(L10n.text("In this Area, connect an Email view with local draft access or an Apple Calendar view with permission to add events."))
+                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Menu {
+                    ForEach(choices) { target in
+                        Button { choose(target) } label: {
+                            Label(title(target) + " · " + label(target),
+                                  systemImage: target.calendar == nil ? "envelope" : "calendar")
+                        }
+                    }
+                } label: {
+                    Label(L10n.text("Use selected email address…"), systemImage: "person.crop.circle.badge.checkmark")
+                }
+                .desktopSelectionControl()
+                .accessibilityIdentifier("contact-address-handoff")
+            }
+        }
+        .sheet(item: $delivery) { item in
+            ContactDeliverySheet(workspace: workspace, delivery: item, title: title(item.destination),
+                                 destination: label(item.destination))
+        }
+        .onChange(of: selection) {
+            delivery?.close()
+            delivery = nil
+        }
+        .onDisappear { delivery?.close() }
+    }
+
+    private func title(_ target: ContactDestination) -> String {
+        target.calendar == nil ? L10n.text("Email draft") : L10n.text("Calendar invitation preview")
+    }
+
+    private func label(_ target: ContactDestination) -> String {
+        let scope: String
+        switch target.purpose {
+        case .draft(let account):
+            scope = [client.accountLabel(account), target.link.text("entry"), workspace.deviceLabel(workspace.files.board.host)]
+                .joined(separator: " · ")
+        case .invitation(let device):
+            scope = [target.link["apple"]?.text("label") ?? "", workspace.deviceLabel(device)].joined(separator: " · ")
+        }
+        return [client.entryTitle(target.view), scope, String(target.link.fieldID.prefix(8)),
+                String(target.id.prefix(8))].joined(separator: " · ")
+    }
+
+    private func choose(_ target: ContactDestination) {
+        guard let session = ChatSession(workspace), target.current(client) else { return }
+        let origin = UUID(uuidString: target.sourceLink["apple"]?.text("device") ?? "")
+        let host = workspace.files.board.host
+        delivery = ContactDelivery(client: client, destination: target, selection: selection, online: { [workspace] in
+            ChatSession(workspace) == session && workspace.currentWorkspaceID == target.workspace &&
+                workspace.state.devices.contains { $0.id == origin } &&
+                (target.calendar.map { id in workspace.state.devices.contains { $0.id == id } } ??
+                    (host != nil && workspace.files.board.host == host))
+        }, discover: { [workspace] in
+            try await workspace.authenticated().post(["apple-devices"], body: AppleDiscovery(workspace: target.workspace))
+        })
+    }
+}
+
+struct ContactDeliverySheet: View {
+    let workspace: Workspace
+    let delivery: ContactDelivery
+    let title: String
+    let destination: String
+    @Environment(\.dismiss) private var dismiss
+    @ViewState private var subject = ""
+    @ViewState private var message = ""
+    @ViewState private var start = Date.now.addingTimeInterval(3600)
+    @ViewState private var end = Date.now.addingTimeInterval(7200)
+    @ViewState private var zone = TimeZone.current
+    @ViewState private var task: Task<Void, Never>?
+
+    private var calendar: Bool { delivery.destination.calendar != nil }
+
+    var body: some View {
+        VStack {
+            if delivery.current, let pending = delivery.waiting {
+                ComponentApprovalSheet(source: destination, summary: pending.text("summary"), detail: pending["review"],
+                                       devices: DecisionDevices.localReview(in: workspace)) { choice in
+                    task = Task { await delivery.decide(pending, allow: choice == true) }
+                }
+                .task { await delivery.pickup(pending) }
+            } else {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text(title).desktopUIFont(.headline)
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 12) {
+                            if delivery.current {
+                                Text(verbatim: destination).desktopUIFont(.callout).foregroundStyle(.secondary)
+                                if let outcome = delivery.outcome {
+                                    receipt(outcome)
+                                } else {
+                                    editor.disabled(delivery.busy)
+                                }
+                            } else {
+                                Text(L10n.text("Access changed. Check Activity and select the address again."))
+                                    .foregroundStyle(DesktopWarning())
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    Divider()
+                    HStack {
+                        Button(L10n.text("Close")) { dismiss() }.buttonStyle(.desktopFlat)
+                            .keyboardShortcut(.cancelAction).disabled(delivery.busy)
+                        Spacer()
+                        if delivery.busy {
+                            ProgressView().controlSize(.small)
+                        } else if delivery.current, delivery.outcome == nil {
+                            Button(calendar ? L10n.text("Preview invitation") : L10n.text("Review local draft")) {
+                                task = Task { await delivery.confirm(subject: subject, body: message) }
+                            }
+                            .buttonStyle(.desktopFlatProminent)
+                            .disabled(invalid)
+                            .accessibilityIdentifier("contact-confirm-address")
+                        }
+                    }
+                }
+                .padding(18)
+                .frame(minWidth: 390, idealWidth: 490, minHeight: 390, idealHeight: 450)
+            }
+        }
+        .desktopUIFont(.body)
+        .interactiveDismissDisabled()
+        .onDisappear {
+            task?.cancel()
+            delivery.close()
+        }
+    }
+
+    private var invalid: Bool {
+        if calendar { return subject.trimmed.isEmpty || end <= start || subject.utf8.count > 512 }
+        return subject.utf8.count > 998 || message.utf8.count > 16_384
+    }
+
+    @ViewBuilder private var editor: some View {
+        Text(verbatim: delivery.selection.expected).desktopContentFont()
+        Text(calendar
+             ? L10n.text("Preview only on this Mac. Nothing will be written to Calendar. No attendees will be added or invited.")
+             : L10n.text("Copy only this address into a new draft on the workspace host. Saving requires approval. Nothing will be uploaded to the mail provider or sent."))
+            .desktopUIFont(.callout).fixedSize(horizontal: false, vertical: true)
+        let field = calendar ? L10n.text("Event title") : L10n.text("Subject")
+        TextField(field, text: $subject).desktopInput().accessibilityLabel(field)
+        if calendar {
+            DatePicker(L10n.text("Starts at"), selection: $start).desktopSelectionControl().environment(\.timeZone, zone)
+            DatePicker(L10n.text("Ends at"), selection: $end).desktopSelectionControl().environment(\.timeZone, zone)
+            Text(verbatim: zone.identifier).desktopUIFont(.caption).foregroundStyle(.secondary)
+            if end <= start { Text(L10n.text("Choose an end time after the start.")).foregroundStyle(DesktopWarning()) }
+        } else {
+            Text(L10n.text("Message")).desktopUIFont(.callout)
+            TextEditor(text: $message).desktopContentFont().scrollContentBackground(.hidden)
+                .frame(minHeight: 95).desktopInput(.multiline).accessibilityLabel(L10n.text("Message"))
+        }
+        if subject.utf8.count > (calendar ? 512 : 998) || message.utf8.count > 16_384 {
+            Text(L10n.text("This request exceeds the size limit.")).foregroundStyle(DesktopWarning())
+        }
+    }
+
+    @ViewBuilder private func receipt(_ outcome: ContactDelivery.Outcome) -> some View {
+        switch outcome {
+        case .preview(let address):
+            Text(verbatim: subject).desktopUIFont(.headline)
+            Text(verbatim: address).desktopContentFont()
+            Text(start, format: .dateTime.year().month().day().hour().minute()).environment(\.timeZone, zone)
+            Text(end, format: .dateTime.year().month().day().hour().minute()).environment(\.timeZone, zone)
+            Text(verbatim: zone.identifier).desktopUIFont(.caption).foregroundStyle(.secondary)
+            Text(L10n.text("Preview only on this Mac. Nothing will be written to Calendar. No attendees will be added or invited."))
+        case .saved:
+            Label(L10n.text("Draft saved on the workspace host. Open local drafts in the selected Email view to continue. Nothing was sent."),
+                  systemImage: "checkmark.circle")
+        case .denied: Text(L10n.text("Permission denied."))
+        case .failed: Text(L10n.text("Could not complete the handoff. Check the connection and select the address again."))
+        case .unknown: Text(L10n.text("Stopped. Check Activity before retrying.")).foregroundStyle(DesktopWarning())
+        case .unavailable(let reason): Text(verbatim: reason).foregroundStyle(DesktopWarning())
+        }
+    }
+}

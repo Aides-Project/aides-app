@@ -1,0 +1,16 @@
+{
+  "In this Area, connect an Email view with local draft access or an Apple Calendar view with permission to add events.": "请在此领域连接允许保存本地草稿的邮件视图，或允许添加日程的 Apple 日历视图。",
+  "Use selected email address…": "使用所选邮箱地址…",
+  "Email draft": "邮件草稿",
+  "Calendar invitation preview": "日历邀请预览",
+  "Access changed. Check Activity and select the address again.": "访问权限已变化。请先查看活动记录，再重新选择邮箱地址。",
+  "Preview invitation": "预览邀请",
+  "Review local draft": "复核本地草稿",
+  "Preview only on this Mac. Nothing will be written to Calendar. No attendees will be added or invited.": "仅在这台 Mac 上预览。不会写入日历、添加参会人或发送邀请。",
+  "Copy only this address into a new draft on the workspace host. Saving requires approval. Nothing will be uploaded to the mail provider or sent.": "仅将这一个邮箱地址复制到工作区主机的新草稿中。保存前需审批。不会上传到邮件服务商或发送邮件。",
+  "Starts at": "开始时间",
+  "Ends at": "结束时间",
+  "Choose an end time after the start.": "结束时间须晚于开始时间。",
+  "Draft saved on the workspace host. Open local drafts in the selected Email view to continue. Nothing was sent.": "草稿已保存在工作区主机上。可在所选邮件视图的本地草稿中继续编辑。未发送邮件。",
+  "Could not complete the handoff. Check the connection and select the address again.": "未能完成交接。请检查连接，重新选择邮箱地址。"
+}
