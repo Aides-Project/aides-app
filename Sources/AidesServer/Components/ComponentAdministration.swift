@@ -188,7 +188,7 @@ extension ServerState {
                         "widgetRevision":.int(components.widgetRevision ?? 0),"activity":.bool(true),
                         "datasets":.array(sets),"connections":.array(connections),
                         "rules":.array(components.rules.values.filter { $0["binding"]?.uuid.map(configured.contains) == true }.compactMap { automationProjection($0,device:device) }),
-                        "copies":.array(copies),"documents":.array(projected)])
+                        "copies":.array(copies),"documents":.array(projected),"copyImportVersion":.int(1)])
     }
 
     func bindingInTime(_ id: UUID, now: Date = .now) -> Bool {
@@ -403,6 +403,9 @@ extension ServerState {
 
     mutating func editDataset(_ payload:CJ, in registry:ComponentRegistry) throws -> CJ {
         let action = try payload.field("action")
+        guard payload["project"] == nil,
+              payload["workspaceID"] == nil || (workspaceID != nil && payload["workspaceID"]?.uuid == workspaceID)
+        else { throw Abort(.forbidden) }
         if action == "createCollection" {
             let area = try payload.identifier("area")
             try requireArea(area)
@@ -431,22 +434,22 @@ extension ServerState {
                 set.records[key] = list
             }
             try set.validate()
-            for item in data["attachments"]?.list ?? [] {
-                let name = try item.field("name")
-                guard definition == ComponentDataset.documents, !name.contains("/"), !name.contains("\\"),
-                      let bytes = Data(base64Encoded:try item.field("content")), bytes.count <= 2097152,
-                      LocalImport.digest(bytes) == item["digest"]?.text else { throw Abort(.badRequest) }
-                let doc = LibraryDocument(binding:set.id,name:name,digest:LocalImport.digest(bytes),version:1)
-                _ = try Passage.parse(doc,bytes:bytes)
-                try LocalImport.makeDirectory(registry.file(doc.id).deletingLastPathComponent())
-                try bytes.write(to:registry.file(doc.id),options:.withoutOverwriting)
-                set.documentIDs.append(doc.id)
-                documents = (documents ?? []) + [doc]
+            if let attachments = data["attachments"] {
+                guard let items = attachments.arrayValue else { throw Abort(.badRequest) }
+                if !items.isEmpty {
+                    guard definition == ComponentDataset.documents else { throw Abort(.badRequest) }
+                    let batch = try DocumentCopies(items, target:set.id, version:1, restoring:true)
+                    try batch.write(to:registry)
+                    set.documentIDs = batch.documents.map(\.id)
+                    documents = (documents ?? []) + batch.documents
+                }
             }
             components.datasets[set.id] = set
         } else {
             let id = try payload.identifier("dataset")
             guard var set = components.datasets[id] else { throw Abort(.notFound) }
+            try requireArea(set.area)
+            guard payload["area"] == nil || payload["area"]?.uuid == set.area else { throw Abort(.forbidden) }
             guard set.copiesVerified != false else { throw Abort(.conflict) }
             switch action {
             case "copyDetail":
