@@ -143,6 +143,12 @@ struct IWorkBookmark: AppleBookmarkRecord {
               project == nil || project == call.project, installation == call.installation,
               component == call.component, actions.contains(call.operation),
               let route = AppleRoute.resolve(profile: call.profile, operation: call.operation) else { return false }
+        // Resolving a template token reads the application's template or
+        // theme catalog even for a create request. Blank creation needs no list.
+        if call.operation == "create", !actions.contains("templates") {
+            let field = call.profile == AutomationTarget.keynote.profile ? "theme" : "template"
+            if let choice = call.input[field], choice != .string("") { return false }
+        }
         return route.callers.contains(call.caller)
     }
 
