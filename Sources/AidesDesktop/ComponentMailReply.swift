@@ -199,7 +199,7 @@ private struct MailReplySheet: View {
                     ScrollView {
                         ComponentPanel(workspace:workspace,client:client,binding:draft.sender.binding,
                             alias:client.entryTitle(draft.sender.binding),label:client.pagePresentation(draft.sender.binding).label,
-                            inbox:nil,scroll:scroll,navigate:{ _ in false },continuedMail:draft)
+                            inbox:nil,scroll:scroll,navigate:{ _ in false },daySelection:.constant(nil),continuedMail:draft)
                             .environment(\.componentReference,nil).environment(\.recordOffer,nil)
                     }
                 }
