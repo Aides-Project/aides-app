@@ -125,20 +125,34 @@ private struct AccountContent {
                   let id = UUID(uuidString:String(scope.dropFirst(6).prefix(36))) else { return false }
             return connections.contains(id) && scope.hasPrefix("gmail/" + id.uuidString + "/")
         }
-        for (id,row) in mail.drafts where matches(row.scope) ||
-            MailStorage.originalPage(row.fields["source"]).map(pages.contains) == true {
-            drafts.insert(id)
+        for (id,row) in mail.drafts {
+            let reply = row.original.map { connections.contains($0.connection) || detached.contains($0.binding) }
+                ?? (MailStorage.originalPage(row.fields["source"]).map(pages.contains) == true)
+            if matches(row.scope) || reply { drafts.insert(id) }
         }
         for (id,row) in mail.remote where matches(row.scope) { references.insert(id) }
         for (id,row) in mail.submissions where matches(row.scope) { submissions.insert(id) }
+    }
+
+    private func restricted(_ settings: CJ, in state: ServerState) -> Bool {
+        guard let id = settings["connection"]?.uuid,
+              let declaration = state.components.connections[id]?["declaration"]?.stringValue else { return false }
+        return ["gmailagent","googledrive","googledriveagent"].contains(declaration)
     }
 
     func impact(in state: ServerState, removing: Bool) throws -> CJ {
         // A replacement with unchanged counts (e.g. an edited draft, or
         // another approval) must still invalidate the previous confirmation.
         var changes = [removing ? "remove" : "disconnect"]
-        var reviews = 0, checkpoints = 0
+        var reviews = 0, checkpoints = 0, selections = 0
         let data = state.components
+        for binding in bindings {
+            guard let settings = data.settings[binding], removing || restricted(settings,in:state),
+                  settings["resources"]?.list.isEmpty == false || settings["configuration"]?.objectValue?.isEmpty == false ||
+                  settings["fileGrants"]?.objectValue?.isEmpty == false || data.directories[binding] != nil else { continue }
+            selections += 1
+            changes.append("resources/" + binding.uuidString + "/" + (try TaskBasis.fingerprint(settings)))
+        }
         for id in connections { changes.append("connection/" + id.uuidString) }
         for id in drafts {
             changes.append("draft/" + id.uuidString + "/" + (data.mail?.drafts[id]?.revision.uuidString ?? ""))
@@ -158,7 +172,8 @@ private struct AccountContent {
         }
         return .object(["drafts":.int(drafts.count),"remoteReferences":.int(references.count),
                         "submissions":.int(submissions.count),"checkpoints":.int(checkpoints),
-                        "reviews":.int(reviews),"revision":.string(try TaskBasis.fingerprint(changes.sorted()))])
+                        "reviews":.int(reviews),"resourceSelections":.int(selections),
+                        "revision":.string(try TaskBasis.fingerprint(changes.sorted()))])
     }
 
     func erase(in state: inout ServerState) {
@@ -168,10 +183,8 @@ private struct AccountContent {
         for id in submissions { state.components.mail?.submissions[id] = nil }
         for id in connections { state.components.syncThrottle?[id] = nil }
         for binding in bindings {
-            guard let id = state.components.settings[binding]?["connection"]?.uuid,
-                  let declaration = state.components.connections[id]?["declaration"]?.stringValue,
-                  ["gmailagent","googledrive","googledriveagent"].contains(declaration),
-                  let fields = state.components.settings[binding]?.objectValue else { continue }
+            guard let settings = state.components.settings[binding], restricted(settings,in:state),
+                  let fields = settings.objectValue else { continue }
             // These grants require new selections. Keep only the link and
             // operation allowlist, never a provider file ID or derived index.
             state.components.settings[binding] = .object(fields.filter { ["connection","operations"].contains($0.key) })
