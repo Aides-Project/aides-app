@@ -2,10 +2,14 @@ import AidesCore
 import Foundation
 
 /// Approval input, human-readable details and agent evidence are ephemeral.
-/// Human Drive operations reuse the same installation/device-bound
+/// Drive views and local mail drafts reuse the same installation/device-bound
 /// approval, without acquiring Apple capabilities or using the Apple broker.
 /// A restart or expiry cannot recreate a user's decision or replay the action.
 struct AppleReview: Sendable {
+    static func isPrivate(_ row: CJ) -> Bool {
+        row["apple"] == .bool(true) || row["driveView"] == .bool(true) || row["draftView"] == .bool(true)
+    }
+
     static let mapReceipt = CJ.object(["status":.string("Completed. View the temporary Apple Maps card in task operation details.")])
     let fields: [String:CJ]
     let expires: Date
@@ -31,6 +35,23 @@ struct AppleReview: Sendable {
 
 extension ServerState {
     private func appleReviewPin(_ row: CJ) throws -> String {
+        if row["draftView"] == .bool(true) {
+            // Legacy mail installations do not require Apple provenance.
+            // The existing page grant pins the host, package, account and
+            // both binding generations even for a local-only workspace.
+            guard let pageID = row["page"]?.uuid, let origin = row["device"]?.uuid,
+                  let digest = row["digest"]?.stringValue, let hostGrant = row["hostGrant"]?.stringValue,
+                  row["operation"] == .string("localdraft"), row["source"] == .string("view"),
+                  row["executionDevice"]?.uuid == devices?.host else { throw ComponentAdapterError.denied }
+            try requirePairedDevice(origin)
+            if let host = devices?.host { try requirePairedDevice(host) }
+            let page = try activeBinding(pageID)
+            let connector = try pageConnector(page)
+            let grant = try pageGrant(page, connector)
+            guard row["binding"] == .id(connector.id), row["pageGrant"] == .string(grant)
+            else { throw ComponentAdapterError.denied }
+            return try TaskBasis.fingerprint([origin.uuidString, digest, hostGrant, grant])
+        }
         guard let workspaceID, let device = row["device"]?.uuid, let target = row["executionDevice"]?.uuid,
               let bindingID = row["binding"]?.uuid, let grant = row["hostGrant"]?.stringValue,
               let digest = row["digest"]?.stringValue, let operation = row["operation"]?.stringValue,
@@ -68,7 +89,7 @@ extension ServerState {
     }
 
     func appleReview(_ row: CJ, id: UUID) -> CJ {
-        guard row["apple"] == .bool(true) || row["driveView"] == .bool(true), let review = context.appleReviews[id],
+        guard AppleReview.isPrivate(row), let review = context.appleReviews[id],
               review.expires > .now, review.pin == (try? appleReviewPin(row)),
               var fields = row.objectValue else { return row }
         if row["status"] == .string("waiting") {
@@ -109,7 +130,7 @@ extension ServerState {
     mutating func pruneAppleReviews(restarting: Bool = false, expiring: UUID? = nil) {
         let keys = restarting ? Array(components.receipts.keys) : Array(context.appleReviews.keys)
         for key in keys {
-            guard let row = components.receipts[key], row["apple"] == .bool(true) || row["driveView"] == .bool(true),
+            guard let row = components.receipts[key], AppleReview.isPrivate(row),
                   var fields = row.objectValue else {
                 context.appleReviews[key] = nil
                 continue

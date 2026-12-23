@@ -6,7 +6,7 @@ import Foundation
 import Synchronization
 import Testing
 
-/// Run once per process with --no-parallel, AIDES_SCALE_PACKAGES=0, 10 or 30
+/// Run once per process with --no-parallel, AIDES_SCALE_PACKAGES=0, 10, 30 or 38
 /// and AIDES_SCALE_MIRROR pointing at the local signed v2 test mirror.
 /// All catalog and package requests must finish within that fixture.
 @Suite(.enabled(if: ProcessInfo.processInfo.environment["AIDES_SCALE_PACKAGES"] != nil))
@@ -119,7 +119,7 @@ struct InstalledScaleTests {
     @Test func signedCatalogCost() async throws {
         let env = ProcessInfo.processInfo.environment
         let count = try #require(env["AIDES_SCALE_PACKAGES"].flatMap(Int.init))
-        try #require([0, 10, 30].contains(count))
+        try #require([0, 10, 30, 38].contains(count))
         let root = URL(fileURLWithPath: try #require(env["AIDES_SCALE_MIRROR"]))
         let keys = try JSONDecoder().decode([String:String].self, from: Data(contentsOf: root.appending(path:"test-keyring.json")))
         let requests = Mutex([String]())

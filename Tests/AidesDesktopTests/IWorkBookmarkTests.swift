@@ -30,6 +30,38 @@ extension FileDeviceSample {
 
 @MainActor
 struct IWorkBookmarkTests {
+    @Test func createOnlyCannotEnumerateTemplatesOrThemesViaCreate() async throws {
+        for target in [AutomationTarget.pages, .numbers, .keynote] {
+            let field = target == .keynote ? "theme" : "template"
+            for actions in [["create"], ["create", "templates"]] {
+                let sample = FileDeviceSample()
+                try sample.setup()
+                defer { sample.cleanup() }
+                let access = try IWorkAccess(vault: sample.vault(), protected: { [] })
+                let choice = IWorkChoice(document: nil, image: nil, folder: sample.root)
+                let grant = try await IWorkBookmark.create(choice, request: sample.sourceRequest(target, actions: actions),
+                                                           target: target, access: access)
+                for caller in ["view", "agent"] {
+                    func create(_ token: String?) -> AppleInvocation {
+                        var input: [String: ComponentJSON] = ["name": .string("New." + (target.nativeExtension ?? ""))]
+                        if let token { input[field] = .string(token) }
+                        return sample.work("create", grant.grant.resource.uuidString, profile: target.profile,
+                                           caller: caller, input: .object(input))
+                    }
+                    #expect(grant.permits(create(nil)))
+                    #expect(grant.permits(create("")))
+                    #expect(grant.permits(create("1.template")) == actions.contains("templates"))
+                    if !actions.contains("templates") {
+                        let call = create("1.template")
+                        await #expect(throws: AppleFailure.revoked) {
+                            _ = try await access.vault.load(call, as: IWorkBookmark.self)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     @Test func sameDeviceReopensAndRevocationRemovesOnlyThisGrant() async throws {
         let sample = FileDeviceSample()
         try sample.setup()

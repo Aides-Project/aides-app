@@ -26,6 +26,31 @@ struct WeatherDisplayTests {
         #expect(throws: WeatherDisplay.Failure.self) { try WeatherDisplay(extended, now: WeatherFixture.now) }
     }
 
+    @Test func rejectMismatchedLocalOffsetsAndOutOfRangeReadings() throws {
+        let data = try WeatherFixture.report().value(cached: false)
+        // Same instants as the original report, but not the selected location's time zone.
+        let invalid: [String:ComponentJSON] = [
+            "fetchedAt":.string("2026-11-01T05:00:00Z"), "expiresAt":.string("2026-11-01T05:05:00Z"),
+            "uv":.number(-1), "wind":.number(-1), "visibility":.number(-1), "rainRate":.number(-1),
+            "direction":.number(361), "humidity":.number(101)
+        ]
+        for (key, value) in invalid {
+            #expect(throws: WeatherDisplay.Failure.invalid) {
+                try WeatherDisplay(data.updating(key, value), now: WeatherFixture.now)
+            }
+        }
+        let day = try #require(data.items("daily").first)
+        let invalidDate = data.updating("daily", .array([day.updating("day", .string("2026-02-29"))]))
+        #expect(throws: WeatherDisplay.Failure.invalid) { try WeatherDisplay(invalidDate, now: WeatherFixture.now) }
+        for group in ["hourly", "daily"] {
+            let row = try #require(data.items(group).first)
+            for key in ["uv", "wind", "chance", "direction"] {
+                let bad = data.updating(group,.array([row.updating(key,.number(-1))]))
+                #expect(throws: WeatherDisplay.Failure.invalid) { try WeatherDisplay(bad, now: WeatherFixture.now) }
+            }
+        }
+    }
+
     @Test func rejectEntireReportOnBrokenAttributionOrAlert() throws {
         let data = try WeatherFixture.report().value(cached: false)
         let credit = try #require(data["attribution"])

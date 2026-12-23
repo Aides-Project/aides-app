@@ -130,16 +130,22 @@ final class ApplePhotosAdapter: NSObject, AppleServiceAdapter {
             let access = try roots.photosAccess(request.invocation)
             try await request.check()
             let grant = try await access.vault.load(request.invocation, as: PhotosGrant.self)
-            _ = try access.protected()
-            try await request.check()
-            let output = try await perform(operation, grant: grant, access: access, request: request)
             do {
-                try await request.check()
                 _ = try access.protected()
-            } catch {
-                throw request.invocation.mutation && request.invocation.operation != "pick" ? AppleFailure.unknown : error
+                try await request.check()
+                let output = try await perform(operation, grant: grant, access: access, request: request)
+                do {
+                    try await request.check()
+                    _ = try access.protected()
+                } catch {
+                    throw request.invocation.mutation && request.invocation.operation != "pick" ? AppleFailure.unknown : error
+                }
+                return output
+            } catch AppleFailure.revoked {
+                // Restoration before the next capability probe must not revive old selections.
+                tickets = tickets.filter { $0.value.grant != grant.grant }
+                throw AppleFailure.revoked
             }
-            return output
         } catch let failure as AppleFailure { throw failure }
         catch is CancellationError { throw AppleFailure.cancelled }
         catch { throw AppleFailure.unavailable }
@@ -186,16 +192,17 @@ final class ApplePhotosAdapter: NSObject, AppleServiceAdapter {
         case .save(let ref):
             let item = try resolve(ref, grant, call)
             guard let image = item.image, item.asset == nil else { throw AppleFailure.unauthorized }
-            let status = try await library.commit(.save(image), request: request)
+            // A lost receipt must never leave a second usable import.
             tickets[ref.id] = nil
+            let status = try await library.commit(.save(image), request: item.limiting(request))
             return .object(["status": .string(status)])
         case .add(let ref), .remove(let ref):
             let item = try resolve(ref, grant, call)
             guard let asset = item.asset, let album = grant.album else { throw AppleFailure.unauthorized }
             let target = call.operation == "addtoalbum" ? grant.destination : nil
             guard (target != nil) == (call.operation == "addtoalbum") else { throw AppleFailure.revoked }
-            let status = try await library.commit(.membership(album, asset, destination: target), request: request)
             tickets[ref.id] = nil
+            let status = try await library.commit(.membership(album, asset, destination: target), request: item.limiting(request))
             return .object(["status": .string(status)])
         case .get(let ref, let mode):
             let item = try resolve(ref, grant, call)
@@ -209,8 +216,9 @@ final class ApplePhotosAdapter: NSObject, AppleServiceAdapter {
         case .export(let ref, let name):
             let item = try resolve(ref, grant, call)
             guard let image = try await read(item, grant: grant) else { throw AppleFailure.offline }
-            try await PhotosFiles.save(image, name: name, grant: grant, access: access, request: request) {
-                try await self.validate(ref, grant, request)
+            let limited = item.limiting(request)
+            try await PhotosFiles.save(image, name: name, grant: grant, access: access, request: limited) {
+                try await self.validate(ref, grant, limited)
             }
             return .object(["status": .string("verified"), "name": .string(name)])
         }

@@ -184,6 +184,13 @@ struct PhotosTicket: Sendable {
               ref.id == id, ref.version == version, expires > now else { throw AppleFailure.conflict }
     }
 
+    /// A separate approval or a slow file coordinator cannot extend a selection.
+    func limiting(_ request: AppleServiceRequest) -> AppleServiceRequest {
+        .init(invocation: request.invocation, expires: min(expires, request.expires)) {
+            try await request.check()
+        }
+    }
+
     func output(status: String, vision: Bool, extra: [String: ComponentJSON] = [:]) -> ComponentJSON {
         var result = extra
         result["id"] = .string(id.uuidString)

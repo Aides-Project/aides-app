@@ -77,13 +77,16 @@ struct NumbersFormula: Sendable {
         references = parser.references
     }
 
-    func matches(_ raw: String) -> Bool {
+    static func normalizedOperators(_ raw: String) -> String {
         // Numbers may substitute mathematical glyphs for operator keys.
-        let normalized = raw.replacingOccurrences(of: "×", with: "*")
+        raw.replacingOccurrences(of: "×", with: "*")
             .replacingOccurrences(of: "÷", with: "/").replacingOccurrences(of: "−", with: "-")
             .replacingOccurrences(of: "≤", with: "<=").replacingOccurrences(of: "≥", with: ">=")
             .replacingOccurrences(of: "≠", with: "<>")
-        return normalized.uppercased().filter { !$0.isWhitespace } == expression.uppercased().filter { !$0.isWhitespace }
+    }
+
+    func matches(_ raw: String) -> Bool {
+        Self.normalizedOperators(raw).uppercased().filter { !$0.isWhitespace } == expression.uppercased().filter { !$0.isWhitespace }
     }
 }
 

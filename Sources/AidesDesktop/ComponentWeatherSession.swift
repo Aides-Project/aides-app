@@ -128,20 +128,29 @@ struct WeatherDisplay {
             guard let date = format.date(from: value) else { return false }
             return format.string(from: date) == value
         }
+        let dayFormat = ISO8601DateFormatter()
+        dayFormat.formatOptions = [.withFullDate]
+        func calendarDay(_ value: String) -> Bool {
+            guard let day = dayFormat.date(from: value) else { return false }
+            return dayFormat.string(from: day) == value
+        }
         func measures(_ row: ComponentJSON, _ keys: [String]) -> Bool {
             guard !row.text("condition").trimmed.isEmpty else { return false }
             for key in keys + ["uv","wind","direction"] {
                 guard case let .number(number) = row[key], number.isFinite, abs(number) < 1e9 else { return false }
                 if ["chance","humidity"].contains(key), !(0...100).contains(number) { return false }
+                if ["uv","wind","visibility","rainRate"].contains(key), number < 0 { return false }
+                if key == "direction", !(0...360).contains(number) { return false }
             }
             return true
         }
         let observation = ["temp","feels","humidity","visibility"]
-        guard timestamp(data.text("time")), timestamp(data.text("updatedAt")),
+        guard timestamp(data.text("fetchedAt")), timestamp(data.text("expiresAt")),
+              timestamp(data.text("time")), timestamp(data.text("updatedAt")),
               measures(data, observation + ["rainRate"]),
               hourly.allSatisfy({ timestamp($0.text("time")) && measures($0, observation + ["chance"]) }),
               daily.allSatisfy({ day in
-                  day.text("day").wholeMatch(of: /[0-9]{4}-[0-9]{2}-[0-9]{2}/) != nil &&
+                  calendarDay(day.text("day")) &&
                   measures(day, ["low","high","chance"]) &&
                   ["sunrise","sunset"].allSatisfy { day[$0] == nil || timestamp(day.text($0)) }
               }) else { throw Failure.invalid }
