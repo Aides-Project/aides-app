@@ -6,7 +6,7 @@ import Foundation
 import Testing
 @testable import AidesServer
 
-private enum VercelTestAdapter: ServiceAdapter {
+enum VercelTestAdapter: ServiceAdapter {
     // Fixture-only token, installed directly into a disposable host vault.
     static let routes = VercelService.readRoutes.map { route in
         ServiceRoute(profile: route.profile, operation: route.operation, action: route.action,
