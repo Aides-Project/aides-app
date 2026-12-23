@@ -838,7 +838,12 @@ struct TurnSession: Sendable {
     }
 
     func evidence() throws -> VerifiedEvidence {
-        try VerifiedEvidence(request, consulted: consulted, operations: checked)
+        // continueActions always recovers private Drive evidence from the
+        // live grant. No content-derived point belongs in a disk checkpoint.
+        let drive = Set(catalog.operations.compactMap { $0.binding.entry == DriveUse.agent ? $0.binding.id : nil })
+        return try VerifiedEvidence(request, consulted: consulted, operations: checked.filter {
+            $0.target.map { !drive.contains($0.id) } ?? true
+        })
     }
 }
 
@@ -1024,9 +1029,15 @@ extension TurnSession {
                   row["requestDigest"]?.text == (try fresh.actionStamp(request)),
                   let key = row["actionKey"]?.text, let binding = row["binding"]?.uuid,
                   let action = catalog.operations.first(where: { $0.binding.id == binding && $0.id == row["operation"]?.text }),
-                  let evidence = row["evidence"], let digest = row["resultDigest"]?.stringValue else {
-                throw UnconfirmedEffect()
-            }
+                  let evidence = row["evidence"] else { throw UnconfirmedEffect() }
+            let digest: String
+            if action.binding.entry == DriveUse.agent {
+                guard let turn = fresh.context.mail[request.taskID], turn.driveUse != nil, turn.binding == binding,
+                      turn.active(request.taskID,in:fresh), turn.evidence[id] == evidence else { throw CheckpointError() }
+                digest = try TaskBasis.fingerprint(evidence)
+            } else if let saved = row["resultDigest"]?.stringValue {
+                digest = saved
+            } else { throw UnconfirmedEffect() }
             if let execution = action.descriptor["execution"], ContentUse.privateTurn(execution) {
                 if DriveUse.matches(execution) {
                     guard local, fresh.context.mail[request.taskID]?.driveUse != nil else { throw CheckpointError() }

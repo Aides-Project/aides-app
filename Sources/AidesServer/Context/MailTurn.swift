@@ -13,6 +13,7 @@ struct MailTurn: Sendable {
     var gmailSubmission: UUID?
     let stamp: String
     let expires: Date
+    let deadline = ContinuousClock.now + .seconds(900)
     let installationGeneration: UUID?
     var pending = [UUID:[String:CJ]]()
     var evidence = [UUID:CJ]()
@@ -30,7 +31,7 @@ struct MailTurn: Sendable {
     }
 
     func active(_ task: UUID, in state: ServerState) -> Bool {
-        guard expires > Date.now, let pin = state.context.requests[task], let basis = pin.basis,
+        guard expires > Date.now, deadline > .now, let pin = state.context.requests[task], let basis = pin.basis,
               let binding = try? state.activeBinding(binding), let package = state.installed?[binding.component],
               let settings = state.components.settings[binding.id],
               let run = state.runs.first(where: { $0.id == task }),

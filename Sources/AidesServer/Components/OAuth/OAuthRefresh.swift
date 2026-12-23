@@ -58,15 +58,16 @@ extension OAuthCoordinator {
     private func invalidate(_ account: HostAccount, lease: UUID, version: UUID, vault: HostAccountVault,
                             store: StateStore<ServerState>, retired: Bool) async {
         do {
-            let operations = try await store.update { state in
+            let (operations, cleanup) = try await store.update { state in
                 guard try state.connectionLease(account.id) == lease,
                       state.components.connections[account.id] == (try CJ.encoding(account)),
                       try vault.read(account).version == version else { throw ComponentAdapterError.conflict }
                 try state.editContext(state.contextRevision ?? 0,device:account.owner)
-                return try state.requireReauthorization(account.id,retired:retired)
+                let operations = try state.requireReauthorization(account.id,retired:retired)
+                return (operations,retired ? try state.journalRevokedDrive(account) : nil)
             }
             await ServiceApprovals.shared.invalidate(store,operations:operations)
-            if retired { try vault.remove(account.generation) }
+            if retired { try await vault.removeRevoked(account,cleanup:cleanup,store:store) }
         } catch { /* A lost lease cannot change the replacement or disconnected grant. */ }
     }
 

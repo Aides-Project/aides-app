@@ -5,6 +5,7 @@ extension ServerState {
     private func recoveryIssue(_ choice: AccountRecovery.Choice, prior: HostAccount,
                                account: HostAccount) -> String? {
         guard choice.enabled else { return "disabled" }
+        if account.declaration == DriveUse.view { return "resource" }
         guard let binding = bindings?.first(where:{ $0.id == choice.id }),
               binding.kind == .connector, binding.component == account.installation.uuidString,
               binding.entry == account.entry, choice.matches(binding,state:self), bindingInTime(binding.id),
@@ -67,7 +68,8 @@ extension ServerState {
         let prior = try HostAccount.decode(recovery.row)
         guard trusted, let row = components.connections[id], let account = try? HostAccount.decode(row),
               account.id == id, account.id == prior.id, account.generation == recovery.replacement,
-              account.subject.utf8.elementsEqual(prior.subject.utf8), account.method == "oauth",
+              AccountRecovery.sameSubject(prior,account,proof:accounts.identities[link.account]?.proof),
+              account.method == "oauth",
               account.installation == prior.installation, account.entry == prior.entry,
               account.declaration == prior.declaration, account.origin == prior.origin,
               account.owner == prior.owner, account.workspace == prior.workspace,

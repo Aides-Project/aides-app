@@ -28,6 +28,10 @@ extension ServerState {
         if retired {
             try captureAccountRecovery(id)
             retireAccount(id)
+        } else if let row = components.connections[id], DriveUse.matches(.null,account:row) {
+            // Uncertain rotation: keep the secret solely for withdrawal.
+            // No provider-derived selections may remain usable or recoverable.
+            purgeConnectionContent([id])
         }
         return operations
     }
@@ -91,7 +95,7 @@ struct AccountReauthorization: Sendable {
               try !live || AccountRecovery(prior.id,state:state).choices == bindings
         else { throw ComponentAdapterError.conflict }
         guard verified == proof, account.id == prior.id, account.generation != prior.generation,
-              account.subject.utf8.elementsEqual(prior.subject.utf8), account.method == "oauth",
+              AccountRecovery.sameSubject(prior,account,proof:proof), account.method == "oauth",
               account.workspace == prior.workspace, account.owner == prior.owner,
               account.installation == prior.installation, account.entry == prior.entry,
               account.declaration == prior.declaration, account.origin == prior.origin,
