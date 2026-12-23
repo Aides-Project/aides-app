@@ -80,7 +80,13 @@ struct GoogleDriveWorkspaceTests {
             resource:"Folder",installation:installation.uuidString,area:area,entry:"googledrive",binding:nil)
         let token = UUID()
         try JSONEncoder().encode(grant).write(to:client.gateway.registry.data.appending(path:token.uuidString + ".file-grant"))
-        raw["fileTokens"] = .object(["output":.id(token)])
+        let upload = peer.root.appending(path:"new.txt")
+        try Data("local".utf8).write(to:upload)
+        let file = try ComponentFileGrant(pin:ComponentFilePin.choose(upload,directory:false),actions:["list","read"],
+            resource:"Folder",installation:installation.uuidString,area:area,entry:"googledrive",binding:nil)
+        let chosen = UUID()
+        try JSONEncoder().encode(file).write(to:client.gateway.registry.data.appending(path:chosen.uuidString + ".file-grant"))
+        raw["fileTokens"] = .object(["output":.id(token),"source":.id(chosen)])
         _ = try await f.manage("bind",["binding":.object(raw)],as:owner)
         let source = try #require(await service.store.snapshot().bindings?.last)
         let view = CJ.object(["installation":.id(installation),"area":.id(area),"kind":.string("view"),
@@ -105,7 +111,15 @@ struct GoogleDriveWorkspaceTests {
         #expect(results["canAdd"] == .bool(true))
         let doc = try #require(results["items"]?.list.first { $0["id"] == .string("Doc") })
         #expect(doc["size"] == nil && doc["exportFormats"] == .array([.string("pdf")]))
-        let local = try #require(try await call("list",["limit":.int(50),"offset":.int(0)])["data"]?["directory"])
+        let listing = try #require(try await call("list",["limit":.int(50),"offset":.int(0)])["data"])
+        let local = try #require(listing["directory"])
+        let handle = try #require(listing["items"]?.list.first?["handle"])
+        let digest = try #require(try await call("read",["handle":handle])["data"]?["digest"])
+        let uploadArgs: [String:CJ] = ["resource":.string("Folder"),"folderVersion":try #require(results["version"]),
+                                      "handle":handle,"name":.string("new.txt"),"digest":digest]
+        let created = try await approve("upload",uploadArgs)
+        #expect(created["status"] == .string("verified") && created["digest"] == digest)
+        await #expect(throws:(any Error).self) { try await approve("upload",uploadArgs) }
         var args = ["resource":CJ.string("Folder"),"id":.string("Doc"),"version":try #require(doc["version"]),
                     "name":.string("Minutes.pdf"),"format":.string("pdf"),"directory":local]
         let exported = try await approve("export",args)
@@ -119,6 +133,9 @@ struct GoogleDriveWorkspaceTests {
         args["name"] = .string("file.txt")
         #expect(try await approve("download",args)["items"]?.list.first?["status"] == .string("ok"))
         #expect(try Data(contentsOf:output.appending(path:"file.txt")) == Data("hello".utf8))
+        try peer.scenario("drive-changed")
+        let stale = ["id":CJ.string("Blob"),"version":try #require(blob["version"])]
+        await #expect(throws:(any Error).self) { try await approve("details",stale) }
         try peer.scenario("drive-limited")
         #expect(try await call("browse")["data"]?["status"] == .string("rateLimited"))
         try peer.scenario("drive-private")
@@ -129,6 +146,10 @@ struct GoogleDriveWorkspaceTests {
         await #expect(throws:(any Error).self) { try await call("browse") }
         await #expect(throws:(any Error).self) { try await f.manage("googleDriveChoices",request,as:remote) }
         #expect(try Data(contentsOf:output.appending(path:"file.txt")) == Data("hello".utf8))
+        let state = await service.store.snapshot()
+        #expect(!state.context.driveChoices.values.contains { $0.connection == connection })
+        let receipts = String(decoding:try JSONEncoder().encode(state.components.receipts),as:UTF8.self)
+        #expect(!receipts.contains("Minutes.pdf") && !receipts.contains("new.txt") && !receipts.contains("file.txt"))
     }
 
     private func copy(_ client: Client) async throws {
