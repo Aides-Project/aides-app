@@ -3,6 +3,33 @@ import AppKit
 import SwiftUI
 import UserNotifications
 
+/// Only the receiving Mac interacts with macOS. On older servers do not send
+/// probes they could mistake for a claim of another pending reminder.
+@MainActor
+struct RecordNotificationSession {
+    let workspace: UUID
+    let client: ComponentClient
+    let remote: Bool
+
+    func poll(_ permission: String) async throws -> ComponentJSON {
+        var payload: ComponentClient.Payload = ["workspace":.string(workspace.uuidString)]
+        if remote { payload["permission"] = .string(permission) }
+        let result = try await client.request("notices",payload)
+        if remote && result.flag("permissionChanged") {
+            // Permission telemetry must not lose an already claimed notice.
+            _ = try? await client.request("noticePermission",payload)
+        }
+        return result
+    }
+
+    func canDeliver(_ event: String) async throws -> Bool {
+        guard remote else { return true }
+        let response = try await client.request("notices",["workspace":.string(workspace.uuidString),
+            "permission":.string("authorized"),"confirm":.string(event)])
+        return response.flag("confirmed")
+    }
+}
+
 @MainActor
 final class RecordNotifications: NSObject, UNUserNotificationCenterDelegate {
     static let shared = RecordNotifications()
@@ -32,15 +59,36 @@ final class RecordNotifications: NSObject, UNUserNotificationCenterDelegate {
         [.banner,.sound]
     }
 
+    private func permission(_ center: UNUserNotificationCenter?) async -> String {
+        guard let center else { return "unavailable" }
+        switch await center.notificationSettings().authorizationStatus {
+        case .authorized: return "authorized"
+        case .denied: return "denied"
+        case .notDetermined: return "notDetermined"
+        default: return "unavailable"
+        }
+    }
+
     func run(_ workspace:Workspace) async {
         guard !workspace.isPreview, workspace.isConnected, let id = workspace.currentWorkspaceID,
               let device = workspace.deviceID else { return }
         let client = ComponentClient(workspace:workspace,area:nil)
         let prefix = "record.\(id).\(device)."
         let center = center
+        var session: RecordNotificationSession?
+        var requested = false
         while !Task.isCancelled && workspace.currentWorkspaceID == id && workspace.deviceID == device {
             do {
-                let response = try await client.request("notices",["workspace":.string(id.uuidString)])
+                if session == nil {
+                    let supports = try await client.request("revision").flag("remoteNotifications")
+                    session = RecordNotificationSession(workspace:id,client:client,remote:supports)
+                }
+                guard let session else { return }
+                let revision = workspace.state.revision
+                let access = await permission(center)
+                let response = try await session.poll(access)
+                try Task.checkCancellation()
+                guard workspace.currentWorkspaceID == id, workspace.deviceID == device, workspace.isConnected else { return }
                 let active = Set(response.strings("active").map { prefix + $0 })
                 if let center {
                     let old = await center.deliveredNotifications().map(\.request.identifier).filter {
@@ -48,11 +96,17 @@ final class RecordNotifications: NSObject, UNUserNotificationCenterDelegate {
                     }
                     center.removeDeliveredNotifications(withIdentifiers:old)
                 }
+                if session.remote, response.flag("subscribed"), access == "notDetermined", !requested {
+                    requested = true
+                    await authorize()
+                    continue
+                }
                 for item in response.items("items") {
                     try Task.checkCancellation()
                     let event = item.text("event")
                     var status = "denied"
-                    if let center, await center.notificationSettings().authorizationStatus == .authorized,
+                    if let center, await permission(center) == "authorized",
+                       try await session.canDeliver(event), !Task.isCancelled, workspace.isConnected,
                        workspace.currentWorkspaceID == id, workspace.deviceID == device {
                         let content = UNMutableNotificationContent()
                         content.title = "Aides"
@@ -66,7 +120,16 @@ final class RecordNotifications: NSObject, UNUserNotificationCenterDelegate {
                     _ = try await client.request("noticeReceipt",["workspace":.string(id.uuidString),
                         "event":.string(event),"status":.string(status)])
                 }
-                if !response.flag("subscribed") { return }
+                if !response.flag("subscribed") {
+                    guard session.remote else { return }
+                    // A different device can now subscribe this Mac. Reuse the
+                    // workspace revision stream instead of polling an idle server.
+                    while !Task.isCancelled && workspace.state.revision == revision &&
+                          workspace.currentWorkspaceID == id && workspace.deviceID == device && workspace.isConnected {
+                        try await Task.sleep(for:.seconds(3))
+                    }
+                    continue
+                }
             } catch is CancellationError { return }
             catch { if !workspace.isConnected { return } }
             try? await Task.sleep(for:.seconds(15))
