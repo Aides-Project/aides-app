@@ -292,18 +292,7 @@ final class TranslationSession {
         stopping = true
         if let waiting { decide(waiting,allow:false) }
         if let active = appleRunning {
-            cancellation = Task {
-                guard client.epoch == epoch, client.bindings.contains(binding) else { return }
-                let response = try? await client.pageRequest("approve", binding: binding, fields: [
-                    "cancel": .bool(true), "approval": active.id, "appleOperation": .string(active.operation)
-                ])
-                guard current else { return }
-                if response?.text("status") == "cancelled" {
-                    message = L10n.text("Cancelled")
-                } else {
-                    message = response?.appleGatewayNotice ?? L10n.text("Stopped. Check Activity before retrying.")
-                }
-            }
+            cancellation = Task { await stopApple(active.operation, id: active.id) }
         } else if let running {
             // Do not cancel the transport in place of revoking a dispatched task.
             Task {
@@ -313,6 +302,34 @@ final class TranslationSession {
                     guard ["denied","cancelled"].contains(response.text("status")) else { self.unconfirmed(); return }
                 } catch { self.unconfirmed() }
             }
+        }
+    }
+
+    private func stopApple(_ operation: String, id: ComponentJSON) async {
+        guard client.epoch == epoch, client.bindings.contains(binding) else { return }
+        let response = try? await client.pageRequest("approve", binding: binding, fields: [
+            "cancel": .bool(true), "approval": id, "appleOperation": .string(operation)
+        ])
+        guard current else { return }
+        if response?.text("status") == "cancelled" {
+            message = L10n.text("Cancelled")
+        } else {
+            message = response?.appleGatewayNotice ?? L10n.text("Stopped. Check Activity before retrying.")
+        }
+    }
+
+    private func decline(_ id: ComponentJSON, download: Bool) async throws {
+        do {
+            let response = try await approve(id, false)
+            guard !download || ["denied", "cancelled"].contains(response.text("status")) else {
+                throw ServerError.invalidResponse
+            }
+            if current, !stopping { message = L10n.text("Permission denied.") }
+        } catch {
+            // Another device may have approved while the sheet was closing.
+            // Interrupt only this request. Never retry or send a new approval.
+            guard download else { throw error }
+            await stopApple("download", id: id)
         }
     }
 
@@ -386,7 +403,7 @@ final class TranslationSession {
             "source":.string(operation),"operation":.string(operation),"readOnly":.bool(false),
             "requestID":id,"input":input
         ])
-        if apple, current, !stopping, let notice = response.appleGatewayNotice {
+        if download, current, !stopping, let notice = response.appleGatewayNotice {
             message = notice
             throw CancellationError()
         }
@@ -394,7 +411,7 @@ final class TranslationSession {
             guard response.text("status") == "waiting", response["approval"] == id,
                   !response.text("summary").isEmpty else { throw ServerError.invalidResponse }
             if !current || stopping || (download && (DecisionDevices(response).executor != appleDevice || languages?.input != input)) {
-                _ = try? await approve(id,false)
+                try? await decline(id, download: download)
                 throw CancellationError()
             }
             let resolution = await withCheckedContinuation { continuation in
@@ -406,8 +423,7 @@ final class TranslationSession {
             switch resolution {
             case .local(let allow):
                 guard allow && valid else {
-                    _ = try await approve(id,false)
-                    if !stopping { message = L10n.text("Permission denied.") }
+                    try await decline(id, download: download)
                     throw CancellationError()
                 }
                 if download { appleRunning = (operation, id) }
