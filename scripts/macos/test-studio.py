@@ -2,6 +2,7 @@
 
 import hashlib
 import io
+import json
 import os
 import runpy
 import subprocess
@@ -70,6 +71,48 @@ class Routing(unittest.TestCase):
                 env = {**base, key: value, "GITHUB_OUTPUT": str(out), "PATH": os.defpath}
                 subprocess.run(["bash", str(HERE / "studio-route.sh")], env=env, check=True, timeout=4)
                 self.assertEqual(out.read_text(), "target=hosted\n")
+
+    def test_only_fresh_owner_status_can_approve_or_fail_a_request(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cli = Path(tmp) / "gh"
+            cli.write_text('#!/bin/bash\nprintf "%s\\n" "$STATUSES"\n')
+            cli.chmod(0o700)
+            for state in ["failure", "error", "success"]:
+                out = Path(tmp) / state
+                records = [
+                    dict(creator=dict(id=1), context="aides/studio-42", state="success"),
+                    dict(creator=dict(id=136544101), context="aides/studio-41", state="failure"),
+                    dict(creator=dict(id=136544101), context="aides/studio-42", state=state),
+                    dict(creator=dict(id=136544101), context="aides/studio-42", state="pending"),
+                ]
+                env = dict(
+                    GITHUB_EVENT_NAME="push",
+                    GITHUB_REPOSITORY_ID="1467282281",
+                    GITHUB_ACTOR_ID="136544101",
+                    GITHUB_RUN_ATTEMPT="1",
+                    GITHUB_REF="refs/heads/main",
+                    STUDIO_ENABLED="true",
+                    GITHUB_RUN_ID="42",
+                    GITHUB_SHA=SHA,
+                    GITHUB_REPOSITORY="Aides-Project/aides-app",
+                    GITHUB_OUTPUT=str(out),
+                    PATH=tmp + os.pathsep + os.defpath,
+                    STATUSES=json.dumps(records),
+                )
+                result = subprocess.run(
+                    ["bash", str(HERE / "studio-route.sh")],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=4,
+                )
+                if state == "success":
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(out.read_text(), "target=studio\n")
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("Studio failed", result.stderr)
+                    self.assertFalse(out.exists())
 
     def test_ticket_binding(self):
         _, ticket = archive(DMG)
