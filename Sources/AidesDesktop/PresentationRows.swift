@@ -138,7 +138,7 @@ struct PresentationRows: View {
                                 ForEach(columns,id:\.key) { field in
                                     if let value = item[field.key] {
                                         LabeledContent(field.label) {
-                                            Text(field.display(value)).textSelection(.enabled)
+                                            SelectionText(field.display(value))
                                                 .fixedSize(horizontal:false,vertical:true)
                                         }
                                     }
@@ -262,8 +262,13 @@ struct PresentationResult: View {
             HStack(alignment:.firstTextBaseline,spacing:12) {
                 Text(column.label).desktopUIFont(.callout).foregroundStyle(.secondary)
                 if column.numeric { Spacer() }
-                Text(highlight(value)).monospacedDigit().textSelection(.enabled)
-                    .fixedSize(horizontal:false, vertical:true)
+                if column.numeric || (node.text("action") == "lookup" && column.key != "term") {
+                    Text(highlight(value)).monospacedDigit().textSelection(.enabled)
+                        .fixedSize(horizontal:false, vertical:true)
+                } else {
+                    SelectionText(value,style:column.key == "text" ? .content : .body,emphasis:query)
+                        .fixedSize(horizontal:false,vertical:true)
+                }
             }
         }
     }

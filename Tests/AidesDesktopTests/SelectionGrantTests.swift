@@ -62,6 +62,21 @@ struct SelectionGrantTests {
         #expect(f.client.selectionTargets(.flashcards).isEmpty)
     }
 
+    @Test func olderHostsAndRestrictedContentCannotPersistOrSwitchToCloud() async throws {
+        let f = Fixture()
+        for fault in ["oldHost","restricted","unknown","default","cloud","appleDenied","appleAllowed","document","outbound"] {
+            f.fault = fault
+            await f.client.refresh(force:true)
+            let allowed = !["oldHost","restricted","unknown"].contains(fault)
+            #expect(f.client.selectionMayRetain(from:f.page) == allowed)
+            #expect(f.client.selectionAllowsCloud(from:f.page) == ["cloud","appleAllowed","outbound"].contains(fault))
+            if !allowed {
+                #expect(throws:(any Error).self) { try f.client.selectionFields(f.page,[:]) }
+            }
+            #expect(try f.client.selectionFields(nil,[:]).isEmpty)
+        }
+    }
+
     @Test func cardApprovalIsOneShotAndPinnedToTheSameGrant() async throws {
         let f = Fixture()
         await f.client.refresh()
@@ -91,6 +106,9 @@ struct SelectionGrantTests {
         #expect(body["binding"] == target.page["id"])
         #expect(body["area"] == .string(f.area.uuidString))
         #expect(body["source"] == .string("selection-save"))
+        #expect(body["selectionSource"]?.text("page") == f.page.fieldID)
+        #expect(body["selectionSource"]?.objectValue?.count == 6)
+        #expect(body["selectionGrant"] == nil)
         await review.decide(pending,allow:true)
         await review.decide(pending,allow:true)
         #expect(f.requests.filter { $0["action"] == .string("approve") }.count == 1)
@@ -146,12 +164,22 @@ struct SelectionGrantTests {
                             "version":.number(2),"area":.string(area.uuidString),"installation":.string(package.uuidString),
                             "enabled":.bool(true),"slots":.object(["flashcards":grant]),
                             "operations":.array(fault == "missing" ? [] : [.string("save")])])
+            if fault != "unknown" { connector = connector.updating("selectionRestricted",.bool(fault == "restricted")) }
+            if fault != "default" { connector = connector.updating("eligible",.bool(true)) }
+            if fault.hasPrefix("apple") {
+                connector = connector.updating("apple",.object(["cloud":.bool(fault == "appleAllowed")]))
+            }
+            if fault == "outbound" {
+                let permissions = grant.updating("permissions",.array([.string("read"),.string("outbound")]))
+                connector = connector.updating("slots",.object(["documents":permissions]))
+            }
             if fault == "legacy" { connector = connector.updating("slots",nil).updating("dataset",.string(dataset.uuidString)) }
             if fault == "wrongAccount" { connector = connector.updating("connection",.string("other")) }
             let set = JSON.object(["id":.string(dataset.uuidString),"area":.string(area.uuidString),
+                          "documents":.bool(["document","outbound"].contains(fault)),
                           "revision":.number(4),"manager":.string(fault == "foreign" ? "other" : package.uuidString),
                           "definition":fault == "stale" ? .null : spec])
-            return .object(["revision":.number(7),"memberships":.bool(true),"areaEnabled":.bool(fault != "disabled"),
+            return .object(["revision":.number(7),"memberships":.bool(true),"selectionHandoffs":.bool(fault != "oldHost"),"areaEnabled":.bool(fault != "disabled"),
                 "workspaceID":.string(workspace.uuidString),"datasets":.array([set]),
                 "bindings":.array([overridePage ?? page,connector]),"installations":.array([item])])
         }

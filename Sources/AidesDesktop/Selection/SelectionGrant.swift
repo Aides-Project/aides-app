@@ -58,13 +58,8 @@ extension ComponentClient {
     }
 
     func selectionMayRetain(from page: ComponentJSON) -> Bool {
-        guard let connector = selectionConnector(for:page) else { return false }
-        let denied = ["gmail","gmailagent","googledrive","googledriveagent"]
-        if denied.contains(connector.text("entry")) { return false }
-        if let id = connector["connection"]?.stringValue {
-            guard let account = connections.first(where:{ $0.fieldID == id }),
-                  !denied.contains(account.text("declaration")) else { return false }
-        }
+        guard catalog?.flag("selectionHandoffs") == true, let connector = selectionConnector(for:page),
+              connector["selectionRestricted"] == .bool(false) else { return false }
         return true
     }
 
@@ -72,6 +67,9 @@ extension ComponentClient {
         guard selectionMayRetain(from:page), let connector = selectionConnector(for:page),
               connector.flag("eligible"), connector["apple"] == nil || connector["apple"]?.flag("cloud") == true
         else { return false }
+        if connector["slots"] == nil, let legacy = connector["dataset"] {
+            guard let set = datasets.first(where:{ $0["id"] == legacy }), !set.flag("documents") else { return false }
+        }
         if let slots = connector["slots"]?.objectValue {
             for grant in slots.values {
                 guard let set = datasets.first(where:{ $0.fieldID == grant.text("dataset") }),
