@@ -142,6 +142,9 @@ extension ServerState {
             fields.removeValue(forKey:"directoryID")
             fields["fileSelections"] = HostFileSelection.visible(.object(fields))
             fields.removeValue(forKey:"fileGrants")
+            if let source = fields["apple"]?.objectValue {
+                fields["apple"] = .object(source.filter { ["profile","device","revision","label","cloud","actions"].contains($0.key) })
+            }
             if let directory = components.directories[binding.id] { fields["directoryName"] = .string(URL(fileURLWithPath:directory).lastPathComponent) }
             fields.removeValue(forKey:"mcpPins")
             if !localized, [.widget, .view].contains(binding.kind),
@@ -202,6 +205,11 @@ extension ServerState {
               componentsAllowed(binding), installed?[binding.component]?.definitions != nil else { throw Abort(.forbidden) }
         try requireArea(binding.area)
         if let settings = components.settings[id] {
+            // A mixed connector may still serve its independent local operations.
+            // The Apple gateway also checks the target of every Apple invocation.
+            if let source = settings["apple"], Set(settings["operations"]?.strings ?? []) == Set(source["actions"]?.strings ?? []) {
+                try requirePairedDevice(source.identifier("device"))
+            }
             if let target = settings["directoryTarget"]?.uuid { try requireResourceTarget(target) }
             for grant in try HostFileSelection.grants(settings).values {
                 if let target = grant.target { try requireResourceTarget(target) }
@@ -252,6 +260,10 @@ extension ServerState {
             guard let old = bindings?.first(where:{ $0.id == raw["id"]?.uuid }), old.version == raw["version"]?.intValue,
                   old.component == b.component, old.area == area, old.entry == entry, old.kind == kind else { throw Abort(.conflict) }
             b = old
+        } else if let ticket = raw["appleTicket"]?.uuid {
+            guard let choice = context.appleChoices[ticket], choice.scope == AppleSourceScope.project(raw),
+                  choice.invocation.origin == device else { throw Abort(.forbidden) }
+            b = choice.proposal
         }
         b.enabled = raw["enabled"]?.boolValue ?? true
         b.manual = raw["manual"]?.boolValue ?? false
@@ -266,7 +278,9 @@ extension ServerState {
         }
         let definition = package.definition(b)
         if let schema = definition?["configuration"] { try ComponentSchema.check(raw["configuration"] ?? .object([:]),schema) }
+        var reservedGeneration: UUID?
         if kind == .connector {
+            reservedGeneration = try bindAppleSource(raw, to: b, definition: definition, device: device, fields: &fields)
             let ops = Set(definition?["operations"]?.list.compactMap { $0["id"]?.stringValue } ?? [])
             guard Set(raw["operations"]?.strings ?? []).isSubset(of:ops) else { throw Abort(.forbidden) }
             if let connection = raw["connection"]?.uuid {
@@ -398,7 +412,7 @@ extension ServerState {
             components.settings[b.id] = .object(fields)
             try checkPageDependencies(b,definition:definition)
         }
-        try bind(b)
+        try bind(b, reservedGeneration: reservedGeneration)
         components.settings[b.id] = .object(fields)
     }
 

@@ -55,6 +55,13 @@ final class RecordEvidence: @unchecked Sendable {
                     guard !principal.expired else { throw error }
                 }
             }
+            if AppleHost.matches(execution) {
+                guard let op = package.definition(active)?["operations"]?.list.first(where:{ $0["id"] == .string(operation) }),
+                      op["execution"] == execution else { throw error }
+                _ = try AppleHost.selection(op,caller:"agent",binding:active,settings:config,state:state,
+                                            cloud:!local,target:request.deviceTurn?.target)
+                guard local || (try? AgentProjection.publicResult(projected)) == projected else { throw error }
+            }
             if execution["adapter"]?.text == "storage" {
                 guard let version, let collection = execution["collection"]?.text else { throw error }
                 if task == request.taskID, let receipt = state.agentReceipts(request.taskID).first(where:{
@@ -128,6 +135,11 @@ final class RecordEvidence: @unchecked Sendable {
         let configHash = try TaskBasis.fingerprint(config)
         let account = config["connection"]?.uuid.flatMap { state.components.connections[$0] }
         guard !ContentUse.mail(execution, account: account) else { return result }
+        let apple = AppleHost.matches(execution)
+        if apple, (try? AppleHost.selection(op,caller:"agent",binding:connector,settings:config,state:state)) == nil {
+            return result
+        }
+        let cloud = connector.eligible && (!apple || config["apple"]?["cloud"] == .bool(true))
         let accountStamp = try account.map { try TaskBasis.fingerprint($0) }
         let bindingLabel = [config["name"]?.stringValue, account?["name"]?.stringValue,
                             String(connector.id.uuidString.prefix(8))].compactMap { $0 }.joined(separator:" · ")
@@ -151,7 +163,7 @@ final class RecordEvidence: @unchecked Sendable {
                     label:label,text:text,expires:now.addingTimeInterval(600)))
                 let identity = try row["version"]?.intValue.map { "v" + String($0) } ?? String(TaskBasis.fingerprint(projection).prefix(12))
                 offers.append(.object(["details":.string([bindingLabel,id,identity].joined(separator:" · ")),"index":.int(index),"token":.id(token),"fields":.array(keys.map(CJ.string)),
-                    "preview":.string(text),"label":.string(label),"eligible":.bool(connector.eligible)]))
+                    "preview":.string(text),"label":.string(label),"eligible":.bool(cloud && (!apple || (try? AgentProjection.publicResult(projection)) == projection))]))
             }
         }
         lock.withLock {

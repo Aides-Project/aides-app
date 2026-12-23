@@ -156,6 +156,7 @@ struct AidesService: Sendable {
         await OAuthCoordinator.current.invalidate(store: store, device: id)
         await chatGPT.cancelSignIns(deviceID: id)
         await ServiceApprovals.shared.invalidate(store, device: id)
+        await AppleBroker.shared.invalidate(store: store, device: id)
         await localModels.cancelDownloads(deviceID: id)
         for taskID in running { await jobs.cancel(taskID) }
         try host.deleteComponentSecrets(retired)

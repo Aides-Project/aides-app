@@ -49,6 +49,15 @@ extension ServerState {
         if let pin = row["pageGrant"] {
             guard pin == .string(try pageGrant(page, binding)) else { throw Abort(.conflict) }
         } else if origin != device { throw Abort(.conflict) }
+        if row["apple"] == .bool(true) {
+            guard let workspaceID, payload["workspaceID"] == .id(workspaceID),
+                  row["project"] == payload["project"], let target = row["executionDevice"]?.uuid else {
+                throw Abort(.conflict)
+            }
+            try requirePairedDevice(target)
+            if let project = row["project"]?.uuid { _ = try chatArea(page.area,projectID:project) }
+            return appleReview(row,id:key)
+        }
         return row
     }
 
@@ -84,6 +93,7 @@ extension AidesService {
         let receipt = try initial.pageReceipt(key,payload:payload,device:device)
         guard receipt["device"]?.uuid == device, let status = receipt["status"] else { throw Abort(.forbidden) }
         guard status == .string("ok"), initial.context.pageResults[key] != nil else {
+            if let reason = receipt["appleFailure"] { return .object(["status":status,"appleFailure":reason]) }
             return .object(["status":status])
         }
         return try await store.update { state in

@@ -24,6 +24,7 @@ struct ServerState: Codable, Sendable {
             // A previous host can still be paired and even become host again.
             // Its unfinished picker requests must not revive on that switch.
             if let prior = oldValue?.host, prior != devices?.host {
+                context.appleChoices.removeAll()
                 context.resourceChoices.removeAll()
                 context.resourceHandoffFloor = .now
             }
@@ -85,6 +86,7 @@ struct ServerState: Codable, Sendable {
     }
 
     mutating func recoverChatQueue() {
+        pruneAppleReviews(restarting:true)
         let interrupted = interruptedMailApprovals
         for index in runs.indices where interrupted.contains(runs[index].id) {
             transitionRun(at:index,to:.cancelled)
@@ -164,6 +166,7 @@ struct ServerState: Codable, Sendable {
     mutating func revise() {
         if !context.mail.isEmpty { pruneMail() }
         if !context.modelApprovals.isEmpty { pruneModelReviews() }
+        if !context.appleReviews.isEmpty { pruneAppleReviews() }
         app.revision += 1
     }
 }
