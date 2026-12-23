@@ -11,9 +11,23 @@ import Testing
     typealias JSON = ComponentJSON
     @Test(.enabled(if:ProcessInfo.processInfo.environment["AIDES_FILE_COPY_TEST_SERVER"] != nil))
     func twoPairedClientsUseOneHostAndOneLocalDestination() async throws {
+        try await pairedHost(.files)
+    }
+
+    @Test(.enabled(if:ProcessInfo.processInfo.environment["AIDES_PAGE_PICKER_PDF"] != nil))
+    func pairedPDFSelectionWithoutFiles() async throws {
+        try await pairedHost(.pdf)
+    }
+
+    private enum Fixture: String {
+        case files = "AIDES_FILES_ZIP"
+        case pdf = "AIDES_PAGE_PICKER_PDF"
+    }
+
+    private func pairedHost(_ fixture: Fixture) async throws {
         let env = ProcessInfo.processInfo.environment
         let executable = URL(fileURLWithPath:try #require(env["AIDES_FILE_COPY_TEST_SERVER"]))
-        let zip = try Data(contentsOf:URL(fileURLWithPath:try #require(env["AIDES_FILES_ZIP"])))
+        let zip = try Data(contentsOf:URL(fileURLWithPath:try #require(env[fixture.rawValue])))
         let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path:UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }
         let work = root.appending(path:"workspace"), source = root.appending(path:"host"), output = root.appending(path:"client")
@@ -81,6 +95,12 @@ import Testing
             "generation":try #require(install["generation"]),"workspaceID":.string(workspace.uuidString)])
         let grants = work.appending(path:"Context")
         try LocalImport.makeDirectory(grants)
+        if fixture == .pdf {
+            try await exercisePDF(source:source,output:output,grants:grants,admin:admin,view:view,local:local,
+                                  remote:remote,workspace:workspace,area:area,host:host,installation:installation)
+            #expect(try Data(contentsOf:original) == bytes)
+            return
+        }
         let copies = root.appending(path:"copies")
         try LocalImport.makeDirectory(copies)
         func bind(_ actions:Set<String>) async throws -> JSON {
