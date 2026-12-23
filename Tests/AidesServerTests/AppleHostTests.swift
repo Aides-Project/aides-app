@@ -38,11 +38,18 @@ private struct AppleHostFixture: Sendable {
         let r = descriptor(read,"read",#""read""#)
         let w = translation ? descriptor(write,"execute",#""execute","outbound""#) :
             descriptor(write,"create",files ? #""create""# : #""create","outbound""#)
+        let legacy = translation ? #"""
+        ,{"id":"oldfile","name":"File","resources":["source"],"availability":["view"],
+          "execution":{"adapter":"host","capability":"file","version":1,"profile":{"id":"demo"},"action":"read"},
+          "effects":["read"],"input":{"type":"object","properties":{"resource":{"type":"string"}}},
+          "output":{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"]}}
+        """# : ""
+        let legacySource = translation ? #",{"id":"oldfile","operation":"oldfile"}"# : ""
         let connector = #"""
-        {"resources":[{"id":"apple","type":"resource"}],"operations":[\#(r),\#(w)]}
+        {"resources":[{"id":"apple","type":"resource"},{"id":"source","type":"directory"}],"operations":[\#(r),\#(w)\#(legacy)]}
         """#
         let view = #"""
-        {"title":"Panel","dataSources":[{"id":"rows","operation":"\#(read)"}],
+        {"title":"Panel","dataSources":[{"id":"rows","operation":"\#(read)"}\#(legacySource)],
          "actions":[{"id":"load","operation":"\#(read)"},{"id":"save","operation":"\#(write)"}],
          "layout":[{"type":"button","action":"save"}]}
         """#
@@ -67,7 +74,8 @@ private struct AppleHostFixture: Sendable {
             let binding = try #require(state.bindings?.last)
             let operations = CJ.array([.string(read),.string(write)])
             state.components.settings[binding.id] = .object([
-                "operations":operations,"resources":.array([.string("apple"),.string("other")]),
+                "operations":translation ? .array(operations.list + [.string("oldfile")]) : operations,
+                "resources":.array([.string("apple"),.string("source")]),
                 "apple":.object(["profile":.string(profile),"actions":operations,"device":.id(executor.id),
                                  "grant":.id(grant),"resource":.string("opaque-device-owned"),
                                  "label":.string("Selected test source"),"revision":.int(binding.version),"cloud":.bool(false)])])
@@ -493,6 +501,41 @@ extension AppleHostTests {
         #expect(try await f.send("approve",id:key,fields:cancel) == expected)
         #expect(try await f.send("download",id:key) == expected)
         #expect(try await f.receive(.poll).ticket == nil)
+    }
+}
+#endif
+
+#if DEBUG
+extension AppleHostTests {
+    @Test func mixedConnectorKeepsOldFileSelectorWithoutBorrowingAppleSource() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let f = try await AppleHostFixture(root,translation:true)
+        let delivery = ComponentDelivery(testHostHandler:{ request in
+            try await request.check()
+            #expect(request.capability == "file" && request.selector == "source")
+            return .object(["ok":.bool(true)])
+        })
+        func read(_ resource:String?) async throws -> CJ {
+            let input: CJ = resource.map { .object(["resource":.string($0)]) } ?? .object([:])
+            return try await f.service.invokePage(.object([
+                "workspaceID":.id(f.workspace),"action":.string("invoke"),"area":.id(f.page.area),
+                "version":.int(f.page.version),"binding":.id(f.page.id),"operation":.string("oldfile"),
+                "source":.string("oldfile"),"requestID":.id(UUID()),"input":input,"readOnly":.bool(true),
+                "hostCapabilities":HostCapability.advertisement
+            ]),device:f.origin.id,delivery:delivery)
+        }
+        #expect(try await read(nil)["data"]?["ok"] == .bool(true))
+        #expect(try await read("source")["data"]?["ok"] == .bool(true))
+        await #expect(throws:(any Error).self) { try await read("apple") }
+        await #expect(throws:(any Error).self) { try await read("missing") }
+        try await f.service.store.update { state in
+            var settings = try #require(state.components.settings[f.binding.id]?.objectValue)
+            settings["resources"] = .array([.string("source"),.string("other"),.string("apple")])
+            state.components.settings[f.binding.id] = .object(settings)
+        }
+        await #expect(throws:(any Error).self) { try await read(nil) }
+        #expect(AppleSourceGrant.ordinaryResources(.object(["resources":.array([.string("apple")])])) == ["apple"])
     }
 }
 #endif
