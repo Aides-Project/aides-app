@@ -23,7 +23,7 @@ keyUsage = critical, keyCertSign, cRLSign
 basicConstraints = critical, CA:FALSE
 keyUsage = critical, digitalSignature, keyEncipherment
 extendedKeyUsage = serverAuth
-subjectAltName = DNS:origin.test,DNS:download.test
+subjectAltName = DNS:origin.test,DNS:download.test,DNS:api.example.com,DNS:auth.example.com
 """)
 openssl("req", "-new", "-newkey", "rsa:2048", "-nodes", "-x509", "-days", "2",
         "-config", "config", "-extensions", "root", "-subj", "/CN=Fixture CA",

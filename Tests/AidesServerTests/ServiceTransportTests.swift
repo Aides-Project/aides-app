@@ -83,6 +83,23 @@ struct ServiceTransportTests {
         }
     }
 
+    @Test func authorizationRecheckedBetweenTLSAndWrite() async throws {
+        try await fixture { transport in
+            for name in ["wrong", "origin"] {
+                let api = try ServiceEndpoint(official: "https://\(name).test")
+                do {
+                    _ = try await transport.send(api, url: api.url(), method: "GET", beforeWrite: {
+                        throw ComponentAdapterError.denied
+                    })
+                    Issue.record("A withdrawn authorization reached the server")
+                } catch {
+                    if name == "wrong" { #expect(error as? ServiceTransportError == .connection) }
+                    else { #expect(error as? ComponentAdapterError == .denied) }
+                }
+            }
+        }
+    }
+
     @Test func finalRequestBytesAndEndShareOneFlush() async throws {
         // A peer can reply and close immediately after the advertised bytes.
         // At that point even a zero-byte write would hit a closed NIO sink.
