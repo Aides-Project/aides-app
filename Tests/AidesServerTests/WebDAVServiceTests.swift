@@ -37,10 +37,11 @@ struct WebDAVTests {
         let manifest = #"""
         {"id":"demo","name":"Demo","schemaVersion":1,"minAidesVersion":"0.8.0","version":"1.0.0",
          "connectors":[{"id":"source","name":"Source","entry":"connector/source.json"}],
+         "widgets":[{"id":"recent","name":"Recent","entry":"widgets/recent.json","requires":["connector:source"]}],
          "views":[{"id":"panel","name":"Panel","entry":"views/panel.json","requires":["connector:source"]}]}
         """#
         let routes = WebDAVService.routes
-        let fileActions = ["filelist":"list","preview":"preview","save":"create"]
+        let fileActions = ["filelist":"list","digest":"read","preview":"preview","save":"create"]
         let names = routes.map(\.operation) + fileActions.keys.sorted()
         let descriptors = routes.map { route in
             let action = route.action
@@ -52,8 +53,9 @@ struct WebDAVTests {
                  "execution":{"adapter":"host","capability":"sync","action":"refresh","version":1,"profile":{"id":"webdav"}}}
                 """#
             }
+            let availability = route.callers.sorted().map { "\"" + $0 + "\"" }.joined(separator:",")
             return #"""
-            {"id":"\#(route.operation)","name":"Test","effects":["\#(action)","outbound"],"availability":[\#(route.callers.contains("agent") ? "\"view\",\"agent\"" : "\"view\"")],
+            {"id":"\#(route.operation)","name":"Test","effects":["\#(action)","outbound"],"availability":[\#(availability)],
              "connection":"webdav","resources":["item"],"input":{"type":"object","additionalProperties":true},
              "output":{"type":"object","additionalProperties":true},
              "execution":{"adapter":"host","capability":"service","action":"\#(action)","version":1,"profile":{"id":"webdav"}}}
@@ -75,15 +77,19 @@ struct WebDAVTests {
         let sources = routes.filter { $0.action == "read" && $0.operation != "download" }.map { #"{"id":"\#($0.operation)","operation":"\#($0.operation)"}"# }
         let actions = routes.filter { !["read","refresh"].contains($0.action) || $0.operation == "download" }.map { #"{"id":"\#($0.operation)","operation":"\#($0.operation)"}"# }
         let view = #"""
-        {"title":"Panel","dataSources":[{"id":"filelist","operation":"filelist"},\#(sources.joined(separator:","))],"actions":[{"id":"preview","operation":"preview"},{"id":"save","operation":"save"},\#(actions.joined(separator:","))],
+        {"title":"Panel","dataSources":[{"id":"filelist","operation":"filelist"},\#(sources.joined(separator:","))],"actions":[{"id":"digest","operation":"digest"},{"id":"preview","operation":"preview"},{"id":"save","operation":"save"},\#(actions.joined(separator:","))],
          "layout":[{"type":"text","text":"WebDAV"}]}
+        """#
+        let widget = #"""
+        {"title":"Recent","dataSources":[{"id":"snapshot","operation":"snapshot"}],
+         "layout":[{"type":"text","text":"Recent"}]}
         """#
         let path = ProcessInfo.processInfo.environment["AIDES_TEST_WEBDAV_ARCHIVE"]
         let archive: LocalImport
         if let path { archive = try ComponentArchive.unpack(Data(contentsOf:URL(filePath:path))) }
         else {
             archive = LocalImport(source:"test",files:["component.json":Data(manifest.utf8),
-                "connector/source.json":Data(body.utf8),"views/panel.json":Data(view.utf8)])
+                "connector/source.json":Data(body.utf8),"views/panel.json":Data(view.utf8),"widgets/recent.json":Data(widget.utf8)])
         }
         let entry = path == nil ? "source" : "webdav"
         let registry = ComponentRegistry(workspace:host.directory)
@@ -184,6 +190,7 @@ struct WebDAVTests {
         #expect(!FileManager.default.fileExists(atPath:calls.path))
         let methods = try await call("capabilities")
         #expect(methods["data"]?["methods"] == .string("PROPFIND, GET, PUT, MKCOL, MOVE, COPY"))
+        #expect(methods["data"]?["summary"]?.list.first?["methods"] == methods["data"]?["methods"])
         let listing = try await call("browse", ["path":.string("")])
         #expect(listing["data"]?["items"]?.list.count == 2)
         #expect(try await call("browse", ["path":.string("missing")])["data"]?["status"] == .string("unavailable"))
@@ -205,12 +212,15 @@ struct WebDAVTests {
         #expect(try await call("approve",key:denied,allow:false)["status"] == .string("denied"))
         #expect(try !String(contentsOf:calls,encoding:.utf8).contains("PUT"))
         let digest = ComponentAdapterHost.digest(bytes)
+        #expect(try await call("digest",["handle":token])["data"]?["digest"] == .string(digest))
         let create = UUID()
         let summary = try await call("upload",upload,key:create)
         #expect(summary["review"]?["arguments"]?.text.contains(digest) == true)
         let uploaded = try await call("approve",key:create)
         #expect(uploaded["data"]?["digest"] == .string(digest))
         let download = try await call("download",["path":.string("remote.bin"),"etag":.string("\"version-1\"")])
+        #expect(download["data"]?["summary"]?.list.first?["file"] == nil)
+        #expect(uploaded["data"]?["summary"]?.list.first?["digest"] == .string(digest))
         let staged = try #require(download["data"]?["file"])
         #expect(staged["digest"] == .string(digest))
         let save = UUID()
@@ -275,6 +285,13 @@ struct WebDAVTests {
 
         let state = await service.store.snapshot()
         let source = try state.pageConnector(#require(pages.first))
+        let widgetPage = try await service.store.update { state in
+            let widgets = try #require(state.installed?[installation.uuidString]?.manifest.widgets)
+            let entry = try #require(widgets.first)
+            try state.saveBinding(.object(["installation":.id(installation),"area":.id(area.id),
+                "kind":.string("widget"),"entry":.string(entry.id),"connector":.id(source.id)]),registry:registry)
+            return try #require(state.bindings?.last)
+        }
         var ruleInput: [String:CJ] = ["binding":.id(source.id),"name":.string("Sync"),"operation":.string("refresh"),
             "network":.bool(false),"budget":.int(10),"trigger":.string("schedule"),"schedule":.string("14:00"),
             "input":.object([:]),"timeZone":.string("UTC")]
@@ -294,11 +311,19 @@ struct WebDAVTests {
         let cached = try await call("snapshot")
         #expect(cached["data"]?["stale"] == .bool(false))
         #expect(cached["data"]?["items"]?.list.count == 7)
+        let beforeWidget = try Data(contentsOf:calls)
+        let widgetData = try await call("snapshot",group:[widgetPage])
+        #expect(widgetData["data"]?["items"] == cached["data"]?["items"])
+        #expect(widgetData["data"]?["summary"] == nil)
+        #expect(cached["data"]?["summary"]?.list.first?["stale"] == .bool(false))
+        #expect(try Data(contentsOf:calls) == beforeWidget)
         try Data().write(to:root.appending(path:"partial"))
         try await refresh()
         let stale = try await call("snapshot")
         #expect(stale["data"]?["stale"] == .bool(true))
         #expect(stale["data"]?["items"] == cached["data"]?["items"])
+        #expect(try await call("snapshot",group:[widgetPage])["data"]?["stale"] == .bool(true))
+        #expect(stale["data"]?["summary"]?.list.first?["stale"] == .bool(true))
         // This supplies synthetic model routing metadata at the adapter boundary.
         // No model is contacted and no account is passed to a model.
         func agent(_ binding:ComponentBinding, cloud:Bool, selected:Bool = true, approved:Bool = true) async throws -> CJ {
@@ -323,6 +348,7 @@ struct WebDAVTests {
         for cloud in [false,true] {
             let metadata = try await agent(source,cloud:cloud)
             #expect(metadata["source"] == .string("WebDAV"))
+            #expect(metadata["summary"] == nil)
             let text = String(decoding:try JSONEncoder().encode(metadata),as:UTF8.self)
             for forbidden in ["origin.test","Fixture","Work%20Space","fixture","Basic","local.bin"] {
                 #expect(!text.contains(forbidden))
