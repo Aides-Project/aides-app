@@ -75,12 +75,13 @@ struct KeynoteExport: Sendable {
             guard let rel = node as? XMLElement,
                   rel.attribute(forName: "Type")?.stringValue?.hasSuffix("/slide") == true else { continue }
             guard let id = rel.attribute(forName: "Id")?.stringValue, !id.isEmpty,
-                  rel.attribute(forName: "TargetMode")?.stringValue != "External",
+                  (rel.attribute(forName: "TargetMode")?.stringValue ?? "Internal") == "Internal",
                   let path = rel.attribute(forName: "Target")?.stringValue,
-                  path.range(of: #"^(/ppt/)?slides/slide[1-9][0-9]*\.xml$"#, options: .regularExpression) != nil,
+                  path.range(of: #"^(/ppt/|\.\./ppt/)?slides/slide[1-9][0-9]*\.xml\z"#, options: .regularExpression) != nil,
                   targets[id] == nil else { throw AppleFailure.invalid }
-            targets[id] = path.hasPrefix("/") ? String(path.dropFirst()) : "ppt/" + path
+            targets[id] = "ppt/slides/" + (path as NSString).lastPathComponent
         }
+        var checkedCharts = Set<String>()
         var remaining = Set(members.keys.filter { $0.hasPrefix("ppt/slides/") && $0.hasSuffix(".xml") })
         guard remaining.count == pages.count, targets.count == pages.count else { throw AppleFailure.invalid }
         for (i, node) in order.enumerated() {
@@ -89,12 +90,47 @@ struct KeynoteExport: Sendable {
                 $0.localName == "id" && $0.prefix?.isEmpty == false
             })?.stringValue, let path = targets[id], remaining.remove(path) != nil else { throw AppleFailure.invalid }
             let slide = try xml(path)
+            let charts = try slide.nodes(forXPath: ".//*[local-name()='chart']")
             guard slide.localName == "sld", ["1", "true"].contains(slide.attribute(forName: "show")?.stringValue ?? "1"),
-                  try slide.nodes(forXPath: ".//*[local-name()='chart']").count == pages[i].charts else {
-                throw AppleFailure.unsupported
+                  charts.count == pages[i].charts else { throw AppleFailure.unsupported }
+            if !charts.isEmpty {
+                try verifyCharts(charts, slide: path, checked: &checkedCharts, xml: xml)
             }
             let text = try slide.nodes(forXPath: ".//*[local-name()='t']").compactMap(\.stringValue).joined()
             try verifyTitle(pages[i], in: text)
+        }
+    }
+
+    /// A drawing placeholder can survive a failed conversion even when the
+    /// underlying chart did not. Follow only package-local chart relationships.
+    private func verifyCharts(_ charts: [XMLNode], slide: String, checked: inout Set<String>,
+                              xml: (String) throws -> XMLElement) throws {
+        let rels = try xml("ppt/slides/_rels/" + (slide as NSString).lastPathComponent + ".rels")
+        var targets = [String: String]()
+        for case let link as XMLElement in rels.children ?? [] where link.localName == "Relationship" {
+            guard link.attribute(forName: "Type")?.stringValue?.hasSuffix("/chart") == true else { continue }
+            guard let id = link.attribute(forName: "Id")?.stringValue, !id.isEmpty, targets[id] == nil,
+                  (link.attribute(forName: "TargetMode")?.stringValue ?? "Internal") == "Internal",
+                  let path = link.attribute(forName: "Target")?.stringValue,
+                  path.range(of: #"^(\.\./|/ppt/|\.\./\.\./ppt/)charts/chart[1-9][0-9]*\.xml\z"#, options: .regularExpression) != nil
+            else { throw AppleFailure.invalid }
+            targets[id] = "ppt/charts/" + (path as NSString).lastPathComponent
+        }
+        for chart in charts {
+            try Task.checkCancellation()
+            guard let id = (chart as? XMLElement)?.attributes?.first(where: {
+                $0.localName == "id" && $0.prefix?.isEmpty == false
+            })?.stringValue, let path = targets[id] else { throw AppleFailure.invalid }
+            guard checked.insert(path).inserted else { continue }
+            let part = try xml(path)
+            let series = try part.nodes(forXPath: "./*[local-name()='chart']/*[local-name()='plotArea']/*/*[local-name()='ser']")
+            guard part.localName == "chartSpace", !series.isEmpty else { throw AppleFailure.unsupported }
+            for item in series {
+                let values = try item.nodes(forXPath: "./*[local-name()='val' or local-name()='yVal']//*[local-name()='pt']/*[local-name()='v']")
+                guard values.contains(where: { Double($0.stringValue ?? "")?.isFinite == true }) else {
+                    throw AppleFailure.unsupported
+                }
+            }
         }
     }
 }
