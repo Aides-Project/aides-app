@@ -126,7 +126,10 @@ struct AppleDesktopBridgeTests {
     @Test func heartbeatAbortsAfterRevocation() async throws {
         let peer = Peer()
         var cancelled = false
-        peer.probe.behavior = { _ in
+        peer.probe.behavior = { [weak peer] _ in
+            // The probe records a call before awaiting its entry check.
+            // Revoke only once that check succeeds, so the heartbeat observes it.
+            peer?.revokeOnCheck = true
             defer { cancelled = Task.isCancelled }
             try await Task.sleep(for: .seconds(20))
             return .object([:])
@@ -134,8 +137,6 @@ struct AppleDesktopBridgeTests {
         let bridge = peer.bridge()
         defer { bridge.stop() }
         _ = try await bridge.poll()
-        try await eventually { !peer.probe.calls.isEmpty }
-        peer.revokeOnCheck = true
         try await eventually { cancelled }
         #expect(peer.calls.filter { $0.action == .check }.count == 3)
         #expect(peer.result == nil)
