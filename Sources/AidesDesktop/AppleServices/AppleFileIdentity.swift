@@ -40,8 +40,10 @@ struct AppleFileIdentity: Equatable, Codable, Sendable {
         // a FIFO, or implicitly open a cloud-only document to obtain metadata.
         do {
             try ComponentFilePin.validate(url.lastPathComponent)
-            return try ChatAttachmentFiles.withDirectory(in: url.deletingLastPathComponent()) { fd in
-                try inspect(url, at: fd, parent: parent)
+            return try DeviceFileSnapshot.withoutHydration {
+                try ChatAttachmentFiles.withDirectory(in: url.deletingLastPathComponent()) { fd in
+                    try inspect(url, at: fd, parent: parent)
+                }
             }
         } catch { throw AppleFailure.unauthorized }
     }
