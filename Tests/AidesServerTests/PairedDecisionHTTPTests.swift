@@ -1,5 +1,6 @@
 #if DEBUG
 import AidesCore
+import AidesExecution
 import Foundation
 import Testing
 import Vapor
@@ -90,11 +91,107 @@ struct PairedDecisionHTTPTests {
             #expect(try await left.send(path, choice)["status"] == .int(200))
             #expect(try await right.send("devices/" + f.owner.uuidString, method: "DELETE")["status"] == .int(200))
             #expect(try await left.send(path, choice)["status"] == .int(409))
+
+            let workspace = try #require(await f.service.store.snapshot().workspaceID)
+            var edit = DeviceCall(.access, workspace: workspace)
+            edit.edit = DeviceAccessEdit(.filesOff, target: f.owner, revision: UUID())
+            #expect(try await left.send("device-files", .encoding(edit))["status"] == .int(409))
+
+            let message: [String:CJ] = ["text": .string("Synthetic"), "modelID": .id(f.model.id)]
+            var target = message
+            target["targetDevice"] = .id(f.owner)
+            let route = "/" + f.chat.id.uuidString + "/messages"
+            #expect(try await left.send("chats" + route, .object(target))["status"] == .int(409))
+            var project = message
+            project["operation"] = .object(["binding": try #require(choice["previous"]), "runCheck": .bool(true)])
+            #expect(try await left.send("threads" + route, .object(project))["status"] == .int(409))
+            let snapshot = await f.service.store.snapshot()
+            #expect(snapshot.context.resourceChoices.isEmpty)
+            #expect(snapshot.runs.isEmpty && snapshot.app.chats.first?.messages.isEmpty == true)
             #expect(try await left.send("state")["status"] == .int(200))
             #expect(try await right.send("devices/" + first.uuidString, method: "DELETE")["status"] == .int(200))
             #expect(try await left.send(path, choice)["status"] == .int(401))
             #expect(try await left.send("state")["status"] == .int(401))
             #expect(try await right.send("state")["status"] == .int(200))
+        }
+    }
+
+    @Test func revokedRuleApproverCannotInvalidateAnotherDevicesSession() async throws {
+        let f = try await AutomationAuthorizationTests.Fixture()
+        defer { f.dispose() }
+        try await exchange(f.service) { left, right, first, second in
+            let path = "components/manage"
+            let id = try await f.service.store.update { state in
+                try state.editAutomation(.object(f.request), device: first)
+                let id = try #require(state.components.rules.keys.first)
+                try state.editAutomation(.object(["action": .string("pauseRule"), "rule": .id(id),
+                                                  "enabled": .bool(false)]), device: first)
+                try state.editAutomation(.object(["action": .string("pauseRule"), "rule": .id(id),
+                                                  "enabled": .bool(true)]), device: second)
+                return id
+            }
+            let run = CJ.object(["action": .string("runRule"), "rule": .id(id), "requestID": .id(UUID())])
+            #expect(try await left.send("devices/" + second.uuidString, method: "DELETE")["status"] == .int(200))
+            #expect(try await left.send(path, run)["status"] == .int(409))
+            #expect(try await left.send("state")["status"] == .int(200))
+            #expect(try await right.send(path, run)["status"] == .int(401))
+            let snapshot = await f.service.store.snapshot()
+            let rule = try snapshot.automation(#require(snapshot.components.rules[id]))
+            #expect(rule.device == first && rule.approvedBy == second)
+            #expect(rule.status == .revoked && rule.events.isEmpty)
+        }
+    }
+
+    @Test func revokedNotificationRecipientDoesNotSignOutTheRuleEditor() async throws {
+        let f = try await AutomationAuthorizationTests.Fixture()
+        defer { f.dispose() }
+        try await exchange(f.service) { left, right, _, second in
+            let path = "components/manage"
+            #expect(try await left.send("devices/" + second.uuidString, method: "DELETE")["status"] == .int(200))
+            let revision = try await left.send(path, .object(["action": .string("revision")]))
+            var rule = f.record
+            rule["revision"] = try #require(revision["value"]?["revision"])
+            rule["hostCapabilities"] = HostCapability.advertisement
+            rule["target"] = .id(second)
+            #expect(try await left.send(path, .object(rule))["status"] == .int(409))
+            #expect(await f.service.store.snapshot().components.rules.isEmpty)
+            #expect(try await right.send(path, .object(rule))["status"] == .int(401))
+            rule["target"] = .id(f.manager.id)
+            #expect(try await left.send(path, .object(rule))["status"] == .int(200))
+            #expect(await f.service.store.snapshot().components.rules.count == 1)
+        }
+    }
+
+    @Test func providerRejectionAndCallerRevocationDuringDiscoveryAreDistinct() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let host = try Host(environment: ["AIDES_DATA_DIR": root.appending(path: "data").path,
+                                          "AIDES_MODEL_CACHE_DIR": root.appending(path: "cache").path])
+        // The fixture provider can revoke the caller after authentication,
+        // before the original request publishes a credential.
+        let hooks = AsyncStream<@Sendable () async throws -> Void>.makeStream()
+        let service = try await AidesService(host: host, cloudCatalog: { _, key in
+            if key == "invalid" { throw ModelExecutionError.unauthorized }
+            var iterator = hooks.stream.makeAsyncIterator()
+            guard let revoke = await iterator.next() else { throw CancellationError() }
+            try await revoke()
+            return [CloudModel(id: "fixture", name: "Synthetic")]
+        })
+        try await exchange(service) { (left, right, first, _) async throws in
+            let path = "models/cloud/" + CloudConnectionMethod.openAIKey.rawValue + "/key"
+            let invalid = CJ.object(["apiKey": .string("invalid")])
+            #expect(try await left.send(path, invalid)["status"] == .int(422))
+            #expect(try await left.send("state")["status"] == .int(200))
+            hooks.continuation.yield {
+                let revoked = try await right.send("devices/" + first.uuidString, method: "DELETE")
+                try #require(revoked["status"] == .int(200))
+            }
+            hooks.continuation.finish()
+            #expect(try await left.send(path, .object(["apiKey": .string("fixture")]))["status"] == .int(401))
+            #expect(try await left.send("state")["status"] == .int(401))
+            #expect(try await right.send("state")["status"] == .int(200))
+            let state = await service.store.snapshot()
+            #expect(state.app.cloudConnections?.isEmpty != false && state.cloudCredentialIDs?.isEmpty != false)
         }
     }
 
@@ -197,6 +294,16 @@ struct PairedDecisionHTTPTests {
             #expect(state.components.receipts[key]?["device"]?.uuid == first)
             #expect(state.components.receipts[key]?["approver"]?.uuid == second)
             #expect(state.app.metrics.requests == 1)
+
+            // A receipt can outlive its initiator. It must not invalidate the
+            // reviewer session or expose the result when revisited.
+            #expect(try await right.send("devices/" + first.uuidString, method: "DELETE")["status"] == .int(200))
+            let stale = try await right.send(path, action(["inspect": .bool(true)]))
+            #expect(stale["status"] == .int(409))
+            #expect(stale["value"]?["data"] == nil && stale["value"]?["review"] == nil)
+            #expect(try await left.send(path, pickup)["status"] == .int(401))
+            #expect(try await right.send("state")["status"] == .int(200))
+            #expect(await f.service.store.snapshot().app.metrics.requests == 1)
         }
     }
 
