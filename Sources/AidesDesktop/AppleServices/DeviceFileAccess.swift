@@ -116,11 +116,74 @@ extension DeviceFileCoordinator {
         return data
     }
 
+    /// A dedicated opt-in for an explicitly selected Keynote presentation.
+    /// The generic pin and attachment paths still reject every .key. No bytes
+    /// escape this read unless the complete native archive passes validation.
+    func readKeynote(_ url: URL, revision: String) async throws -> Data {
+        let data = try await DeviceFileAccess(self).run(url, writing: false) { access in
+            let metadata = try DeviceFileSnapshot.inspectKeynote(url, iCloud: iCloud).metadata
+            guard metadata.revision == revision, metadata.isLocal, metadata.state != .conflict,
+                  !metadata.isDirectory, let count = metadata.byteCount, count > 0 else { throw AppleFailure.conflict }
+            guard count <= IWorkFormat.documentLimit else { throw AppleFailure.tooLarge }
+            if metadata.isUbiquitous, NSFileVersion.unresolvedConflictVersionsOfItem(at: url)?.isEmpty != true {
+                throw AppleFailure.conflict
+            }
+            return try ChatAttachmentFiles.withDirectory(in: url.deletingLastPathComponent()) { parent in
+                let fd = openat(parent, url.lastPathComponent, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW)
+                guard fd >= 0 else { throw AppleFailure.unauthorized }
+                defer { close(fd) }
+                func verify() throws {
+                    try access.check()
+                    var item = stat()
+                    guard fstat(fd, &item) == 0, item.st_mode & S_IFMT == S_IFREG, item.st_nlink == 1,
+                          DeviceFileSnapshot.revision(item) == revision else { throw AppleFailure.conflict }
+                }
+                try verify()
+                var bytes = Data(count: count)
+                try bytes.withUnsafeMutableBytes { buffer in
+                    var offset = 0
+                    while offset < count {
+                        try access.check()
+                        let n = pread(fd, buffer.baseAddress?.advanced(by: offset), min(count - offset, 256 << 10),
+                                      off_t(offset))
+                        guard n > 0 else { throw AppleFailure.conflict }
+                        offset += n
+                    }
+                }
+                try verify()
+                let after = try DeviceFileSnapshot.inspectKeynote(url, iCloud: iCloud).metadata
+                guard after.revision == revision, after.isLocal, after.state != .conflict else {
+                    throw AppleFailure.conflict
+                }
+                return bytes
+            }
+        }
+        try await validate()
+        try IWorkFormat.native(data, target: .keynote)
+        try await validate()
+        return data
+    }
+
+    func saveKeynote(_ data: Data, to folder: URL, revision: String, name: String) async throws -> DeviceFileMetadata {
+        let keynote = try KeynoteDestination(name)
+        try IWorkFormat.native(data, target: .keynote)
+        return try await saveCopy(data, to: folder, revision: revision, name: name, keynote: keynote)
+    }
+
     /// A copy is always a new leaf. Coordinate the approved destination, then
     /// verify the installed inode and reopen its bytes under a new read claim.
     func saveCopy(_ data: Data, to folder: URL, revision: String, name: String) async throws -> DeviceFileMetadata {
-        try await validate()
         guard (try? ComponentFilePin.validate(name)) != nil else { throw AppleFailure.invalid }
+        return try await saveCopy(data, to: folder, revision: revision, name: name, keynote: nil)
+    }
+
+    private func saveCopy(_ data: Data, to folder: URL, revision: String, name: String,
+                          keynote: KeynoteDestination?) async throws -> DeviceFileMetadata {
+        try await validate()
+        @Sendable func vacant(in parent: Int32) throws {
+            if let keynote { try Disk.vacant(keynote, in: parent) }
+            else { try Disk.vacant(name, in: parent) }
+        }
         let target = folder.appending(path: name, directoryHint: .notDirectory)
         let initial = try provider.inspect(folder, iCloud).metadata
         guard initial.isDirectory, !initial.isPackage else { throw AppleFailure.unsupported }
@@ -131,7 +194,7 @@ extension DeviceFileCoordinator {
         do {
             // Never ask an existing document's presenter for write access,
             // even if it would later be rejected by the exclusive rename.
-            try ChatAttachmentFiles.withDirectory(in: folder) { try Disk.vacant(name, in: $0) }
+            try ChatAttachmentFiles.withDirectory(in: folder) { try vacant(in: $0) }
             stamp = try await DeviceFileAccess(self).run(target, writing: true) { access in
                 let current = try provider.inspect(folder, iCloud).metadata
                 guard current.revision == revision, current.state != .conflict else { throw AppleFailure.conflict }
@@ -141,7 +204,7 @@ extension DeviceFileCoordinator {
                     guard fstat(parent, &info) == 0, DeviceFileSnapshot.revision(info) == revision else {
                         throw AppleFailure.conflict
                     }
-                    try Disk.vacant(name, in: parent)
+                    try vacant(in: parent)
                     let draft = try Disk.Draft(parent: parent)
                     defer { draft.discard() }
                     try draft.write(data)
@@ -154,7 +217,11 @@ extension DeviceFileCoordinator {
                             throw AppleFailure.conflict
                         }
                         try access.check()
-                        try draft.install(parent: actual, name: name, verified: verified, replacing: nil)
+                        if let keynote {
+                            try draft.install(parent: actual, keynote: keynote, verified: verified)
+                        } else {
+                            try draft.install(parent: actual, name: name, verified: verified, replacing: nil)
+                        }
                     }
                     return verified
                 }
@@ -170,12 +237,20 @@ extension DeviceFileCoordinator {
         // write or retried. Never roll back by deleting the destination.
         do {
             try await validate()
-            let installed = try DeviceFileSnapshot.inspect(target, iCloud: iCloud || initial.isUbiquitous)
+            let cloud = iCloud || initial.isUbiquitous
+            let installed = try keynote == nil ? DeviceFileSnapshot.inspect(target, iCloud: cloud) :
+                DeviceFileSnapshot.inspectKeynote(target, iCloud: cloud)
             guard installed.contentStamp == stamp else { throw AppleFailure.unknown }
-            let actual = try await read(target, revision: installed.metadata.revision, allowDownload: false,
+            let actual: Data
+            if keynote != nil {
+                actual = try await readKeynote(target, revision: installed.metadata.revision)
+            } else {
+                actual = try await read(target, revision: installed.metadata.revision, allowDownload: false,
                                         maxBytes: data.count)
+            }
             guard actual == data else { throw AppleFailure.unknown }
-            let receipt = try provider.inspect(target, iCloud || initial.isUbiquitous)
+            let receipt = try keynote == nil ? provider.inspect(target, cloud) :
+                DeviceFileSnapshot.inspectKeynote(target, iCloud: cloud)
             guard receipt.contentStamp == stamp, receipt.metadata.revision == installed.metadata.revision else {
                 throw AppleFailure.unknown
             }
