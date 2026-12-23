@@ -60,6 +60,15 @@ struct NumbersContractTests {
             "sheet": .string("Budget"), "table": .string("Revenue"), "range": .string("B1:B2"),
             "kind": .string("number"), "values": .array([.string("0"), .string("1")])]
         _ = try NumbersPlan(operation: "cells", input: .object(base))
+        var multiline = base
+        multiline["lines"] = .string("0\r\n1")
+        #expect(throws: AppleFailure.invalid) { try NumbersPlan(operation: "cells", input: .object(multiline)) }
+        multiline["values"] = nil
+        _ = try NumbersPlan(operation: "cells", input: .object(multiline))
+        for invalid in ["0\n1\n", "0\n", "0\r1", "0\n1\n2"] {
+            multiline["lines"] = .string(invalid)
+            #expect(throws: AppleFailure.invalid) { try NumbersPlan(operation: "cells", input: .object(multiline)) }
+        }
         for key in base.keys {
             #expect(throws: AppleFailure.invalid) {
                 try NumbersPlan(operation: "cells", input: .object(base.filter { $0.key != key }))

@@ -13,7 +13,7 @@ struct NumbersSelection: Sendable {
 
 struct NumbersPlan: Sendable {
     enum Action: Sendable {
-        case templates, inspect(NumbersSelection?), create(String?), open, savecopy
+        case templates(Int), inspect(NumbersSelection?), create(String?), open, savecopy
         case export(AEExport), csv(NumbersSelection)
         case addSheet(String), renameSheet(String, String), selectSheet(String)
         case addTable(String, String, Int, Int), renameTable(String, String, String)
@@ -61,8 +61,14 @@ struct NumbersPlan: Sendable {
         }
 
         switch operation {
-        case "templates": action = .templates
-        case "create": action = .create(args["template"] == nil ? nil : try string("template"))
+        case "templates": action = .templates(args["offset"] == nil ? 0 : try integer("offset", 0...1024))
+        case "create":
+            if args["template"] == .string("") {
+                used.insert("template")
+                action = .create(nil)
+            } else {
+                action = .create(args["template"] == nil ? nil : try string("template"))
+            }
         case "inspect": action = .inspect(args.isEmpty ? nil : try selection())
         case "open": action = .open
         case "savecopy": action = .savecopy
@@ -89,8 +95,19 @@ struct NumbersPlan: Sendable {
             }
         case "cells":
             let target = try selection(), kind = try string("kind")
-            guard let values = args["values"]?.arrayValue, values.count == target.range.count else { throw bad }
-            used.insert("values")
+            let values: [ComponentJSON]
+            if let items = args["values"]?.arrayValue {
+                used.insert("values")
+                values = items
+            } else if let lines = args["lines"]?.stringValue {
+                guard lines.utf8.count <= 524288 else { throw AppleFailure.tooLarge }
+                let text = lines.replacingOccurrences(of: "\r\n", with: "\n")
+                guard !text.contains("\r") else { throw bad }
+                used.insert("lines")
+                values = text.split(separator: "\n", maxSplits: target.range.count,
+                                    omittingEmptySubsequences: false).map { .string(String($0)) }
+            } else { throw bad }
+            guard values.count == target.range.count else { throw bad }
             action = try .cells(target, values.map {
                 guard let raw = $0.stringValue else { throw bad }
                 return try NumbersValue(kind: kind, raw: raw)
