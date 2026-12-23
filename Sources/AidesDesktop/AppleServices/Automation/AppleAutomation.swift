@@ -82,6 +82,7 @@ enum AppleAutomation {
         let binding: UUID
         let pid: pid_t
         let document: AEObject
+        let copy: AutomationCopy
     }
     private static let presentation = Mutex<Presentation?>(nil)
 
@@ -91,6 +92,12 @@ enum AppleAutomation {
         case .interactive: break
         case .locked: throw AppleFailure.locked
         case .headless: throw AppleFailure.headless
+        }
+    }
+
+    static func forgetPresentation(binding: UUID) {
+        presentation.withLock { state in
+            if state?.binding == binding { state = nil }
         }
     }
 
@@ -186,12 +193,12 @@ enum AppleAutomation {
                     let show = target == .keynote && ["present", "next", "previous", "stop"].contains(operation)
                     if show && binding == nil { throw AppleFailure.unauthorized }
                     let prior = presentation.withLock { state in
-                        state?.binding == binding && state?.pid == pid ? state?.document : nil
+                        show && operation != "present" && state?.binding == binding && state?.pid == pid ? state : nil
                     }
                     try guardrail.check()
                     let session = try AutomationSession(
                         target: target, operation: operation, files: files, notes: notes,
-                        terms: app.dictionary.codes, presenting: show ? prior : nil,
+                        terms: app.dictionary.codes, presenting: prior?.document, presentingCopy: prior?.copy,
                         preflight: { force in
                             let refresh = force || DispatchTime.now() >= lastCheck + 1
                             try guardrail.check(leaseRequired: refresh)
@@ -209,7 +216,9 @@ enum AppleAutomation {
                     let result = try session.run(body)
                     if show, let binding {
                         presentation.withLock { state in
-                            state = session.presenting.map { Presentation(binding: binding, pid: pid, document: $0) }
+                            if let document = session.presenting, let copy = session.presentationCopy {
+                                state = Presentation(binding: binding, pid: pid, document: document, copy: copy)
+                            } else { state = nil }
                         }
                     }
                     return result
