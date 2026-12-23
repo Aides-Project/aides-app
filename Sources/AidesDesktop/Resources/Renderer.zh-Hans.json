@@ -7,6 +7,7 @@
   "The site may track your visit.": "此网站可能会跟踪你的访问。",
   "Open in Browser": "在浏览器中打开",
   "Could not open the link.": "无法打开此链接。",
+  "Read logs only on the workspace host. A folder also allows listing its files. Select a single file for the widget.": "仅在工作区主机上读取日志。选择文件夹时也允许列出其中的文件。使用小组件请单独选择一个文件。",
   "Reading system metrics…": "正在读取系统指标…",
   "Device to monitor": "监测设备",
   "Allow system monitoring in Settings → Devices on the target Mac, then select it here.": "请在目标 Mac 的「设置 → 设备」中允许系统监测，再在这里选择该设备。",
