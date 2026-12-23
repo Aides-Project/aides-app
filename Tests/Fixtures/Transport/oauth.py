@@ -26,7 +26,7 @@ class OAuthHandler(http.server.BaseHTTPRequestHandler):
             "nested": b'{"id":{"id":"user"}}',
             "echo": b'{"id":"access-one"}',
         }.get(mode.removeprefix("standard-"), b'{"id":"trusted-user","name":"ignored"}')
-        self.send_response(200)
+        self.send_response(503 if mode == "standard-offline" else 200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -44,7 +44,7 @@ class OAuthHandler(http.server.BaseHTTPRequestHandler):
         status = 200
         response = dict(token_type="Bearer", principal="tenant-one", scope="details list")
         if self.path == "/revoke":
-            assert params["token_type_hint"] == ["access_token" if mode == "standard-no-refresh" else "refresh_token"]
+            assert params["token_type_hint"] == ["access_token" if mode in ("standard-no-refresh", "standard-blank-refresh") else "refresh_token"]
             pathlib.Path("revoke").write_text("latest" if params["token"] == ["next"] else "old")
             if mode == "offline":
                 return
@@ -73,7 +73,7 @@ class OAuthHandler(http.server.BaseHTTPRequestHandler):
                 response = dict(error="invalid_grant")
             elif mode == "unchanged":
                 response["refresh_token"] = "initial+&"
-            elif mode == "lost":
+            elif mode in ("lost", "standard-lost"):
                 return
         else:
             status = 400
@@ -86,6 +86,10 @@ class OAuthHandler(http.server.BaseHTTPRequestHandler):
                 del response["scope"]
             if mode == "standard-no-refresh":
                 del response["refresh_token"]
+            if mode == "standard-no-access":
+                del response["access_token"]
+            if mode == "standard-blank-refresh":
+                response["refresh_token"] = ""
         body = json.dumps(response).encode()
         self.send_response(status)
         self.send_header("Content-Length", str(len(body)))

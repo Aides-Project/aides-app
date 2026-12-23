@@ -251,11 +251,13 @@ struct OAuthProvider: Sendable {
         } catch {
             // The issuer may have minted a grant even when its principal,
             // scope, or local authorization no longer passes validation.
-            if let access = body["access_token"]?.stringValue {
-                let outcome = await revokeGrant(access:access,refresh:body["refresh_token"]?.stringValue,
-                                                registration:registration,transport:transport)
-                if error is OAuthInterruptedRotation { throw OAuthInterruptedRotation(outcome:outcome) }
+            var refresh = body["refresh_token"]?.stringValue
+            if case .refresh(let previous) = grant, !rotating, body["refresh_token"] == nil {
+                refresh = previous
             }
+            let outcome = await revokeGrant(access:body["access_token"]?.stringValue,refresh:refresh,
+                                            registration:registration,transport:transport)
+            if error is OAuthInterruptedRotation { throw OAuthInterruptedRotation(outcome:outcome) }
             throw error
         }
     }
@@ -300,13 +302,15 @@ struct OAuthProvider: Sendable {
         return await revokeGrant(access:secret.access,refresh:secret.refresh,registration:registration,transport:transport)
     }
 
-    private func revokeGrant(access: String, refresh: String?, registration: OAuthRegistration,
+    private func revokeGrant(access: String?, refresh: String?, registration: OAuthRegistration,
                              transport: ServiceTransport) async -> String {
         guard let revoke else { return "unsupported" }
-        let token = refresh ?? access
-        guard (try? HostAccount.validate(token,limit:32768)) != nil else { return "unconfirmed" }
+        // Even a malformed success response can contain one usable token.
+        let validRefresh = refresh.flatMap { (try? HostAccount.validate($0,limit:32768)) != nil ? $0 : nil }
+        guard let token = validRefresh ?? access,
+              (try? HostAccount.validate(token,limit:32768)) != nil else { return "unconfirmed" }
         let fields = ["client_id":registration.client,"token":token,
-                      "token_type_hint":refresh == nil ? "access_token" : "refresh_token"]
+                      "token_type_hint":validRefresh == nil ? "access_token" : "refresh_token"]
         // Local cancellation must not suppress cleanup of an issued credential.
         return await Task {
             let response = try? await post(revoke,fields:fields,transport:transport)
