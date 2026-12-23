@@ -316,10 +316,10 @@ extension OperationGateway {
                 guard try policy.page(device,in:current) == principal else { throw Abort(.forbidden) }
                 return try current.notices(p,device:device,now:now)
             }
-        case "accountImpact","accountDisconnect","accountRemove","accountCleanup","accountReceipts":
-            return try await accountRetirement(p, device:device, service:service)
         case "recoveryPreview","restoreBindings","reauthorizationImpact": return try await recoverBindings(p,device:device,service:service)
         case "pauseAccount": return try await pauseAccount(p, device: device, service: service)
+        case "accountImpact","accountDisconnect","accountRemove","accountCleanup","accountReceipts":
+            return try await accountRetirement(p, device:device, service:service)
         case "runRule","event": return try await service.triggerAutomation(p,device:device)
         case "index":
             return try await officialIndex(service, scope: principal, distribution: distribution, client: p)
