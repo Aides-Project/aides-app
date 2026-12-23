@@ -46,6 +46,24 @@ struct AppleContractTests {
         #expect(covered == Set(AppleRoute.all))
     }
 
+    @Test func descriptorsCannotExpandCallersOrChangeEffects() throws {
+        for row in try cases() where row["valid"] == .bool(true) {
+            let op = try #require(row["connector"]?["operations"]?.list.first)
+            let caller = try #require(op["availability"]?.strings.first)
+            let route = try #require(AppleRoute.resolve(op, caller: caller))
+            var fields = try #require(op.objectValue)
+            for candidate in ["view", "agent", "widget", "script", "automation", "unknown"] {
+                fields["availability"] = .array([.string(candidate)])
+                #expect(HostContract.permits(.object(fields), candidate) == route.callers.contains(candidate))
+            }
+            fields["availability"] = op["availability"]
+            for effect in ["read", "create", "update", "delete", "execute", "outbound"] {
+                fields["effects"] = .array(route.effects.symmetricDifference([effect]).sorted().map(CJ.string))
+                #expect(!HostContract.permits(.object(fields), caller))
+            }
+        }
+    }
+
     @Test func installedApplePackageRefusesLegacyOrMismatchedClients() throws {
         let rows = try cases()
         let connector = try #require(rows.first?["connector"])
