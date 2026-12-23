@@ -87,7 +87,7 @@ extension MailWriter {
             "hostCapabilities":parent.payload["hostCapabilities"] ?? .null])
         let incoming = ComponentInvocation(device:request.device,source:.page(page),binding:binding,
             payload:payload,settings:settings,id:request.id,store:request.store,gateway:parent.gateway,
-            host:request.host,areaEpoch:parent.areaEpoch)
+            host:request.host,areaEpoch:parent.areaEpoch,sendingPageID:outgoing.id)
         guard try incoming.mailLease(state) == proof.lease,
               let route = MailComposeService.routes.first(where:{ $0.profile == binding.entry && $0.operation == "compose" })
         else { throw ComponentAdapterError.denied }

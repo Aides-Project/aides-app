@@ -29,6 +29,9 @@ struct ComponentInvocation: Sendable {
     // Set only by the authenticated approval route, never by the page payload.
     var reviewer: UUID?
     var reviewDigest: CJ?
+    // An IMAP original read shares the SMTP receipt. Only the host constructs
+    // this nested invocation, whose own binding is still resolved below.
+    var sendingPageID: UUID?
     var input: CJ { payload["input"] ?? .object([:]) }
 
     func resolve(_ state:ServerState, name:String, child:Bool = false) throws -> CJ {
@@ -38,7 +41,14 @@ struct ComponentInvocation: Sendable {
         if let prior = state.components.receipts[id],
            prior["status"] == .string("waiting") || prior["status"] == .string("dispatching") {
             if case .page(let page) = source, let pin = prior["pageGrant"] {
-                guard pin == .string(try state.pageGrant(page,binding)) else { throw invalid }
+                if let sendingPageID {
+                    let sender = try state.activeBinding(sendingPageID)
+                    let connector = try state.pageConnector(sender)
+                    guard prior["page"] == .id(sender.id), prior["binding"] == .id(connector.id),
+                          pin == .string(try state.pageGrant(sender,connector)) else { throw invalid }
+                } else {
+                    guard pin == .string(try state.pageGrant(page,binding)) else { throw invalid }
+                }
             }
             if let approver = prior["approver"]?.uuid { try state.requirePairedDevice(approver) }
             for reviewer in prior["serviceApprovers"]?.list ?? [] {
