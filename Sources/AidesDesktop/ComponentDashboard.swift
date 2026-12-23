@@ -215,6 +215,18 @@ struct PageReadBatch {
     var offers = [String:[ComponentJSON]]()
     var failures = [String]()
 
+    // A panel may query several independent sources over the same host
+    // connection. Keep authorization and provider diagnostics source-specific.
+    static func connectionMessage(for error: Error) -> String? {
+        guard let url = error as? URLError else { return nil }
+        switch url.code {
+        case .notConnectedToInternet, .networkConnectionLost, .cannotConnectToHost,
+             .cannotFindHost, .dnsLookupFailed, .timedOut:
+            return L10n.text("Could not reach the workspace host. Check the connection and reload.")
+        default: return nil
+        }
+    }
+
     @MainActor
     static func load(_ page: ComponentPage, fields: ComponentJSON,
                      files: PageFileSources? = nil, only: Set<String>? = nil,
@@ -222,6 +234,8 @@ struct PageReadBatch {
                      accept: (ComponentJSON) throws -> Bool,
                      purge: (String) -> Void) async throws -> Self {
         var batch = Self()
+        var unreachable = [String]()
+        var connectionFailure: String?
         for source in page.sources {
             try Task.checkCancellation()
             let id = source.fieldID
@@ -243,6 +257,11 @@ struct PageReadBatch {
             } catch {
                 try Task.checkCancellation()
                 if error is CancellationError { throw error }
+                if let failure = connectionMessage(for: error) {
+                    unreachable.append(page.localize(source.fieldName))
+                    connectionFailure = failure
+                    continue
+                }
                 var reason = L10n.error(error.localizedDescription)
                 if case let ServerError.response(status,_) = error {
                     if status == 401 || status == 404 { throw error }
@@ -255,6 +274,10 @@ struct PageReadBatch {
             }
         }
         try Task.checkCancellation()
+        if let connectionFailure {
+            let names = unreachable.formatted(.list(type: .and).locale(L10n.locale))
+            batch.failures.append(names + " · " + connectionFailure)
+        }
         return batch
     }
 }
@@ -719,7 +742,7 @@ struct ComponentPanel: View {
                     await revoke()
                     return
                 }
-                message = L10n.error(error.localizedDescription)
+                message = PageReadBatch.connectionMessage(for: error) ?? L10n.error(error.localizedDescription)
             }
         }
     }
@@ -856,7 +879,7 @@ struct ComponentPanel: View {
                 form.result = nil
                 contentPreview = nil
             }
-            message = [page?.errorMessage, L10n.error(error.localizedDescription)]
+            message = [page?.errorMessage, PageReadBatch.connectionMessage(for: error) ?? L10n.error(error.localizedDescription)]
                 .compactMap { $0 }.joined(separator: "\n")
         }
     }
