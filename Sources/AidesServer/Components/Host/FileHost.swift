@@ -25,7 +25,7 @@ enum FileHost {
             let digest = try await HostFiles.stream(request, handle: token, limit: 1 << 30) { _ in }
             var fields = file.metadata(token, digest: digest).objectValue ?? [:]
             if request.input["transfer"] == .bool(true) {
-                let transfer = try await HostFileTransfer.shared.begin(request, scope: scope, handle: token)
+                let transfer = try await HostFileTransfer.shared.begin(request, scope: scope, handle: token, digest: digest)
                 fields["transfer"] = .string(transfer)
             }
             result = .object(fields)

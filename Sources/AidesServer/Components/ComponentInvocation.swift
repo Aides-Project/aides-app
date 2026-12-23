@@ -40,6 +40,16 @@ struct ComponentInvocation: Sendable {
               let op = package.definition(binding)?["operations"]?.list.first(where: { $0["id"]?.text == name }),
               OperationEligibility.permits(op,child ? "script" : source.name),
               let execution = op["execution"], let effects = op["effects"]?.strings, !effects.isEmpty else { throw invalid }
+        // A transfer continuation is private to a manually invoked View action.
+        if execution["adapter"] == .string("host"), execution["capability"] == .string("file"),
+           input["transfer"] == .bool(true) {
+            guard !child, case .page(let page) = source, page.kind == .view, payload["readOnly"] == .bool(false),
+                  execution["action"] == .string("read"), execution["profile"] == nil,
+                  let action = payload["source"]?.stringValue,
+                  package.definition(page)?["actions"]?.list.contains(where: {
+                      $0["id"] == .string(action) && $0["operation"] == .string(name) && $0["input"]?["transfer"] == .bool(true)
+                  }) == true else { throw invalid }
+        }
         if LogHost.handles(execution) {
             guard !child, LogHost.permits(execution, caller: source.name, automatic: payload["readOnly"] == .bool(true)),
                   state.devices?.host == device else { throw invalid }

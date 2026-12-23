@@ -38,7 +38,7 @@ struct HostFileGatewayTests {
         """#
         let view = #"""
         {"title":"Panel","dataSources":[{"id":"files","operation":"list"},{"id":"info","operation":"read"}],
-         "actions":[{"id":"open","operation":"preview"}],"layout":[{"type":"text","text":"Files"}]}
+         "actions":[{"id":"open","operation":"preview"},{"id":"receive","operation":"read","input":{"transfer":true}}],"layout":[{"type":"text","text":"Files"}]}
         """#
         let archive = LocalImport(source:"test",files:["component.json":Data(manifest.utf8),
             "connector/source.json":Data(connector.utf8),"views/panel.json":Data(view.utf8)])
@@ -71,10 +71,10 @@ struct HostFileGatewayTests {
                 "entry":.string("panel"),"connector":.id(source.id)]),registry:registry)
             return try #require(state.bindings?.last)
         }
-        func call(_ name: String, _ input: CJ = .object([:]), device: UUID? = nil) async throws -> CJ {
+        func call(_ name: String, _ input: CJ = .object([:]), device: UUID? = nil, receive: Bool = false) async throws -> CJ {
             try await service.invokePage(.object(["action":.string("invoke"),"hostCapabilities":HostCapability.advertisement,
                 "binding":.id(page.id),"version":.int(page.version),"area":.id(area.id),"operation":.string(name),
-                "requestID":.id(UUID()), "readOnly":.bool(name != "preview"),"input":input]),device:device ?? second.id)
+                "requestID":.id(UUID()), "source":.string(receive ? "receive" : "info"),"readOnly":.bool(!receive && name != "preview"),"input":input]),device:device ?? second.id)
         }
         let listing = try await call("list")
         let rows = try #require(listing["data"]?["items"]?.list)
@@ -103,19 +103,27 @@ struct HostFileGatewayTests {
         await #expect(throws:(any Error).self) { try await call("preview",.object(["handle":selected,"transfer":.bool(true)])) }
         try sample.write(to:textURL,options:.atomic)
         await #expect(throws:(any Error).self) { try await call("preview",selection) }
-        let transfer = try await call("read", .object(["handle":handle, "transfer":.bool(true)]))
+        let download = CJ.object(["handle":handle, "transfer":.bool(true)])
+        await #expect(throws:(any Error).self) { try await call("read", download) }
+        let transfer = try await call("read", download, receive:true)
         let token = try #require(transfer["data"]?["transfer"])
         let app = try await Application.make(.testing)
         do {
             configureRoutes(app, service: service)
-            func chunk(_ start: Int, _ count: Int, bearer: String) async throws -> Response {
-                let payload = CJ.object(["transfer":token, "offset":.int(start), "count":.int(count)])
+            func post(_ route:String, _ payload:CJ, bearer:String) async throws -> Response {
                 let body = ByteBuffer(bytes: try JSONEncoder().encode(payload))
                 var headers = HTTPHeaders()
                 headers.bearerAuthorization = .init(token: bearer)
-                let request = Request(application: app, method: .POST, url: "/api/v1/components/file-range",
+                let request = Request(application: app, method: .POST, url: URI(string:"/api/v1/components/" + route),
                                       headers: headers, collectedBody: body, on: app.eventLoopGroup.next())
                 return try await app.responder.current.respond(to: request).get()
+            }
+            func chunk(_ start: Int, _ count: Int, bearer: String) async throws -> Response {
+                try await post("file-range", .object(["transfer":token, "offset":.int(start), "count":.int(count)]), bearer:bearer)
+            }
+            func confirm(_ token:CJ, as bearer:String, host:UUID, digest:String) async throws -> HTTPStatus {
+                try await post("file-confirm",.object(["transfer":token,"host":.id(host),"device":.id(second.id),
+                    "handle":handle,"name":.string("a.bin"),"size":.int(bytes.count),"digest":.string(digest)]), bearer:bearer).status
             }
             #expect(try await chunk(0, 1, bearer: otherAuth).status == .forbidden)
             #expect(try await chunk(0, 1, bearer: Host.token()).status == .unauthorized)
@@ -132,7 +140,17 @@ struct HostFileGatewayTests {
                 result.append(data)
             }
             #expect(result == bytes)
+            let digest = ComponentAdapterHost.digest(bytes)
+            #expect(try await confirm(token,as:otherAuth,host:first.id,digest:digest) == .forbidden)
+            #expect(try await confirm(token,as:auth,host:second.id,digest:digest) == .forbidden)
+            #expect(try await confirm(token,as:auth,host:first.id,digest:"wrong") == .forbidden)
+            #expect(try await confirm(token,as:auth,host:first.id,digest:digest) == .ok)
+            #expect(try await confirm(token,as:auth,host:first.id,digest:digest) == .forbidden)
+            #expect(try await chunk(0, 1, bearer:auth).status == .forbidden)
+            let fresh = try await call("read", download, receive:true)
+            let freshToken = try #require(fresh["data"]?["transfer"])
             try bytes.write(to: original, options: .atomic)
+            #expect(try await confirm(freshToken,as:auth,host:first.id,digest:digest) == .forbidden)
             #expect(try await chunk(0, 1, bearer: auth).status == .forbidden)
         } catch {
             try? await app.asyncShutdown()
