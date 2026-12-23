@@ -94,7 +94,8 @@ class Peer(http.server.BaseHTTPRequestHandler):
             form = urllib.parse.parse_qs(raw.decode(), strict_parsing=True)
             assert form["client_id"] == ["test"]
             if self.path == "/oauth/revoke":
-                assert form["token"] == ["updated"]
+                assert form["token_type_hint"] == ["refresh_token"]
+                assert form["token"] == ["first" if scenario == "extra" else "updated"]
                 self.reply({})
                 return
             assert self.path == "/oauth/refresh"
