@@ -15,7 +15,7 @@ struct FastmailTests {
         }
     }
 
-    private func loopback(_ body: (Peer) async throws -> Void) async throws {
+    func loopback(_ body: (Peer) async throws -> Void) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -121,7 +121,15 @@ struct FastmailTests {
         }
     }
 
-    private func exercise(_ peer: Peer, compose: Bool = false, incoming: Bool = false, revoke: Bool? = nil) async throws {
+    struct Inbox {
+        let service: AidesService
+        let source, page: ComponentBinding
+        let device, other: UUID
+        let delivery: ComponentDelivery
+    }
+
+    func exercise(_ peer: Peer, compose: Bool = false, incoming: Bool = false, revoke: Bool? = nil,
+                  selectedMail: LocalImport? = nil, workflow: ((Inbox) async throws -> Void)? = nil) async throws {
         let delivery = ComponentDelivery(testHostHandler: {
             if $0.capability == "file" { return try await FileHost.execute($0) }
             if $0.capability == "sync" { return try await SyncHost.execute($0, transport:peer.transport) }
@@ -132,11 +140,14 @@ struct FastmailTests {
         let owner = PairedDevice(name:"Host"), remote = PairedDevice(name:"Remote")
         let area = Area(name:"Mail",icon:.book,sortOrder:0)
         let statistics = !compose && !incoming && revoke == nil ? MailStatisticsTests.path : nil
-        let routes = FastmailService.routes + (compose ? FastmailComposeService.routes : [])
+        let base = FastmailService.routes.filter { selectedMail == nil || ["inbox","find"].contains($0.operation) }
+        let routes = base + (compose ? FastmailComposeService.routes : [])
             + (incoming ? MailAttachmentService.routes.filter { $0.profile == "fastmail" } : [])
             + (statistics == nil ? [] : MailStatisticsService.routes.filter { $0.profile == "fastmail" })
         let archive: LocalImport
-        if let statistics {
+        if let selectedMail {
+            archive = selectedMail
+        } else if let statistics {
             archive = try ComponentArchive.unpack(Data(contentsOf:URL(filePath:statistics)))
         } else if let path = incoming ? MailAttachmentTests.path : ProcessInfo.processInfo.environment[compose ? "AIDES_TEST_COMPOSE_ARCHIVE" : "AIDES_TEST_EMAIL_ARCHIVE"] {
             archive = try ComponentArchive.unpack(Data(contentsOf:URL(filePath:path)))
@@ -162,12 +173,13 @@ struct FastmailTests {
         let workspace = try #require(initial.workspaceID)
         let names = routes.map(\.operation) + (compose ? ["filelist","fileinspect"] : [])
         let permissions = Set(routes.flatMap(\.scopes)).union(revoke == nil ? [] : ["mail.cloud"])
+        let scopes = selectedMail == nil ? permissions : permissions.union(["mail.local"])
         let start = try await gateway.manage(.object(["action":.string("oauthBegin"),
             "workspaceID":.id(workspace), "revision":.int(initial.contextRevision ?? 0),
             "hostCapabilities":HostCapability.advertisement,"installation":.id(installation),
             "entry":.string("fastmail"),"origin":.string(JMAPSession.origin),
             "declaration":.string("fastmail"),"name":.string(revoke == nil ? "Work" : "Hidden mailbox alias"),"method":.string("oauth"),
-            "subject":.string("A"),"scopes":.array(permissions.map(CJ.string))]), device:owner.id,service:service)
+            "subject":.string("A"),"scopes":.array(scopes.map(CJ.string))]), device:owner.id,service:service)
         let items = try #require(URLComponents(string:start.field("authorization"))?.queryItems)
         let redirect = try #require(items.first(where: { $0.name == "redirect_uri" })?.value)
         let nonce = try #require(items.first(where: { $0.name == "state" })?.value)
@@ -210,6 +222,10 @@ struct FastmailTests {
         }
         #expect(try String(contentsOf:peer.root.appending(path:"renewals"),encoding:.utf8) == "1")
         #expect(source.id != page.id)
+        if let workflow {
+            return try await workflow(Inbox(service:service,source:source,page:page,device:remote.id,
+                                            other:owner.id,delivery:delivery))
+        }
         if let revoke {
             try await verifyMailBoundary(service, registry:registry, source:source, device:remote.id,
                                          account:account, delivery:delivery, revoke:revoke)
