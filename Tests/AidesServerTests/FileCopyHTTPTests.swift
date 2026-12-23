@@ -6,6 +6,17 @@ import Vapor
 @testable import AidesServer
 
 struct FileCopyHTTPTests {
+    @Test func distinguishTransportFailuresBeforeAndAfterDispatch() {
+        #expect(copyFailure(ServiceTransportError.connection) == .offline)
+        #expect(copyFailure(ServiceTransportError.timeout) == .timeout)
+        #expect(copyFailure(ServiceTransportError.limit) == .limit)
+        #expect(copyFailure(ServiceTransportError.pagination) == .unavailable)
+        #expect(copyFailure(ServiceTransportError.redirect) == .denied)
+        #expect(copyFailure(ServiceTransportError.connection,writing:true) == .unknown)
+        #expect(copyFailure(ServiceTransportError.timeout,writing:true) == .unknown)
+        #expect(copyFailure(ComponentAdapterError.conflict,writing:true) == .conflict)
+    }
+
     @Test func onlyPairedSessionsCanReviewAndCancel() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }

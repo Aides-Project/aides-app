@@ -61,15 +61,10 @@ private struct FileCopySheet: View {
     @ViewState private var live = true
     @ViewState private var refresh = UUID()
 
+    private struct Poll: Equatable { let id: UUID?; let status: FileCopyStatus? }
+
     private var connected: Bool {
         live && ChatSession(workspace) == session && workspace.currentWorkspaceID == reference.workspace
-    }
-
-    private func label(_ location: FileLocation, saving: Bool = false) -> String {
-        let folder = saving ? location.outputRoot ?? location.root : location.root
-        return [location.name,location.account,location.device.map { workspace.deviceLabel($0) },
-                folder,String(location.reference.binding.uuidString.prefix(8))]
-            .compactMap { $0 }.joined(separator:" · ")
     }
 
     var body: some View {
@@ -86,7 +81,7 @@ private struct FileCopySheet: View {
                         }
                     } else if let reply, let id = reply.id {
                         Text(verbatim:String(id.uuidString.prefix(8))).desktopUIFont(.caption).foregroundStyle(.secondary)
-                        if let review = reply.review { summary(review) }
+                        if let review = reply.review { FileCopySummary(workspace:workspace,review:review) }
                         else { Text(FileCopyMessage.text(reply.status)) }
                         if reply.status.running { ProgressView().controlSize(.small) }
                     } else if reply?.status == .conflict {
@@ -111,7 +106,7 @@ private struct FileCopySheet: View {
         .onChange(of:connected) { _, active in if !active { clear(); dismiss() } }
         .onDisappear { live = false; clear() }
         .task(id:refresh) { await load() }
-        .task(id:reply?.status) {
+        .task(id:Poll(id:reply?.id,status:reply?.status)) {
             guard let id = reply?.id else { return }
             while !Task.isCancelled && connected && (reply?.status.running == true || reply?.review != nil) {
                 do {
@@ -121,6 +116,11 @@ private struct FileCopySheet: View {
                     guard !Task.isCancelled, reply?.id == id else { return }
                     guard !busy else { continue }
                     if reply?.status != .waiting && latest.status == .waiting { continue }
+                    guard latest.id == id else {
+                        clear()
+                        failure = FileCopyMessage.text(latest.status)
+                        return
+                    }
                     reply = latest
                 } catch {
                     if !Task.isCancelled { interrupted() }
@@ -133,9 +133,13 @@ private struct FileCopySheet: View {
     @ViewBuilder private func picker(_ file: FileLocationItem) -> some View {
         Text(verbatim:file.name).desktopUIFont(.headline)
         if let target {
-            Text(verbatim:label(target,saving:true)).desktopUIFont(.callout)
+            Text(verbatim:workspace.copyLabel(target,saving:true)).desktopUIFont(.callout)
             TextField("",text:$name).desktopInput(label:L10n.text("Copy name"))
                 .accessibilityIdentifier("file-copy-name")
+            if draft?.valid == false {
+                Text(L10n.text("Use a visible file name without paths or surrounding spaces."))
+                    .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
+            }
             Button(L10n.text("Up one level")) {
                 if path.isEmpty { self.target = nil; folders = []; next = nil }
                 else { path.removeLast(); browse(target) }
@@ -156,7 +160,7 @@ private struct FileCopySheet: View {
                     path = []
                     browse(location)
                 } label: {
-                    Label(label(location,saving:true),systemImage:"folder")
+                    Label(workspace.copyLabel(location,saving:true),systemImage:"folder")
                         .frame(maxWidth:.infinity,alignment:.leading)
                 }.buttonStyle(.desktopFlat)
             }
@@ -177,21 +181,6 @@ private struct FileCopySheet: View {
         Button(String(id.uuidString.prefix(8))) {
             send(.status(workspace:reference.workspace,id:id))
         }.buttonStyle(.desktopFlat)
-    }
-
-    private func summary(_ review: FileCopyReview) -> some View {
-        VStack(alignment:.leading,spacing:8) {
-            Text(L10n.text("Requested by") + " · " + workspace.deviceLabel(review.origin))
-            Text(L10n.text("Workspace host") + " · " + workspace.deviceLabel(review.host))
-            DesktopSectionHeader(L10n.text("Read and transfer once"))
-            Text(verbatim:label(review.source))
-            Text(verbatim:review.original + " · " + String(review.bytes) + " B")
-            DesktopSectionHeader(L10n.text("Create a new copy"))
-            Text(verbatim:label(review.target,saving:true))
-            Text(verbatim:review.destination + " › " + review.name)
-            Text(L10n.text("The workspace host will transfer this file once. The original stays in place. A name conflict stops the copy."))
-                .desktopUIFont(.callout).foregroundStyle(.secondary)
-        }
     }
 
     private var draft: FileCopyPlan? {
@@ -225,7 +214,13 @@ private struct FileCopySheet: View {
     }
 
     private func clear() {
-        reply = nil; locations = []; target = nil; path = []; folders = []; next = nil; failure = nil
+        reply = nil
+        locations = []
+        target = nil
+        path = []
+        folders = []
+        next = nil
+        failure = nil
     }
 
     private func load() async {
@@ -243,7 +238,9 @@ private struct FileCopySheet: View {
                 locations = result.locations.filter { $0.status == .available && $0.actions.contains(.create) &&
                     ($0.provider != .apple || $0.actions.contains(.details)) }
             } else {
-                reply = try await request(.pending(workspace:reference.workspace,area:reference.area,project:reference.project))
+                let inbox = try await request(.pending(workspace:reference.workspace,area:reference.area,project:reference.project))
+                if inbox.status == .waiting { reply = inbox }
+                else { failure = FileCopyMessage.text(inbox.status) }
             }
         } catch { if !Task.isCancelled { interrupted() } }
     }
@@ -283,7 +280,10 @@ private struct FileCopySheet: View {
                 let result = try await request(call)
                 failure = nil
                 reply = result
-                if result.id == nil, result.status != .conflict { failure = FileCopyMessage.text(result.status) }
+                if result.id == nil, result.status != .conflict {
+                    clear()
+                    failure = FileCopyMessage.text(result.status)
+                }
             } catch { interrupted() }
         }
     }
@@ -303,6 +303,35 @@ private struct FileCopySheet: View {
     }
 }
 
+extension Workspace {
+    func copyLabel(_ location: FileLocation, saving: Bool = false) -> String {
+        let folder = saving ? location.outputRoot ?? location.root : location.root
+        return [location.name,location.account,location.device.map { deviceLabel($0) },
+                folder,String(location.reference.binding.uuidString.prefix(8))]
+            .compactMap { $0 }.joined(separator:" · ")
+    }
+}
+
+struct FileCopySummary: View {
+    let workspace: Workspace
+    let review: FileCopyReview
+
+    var body: some View {
+        VStack(alignment:.leading,spacing:8) {
+            Text(L10n.text("Requested by") + " · " + workspace.deviceLabel(review.origin))
+            Text(L10n.text("Workspace host") + " · " + workspace.deviceLabel(review.host))
+            DesktopSectionHeader(L10n.text("Read and transfer once"))
+            Text(verbatim:workspace.copyLabel(review.source))
+            Text(verbatim:review.original + " · " + String(review.bytes) + " B")
+            DesktopSectionHeader(L10n.text("Create a new copy"))
+            Text(verbatim:workspace.copyLabel(review.target,saving:true))
+            Text(verbatim:review.destination + " › " + review.name)
+            Text(L10n.text("The workspace host will transfer this file once. The original stays in place. A name conflict stops the copy."))
+                .desktopUIFont(.callout).foregroundStyle(.secondary)
+        }
+    }
+}
+
 enum FileCopyMessage {
     static func text(_ status: FileCopyStatus) -> String {
         switch status {
@@ -314,7 +343,7 @@ enum FileCopyMessage {
         case .conflict: L10n.text("A name or version conflict stopped the copy. Refresh both locations or choose another name.")
         case .expired: L10n.text("The selection expired or changed. Review the resource and choose again.")
         case .denied: L10n.text("Check read, transfer and write access for both locations.")
-        case .offline: L10n.text("Reconnect the selected device to copy files.")
+        case .offline: L10n.text("Check the selected device or service connection before copying.")
         case .locked: L10n.text("Unlock the selected Mac and try again.")
         case .unavailable: L10n.text("This location cannot copy files right now.")
         case .limit: L10n.text("Check free space and the 192 KiB copy limit.")
