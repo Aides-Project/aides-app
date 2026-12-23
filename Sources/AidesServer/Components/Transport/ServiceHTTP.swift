@@ -24,8 +24,9 @@ struct ServiceResponse: Sendable {
 extension ServiceTransport {
     func send(_ endpoint: ServiceEndpoint, url: URL, method: String, headers: [String: String] = [:],
               body: Data? = nil, limit: Int = 2_097_152, timeout: Int = 30,
+              drivePermit: WorkspaceMCPClient.DrivePermit? = nil,
               beforeWrite: (@Sendable () async throws -> Void)? = nil) async throws -> ServiceResponse {
-        let result = try await exchange(endpoint, url, method, headers, body, limit, timeout, beforeWrite)
+        let result = try await exchange(endpoint, url, method, headers, body, limit, timeout, beforeWrite, drivePermit:drivePermit)
         guard !result.redirected else { throw ServiceTransportError.redirect }
         return result
     }
@@ -64,10 +65,13 @@ extension ServiceTransport {
 
     private func exchange(_ endpoint: ServiceEndpoint, _ url: URL, _ method: String, _ headers: [String: String],
                           _ body: Data?, _ limit: Int, _ timeout: Int,
-                          _ beforeWrite: (@Sendable () async throws -> Void)? = nil) async throws -> ServiceResponse {
+                          _ beforeWrite: (@Sendable () async throws -> Void)? = nil,
+                          drivePermit: WorkspaceMCPClient.DrivePermit? = nil) async throws -> ServiceResponse {
         guard (0...Self.maximum).contains(limit), (body?.count ?? 0) <= Self.maximum else {
             throw ServiceTransportError.limit
         }
+        guard (endpoint.host == "drivemcp.googleapis.com") == (drivePermit != nil)
+        else { throw ServiceTransportError.request }
         let checked = try endpoint.validate(url.absoluteString)
         let path = checked.path(percentEncoded: true)
         let uri = (path.isEmpty ? "/" : path) + (checked.query(percentEncoded: true).map { "?" + $0 } ?? "")
@@ -131,9 +135,19 @@ extension ServiceTransport {
             "range", "content-range", "prefer", "consistencylevel", "notion-version", "depth", "destination",
             "overwrite", "mcp-protocol-version", "mcp-session-id", "idempotency-key"
         ]
-        // Only the stateless, fixed Google endpoint needs these mirrored MCP fields.
+        // Drive MCP is never a generic HTTP resource. Limit both the exact
+        // endpoint and mirrored headers, even for callers outside the adapter.
+        let drive = endpoint.host == "drivemcp.googleapis.com"
+        if drive {
+            guard url.absoluteString == "https://drivemcp.googleapis.com/mcp/v1",
+                  method == "POST", !endpoint.privateNetwork,
+                  headers["MCP-Protocol-Version"] == "2026-07-28",
+                  let rpc = headers["Mcp-Method"], ["server/discover","tools/list","tools/call"].contains(rpc),
+                  rpc == "tools/call" ? ["search_files","get_file_metadata","read_file_content"].contains(headers["Mcp-Name"] ?? "")
+                                      : headers["Mcp-Name"] == nil else { throw ServiceTransportError.request }
+        }
         if method == "POST", !endpoint.privateNetwork,
-           url.absoluteString == "https://gmailmcp.googleapis.com/mcp/v1",
+           (drive || url.absoluteString == "https://gmailmcp.googleapis.com/mcp/v1"),
            headers["MCP-Protocol-Version"] == "2026-07-28",
            let rpc = headers["Mcp-Method"], ["server/discover", "tools/list", "tools/call"].contains(rpc) {
             allowed.insert("mcp-method")

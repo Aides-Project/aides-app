@@ -17,6 +17,7 @@ struct MailTurn: Sendable {
     var pending = [UUID:[String:CJ]]()
     var evidence = [UUID:CJ]()
     var reply: String?
+    var drive = DriveAgentReferences()
 
     init(_ binding: ComponentBinding, request: ContextRequest, state: ServerState, log: Bool = false) throws {
         self.log = log

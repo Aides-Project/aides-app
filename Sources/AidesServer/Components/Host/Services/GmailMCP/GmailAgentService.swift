@@ -46,7 +46,6 @@ enum GmailAgentService: ServiceAdapter {
             guard state.context.mail[task]?.permits(request.binding.id,operation:session.route.operation,
                                                    input:request.input) == true else { throw ComponentAdapterError.conflict }
         }
-        let address = ServiceApprovals.Address(request.store,task:task,device:request.device)
         let check: @Sendable () async throws -> Void = {
             try review.validate()
             try await session.check()
@@ -59,38 +58,12 @@ enum GmailAgentService: ServiceAdapter {
         }
         try await check()
         let config = GmailMCPConfiguration(pins:review.pins,reviewedAt:review.firstObtained,ask:{ form in
-            let prompt = ServiceApprovalPrompt(id:form.id,operationID:form.operationID,
-                provider:form.tool.hasPrefix("Aides · ") ? "Aides · Gmail" : "Google · Gmail",account:account.name,tool:form.tool,
-                message:form.message,question:form.question,choices:form.choices.map {
-                    .init(id:$0.id,label:$0.label,persistent:$0.id.hasSuffix("_ALWAYS"),denies:$0.id == "DENY_ONCE")
-                },expiresAt:form.expiresAt)
-            guard let decision = try await ServiceApprovals.shared.ask(prompt,at:address,check:check) else { return nil }
-            let choice = decision.choice
-            // Store only responder IDs and audit counts, never the service
-            // question, answer, technical material or any message content.
-            let accepted = prompt.choices.contains { $0.id == choice && !$0.denies }
-            try await check()
-            try await request.store.update { state in
-                guard var fields = state.components.receipts[request.id]?.objectValue,
-                      fields["status"] == .string("dispatching"), fields["task"]?.uuid == task,
-                      state.context.mail[task]?.active(task,in:state) == true else { throw ComponentAdapterError.denied }
-                try state.requirePairedDevice(decision.device)
-                var responders = fields["serviceApprovers"]?.list ?? []
-                // Keep every grantor for revocation, and the latest one last for the task summary.
-                responders.removeAll { $0 == .id(decision.device) }
-                responders.append(.id(decision.device))
-                fields["serviceApprovers"] = .array(responders)
-                let key = accepted ? "accepted" : "declined"
-                var counts = fields["serviceApprovals"]?.objectValue ?? [:]
-                counts[key] = .int((counts[key]?.intValue ?? 0) + 1)
-                fields["serviceApprovals"] = .object(counts)
-                state.components.receipts[request.id] = .object(fields)
-            }
-            return choice
+            let provider = form.tool.hasPrefix("Aides · ") ? "Aides · Gmail" : "Google · Gmail"
+            return try await form.present(provider:provider, account:account.name, request:request, task:task, check:check)
         },quota:review.quota,lease:check)
         do {
             let reader = try await GmailAgentReader(session:session,refs:FastmailReferences(session),
-                                                    client:GmailMCPClient.open(session,configuration:config))
+                                                    client:WorkspaceMCPClient.open(session,configuration:config))
             let output = try await writing ? reader.write(task:task) : reader.run()
             try await check()
             return output
@@ -113,7 +86,7 @@ enum GmailAgentService: ServiceAdapter {
 struct GmailAgentReader: Sendable {
     let session: ServiceSession
     let refs: FastmailReferences
-    let client: GmailMCPClient
+    let client: WorkspaceMCPClient
     var input: CJ { session.request.input }
 
     // Gmail messages are immutable except for labels. Drafts are different

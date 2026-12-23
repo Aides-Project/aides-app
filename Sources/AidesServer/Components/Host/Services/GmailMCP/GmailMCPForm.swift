@@ -83,10 +83,52 @@ struct GmailMCPForm: Sendable {
         self.expiresAt = now.addingTimeInterval(300)
     }
 
+    func refusal(dismissed: Bool) -> CJ {
+        let answer: CJ = dismissed ? .object(["action":.string("cancel")]) :
+            .object(["action":.string("accept"), "content":.object(["approval_choice":.string("DENY_ONCE")])])
+        return .object(["approval_choice":answer])
+    }
+
     func response(_ answer: String?, now: Date = .now) throws -> CJ {
         guard now < expiresAt, let answer, answer != "DENY_ONCE", choices.contains(where:{ $0.id == answer })
         else { throw ComponentAdapterError.denied }
         return .object(["approval_choice":.object(["action":.string("accept"),
             "content":.object(["approval_choice":.string(answer)])])])
+    }
+}
+
+extension GmailMCPForm {
+    func present(provider: String, account: String, request: HostRequest, task: UUID,
+                 check: @escaping @Sendable () async throws -> Void) async throws -> String? {
+        let address = ServiceApprovals.Address(request.store,task:task,device:request.device)
+        let form = self
+        let prompt = ServiceApprovalPrompt(id:form.id,operationID:form.operationID,
+            provider:provider,account:account,tool:form.tool,
+            message:form.message,question:form.question,choices:form.choices.map {
+                .init(id:$0.id,label:$0.label,persistent:$0.id.hasSuffix("_ALWAYS"),denies:$0.id == "DENY_ONCE")
+            },expiresAt:form.expiresAt)
+        guard let decision = try await ServiceApprovals.shared.ask(prompt,at:address,check:check) else { return nil }
+        let choice = decision.choice
+        // Store only responder IDs and audit counts, never the service
+        // question, answer, technical material or any message content.
+        let accepted = prompt.choices.contains { $0.id == choice && !$0.denies }
+        try await check()
+        try await request.store.update { state in
+            guard var fields = state.components.receipts[request.id]?.objectValue,
+                  fields["status"] == .string("dispatching"), fields["task"]?.uuid == task,
+                  state.context.mail[task]?.active(task,in:state) == true else { throw ComponentAdapterError.denied }
+            try state.requirePairedDevice(decision.device)
+            var responders = fields["serviceApprovers"]?.list ?? []
+            // Keep every grantor for revocation, and the latest one last for the task summary.
+            responders.removeAll { $0 == .id(decision.device) }
+            responders.append(.id(decision.device))
+            fields["serviceApprovers"] = .array(responders)
+            let key = accepted ? "accepted" : "declined"
+            var counts = fields["serviceApprovals"]?.objectValue ?? [:]
+            counts[key] = .int((counts[key]?.intValue ?? 0) + 1)
+            fields["serviceApprovals"] = .object(counts)
+            state.components.receipts[request.id] = .object(fields)
+        }
+        return choice
     }
 }

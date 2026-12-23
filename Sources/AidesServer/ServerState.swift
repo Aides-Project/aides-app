@@ -157,6 +157,7 @@ struct ServerState: Codable, Sendable {
             if status != .completed { context.mail[task] = nil }
             context.mail[task]?.pending.removeAll()
             context.mail[task]?.evidence.removeAll()
+            context.mail[task]?.drive = .init()
         }
         let revision = app.revision + 1
         if context.transitions?.revision != revision { context.transitions = (revision, []) }
