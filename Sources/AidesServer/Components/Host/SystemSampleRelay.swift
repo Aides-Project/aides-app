@@ -53,6 +53,9 @@ actor SystemSampleRelay {
             var accepted = false
             for id in ids {
                 guard let ticket = pending[id], matches(ticket), ticket.claimed else { continue }
+                do { try await ticket.check() }
+                catch { pending[id] = nil; continue }
+                guard let active = pending[id], active.claimed, matches(active) else { continue }
                 pending[id]?.result = delivery.sample
                 accepted = true
             }

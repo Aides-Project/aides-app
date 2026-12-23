@@ -52,6 +52,11 @@ enum SystemSamplingHost {
             sample = try await read()
         }
         try await request.check()
+        let latest = await request.store.snapshot()
+        guard latest.workspaceID == workspace, latest.devices?.host == state.devices?.host,
+              latest.app.devices.contains(where: { $0.id == request.device }),
+              try selection(request.settings, state:latest, target:target) == selected
+        else { throw ComponentAdapterError.denied }
         guard sample.valid(at:.now) else { throw ComponentAdapterError.unavailable }
         let key = SystemTrends.Scope(workspace:workspace, area:request.binding.area,
             epoch:state.components.areaEpochs?[request.binding.area], installation:request.binding.component,
