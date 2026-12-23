@@ -11,6 +11,11 @@ private final class DevicePreviewPDF: PDFView {
     }
 }
 
+private final class DocumentPanel: NSPanel {
+    let request = UUID()
+    override func cancelOperation(_ sender: Any?) { close() }
+}
+
 @MainActor
 final class DevicePreviewPanel: NSObject, NSWindowDelegate, PDFViewDelegate {
     // NSWorkspace's default link handler is outside a preview grant.
@@ -87,7 +92,7 @@ final class DevicePreviewPanel: NSObject, NSWindowDelegate, PDFViewDelegate {
         try Task.checkCancellation()
         guard expires.timeIntervalSinceNow > 5 else { throw AppleFailure.timeout }
         let frame = NSRect(x: 0, y: 0, width: 720, height: 520)
-        let panel = NSPanel(contentRect: frame, styleMask: [.titled, .closable, .resizable],
+        let panel = DocumentPanel(contentRect: frame, styleMask: [.titled, .closable, .resizable],
                             backing: .buffered, defer: false)
         panel.isReleasedWhenClosed = false
         panel.isRestorable = false
@@ -111,18 +116,30 @@ final class DevicePreviewPanel: NSObject, NSWindowDelegate, PDFViewDelegate {
             panel.contentView = view
         }
         guard display(panel) else { throw AppleFailure.unavailable }
-        let end = ContinuousClock.now.advanced(by: .seconds(20))
-        var next = ContinuousClock.now
+        // Even a blocked authorization check must not keep a window visible.
+        // Tie deadlines and cancellation to this instance, never a later preview.
+        let id = panel.request
+        let deadline = Task { [weak self] in
+            try await Task.sleep(for: .seconds(max(0, min(20, expires.timeIntervalSinceNow - 5))))
+            if let window = self?.window as? DocumentPanel, window.request == id { window.close() }
+        }
+        defer { deadline.cancel() }
         do {
-            while window != nil, ContinuousClock.now < end, expires.timeIntervalSinceNow > 5 {
-                if ContinuousClock.now >= next {
-                    try await check()
-                    next = .now.advanced(by: .seconds(1))
+            try await withTaskCancellationHandler {
+                var next = ContinuousClock.now
+                while window != nil {
+                    if ContinuousClock.now >= next {
+                        try await check()
+                        next = .now.advanced(by: .seconds(1))
+                    }
+                    try await Task.sleep(for: .milliseconds(100))
                 }
-                try await Task.sleep(for: .milliseconds(100))
+                guard !interrupted, !cleanupFailed else { throw AppleFailure.partial }
+            } onCancel: {
+                Task { @MainActor [weak self] in
+                    if let window = self?.window as? DocumentPanel, window.request == id { self?.dismiss() }
+                }
             }
-            window?.close()
-            guard !interrupted, !cleanupFailed else { throw AppleFailure.partial }
         } catch {
             // A window was shown. Losing access cannot undo disclosure.
             throw AppleFailure.partial
