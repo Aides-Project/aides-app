@@ -12,7 +12,9 @@ struct NumbersTransactionTests {
         let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
         let bytes = Data([0x50, 0x4b, 3, 4, 5])
         var source: URL { root.appending(path: "Budget.numbers") }
-        var output: URL { root.appending(path: "Result.numbers") }
+        var staged: URL?
+        var candidate: Data?
+        var output: URL { staged ?? root.appending(path: "Result.numbers") }
         var document: URL?
         var id = "initial"
         var saved = false
@@ -72,7 +74,7 @@ struct NumbersTransactionTests {
             case .close: document = nil; return .null()
             case .exists: return D(boolean: document != nil)
             case .save:
-                try bytes.write(to: output, options: .withoutOverwriting)
+                try (candidate ?? bytes).write(to: output, options: .withoutOverwriting)
                 saved = true
                 document = output
                 return .null()
@@ -153,6 +155,47 @@ struct NumbersTransactionTests {
             other.fault = fault
             #expect(throws: AppleFailure.unknown) { try other.run("formula", formula) }
             #expect(other.changes == (fault == "dependency" ? 0 : 1))
+        }
+    }
+
+    @MainActor
+    @Test func stagedFormulaPublishesOnlyTheBoundReopenedCopy() async throws {
+        let sample = FileDeviceSample()
+        try sample.setup()
+        defer { sample.cleanup() }
+        let original = try IWorkSample.archive([("Index/Tables/Tile.iwa", Data([1]))])
+        let candidate = try IWorkSample.archive([("Index/Tables/Tile.iwa", Data([2]))])
+        let source = sample.root.appending(path: "Budget.numbers")
+        try original.write(to: source)
+        let access = try IWorkAccess(vault: sample.vault(), protected: { [] })
+        let choice = IWorkChoice(document: source, image: nil, folder: sample.root)
+        let record = try await IWorkBookmark.create(choice,
+            request: sample.sourceRequest(.numbers, actions: ["inspect", "formula"]), target: .numbers, access: access)
+        let args = formula.merging(["version": .string(record.version)]) { $1 }
+        let call = sample.work("formula", record.grant.resource.uuidString, profile: "apple.numbers", input: .object(args))
+        let request = AppleServiceRequest(invocation: call, expires: .now.addingTimeInterval(30), validate: {})
+        let plan = try NumbersPlan(operation: "formula", input: call.input)
+        try await IWorkFiles.run(request, target: .numbers, access: access, source: true,
+                                 version: plan.version, name: plan.name) { stage in
+            let app = try Workbook()
+            app.staged = stage.output
+            app.candidate = candidate
+            let session = try AutomationSession(target: .numbers, operation: plan.operation, files: stage.files,
+                notes: nil, terms: ["NmSh", "NmTb", "NmCl"], preflight: { _ in }, transport: app.send)
+            let result = try session.run {
+                try NumbersTransaction.run(plan, ae: $0, source: stage.document, output: stage.output,
+                                           version: stage.version, generation: call.generation)
+            }
+            #expect(app.id == "reopened" && app.document == nil)
+            #expect(result.result["cells"]?.arrayValue?.first?["formula"] == .string("=SUM(B2:B3)"))
+            #expect(try await stage.readOutput() == candidate)
+            _ = try await stage.publish()
+        }
+        #expect(try Data(contentsOf: source) == original)
+        #expect(try Data(contentsOf: sample.root.appending(path: "Budget2.numbers")) == candidate)
+        await #expect(throws: AppleFailure.conflict) {
+            try await IWorkFiles.run(request, target: .numbers, access: access, source: true,
+                                     version: plan.version, name: plan.name) { _ in Issue.record("Repeated publication") }
         }
     }
 
