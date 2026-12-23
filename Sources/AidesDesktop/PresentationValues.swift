@@ -14,14 +14,14 @@ struct PageColumn {
     var format: String { spec.text("format") }
     var numeric: Bool { ["decimal","currency","percent"].contains(format) }
 
-    init(_ key: String, in node: ComponentJSON, page: ComponentPage) {
+    init(_ key: String, in node: ComponentJSON, page: ComponentPage, drive: ComponentDriveActions? = nil) {
         self.key = key
         spec = node["columns"]?[key] ?? .null
         label = page.localize(spec["label"]?.stringValue ?? key)
         messages = page.localized ? page.copy : nil
         // An explicit editor mapping translates only fixed option labels.
         // Identifiers and raw data remain unchanged for operations and review.
-        var lookup = [String:String]()
+        var lookup = drive?.labels(for:key,copy:page.copy) ?? [:]
         if let editor = node.items("children").first(where:{ $0.text("initialField") == key }) {
             for (value, label) in zip(editor.strings("options"),editor.strings("optionLabels")) {
                 lookup[value] = page.localize(label)
