@@ -28,9 +28,7 @@ struct OAuthStandardService: Sendable {
         guard response.status == 200, Self.isJSON(response),
               let body = try? ComponentJSONDocument.decode(response.body,path:"identity",maxDepth:16),
               body["error"] == nil, let subject = body[profile.identityField]?.stringValue,
-              (try? HostAccount.validate(subject,limit:512)) != nil,
-              ![proof.access,proof.response["refresh_token"]?.stringValue,proof.response["id_token"]?.stringValue]
-                .compactMap({ $0 }).contains(where:{ !$0.isEmpty && subject.contains($0) })
+              (try? HostAccount.validate(subject,limit:512)) != nil
         else { throw ComponentAdapterError.denied }
         return subject
     }
