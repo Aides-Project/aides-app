@@ -30,14 +30,15 @@ struct ChatGPTResponse: Decodable, Sendable, Equatable {
     static func parse(_ target: String) throws -> Self {
         guard target.utf8.count <= 12_288, target.hasPrefix("/auth/callback?"), !target.contains("#"),
               let items = URLComponents(string: target.replacingOccurrences(of: "+", with: "%20"),
-                                        encodingInvalidCharacters: false)?.queryItems else { throw Abort(.badRequest) }
+                                        encodingInvalidCharacters: false)?.queryItems, items.count <= 64 else { throw Abort(.badRequest) }
         var values: [String: String] = [:]
         for item in items {
-            guard let value = item.value, values[item.name] == nil else { throw Abort(.badRequest) }
+            guard !item.name.isEmpty, let value = item.value, values[item.name] == nil else { throw Abort(.badRequest) }
             values[item.name] = value
         }
         guard let state = values["state"], values["access_token"] == nil, values["id_token"] == nil,
-              values["refresh_token"] == nil else { throw Abort(.badRequest) }
+              values["refresh_token"] == nil, values["client_secret"] == nil, values["code_verifier"] == nil,
+              values["error"].map({ printable($0, limit: 256) }) ?? true else { throw Abort(.badRequest) }
         let result = Self(state: state, code: values["code"], clientID: values["client_id"],
                           issuer: values["iss"], denied: values["error"] != nil)
         try result.validate()
@@ -64,6 +65,10 @@ func registerChatGPTFlows(_ api: any RoutesBuilder, service: AidesService) {
     let flows = api.grouped("models", "chatgpt", "flows")
     flows.post { request in
         let device = try await service.authenticatedDevice(request)
+        guard let data = request.body.data, data.readableBytes <= 1024,
+              let object = try? JSONSerialization.jsonObject(with: Data(data.readableBytesView)) as? [String: Any],
+              Set(object.keys).isSubset(of: ["replace", "port", "expectedID", "expectedRevision"])
+        else { throw Abort(.badRequest) }
         let input = try decode(ChatGPTFlowIntent.self, request)
         let expected = try CloudExpectation(id: input.expectedID, revision: input.expectedRevision)
         guard input.replace == (expected.id != nil) else { throw Abort(.badRequest) }
