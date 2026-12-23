@@ -42,6 +42,16 @@ final class ComponentProcess: Sendable {
             (regex #"^/System/Library/Fonts/.+[.](ttf|ttc|otf)$"))
         """
 
+    // Only a disposable host-created Git snapshot. Never pass a grant root here.
+    // No fork, network, credential service, developer shell or PATH lookup.
+    private static let gitSnapshot = """
+        (allow file-read* (subpath "/usr/share/i18n"))
+        (allow file-read-metadata (path-ancestors (param "ROOT"))
+            (path-ancestors (param "PROGRAM")))
+        (allow file-read* file-write* (subpath (param "ROOT")))
+        (allow sysctl-read (sysctl-name "hw.ncpu" "hw.logicalcpu" "hw.activecpu" "kern.osrelease"))
+        """
+
     private let byteLimit: Int
     private let pid: pid_t
     private let input: FileHandle
@@ -57,7 +67,9 @@ final class ComponentProcess: Sendable {
     }
 
     init(program: String, arguments: [String] = [], directory: Int32? = nil, timeout: Duration = .seconds(8),
-         formatWorker: Bool = false) throws {
+         formatWorker: Bool = false, gitSnapshot: Bool = false) throws {
+        guard !gitSnapshot || (directory != nil && GitTool.programs.contains(program))
+        else { throw ComponentAdapterError.denied }
         guard !formatWorker || directory == nil else { throw ComponentAdapterError.denied }
         byteLimit = (formatWorker ? 66 : 4) << 20
         let feed = Pipe(), stream = Pipe()
@@ -80,11 +92,11 @@ final class ComponentProcess: Sendable {
             guard fcntl(directory, F_GETPATH, &path) == 0 else { throw ComponentAdapterError.conflict }
             let root = String(decoding: path.prefix(while: { $0 != 0 }).map(UInt8.init(bitPattern:)), as: UTF8.self)
             command += ["-D", "ROOT=" + root]
-            profile += "\n" + Self.folder
+            profile += "\n" + (gitSnapshot ? Self.gitSnapshot : Self.folder)
         }
         command += ["-p", profile, program] + arguments
         pid = try Self.launch(command, directory, feed.fileHandleForReading.fileDescriptor,
-                              stream.fileHandleForWriting.fileDescriptor, formatWorker)
+                              stream.fileHandleForWriting.fileDescriptor, formatWorker, gitSnapshot)
         try? feed.fileHandleForReading.close()
         try? stream.fileHandleForWriting.close()
         let deadline = ContinuousClock.now + timeout
@@ -132,7 +144,7 @@ final class ComponentProcess: Sendable {
         }
     }
 
-    private static func launch(_ command: [String], _ directory: Int32?, _ input: Int32, _ output: Int32, _ formatWorker: Bool) throws -> pid_t {
+    private static func launch(_ command: [String], _ directory: Int32?, _ input: Int32, _ output: Int32, _ formatWorker: Bool, _ gitSnapshot: Bool) throws -> pid_t {
         var actions: posix_spawn_file_actions_t?
         var attributes: posix_spawnattr_t?
         guard posix_spawn_file_actions_init(&actions) == 0 else { throw ComponentAdapterError.unavailable }
@@ -155,10 +167,16 @@ final class ComponentProcess: Sendable {
               posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0) == 0 else {
             throw ComponentAdapterError.unavailable
         }
-        var args = command.map { strdup($0) }
+        var args = command.map { (value: String) in strdup(value) }
         var env = [strdup("LC_ALL=C")]
         if formatWorker {
             env += [strdup("DOTNET_EnableDiagnostics=0"), strdup("DOTNET_GCHeapHardLimit=10000000")]
+        }
+        if gitSnapshot {
+            env += ["GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_ATTR_NOSYSTEM=1",
+                    "GIT_TERMINAL_PROMPT=0", "GIT_NO_LAZY_FETCH=1", "GIT_NO_REPLACE_OBJECTS=1",
+                    "GIT_ALLOW_PROTOCOL=", "GIT_OPTIONAL_LOCKS=0", "HOME=/dev/null", "TZ=UTC"]
+                .map { (value: String) in strdup(value) }
         }
         defer { (args + env).forEach { free($0) } }
         guard !args.contains(nil), !env.contains(nil) else { throw ComponentAdapterError.unavailable }
