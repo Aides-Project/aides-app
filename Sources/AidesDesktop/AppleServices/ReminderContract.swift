@@ -195,7 +195,9 @@ struct SystemReminderInput: Sendable {
         if fields["date"] != nil || fields["time"] != nil || fields["zone"] != nil {
             guard let date = fields["date"]?.stringValue else { throw AppleFailure.invalid }
             value.due = .init(date: date, time: fields["time"]?.stringValue ?? "", zone: fields["zone"]?.stringValue ?? "")
-            _ = try value.due.components()
+            if let components = try value.due.components(), components.timeZone == .gmt {
+                value.due.zone = "UTC"
+            }
         }
         if fields["alarm"] != nil || fields["minutesBefore"] != nil {
             let alarm = fields["alarm"]?.stringValue ?? ""

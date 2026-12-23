@@ -23,7 +23,7 @@ private actor TestReminderStore: SystemReminderStore {
     func replace(_ lists: [SystemReminderList]) { selections = lists }
     func fail(_ error: Fault) { fault = error }
 
-    func fetch(in list: SystemReminderList, status: String) -> [SystemReminderRecord] {
+    func fetch(in list: SystemReminderList, matching input: SystemReminderInput) -> [SystemReminderRecord] {
         if fault == .revokedAtFetch { revoke() }
         return records[list.listID] ?? []
     }
@@ -131,9 +131,12 @@ struct RemindersExecutionTests {
         #expect(row["minutesBefore"] == .number(15))
         #expect(row["interval"] == .number(2))
         #expect(row["priority"] == .number(1))
+        #expect(row["simple"] == .bool(true) && row["complex"] == .bool(false))
+        #expect(row["pending"] == .bool(true) && row["done"] == .bool(false))
         await #expect(throws: AppleFailure.conflict) { try await run("complete", original) }
         let done = try await run("complete", target(edited))
         #expect(done["items"]?.arrayValue?.first?["status"] == .string("done"))
+        #expect(done["items"]?.arrayValue?.first?["done"] == .bool(true))
         let pending = try await run("list")
         #expect(pending["items"] == .array([]))
         let completed = try await run("list", ["status": .string("done"), "search": .string("meet")])
@@ -195,5 +198,79 @@ struct RemindersExecutionTests {
         await store.fail(.alteredReadback)
         await #expect(throws: AppleFailure.unknown) { try await run("create", ["title": .string("Two")]) }
         #expect(await store.submissions == 2)
+    }
+
+    @Test func duplicateTitlesAndPreviewMismatch() async throws {
+        _ = try await choose()
+        let first = try await run("create", ["title": .string("Same")])
+        let second = try await run("create", ["title": .string("Same")])
+        let original = try target(first)
+        var mixed = try target(second)
+        #expect(original["id"] != mixed["id"])
+        mixed["revision"] = original["revision"]
+        await #expect(throws: AppleFailure.conflict) { try await run("delete", mixed) }
+        var misleading = original
+        misleading["expectedTitle"] = .string("Other")
+        await #expect(throws: AppleFailure.conflict) { try await run("delete", misleading) }
+        _ = try await run("delete", original)
+        let remaining = try await run("list")
+        #expect(remaining == second)
+        #expect(await store.submissions == 3)
+    }
+
+    @Test func cancelledAndExpiredBeforeSubmission() async throws {
+        _ = try await choose()
+        let draft: [String: ComponentJSON] = ["title": .string("Task")]
+        let resource = fixture.cloud.resource(fixture.call("selectSource"))
+        let call = fixture.call("create", draft, resource: resource)
+        let expired = AppleServiceRequest(invocation: call, expires: .distantPast, validate: {})
+        await #expect(throws: AppleFailure.timeout) { try await adapter.execute(expired) }
+        let result = Task {
+            try await run("create", draft, check: { withUnsafeCurrentTask { $0?.cancel() } })
+        }
+        await #expect(throws: CancellationError.self) { try await result.value }
+        #expect(await store.submissions == 0)
+    }
+
+    @Test func revokedImmediatelyBeforeOrAfterCommit() async throws {
+        actor Lease {
+            var count = 0
+            func validate() throws {
+                count += 1
+                if count == 2 { throw AppleFailure.revoked }
+            }
+        }
+        _ = try await choose()
+        let lease = Lease()
+        let draft: [String: ComponentJSON] = ["title": .string("Task")]
+        await #expect(throws: AppleFailure.revoked) {
+            try await run("create", draft, check: { try await lease.validate() })
+        }
+        #expect(await store.submissions == 0)
+        let sink = store
+        await #expect(throws: AppleFailure.unknown) {
+            try await run("create", draft, check: {
+                if await sink.submissions > 0 { throw AppleFailure.revoked }
+            })
+        }
+        #expect(await store.submissions == 1)
+    }
+
+    @Test func nativeFormClearsScheduleWithoutLocalCopy() async throws {
+        _ = try await choose()
+        let original = try await run("create", [
+            "title": .string("Plan"), "date": .string("2027-05-09"), "time": .string("09:00"),
+            "zone": .string("Europe/London"), "priority": .number(5), "alarm": .string(""),
+            "minutesBefore": .number(20), "frequency": .string("monthly"), "interval": .number(1)
+        ])
+        let cleared = try await run("update", target(original).merging([
+            "date": .string(""), "time": .string(""), "zone": .string(""), "alarm": .string(""),
+            "minutesBefore": .number(-1), "frequency": .string("none"), "interval": .number(1)
+        ]) { $1 })
+        let row = try #require(cleared["items"]?.arrayValue?.first)
+        #expect(row["date"] == .string("") && row["alarm"] == .string(""))
+        #expect(row["minutesBefore"] == .number(-1) && row["frequency"] == .string("none"))
+        #expect(row["priority"] == .number(5) && row["title"] == .string("Plan"))
+        #expect(await store.records.count == 1)
     }
 }
