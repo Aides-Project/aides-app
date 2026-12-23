@@ -23,7 +23,7 @@ protocol ShortcutProvider: Sendable {
 }
 
 enum ShortcutPayload: Sendable, Equatable {
-    case none, text(Data), file(URL)
+    case none, text(Data), file(ComponentFilePin)
 }
 
 struct ShortcutCLI: ShortcutProvider {

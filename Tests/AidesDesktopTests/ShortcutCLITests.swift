@@ -21,7 +21,7 @@ struct ShortcutCLITests {
         let source = root.appendingPathComponent("--test 说明.txt")
         let data = Data("synthetic 🧪".utf8)
         try data.write(to: source)
-        let copy = try ShortcutFileCopy(source)
+        let copy = try ShortcutFileCopy(ShortcutFileCopy.pin(source))
         defer { copy.remove() }
         let args = ShortcutCLI.Command.run(UUID(), copy, .none).arguments
         #expect(args.suffix(2) == ["--input-path", copy.url.path])
@@ -33,19 +33,21 @@ struct ShortcutCLITests {
         #expect(try Data(contentsOf: source) == data)
         let symlink = root.appendingPathComponent("link.txt")
         try manager.createSymbolicLink(at: symlink, withDestinationURL: source)
-        #expect(throws: (any Error).self) { try ShortcutFileCopy(symlink) }
+        #expect(throws: (any Error).self) { try ShortcutFileCopy(ShortcutFileCopy.pin(symlink)) }
         for name in ["credential.key", ".env.production.txt", "image.jpg", "file"] {
             let url = root.appendingPathComponent(name)
             try data.write(to: url)
-            #expect(throws: (any Error).self) { try ShortcutFileCopy(url) }
+            #expect(throws: (any Error).self) { try ShortcutFileCopy(ShortcutFileCopy.pin(url)) }
         }
+        let stale = try ShortcutFileCopy.pin(source)
         try Data([0, 1, 2, 3]).write(to: source)
-        #expect(throws: AppleFailure.invalid) { try ShortcutFileCopy(source) }
+        #expect(throws: AppleFailure.conflict) { try ShortcutFileCopy(stale) }
+        #expect(throws: AppleFailure.invalid) { try ShortcutFileCopy(ShortcutFileCopy.pin(source)) }
         try Data(count: ShortcutScope.fileLimit + 1).write(to: source)
-        #expect(throws: AppleFailure.tooLarge) { try ShortcutFileCopy(source) }
+        #expect(throws: AppleFailure.tooLarge) { try ShortcutFileCopy(ShortcutFileCopy.pin(source)) }
         try data.write(to: source)
         try manager.linkItem(at: source, to: root.appendingPathComponent("alias.txt"))
-        #expect(throws: AppleFailure.unauthorized) { try ShortcutFileCopy(source) }
+        #expect(throws: AppleFailure.unauthorized) { try ShortcutFileCopy(ShortcutFileCopy.pin(source)) }
     }
 
     private func fixture(_ tool: String, _ arguments: [String]) throws -> (Process, Pipe) {

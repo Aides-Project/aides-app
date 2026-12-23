@@ -7,35 +7,28 @@ import Foundation
 struct ShortcutFileCopy: Sendable {
     let url: URL
 
-    init(_ selected: URL) throws {
+    static func pin(_ selected: URL) throws -> ComponentFilePin {
         guard selected.isFileURL, selected.pathExtension.lowercased() == "txt",
               (try? selected.resourceValues(forKeys: [.volumeIsLocalKey]).volumeIsLocal) == true
         else { throw AppleFailure.invalid }
-        let name = selected.lastPathComponent
-        let data: Data
-        do {
-            try ChatAttachmentFiles.validate(name: name)
-            data = try ChatAttachmentFiles.withDirectory(in: selected.deletingLastPathComponent()) { directory in
-                let fd = openat(directory, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-                guard fd >= 0 else { throw AppleFailure.unauthorized }
-                let input = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-                defer { try? input.close() }
-                var before = stat()
-                guard fstat(fd, &before) == 0, before.st_mode & S_IFMT == S_IFREG, before.st_nlink == 1,
-                      before.st_flags & UInt32(SF_DATALESS) == 0 else { throw AppleFailure.unauthorized }
-                guard before.st_size <= ShortcutScope.fileLimit else { throw AppleFailure.tooLarge }
-                guard let bytes = try input.read(upToCount: ShortcutScope.fileLimit + 1), !bytes.isEmpty,
-                      bytes.count == before.st_size, let text = String(data: bytes, encoding: .utf8),
-                      ShortcutScope.validText(text) else { throw AppleFailure.invalid }
-                var after = stat()
-                guard fstat(fd, &after) == 0, after.st_size == before.st_size, after.st_nlink == 1,
-                      after.st_ctimespec.tv_sec == before.st_ctimespec.tv_sec,
-                      after.st_ctimespec.tv_nsec == before.st_ctimespec.tv_nsec else { throw AppleFailure.conflict }
-                return bytes
-            }
-        } catch let failure as AppleFailure { throw failure }
-        catch { throw AppleFailure.unauthorized }
+        return try DeviceFileSnapshot.withoutHydration {
+            let snapshot = try DeviceFileSnapshot.inspect(selected, iCloud: false)
+            guard snapshot.metadata.isLocal, !snapshot.metadata.isDirectory, !snapshot.metadata.isPackage,
+                  snapshot.metadata.state != .conflict, snapshot.metadata.state != .error,
+                  let pin = try? ComponentFilePin.choose(selected, directory: false) else { throw AppleFailure.unauthorized }
+            guard pin.size <= ShortcutScope.fileLimit else { throw AppleFailure.tooLarge }
+            guard pin.size > 0 else { throw AppleFailure.invalid }
+            return pin
+        }
+    }
 
+    init(_ pin: ComponentFilePin) throws {
+        let data = try DeviceFileSnapshot.withoutHydration {
+            guard let bytes = try? pin.chunk(0..<pin.size) else { throw AppleFailure.conflict }
+            guard let text = String(data: bytes, encoding: .utf8), ShortcutScope.validText(text)
+            else { throw AppleFailure.invalid }
+            return bytes
+        }
         let directory = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         guard mkdir(directory.path, 0o700) == 0 else { throw AppleFailure.unavailable }
