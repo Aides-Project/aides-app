@@ -102,6 +102,7 @@ struct HostAccount: Codable, Equatable, Sendable {
         // Repeat this check on dispatch for pre-existing registrations.
         switch declaration {
         case "notion": try NotionService.validateAccount(self)
+        case "webdav": _ = try WebDAVService.endpoint(self)
         case "imap", "icloud": _ = try IMAPClient.endpoint(self)
         case "smtp", "icloudsmtp": _ = try SMTPClient.endpoint(self)
         default: break

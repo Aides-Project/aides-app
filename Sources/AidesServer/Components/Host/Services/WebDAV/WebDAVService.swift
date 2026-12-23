@@ -1,0 +1,139 @@
+import AidesCore
+import Foundation
+
+enum WebDAVService: ServiceAdapter {
+    static let origin = "https://webdav.invalid"
+    static let routes: [ServiceRoute] = [
+        route("capabilities", [], callers: ["view"]),
+        route("browse", ["path","offset"]),
+        route("inspect", ["path"])
+    ]
+
+    static func route(_ operation: String, _ fields: Set<String>, action: String = "read",
+                      scopes: Set<String> = [], callers: Set<String> = ["view","agent"]) -> ServiceRoute {
+        .init(profile: "webdav", operation: operation, action: action, origin: origin,
+              endpoint: .bound, methods: ["appPassword"], scopes: scopes.union(["dav.list"]),
+              callers: callers, inputs: fields.union(["resource"]))
+    }
+
+    static func endpoint(_ account: HostAccount) throws -> ServiceEndpoint {
+        guard account.declaration == "webdav", account.origin == origin, account.method == "appPassword",
+              !account.subject.contains(":"), account.scopes.contains("dav.list"),
+              let address = account.endpoint else { throw ComponentAdapterError.denied }
+        let target = try ServiceEndpoint(bound: address, privateNetwork: account.privateNetwork)
+        guard target.scheme == "https", target.host != "webdav.invalid" else { throw ComponentAdapterError.denied }
+        return target
+    }
+
+    static func execute(_ session: ServiceSession) async throws -> CJ {
+        let client = try WebDAVClient(session)
+        do {
+            switch session.route.operation {
+            case "capabilities": return try await client.capabilities()
+            case "browse", "inspect": return try await client.list()
+            default: throw ComponentAdapterError.denied
+            }
+        } catch let failure as WebDAVFailure where !session.possibleMutation && session.route.action == "read" {
+            var fields = client.result(failure.status)
+            fields["retryAfter"] = failure.retryAfter.map(CJ.int)
+            return .object(fields)
+        }
+    }
+}
+
+struct WebDAVFailure: Error {
+    let status: String
+    var retryAfter: Int?
+
+    init(_ response: ServiceResponse) throws {
+        switch response.status {
+        case 401, 403: status = "restricted"
+        case 404: status = "empty"
+        case 405, 501: status = "unsupported"
+        case 429, 503:
+            status = "rateLimited"
+            retryAfter = response.retryAfter
+        case 409, 412: throw ComponentAdapterError.conflict
+        default: throw ComponentAdapterError.failed
+        }
+    }
+}
+
+struct WebDAVClient: Sendable {
+    let session: ServiceSession
+    let source: String
+    let path: WebDAVPath
+    var input: CJ { session.request.input }
+    var agent: Bool { session.request.caller == "agent" }
+
+    init(_ session: ServiceSession) throws {
+        let request = session.request
+        let account = try session.principal()
+        _ = try WebDAVService.endpoint(account)
+        guard request.selector == "dav", request.settings["resources"] == .array([.string("dav")]) else {
+            throw ComponentAdapterError.denied
+        }
+        if request.caller == "agent" {
+            guard let basis = request.mailBasis, basis.selectedConnectors?.contains(request.binding.id) == true,
+                  let local = request.localModel, local == basis.target.provider.isLocal,
+                  account.scopes.isSuperset(of: ["dav.agent", local ? "dav.local" : "dav.cloud"]),
+                  local || (basis.approvedCloud && basis.target.connection != nil && basis.method != nil &&
+                      (basis.reviewer == nil || account.scopes.contains("dav.local"))) else {
+                throw ComponentAdapterError.denied
+            }
+        }
+        self.session = session
+        source = request.caller == "agent" ? "WebDAV" : account.name
+        let optional = ["browse","capabilities","snapshot","refresh"].contains(session.route.operation)
+        guard let text = (request.input["path"] ?? .string("")).stringValue else { throw ComponentAdapterError.invalid }
+        path = try WebDAVPath(text, root: optional)
+    }
+
+    func result(_ status: String, rows: [CJ] = [], path selected: WebDAVPath? = nil) -> [String:CJ] {
+        ["status":.string(status), "items":.array(rows), "path":.string((selected ?? path).text),
+         "source":.string(source), "asOf":.string(ISO8601DateFormatter().string(from:.now))]
+    }
+
+    func capabilities() async throws -> CJ {
+        let response = try await session.send(.options, path: [], limit: 65536)
+        guard [200,204].contains(response.status) else { throw try WebDAVFailure(response) }
+        let allowed = Set((response.headers["allow"] ?? "").split(separator: ",").map {
+            $0.trimmingCharacters(in: .whitespaces)
+        })
+        let methods = ["PROPFIND","GET","PUT","MKCOL","MOVE","COPY"].filter(allowed.contains)
+        var fields = result(methods.isEmpty ? "unsupported" : "ok")
+        fields["methods"] = .string(methods.joined(separator: ", "))
+        return .object(fields)
+    }
+
+    func find(_ target: WebDAVPath, depth: Int) async throws -> (selfItem: WebDAVEntry, children: [WebDAVEntry]) {
+        let response = try await session.send(.propfind(depth:depth), path:target.parts)
+        guard response.status == 207 else { throw try WebDAVFailure(response) }
+        let endpoint = try session.endpoint()
+        let rows = try target.checked(response.multistatus(on:endpoint), on:endpoint, depth:depth)
+        guard rows.selfItem.usable else { throw ComponentAdapterError.denied }
+        return rows
+    }
+
+    func list() async throws -> CJ {
+        let browse = session.route.operation == "browse"
+        guard let start = (input["offset"] ?? .int(0)).intValue, (0...4096).contains(start) else {
+            throw ComponentAdapterError.invalid
+        }
+        let items = try await find(path, depth:browse ? 1 : 0)
+        guard !browse || items.selfItem.kind == "folder" else { throw ComponentAdapterError.invalid }
+        let all = browse ? items.children.sorted { $0.path.name < $1.path.name } : [items.selfItem]
+        let page = all.dropFirst(start).prefix(agent ? 10 : 50)
+        let more = start + page.count < all.count
+        let partial = items.selfItem.partial || page.contains(where: \.partial) || agent && more
+        if agent {
+            for row in page {
+                _ = try ContentUse.screen(row.path.text)
+                _ = try ContentUse.screen(row.etag)
+            }
+        }
+        var fields = result(partial ? "partial" : page.isEmpty ? "empty" : "ok", rows: page.map(\.row))
+        if more { fields["next"] = .int(start + page.count) }
+        return .object(fields)
+    }
+}

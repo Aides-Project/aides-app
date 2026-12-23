@@ -67,7 +67,7 @@ enum ServiceHost {
         NotionService.self, CloudflareService.self, FastmailService.self,
         FastmailComposeService.self, MailAttachmentService.self, OutlookService.self,
         IMAPService.self, MailComposeService.self, GmailAgentService.self,
-        MailStatisticsService.self, OneDriveService.self
+        MailStatisticsService.self, OneDriveService.self, WebDAVService.self
     ] + (GmailOAuth.installed == nil ? [] : [GmailService.self, GmailAttachmentService.self])
 
     static func execute(_ request: HostRequest, adapters: [any ServiceAdapter.Type] = adapters,

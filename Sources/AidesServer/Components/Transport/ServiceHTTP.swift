@@ -81,7 +81,7 @@ extension ServiceTransport {
             }) { (input: NIOAsyncChannelInboundStream<HTTPClientResponsePart>,
                   output: NIOAsyncChannelOutboundWriter<HTTPClientRequestPart>) in
                 try await Self.writeRequest(head, body: body) { try await output.write(contentsOf: $0) }
-                return try await Self.receive(input, limit: min(limit, grant?.bytes ?? limit))
+                return try await Self.receive(input, options: method == "OPTIONS", limit: min(limit, grant?.bytes ?? limit))
             }
         } catch let error as ServiceTransportError { throw error }
         catch is CancellationError { throw CancellationError() }
@@ -147,7 +147,7 @@ extension ServiceTransport {
     }
 
     private static func receive(_ input: NIOAsyncChannelInboundStream<HTTPClientResponsePart>,
-                                limit: Int) async throws -> ServiceResponse {
+                                options: Bool, limit: Int) async throws -> ServiceResponse {
         var status: Int?
         var fields = [String: String]()
         var bytes = Data()
@@ -159,7 +159,9 @@ extension ServiceTransport {
                 status = Int(head.status.code)
                 for (name, value) in head.headers {
                     let key = name.lowercased()
-                    if ["location", "etag", "retry-after", "content-encoding", "content-length", "content-range",
+                    if options && key == "allow" {
+                        fields[key] = [fields[key], value].compactMap { $0 }.joined(separator: ",")
+                    } else if ["location", "etag", "retry-after", "content-encoding", "content-length", "content-range",
                         "transfer-encoding", "content-type", "mcp-session-id"].contains(key) {
                         guard fields.updateValue(value, forKey: key) == nil else { throw ServiceTransportError.response }
                     }
