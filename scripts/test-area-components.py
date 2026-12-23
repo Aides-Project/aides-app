@@ -41,14 +41,22 @@ def exercise(server, release):
     require(not call("catalog")["installations"], "Unexpected package")
     print("PASS rejected repository, ZIP, URL, staged and legacy installation requests")
 
-    index = call("index")
+    capabilities = {"apple": 1}
+    index = call("index", hostCapabilities=capabilities)
     entry = next(row for row in index["entries"] if row["id"] == "calendar")
     require(not index.get("cached") and index["selections"]["calendar"]["status"] == "installable",
             "Expected a verified current Calendar release")
     receipt = change("install", delivery="registry", catalogEntry=entry, workspaceID=workspace,
+                     registryVersion=index["registryVersion"], hostCapabilities=capabilities,
                      catalogRevision=index["catalogRevision"], deviceID=index["deviceID"])
     installation = receipt["installation"]
-    item = call("catalog")["installations"][0]
+    item = call("catalog", localeCapability=3, hostCapabilities=capabilities)["installations"][0]
+    presentation = item["presentations"].get("view.calendar")
+    dataset_schema = next(row for row in item["connectors"]["calendar"]["datasets"] if row["id"] == "calendar")
+    events = next(row for row in dataset_schema["collections"] if row["id"] == "events")
+    proposal = dict(date="2030-04-01", title="Outline")
+    if "timeZone" in events["schema"]["properties"]:
+        proposal.update(time="10:00", timeZone="Europe/London")
     require(item["official"] and not item["memberAreas"] and not item["bindingCount"], "Install granted access")
     print("PASS signed Calendar install without an Area", entry["version"], "catalog", index["catalogRevision"])
 
@@ -78,12 +86,16 @@ def exercise(server, release):
         change("areaEnabled", area=a, workspaceID=workspace, enabled=active)
 
     def configure(area, kind, entry, status=200, **fields):
-        change("bind", status=status, binding=dict(installation=installation, area=area, kind=kind, entry=entry, **fields))
+        change("bind", status=status, hostCapabilities=capabilities,
+               binding=dict(installation=installation, area=area, kind=kind, entry=entry, **fields))
         if status == 200:
             return call("catalog", area=area)["bindings"][-1]
 
     def page(row):
-        return dict(area=row["area"], version=row["version"], binding=row["id"])
+        fields = dict(area=row["area"], version=row["version"], binding=row["id"], hostCapabilities=capabilities)
+        if presentation is not None:
+            fields["presentationVersion"] = presentation
+        return fields
 
     def read(row):
         return call("invoke", client=peer, **page(row), requestID=uid(), readOnly=True, operation="list", input={})["data"]
@@ -99,16 +111,18 @@ def exercise(server, release):
         source = configure(area, "connector", "calendar", operations=["list", "commit"], dataset=dataset)
         pages[area] = configure(area, "view", "calendar", connector=source["id"])
         configure(area, "skill", "agenda", enabled=False)
-        definition = call("page", **page(pages[area]))["page"]
-        require(definition["layout"][0]["type"] == "calendar" and read(pages[area])["total"] == 0,
+        request = page(pages[area])
+        if item.get("hostRequirements", {}).get("apple"):
+            call("page", status=400, **dict(request, hostCapabilities={}))
+        definition = call("page", **request)["page"]
+        require(any(node["type"] == "calendar" for node in definition["layout"]) and read(pages[area])["total"] == 0,
                 "Calendar page did not supply fresh view data")
     require(set(call("catalog")["installations"][0]["memberAreas"]) == {a, b}, "Missing membership")
     print("PASS two paired clients, two Areas, explicit membership, scoped dataset, live page and data source")
 
     def propose(key):
-        proposal = dict(id=key, date="2030-04-01", title="Outline")
         return call("invoke", **page(pages[a]), requestID=uid(), readOnly=False, operation="commit",
-                    input=dict(records=[proposal], revision=read(pages[a])["revision"]))["approval"]
+                    input=dict(records=[dict(proposal, id=key)], revision=read(pages[a])["revision"]))["approval"]
 
     first = propose("saved")
     call("approve", **page(pages[a]), approval=first, allow=True)
@@ -136,8 +150,9 @@ def exercise(server, release):
     result = call("catalog", area=a)
     require(not result["bindings"] and result["datasets"] and read(pages[b])["total"] == 0,
             "Removal damaged another Area or restored permissions")
-    require(call("export", dataset=result["datasets"][0]["id"])["data"]["records"]["events"][0]["id"] == "saved",
-            "Event lost after removal")
+    retained = call("export", dataset=result["datasets"][0]["id"])["data"]["records"]["events"]
+    require(len(retained) == 1 and retained[0]["id"] == "saved" and
+            all(retained[0][key] == value for key, value in proposal.items()), "Event changed after removal")
     print("PASS approval revocation, stale page, restart, resume, independent Area, removal and retained event")
 
 
