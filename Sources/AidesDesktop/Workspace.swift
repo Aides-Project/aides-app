@@ -655,10 +655,11 @@ final class Workspace {
         }
     }
 
-    func refreshChatGPTModels() async {
+    func refreshChatGPTModels(_ connection: CloudConnection) async {
         _ = await cloudAction {
             guard !isPreview else { return }
-            try await update(["models", "chatgpt", "refresh"], ChatGPTAction())
+            try CloudCredentialTarget.check(connection, for: .chatGPTSubscription, in: state)
+            try await update(["models", "chatgpt", "refresh"], ChatGPTAction(), query: CloudCredentialTarget(connection).query)
         }
     }
 
@@ -669,15 +670,26 @@ final class Workspace {
         }
     }
 
-    func saveCloudKey(method: CloudConnectionMethod, key: String, replacing: Bool) async -> Bool {
+    func saveCloudKey(method: CloudConnectionMethod, form: CloudKeyForm) async -> Bool {
         await cloudAction {
+            let current = state.cloudConnections?.first { $0.method == method }.map(CloudCredentialTarget.init)
+            guard method != .chatGPTSubscription, current?.id == form.expectedID,
+                  current?.revision == form.expectedRevision else {
+                throw StorageError("The connection changed. Refresh the list and try again.")
+            }
             if isPreview {
-                guard key.count >= 4 else {
+                guard form.apiKey.count >= 4 else {
                     throw StorageError("Use at least four characters for a preview key.")
                 }
-                try savePreviewCloudConnection(method, replacing: replacing)
+                try savePreviewCloudConnection(method, replacing: form.replace)
             } else {
-                try await update(["models", "cloud", method.rawValue, "key"], CloudKeyForm(apiKey: key, replace: replacing))
+                do {
+                    try await update(["models", "cloud", method.rawValue, "key"], form)
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    throw StorageError(CloudKeyForm.failure(error))
+                }
             }
         }
     }
@@ -688,36 +700,42 @@ final class Workspace {
         CloudPreviewData.save(method, to: &state)
     }
 
-    func enableCloudConnection(_ id: UUID) async -> Bool {
+    func enableCloudConnection(_ connection: CloudConnection) async -> Bool {
         await cloudAction {
+            try CloudCredentialTarget.check(connection, for: connection.method, in: state)
+            let id = connection.id
+            let query = CloudCredentialTarget(connection).query
             if isPreview {
                 guard state.enableCloudConnection(id) else { throw StorageError("The connection is no longer available.") }
             } else {
-                try await update(["models", "cloud", id.uuidString, "enable"], ChatGPTAction())
+                try await update(["models", "cloud", id.uuidString, "enable"], ChatGPTAction(), query: query)
             }
         }
     }
 
-    func removeCloudConnection(_ id: UUID) async -> Bool {
+    func removeCloudConnection(_ connection: CloudConnection) async -> Bool {
         await cloudAction {
+            try CloudCredentialTarget.check(connection, for: connection.method, in: state)
+            let id = connection.id
+            let query = CloudCredentialTarget(connection).query
             if isPreview {
                 state.cloudConnections?.removeAll { $0.id == id }
                 state.models.removeAll { $0.connectionID == id }
-            } else if state.cloudConnections?.contains(where: { $0.id == id && $0.method == .chatGPTSubscription }) == true {
-                let result: ChatGPTSignOut = try await authenticated().delete(["models", "chatgpt"])
+            } else if connection.method == .chatGPTSubscription {
+                let result: ChatGPTSignOut = try await authenticated().delete(["models", "chatgpt"], query: query)
                 apply(result.state)
                 if !result.revoked {
-                    cloudError = "Signed out on this Mac. OpenAI did not confirm revocation. You can disconnect Aides in ChatGPT Settings."
+                    cloudError = "Signed out of this workspace. OpenAI did not confirm revocation. You can disconnect Aides in ChatGPT Settings."
                 }
             } else {
-                let result: AppState = try await authenticated().delete(["models", "cloud", id.uuidString])
+                let result: AppState = try await authenticated().delete(["models", "cloud", id.uuidString], query: query)
                 apply(result)
             }
         }
     }
 
     private func cloudAction(_ operation: () async throws -> Void) async -> Bool {
-        guard !isWorking, !isConnectionBusy else { return false }
+        guard !isWorking, ChatSession(self) != nil else { return false }
         isWorking = true
         cloudError = nil
         defer { isWorking = false }
@@ -1189,11 +1207,6 @@ enum LocalService {
             return message
         }.value
     }
-}
-
-private struct CloudKeyForm: Encodable {
-    let apiKey: String
-    let replace: Bool
 }
 
 private struct CloudSignInStatus: Decodable {

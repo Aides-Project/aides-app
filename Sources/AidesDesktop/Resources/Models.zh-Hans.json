@@ -1,4 +1,10 @@
 {
+  "This Mac stores the credentials and sends model requests for the workspace.": "这台 Mac 负责保管工作区的凭据并发送模型请求。",
+  "You’re connecting from this Mac. The workspace host ([[1]]) stores the credentials and sends model requests.": "你正在这台 Mac 上连接。工作区主机（[[1]]）负责保管凭据并发送模型请求。",
+  "The provider rejected this key. Check the key and try again.": "服务商未接受此密钥。请核对密钥后重试。",
+  "The provider is busy. Try again later.": "服务商繁忙，请稍后重试。",
+  "Signed out of this workspace. OpenAI did not confirm revocation. You can disconnect Aides in ChatGPT Settings.": "已在此工作区退出登录。OpenAI 未确认撤销授权，你可以在 ChatGPT 设置中断开 Aides。",
+  "Remove [[1]] for [[2]] on all workspace devices? Existing chats are kept.": "要为工作区的所有设备移除 [[2]] 的「[[1]]」连接吗？现有对话将保留。",
   "Operation reviewer": "操作审查模型",
   "Review on the server Mac": "托管 Mac 上的审查模型",
   "Enable reviewer": "启用审查模型",
