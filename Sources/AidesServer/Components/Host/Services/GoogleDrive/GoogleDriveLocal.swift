@@ -25,6 +25,7 @@ extension GoogleDrive {
               grant.resource == root, grant.actions.contains("read"), grant.target == file.target,
               grant.binding == file.binding.id, grant.pin.root == pin.root,
               grant.pin.name == nil || grant.pin == pin,
+              !GoogleDriveItem.desktopReference(selected.name),
               try GoogleDriveItem.leaf(input.field("name")).utf8.elementsEqual(selected.name.utf8),
               try input.field("digest").wholeMatch(of:/[0-9a-f]{64}/) != nil else { throw ComponentAdapterError.denied }
         guard selected.size <= GoogleDriveCatalog.uploadLimit else { throw ComponentAdapterError.limit }

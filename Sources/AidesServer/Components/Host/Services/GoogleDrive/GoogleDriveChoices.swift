@@ -65,7 +65,9 @@ extension OperationGateway {
                         guard try googleDriveAccount(input,device:device,state:current) == account,
                               try current.connectionLease(account.id) == lease,
                               let area = input["area"]?.uuid else { throw Abort(.conflict) }
-                        let choice = try GoogleDriveChoiceLease(in:current,account:account,device:device,area:area,id:chosen)
+                        let key = try GoogleDriveChoiceLease.key(in:current,account:account,device:device,area:area,id:chosen)
+                        let choice = GoogleDriveChoiceLease(connection:account.id,fingerprint:key,
+                                                            directory:listing.items.first?.directory == true)
                         current.context.driveChoices = current.context.driveChoices.filter { $0.value.expires > .now }
                         guard current.context.driveChoices.count < 512 else { throw Abort(.tooManyRequests) }
                         current.context.driveChoices[choice.fingerprint] = choice

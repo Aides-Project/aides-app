@@ -70,6 +70,9 @@ struct GoogleDriveTransferTests {
         await #expect(throws:ComponentAdapterError.conflict) {
             try await catalog.vacant(root:"Folder",folder:"",name:"FILE.TXT",version:current.version)
         }
+        await #expect(throws:ComponentAdapterError.denied) {
+            try await catalog.vacant(root:"Folder",folder:"",name:"cloud.GDOC",version:current.version)
+        }
         let reply = try GoogleDriveCatalogTests.response(item)
         #expect(try await catalog.verify(reply,root:"Folder",folder:"",parent:current,name:"File.txt",content:bytes).id == "New")
         await #expect(throws:ComponentAdapterError.unknown) {

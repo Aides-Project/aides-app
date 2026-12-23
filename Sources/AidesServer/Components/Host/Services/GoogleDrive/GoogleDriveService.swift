@@ -113,7 +113,8 @@ struct GoogleDrive: Sendable {
             listing = .init(items:[parent])
         }
         let page = try listing.page(offset,query:query)
-        let canAdd = try parent.canAdd && !listing.partial && session.principal().scopes.contains("drive.write")
+        let canAdd = try parent.canAdd && !listing.partial && session.principal().scopes.contains("drive.write") &&
+            session.request.settings["operations"]?.strings.contains("upload") == true
         return result(page.items,version:parent.version,status:page.status,next:page.next,canAdd:canAdd)
     }
 
