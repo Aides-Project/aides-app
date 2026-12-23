@@ -33,6 +33,7 @@ extension GoogleDriveCatalog {
 
     func vacant(root: String, folder: String, name: String, version: String?) async throws -> GoogleDriveItem {
         _ = try GoogleDriveItem.leaf(name)
+        guard !GoogleDriveItem.desktopReference(name) else { throw ComponentAdapterError.denied }
         let parent = try await resolve(root:root,folder:folder)
         guard parent.canAdd, parent.canList else { throw ComponentAdapterError.denied }
         guard version == nil || version == parent.version else { throw ComponentAdapterError.conflict }

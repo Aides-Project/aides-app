@@ -69,8 +69,7 @@ struct GoogleDriveItem: Sendable {
             // Presence is a capability hint. Never follow this URL.
             return !link.isEmpty
         }
-        let link = ["gdoc","gsheet","gslides","gdraw","gform","gmap","gsite","gshortcut"]
-            .contains((name as NSString).pathExtension.lowercased())
+        let link = Self.desktopReference(name)
         if download, !mime.hasPrefix("application/vnd.google-apps."), !link,
            let length = value["size"]?.stringValue.flatMap(Int.init), length >= 0 {
             size = length
@@ -84,6 +83,11 @@ struct GoogleDriveItem: Sendable {
         }
         version = try TaskBasis.fingerprint([scope,drive ?? "",parent ?? "",id,revision,mime,name,modified,
             String(size ?? -1),checksum ?? "",String(canAdd),String(canList),formats.joined(separator:",")])
+    }
+
+    static func desktopReference(_ name: String) -> Bool {
+        ["gdoc","gsheet","gslides","gdraw","gform","gmap","gsite","gshortcut"]
+            .contains((name as NSString).pathExtension.lowercased())
     }
 
     var choice: CJ {
