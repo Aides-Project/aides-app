@@ -204,6 +204,15 @@ extension AccountContentTests {
         first.expectRetained(await store.snapshot())
         let rollback = try #require(try StateStore<ServerState>.readExisting(directory:root))
         first.expectRetained(rollback)
+        try await store.auxiliary { _, tx in
+            try tx.write("CREATE TRIGGER fail_cleanup AFTER UPDATE ON state BEGIN SELECT RAISE(ABORT,'unavailable'); END")
+        }
+        await #expect(throws:StorageError.self) {
+            try await store.update { candidate in candidate.retireAccount(first.connection) }
+        }
+        first.expectRetained(await store.snapshot())
+        first.expectRetained(try #require(try StateStore<ServerState>.readExisting(directory:root)))
+        try await store.auxiliary { _, tx in try tx.write("DROP TRIGGER fail_cleanup") }
         try await store.update { candidate in candidate.retireAccount(first.connection) }
         let reopened = try #require(try StateStore<ServerState>.readExisting(directory:root))
         first.expectPurged(reopened)
@@ -239,6 +248,10 @@ extension AccountContentTests {
         #expect(updated.accounts.links[other.connection]?.account == identity)
         #expect(updated.accounts.identities[identity] != nil)
         #expect(updated.components.mail?.drafts[orphan] != nil)
+        var isolated = ServerState()
+        isolated.components.mail = MailStorage()
+        isolated.components.mail?.drafts[orphan] = updated.components.mail?.drafts[orphan]
+        #expect(isolated.containsUserData(ignoringLocalDevice:nil))
         try updated.validateAccounts()
         first.expectPurged(updated)
         other.expectRetained(updated)
@@ -251,7 +264,7 @@ extension AccountContentTests {
         let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }
         let fixture = try await AccountFixture(root)
-        let principal = try await fixture.connect()
+        let principal = try await fixture.connect(as:fixture.remote.id)
         let (binding, _) = try await fixture.bind(principal,in:fixture.area)
         let store = fixture.service.store
         let initial = await store.snapshot()
@@ -295,6 +308,11 @@ extension AccountContentTests {
             try await MailStorage.remember(.init(scope:scope,origin:nil,digest:"late"),key:"late",session:before)
         }
         #expect(await store.snapshot().components.mail?.remote["late"] == nil)
+        _ = try await fixture.service.revoke(fixture.remote.id,deviceID:fixture.owner.id)
+        let unpaired = await store.snapshot()
+        #expect(unpaired.components.mail?.drafts[draft]?.scope == scope)
+        #expect(unpaired.components.connections[principal.id] != nil)
+        #expect(try fixture.vault.read(principal).access == "synthetic-access")
     }
 }
 #endif
