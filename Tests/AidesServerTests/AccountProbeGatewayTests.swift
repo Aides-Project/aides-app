@@ -63,12 +63,27 @@ extension AccountProbeTests {
                 "availability":["view"],"effects":["read","outbound"],"execution":\#(execution)}]}
             """#
             let files = ["component.json":Data(manifest.utf8),"connector/check.json":Data(connector.utf8)]
+            // Optionally exercise the unmodified component archives with the
+            // same isolated accounts and TLS peers as the in-tree contracts.
+            let archive: LocalImport
+            let entry: String
+            let component: String
+            if let directory = ProcessInfo.processInfo.environment["AIDES_TEST_PROBE_ARCHIVES"] {
+                component = ["imap","smtp","icloud","icloudsmtp"].contains(profile) ? "email" : profile
+                let url = URL(filePath:directory).appending(path:component + ".zip")
+                archive = try ComponentArchive.unpack(Data(contentsOf:url))
+                entry = profile == "github" ? "repository" : profile
+            } else {
+                component = "probe"
+                archive = LocalImport(source:"test",files:files)
+                entry = profile
+            }
             let installation = try await f.service.store.update { state in
-                try registry.install(LocalImport(source:"test",files:files),state:&state)
-                return try #require(state.installed?.values.first { $0.manifest.id == "probe" }?.installation)
+                try registry.install(archive,state:&state)
+                return try #require(state.installed?.values.first { $0.manifest.id == component }?.installation)
             }
             let workspace = try #require(await f.service.store.snapshot().workspaceID)
-            var fields: [String:CJ] = ["installation":.id(installation),"entry":.string(profile),"name":.string("Sample"),
+            var fields: [String:CJ] = ["installation":.id(installation),"entry":.string(entry),"name":.string("Sample"),
                 "workspaceID":.id(workspace),"origin":.string(origin),"secret":.string("fixture")]
             if profile != "github" {
                 fields["method"] = .string(["notion","cloudflare"].contains(profile) ? "token" : "appPassword")
