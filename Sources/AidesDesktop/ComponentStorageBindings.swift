@@ -105,11 +105,11 @@ extension BindingDraft {
               profile.acceptsResources(value.strings("resources")),
               !value.flag("eligible") || profile.allowsCloud(account) else { return false }
         let roles = profile.fileRoles(account)
-        guard Set(files.pins.keys).isSubset(of:roles),
-              files.pins["source"] == nil || (!files.actions.isEmpty && files.actions.isSubset(of:["list","read"])) else {
+        guard files.roles.isSubset(of:roles),
+              !files.roles.contains("source") || (!files.actions.isEmpty && files.actions.isSubset(of:["list","read"])) else {
             return false
         }
-        for (role,grant) in value["fileSelections"]?.objectValue ?? [:] where !files.removed.contains(role) && files.pins[role] == nil {
+        for (role,grant) in value["fileSelections"]?.objectValue ?? [:] where !files.removed.contains(role) && !files.roles.contains(role) {
             guard roles.contains(role), grant.text("resource") == value.strings("resources").first,
                   Set(grant.strings("actions")).isSubset(of:role == "source" ? ["list","read"] : ["create"]) else { return false }
         }

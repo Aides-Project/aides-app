@@ -918,9 +918,27 @@ final class Workspace {
         return saved
     }
 
+    func bindRemoteCheckFolder(_ selected: ReadyResource, for scope: ResourceScope) async {
+        await perform {
+            guard !isLocalMode, selected.requester == deviceID, selected.scope == scope,
+                  selected.scope.target == files.board.host, scope.purpose == "project",
+                  let project = UUID(uuidString: scope.fields.text("project")),
+                  let current = state.projects.first(where: { $0.id == project }),
+                  current.areaID?.uuidString == scope.fields.text("area"),
+                  current.checkBinding?.id.uuidString == scope.fields["previous"]?.stringValue
+            else { throw ServerError.invalidResponse }
+            do {
+                try await update(["projects", project.uuidString, "check-folder"], BindingChange(ticket: selected.id))
+            } catch {
+                throw ServerError.response(status: 409, message: ResourceNotice.message(error))
+            }
+        }
+    }
+
     func removeCheckFolder(_ id: UUID, project: UUID) async {
         await perform {
-            guard isLocalMode, try authenticated().endpoint.isLoopback else { throw ServerError.invalidAddress }
+            guard state.projects.first(where: { $0.id == project })?.checkBinding?.id == id
+            else { throw ServerError.invalidResponse }
             try await update(["projects", project.uuidString, "check-folder"], BindingChange(remove: id))
         }
     }

@@ -44,8 +44,7 @@ struct ComponentEntrySettings: View {
             if client.areaEnabled && client.project == nil {
                 if connector?.items("connections").isEmpty == false {
                     Button(L10n.text("Connect account…")) { creatingAccount = true }
-                        .disabled(!workspace.isLocalMode)
-                    if !workspace.isLocalMode { Text(L10n.text("Connect accounts on the host Mac.")).desktopUIFont(.caption) }
+                        .disabled(workspace.componentAccountChannel == nil)
                 }
                 if let schemas = connector?.items("datasets"), !schemas.isEmpty {
                     if schemas.count > 1 {
@@ -200,9 +199,28 @@ private struct ComponentBindingEditor: View {
     @ViewState private var confirmDiscard = false
 
     private var hasEdits: Bool {
-        fileChoices.changed || directory != nil || (original != nil && original != draft.value)
+        fileChoices.changed || directorySelected || (original != nil && original != draft.value)
     }
     @ViewState private var directory: URL?
+    @ViewState private var remoteDirectory: ReadyResource?
+    private var directorySelected: Bool { directory != nil || remoteDirectory != nil }
+    private var fileBinding: ComponentJSON {
+        var resources = draft.value.strings("resources").map(\.trimmed).filter { !$0.isEmpty }
+        if storage == nil && offersFilePicker && resources.isEmpty {
+            resources = [connector?.items("resources").first?.fieldID ?? "files"]
+        }
+        return draft.value.updating("resources",.array(resources.map(ComponentJSON.string)))
+    }
+    private var scopedResources: [ReadyResource] {
+        Array(fileChoices.remote.values) + [remoteDirectory].compactMap { $0 }
+    }
+    private var staleScope: Bool {
+        if let remoteDirectory, (remoteDirectory.requester != workspace.deviceID ||
+            remoteDirectory.scope.target != workspace.files.board.host ||
+            remoteDirectory.scope != ResourceScope(target:remoteDirectory.scope.target,binding:draft.value)) { return true }
+        return !fileChoices.remote.isEmpty && (try? fileChoices.applyRemote(to:fileBinding,
+            host:workspace.files.board.host,device:workspace.deviceID)) == nil
+    }
     @ViewState private var fileChoices = ComponentFileChoices()
     private var metricOnly: Bool { ComponentCellMetric.resource(in: connector) != nil }
     private var logs: Bool { kind == "connector" && ComponentLogAccess.declared(in: connector) }
@@ -284,10 +302,12 @@ private struct ComponentBindingEditor: View {
         return selectedAccount == nil || !operations.isSubset(of:permitted) || !MailWidgetCounter.validBinding(operations)
     }
     private var blockedSelection: Bool {
-        if gitAccess { return !draft.canSaveRepository(selected: directory != nil, local: workspace.isLocalMode) }
+        if staleScope { return true }
+        if gitAccess { return !draft.canSaveRepository(selected: directory != nil, local: workspace.isLocalMode,
+                                                      remote: remoteDirectory) }
         if kind == "connector", RSSBinding.matches(connector), draft.value.flag("enabled"),
            RSSBinding.source(draft.value) == nil { return true }
-        if storage != nil && !fileChoices.pins.isEmpty { return invalidAccountSelection }
+        if storage != nil && !fileChoices.roles.isEmpty { return invalidAccountSelection }
         return draft.value.flag("enabled") && (missing || invalidAccountSelection)
     }
     private var requiresConnector: Bool { entry.strings("requires").contains { $0.hasPrefix("connector:") } }
@@ -316,6 +336,10 @@ private struct ComponentBindingEditor: View {
             Text(item.displayName(kind,entry)).desktopUIFont(.title2)
             Label(item.packageLabel, systemImage: item.componentSymbol).desktopUIFont(.callout).foregroundStyle(.secondary)
             if let error { Text(error).foregroundStyle(DesktopWarning()) }
+            if staleScope {
+                Text(L10n.text("The selection expired or changed. Review the resource and choose again."))
+                    .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+            }
             Form {
                 Section {
                     TextField("", text: string("name")).desktopInput(label: L10n.text("Name"))
@@ -378,6 +402,10 @@ private struct ComponentBindingEditor: View {
             }
         }.padding(18).frame(width: 540, height: 500)
         .onAppear { if original == nil { original = draft.value } }
+        .onChange(of: scopedResources) { old, current in
+            for value in old where !current.contains(value) { workspace.discardResource(value) }
+        }
+        .onDisappear { for value in scopedResources { workspace.discardResource(value) } }
         .interactiveDismissDisabled(client.busy || hasEdits)
         .alert(L10n.text("Discard unsaved changes?"), isPresented: $confirmDiscard) {
             Button(L10n.text("Keep editing"), role: .cancel) {}
@@ -387,6 +415,9 @@ private struct ComponentBindingEditor: View {
 
     @ViewBuilder private func access(_ connector: ComponentJSON) -> some View {
         Section {
+            if !workspace.isLocalMode && !systemAccess {
+                ResourceDevices(workspace:workspace, requester:workspace.deviceID)
+            }
             if !connector.items("connections").isEmpty {
                 link("connection", L10n.text("Account"), accounts)
                 if notion, let selectedAccount {
@@ -429,15 +460,14 @@ private struct ComponentBindingEditor: View {
                 }.desktopSelectionControl()
             }
             if offersFilePicker {
-                ComponentFilePicker(local: workspace.isLocalMode, metricOnly: metricOnly,
+                ComponentFilePicker(workspace:workspace, binding:fileBinding, metricOnly:metricOnly,
                                     current: draft.value["fileSelections"] ?? .object([:]),
                                     choices: $fileChoices, error: $error, attachmentOperations: mail == nil ? nil : permitted,
                                     storageRoles:TranslationSession.recognizes(connector) ? ["source","output"] : storage.map { $0.acceptsResources(draft.value.strings("resources")) ? $0.fileRoles(selectedAccount) : [] },
                                     logs: logs)
             }
             if gitAccess {
-                ComponentGitPicker(local: workspace.isLocalMode, host: workspace.deviceLabel(workspace.files.board.host),
-                                   draft: $draft, directory: $directory)
+                ComponentGitPicker(workspace:workspace, draft:$draft, directory:$directory, remote:$remoteDirectory)
             } else if systemAccess {
                 ComponentSystemPicker(workspace: workspace, draft: $draft)
             } else if RSSBinding.matches(connector) {
@@ -452,17 +482,28 @@ private struct ComponentBindingEditor: View {
                 ["files","cli","mcp"].contains($0["execution"]?.text("adapter") ?? "") ||
                     ($0["execution"]?["adapter"] == .string("host") && $0["execution"]?["capability"] == .string("command"))
             }) {
-                Button(directory?.lastPathComponent ?? L10n.text("Choose folder…")) {
-                    let panel = NSOpenPanel()
-                    panel.canChooseDirectories = true
-                    panel.canChooseFiles = false
-                    panel.resolvesAliases = false
-                    panel.begin { result in if result == .OK { directory = panel.url; put("revokeDirectory",nil) } }
-                }.disabled(!workspace.isLocalMode)
-                if let directory { Text(directory.path).textSelection(.enabled).desktopUIFont(.caption) }
+                if workspace.isLocalMode {
+                    Button(directory?.lastPathComponent ?? L10n.text("Choose folder…")) {
+                        let panel = NSOpenPanel()
+                        panel.canChooseDirectories = true
+                        panel.canChooseFiles = false
+                        panel.resolvesAliases = false
+                        panel.begin { result in if result == .OK { directory = panel.url; put("revokeDirectory",nil) } }
+                    }
+                    if let directory { Text(directory.path).textSelection(.enabled).desktopUIFont(.caption) }
+                } else {
+                    ResourceChoiceButton(workspace:workspace,title:L10n.text("Choose folder…")) {
+                        ResourceScope(target:$0,binding:draft.value)
+                    } selected: {
+                        remoteDirectory = $0
+                        put("revokeDirectory",nil)
+                    }
+                    if let remoteDirectory { Text(verbatim: remoteDirectory.name).desktopUIFont(.caption) }
+                }
                 if let label = draft.value["directoryName"]?.stringValue, !draft.value.flag("revokeDirectory") {
                     Button(L10n.text("Revoke folder access") + " · " + label,role:.destructive) {
                         directory = nil
+                        remoteDirectory = nil
                         put("revokeDirectory",.bool(true))
                     }
                 }
@@ -485,7 +526,7 @@ private struct ComponentBindingEditor: View {
                     gmailAgent ? GmailAgentPermissions.permissionLabel(operation) : operation.permissionLabel
                 Toggle(label, isOn: includes("operations", operation.fieldID)).toggleStyle(.switch)
                     .disabled((gitAccess && (draft.value.flag("revokeDirectory") ||
-                              (directory == nil && draft.value.text("directoryName").isEmpty))) ||
+                              (!directorySelected && draft.value.text("directoryName").isEmpty))) ||
                               (allowed?.contains(operation.fieldID) == false && !draft.value.strings("operations").contains(operation.fieldID)))
             }
         } header: {
@@ -554,22 +595,21 @@ private struct ComponentBindingEditor: View {
                     throw ServerError.response(status: 403, message: L10n.text("Device unavailable. Check access and reconnect."))
                 }
                 guard !blockedSelection else { throw ServerError.invalidResponse }
-                var binding = (gitOnly || logs) ? draft.value.updating("eligible", .bool(false)) : draft.value
-                var resources = binding.strings("resources").map(\.trimmed).filter { !$0.isEmpty }
-                if storage == nil && offersFilePicker && resources.isEmpty {
-                    resources = [connector?.items("resources").first?.fieldID ?? "files"]
-                }
-                binding = binding.updating("resources", .array(resources.map(ComponentJSON.string)))
+                var binding = (gitOnly || logs) ? fileBinding.updating("eligible", .bool(false)) : fileBinding
                 var staged = [URL]()
                 defer { for file in staged { try? FileManager.default.removeItem(at: file) } }
                 if fileChoices.changed {
                     binding = binding.updating("revokeFiles", .array(fileChoices.removed.sorted().map(ComponentJSON.string)))
-                    if !fileChoices.pins.isEmpty {
+                    if !fileChoices.remote.isEmpty {
+                        binding = try fileChoices.applyRemote(to:binding,host:workspace.files.board.host,device:workspace.deviceID)
+                    } else if !fileChoices.pins.isEmpty {
                         let root = try await workspace.componentHandoff().appending(path: "Context")
                         (binding, staged) = try fileChoices.stage(binding, in: root)
                     }
                 }
-                if let directory {
+                if let remoteDirectory {
+                    binding = binding.updating("directoryToken",.string(remoteDirectory.id.uuidString))
+                } else if let directory {
                     let token = UUID()
                     let root = try await workspace.componentHandoff().appending(path: "Context")
                     try LocalImport.makeDirectory(root)

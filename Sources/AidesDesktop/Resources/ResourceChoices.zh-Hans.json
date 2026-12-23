@@ -1,0 +1,23 @@
+{
+  "No pending resource requests.": "暂无待处理的资源选取请求。",
+  "Update Aides on the workspace host to choose resources from this device.": "请更新工作区主机上的 Aides，之后即可从此设备选择资源。",
+  "Device or resource access is unavailable. Check pairing and permissions.": "设备或资源不可用，请检查配对状态和访问权限。",
+  "The selection expired or changed. Review the resource and choose again.": "选择已过期或发生变化，请核对资源并重新选择。",
+  "Connection interrupted. Reconnect to the same workspace and retry.": "连接中断。请重新连接同一工作区后重试。",
+  "Aides could not verify the selection. Check file access and try again.": "Aides 无法验证所选项目。请检查文件访问权限后重试。",
+  "One numeric cell": "单个数值单元格",
+  "Requested by": "发起设备",
+  "Resource device": "资源所在设备",
+  "The workspace host has not registered yet. Open Aides there and retry.": "工作区主机尚未登记。请在该设备上打开 Aides 后重试。",
+  "Waiting for the host selection…": "正在等待主机选取…",
+  "On the resource Mac, open Aides → Settings → Devices. Select the item in the system dialog and allow access if macOS asks. Return here to review and save.": "请在资源所在的 Mac 上打开 Aides → 设置 → 设备。在系统对话框中选取项目。如 macOS 提示，请允许访问。然后回到这里核对并保存。",
+  "Within the authorized scope": "已授权范围内的资源",
+  "For a new location, use the system picker on the Mac that holds the files. Only a selection reference returns here.": "新位置需通过文件所在 Mac 的系统选择器选取。此处仅接收选择引用。",
+  "Request a new selection…": "请求选取新位置…",
+  "The selection was declined or cancelled. No access was granted.": "选取请求已被拒绝或取消，未授予访问权限。",
+  "Select the requested item on this Mac. The requesting device will review and save the selection.": "请在此 Mac 上选取所需项目。发起设备将核对并保存选择。",
+  "Resource requests": "资源选取请求",
+  "Log access is read-only. A folder also allows listing its files. Select a single file for the widget.": "仅允许读取日志。选择文件夹时也允许列出其中的文件。使用小组件请单独选择一个文件。",
+  "Choose access before selecting a new source.": "请先指定访问权限，再选择新的来源。",
+  "View redacted logs on this device": "在此设备上查看脱敏日志"
+}

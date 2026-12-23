@@ -45,42 +45,50 @@ extension BindingDraft {
             .updating("resources", .array([]))
     }
 
-    func canSaveRepository(selected: Bool, local: Bool) -> Bool {
+    func canSaveRepository(selected: Bool, local: Bool, remote: ReadyResource? = nil) -> Bool {
+        if let remote {
+            guard !local, !selected, remote.scope == ResourceScope(target:remote.scope.target,binding:value) else { return false }
+        }
         if value.flag("revokeDirectory") {
-            return !selected && !value.text("directoryName").isEmpty && value.items("operations").isEmpty
+            return remote == nil && !selected && !value.text("directoryName").isEmpty && value.items("operations").isEmpty
         }
         guard !selected || local else { return false }
-        if !value.flag("enabled") && !value.fieldID.isEmpty && !selected { return true }
-        return (selected || !value.text("directoryName").isEmpty) &&
+        if !value.flag("enabled") && !value.fieldID.isEmpty && !selected && remote == nil { return true }
+        return (selected || remote != nil || !value.text("directoryName").isEmpty) &&
             FileAction.leaf(repositoryAlias.trimmed) && !value.items("operations").isEmpty
     }
 }
 
 struct ComponentGitPicker: View {
-    let local: Bool
-    let host: String
+    let workspace: Workspace
     @Binding var draft: BindingDraft
     @Binding var directory: URL?
+    @Binding var remote: ReadyResource?
 
     var body: some View {
-        Label(host, systemImage: "desktopcomputer").desktopUIFont(.callout)
-        Button(L10n.text("Choose folder…")) {
-            let panel = NSOpenPanel()
-            panel.canChooseDirectories = true
-            panel.canChooseFiles = false
-            panel.resolvesAliases = false
-            panel.begin { result in
-                guard result == .OK, let choice = panel.url else { return }
-                directory = choice
-                draft.changeRepository(revoke: false)
-            }
-        }.disabled(!local).accessibilityIdentifier("git-choose-folder")
-        if !local {
-            Text(L10n.text("Choose the repository folder on the workspace host."))
-                .desktopUIFont(.caption).foregroundStyle(.secondary)
+        if workspace.isLocalMode {
+            Label(workspace.deviceLabel(workspace.files.board.host), systemImage: "desktopcomputer").desktopUIFont(.callout)
+            Button(L10n.text("Choose folder…")) {
+                let panel = NSOpenPanel()
+                panel.canChooseDirectories = true
+                panel.canChooseFiles = false
+                panel.resolvesAliases = false
+                panel.begin { result in
+                    guard result == .OK, let choice = panel.url else { return }
+                    directory = choice
+                    draft.changeRepository(revoke: false)
+                }
+            }.accessibilityIdentifier("git-choose-folder")
+        } else {
+            ResourceChoiceButton(workspace:workspace,title:L10n.text("Choose folder…")) {
+                ResourceScope(target:$0,binding:draft.value)
+            } selected: {
+                remote = $0
+                draft.changeRepository(revoke:false)
+            }.accessibilityIdentifier("git-choose-folder")
         }
-        if let directory {
-            Text(verbatim: directory.path).textSelection(.enabled).desktopUIFont(.caption)
+        if let name = directory?.path ?? remote?.name {
+            Text(verbatim: name).textSelection(.enabled).desktopUIFont(.caption)
         } else if !draft.value.text("directoryName").isEmpty && !draft.value.flag("revokeDirectory") {
             Button(L10n.text("Revoke folder access") + " · " + draft.value.text("directoryName"), role: .destructive) {
                 draft.changeRepository(revoke: true)
@@ -90,7 +98,7 @@ struct ComponentGitPicker: View {
             Text(L10n.text("Saving revokes repository access and clears all operations.")).desktopUIFont(.callout)
         } else {
             TextField("", text: $draft.repositoryAlias).desktopInput(label: L10n.text("Repository alias"))
-                .disabled(directory == nil && draft.value.text("directoryName").isEmpty)
+                .disabled(directory == nil && remote == nil && draft.value.text("directoryName").isEmpty)
                 .accessibilityIdentifier("git-alias")
             if !draft.repositoryAlias.isEmpty && !FileAction.leaf(draft.repositoryAlias.trimmed) {
                 Text(L10n.text("Enter a single name without a path.")).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
