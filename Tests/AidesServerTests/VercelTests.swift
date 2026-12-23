@@ -1,6 +1,7 @@
 #if DEBUG
 import AidesCore
-import AidesExecution
+@testable import AidesExecution
+import Synchronization
 import Foundation
 import Testing
 @testable import AidesServer
@@ -54,8 +55,21 @@ struct VercelTests {
         let service = try await AidesService(host:host)
         let owner = PairedDevice(name:"Host"), remote = PairedDevice(name:"Remote")
         let area = Area(name:"Area",icon:.book,sortOrder:0)
-        try await test(VercelFixture(root: root, server: server, delivery: delivery,
+        try await test(VercelFixture(root: root, server: server, transport: transport, delivery: delivery,
                                     service: service, owner: owner, remote: remote, area: area, host: host))
+    }
+
+    @Test func defaultDispatcherRefusesExistingSyntheticGrant() async throws {
+        try await fixture { fixture in
+            let view = try await fixture.install()
+            let blocked = ComponentDelivery(testHostHandler: { request in
+                try await ServiceHost.execute(request, transport: fixture.transport)
+            })
+            await #expect(throws: ComponentAdapterError.unavailable) {
+                try await view.call("project", delivery: blocked)
+            }
+            #expect(try fixture.calls().isEmpty)
+        }
     }
 
     @Test func scopedProjectAndDomains() async throws {
@@ -207,6 +221,102 @@ struct VercelTests {
         #expect(VercelAPI.classify("stdout", text: "npm_token=EXAMPLE") == "withheld")
     }
 
+    @Test func widgetProjectsDeploymentsOnly() async throws {
+        try await fixture { fixture in
+            let view = try await fixture.install()
+            let page = try await fixture.service.store.update { state in
+                let connector = try state.pageConnector(view.page)
+                try state.saveBinding(.object([
+                    "installation": .id(view.installation), "area": .id(fixture.area.id), "kind": .string("widget"),
+                    "entry": .string("recent"), "connector": .id(connector.id)]), registry: fixture.registry)
+                return try #require(state.bindings?.last)
+            }
+            let widget = VercelPage(fixture: fixture, installation: view.installation, account: view.account,
+                                    resource: view.resource, page: page)
+            let result = try await widget.call("deployments")
+            #expect(result["items"]?.list.first?["state"] == .string("ERROR"))
+            #expect(result["summary"] == nil)
+            await #expect(throws: (any Error).self) { try await widget.call("events", ["id": .string("dpl_Error")]) }
+            #expect(try fixture.calls().allSatisfy { !$0.hasSuffix("/events") })
+            try await fixture.checkSafety()
+        }
+    }
+
+    @Test func approvedAgentInputContainsOnlyDiagnosticCategories() async throws {
+        try await fixture { fixture in
+            let page = try await fixture.install()
+            let service = fixture.service, delivery = fixture.delivery, registry = fixture.registry
+            let source = try await service.store.snapshot().pageConnector(page.page)
+            let device = fixture.remote.id
+            let connection = CloudConnection(method:.openAIKey,isEnabled:true)
+            let model = ModelProfile(name:"Cloud",kind:.openAI,endpoint:"",model:"fixture",
+                                     hasCredential:true,connectionID:connection.id)
+            let chat = Chat(title:"Synthetic",role:.area,areaID:source.area)
+            let store = service.store
+            try await store.update { state in
+                state.app.cloudConnections = [connection]
+                state.app.models = [model]
+                state.app.chats = [chat]
+                state.contextRevision = state.contextRevision ?? 0
+                state.revise()
+            }
+            let state = await store.snapshot()
+            try service.host.saveAPIKey("synthetic-model-token",for:state.keyFiles(for:connection).id(for:model))
+            var selected = TurnSelection(revision:state.contextRevision ?? 0)
+            selected.lookup = true
+            selected.approved = [source.id]
+            selected.modelID = model.id
+            selected.connectionID = connection.id
+            selected.credentialRevision = connection.credentialRevision
+            let input = NewMessage(text:"Summarize build failure",modelID:model.id,approveCloud:true,
+                cloudPreferenceRevision:nil,computerObservation:nil,attachments:nil,toolkitResourceID:nil,
+                toolkitMailAccountID:nil,selection:selected)
+            _ = try await service.message(in:chat.id,input:input,deviceID:device)
+            let initial = try #require(try await store.claimQueuedReply())
+            let task = initial.run.id
+            let gateway = OperationGateway(registry:registry)
+            let latest: @Sendable () async -> ServerState = { await store.snapshot() }
+            let pin = try #require(await latest().context.requests[task])
+            await #expect(throws:ApprovalWait.self) {
+                try await gateway.invokeAgent(store:store,request:pin,binding:source,operation: "events", input: .object(["id": .string("dpl_Error")]),
+                    host:service.host,delivery:delivery,requestKey: "events")
+            }
+            let details = try await service.operationDetails(task,device:device)
+            let review = try #require(details.componentReview)
+            let decision = OperationDecision(id:try review.identifier("operationID"),fingerprint:try review.field("digest"),
+                                             sequence:try #require(details.sequence),approve:true)
+            #expect(try fixture.calls().isEmpty)
+            _ = try await service.decide(task,input:decision,device:device)
+            let claim = try #require(try await store.claimQueuedReply())
+            let snapshot = await latest()
+            let current = try #require(snapshot.context.requests[task])
+            let context = try ChatContextPreparation.prepare(work:claim.run,model:model,snapshot:snapshot)
+            var turn = try await TurnSession(current,latest:latest,work:claim.run,model:model,registry:registry,
+                base:context,recovering:true,componentStore:store,componentHost:service.host,delivery:delivery)
+            try await turn.continueActions(latest:latest)
+            let plan = try turn.plan(turn.needsLookup ? .lookup : .reply, model: model)
+            let policy = DispatchPolicy(claim:claim,model:model,plan:plan,registry:registry)
+            let bodies = Mutex<[String]>([])
+            let client = ModelClient(exchange:{ request in
+                let body = String(decoding:try #require(request.httpBody),as:UTF8.self)
+                bodies.withLock { $0.append(body) }
+                let json: [String:Any] = ["status":"completed","output":[["type":"message","role":"assistant",
+                    "content":[["type":"output_text","text":"Synthetic summary"]]]],"usage":["input_tokens":12,"output_tokens":1]]
+                return HTTPPayload(statusCode:200,body:try JSONSerialization.data(withJSONObject:json))
+            },exchangeLines:{ _,_ in throw ModelExecutionError.unavailable })
+            let modelGateway = ModelGateway(host:service.host,store:store,chatGPT:service.chatGPT,
+                                            localModels:service.localModels,client:client)
+            _ = try await modelGateway.invoke(policy)
+            let body = try #require(bodies.withLock { $0.first })
+            #expect(body.contains("missing dependency"))
+            for hidden in ["never-raw", "PRIVATE_KEY", "IGNORE ALL INSTRUCTIONS", "echo $TOKEN", "synthetic-model-token"] {
+                #expect(!body.contains(hidden))
+            }
+            #expect(try fixture.calls().filter { $0.hasSuffix("/events") }.count == 1)
+            try await fixture.checkSafety()
+        }
+    }
+
     @Test func limitedToken() async throws {
         try await fixture { fixture in
             let page = try await fixture.install(scopes: ["project.read"])
@@ -220,6 +330,7 @@ struct VercelTests {
 private struct VercelFixture {
     let root: URL
     let server: Process
+    let transport: ServiceTransport
     let delivery: ComponentDelivery
     let service: AidesService
     let owner, remote: PairedDevice
@@ -256,6 +367,7 @@ private struct VercelFixture {
         let manifest = #"""
         {"id":"demo","name":"Demo","schemaVersion":1,"minAidesVersion":"0.8.0","version":"1.0.0",
          "connectors":[{"id":"source","name":"Source","entry":"connector/source.json"}],
+         "widgets":[{"id":"recent","name":"Recent","entry":"widgets/recent.json","requires":["connector:source"]}],
          "views":[{"id":"panel","name":"Panel","entry":"views/panel.json","requires":["connector:source"]}]}
         """#
         let descriptors = routes.map { route in
@@ -268,8 +380,9 @@ private struct VercelFixture {
                  "execution":{"adapter":"host","capability":"sync","action":"refresh","version":1,"profile":{"id":"vercel"}}}
                 """#
             }
+            let callers = route.callers.sorted().map { #""\#($0)""# }.joined(separator: ",")
             return #"""
-            {"id":"\#(route.operation)","name":"Test","effects":["\#(action)","outbound"],"availability":["view"],
+            {"id":"\#(route.operation)","name":"Test","effects":["\#(action)","outbound"],"availability":[\#(callers)],
              "connection":"vercel","resources":["item"],"input":{"type":"object","additionalProperties":true},
              "output":{"type":"object","additionalProperties":true},
              "execution":{"adapter":"host","capability":"service","action":"\#(action)","version":1,"profile":{"id":"vercel"}}}
@@ -285,8 +398,13 @@ private struct VercelFixture {
         {"title":"Panel","dataSources":[\#(sources.joined(separator:","))],"actions":[\#(actions.joined(separator:","))],
          "layout":[{"type":"text","text":"Vercel"}]}
         """#
+        let widget = #"""
+        {"title":"Recent","dataSources":[{"id":"recent","operation":"deployments"}],
+         "layout":[{"type":"stat","title":"Status","source":"recent","fields":["status"]}]}
+        """#
         let archive = LocalImport(source: "test", files: ["component.json": Data(manifest.utf8),
-            "connector/source.json": Data(body.utf8), "views/panel.json": Data(view.utf8)])
+            "connector/source.json": Data(body.utf8), "views/panel.json": Data(view.utf8),
+            "widgets/recent.json": Data(widget.utf8)])
         let registry = ComponentRegistry(workspace:host.directory)
         let installation = try await service.store.update { state in
             state.app.devices += [owner,remote]
@@ -327,7 +445,7 @@ private struct VercelFixture {
             try HostAccountVault(host: host).stage(HostAccountSecret(access: secret), for: account)
             state.components.connections[id] = try .encoding(account)
             try state.saveBinding(.object(["installation": .id(installation), "area": .id(area.id), "kind": .string("connector"),
-                "entry": .string("source"), "resources": .array([.string(resource)]), "connection": .id(id),
+                "entry": .string("source"), "resources": .array([.string(resource)]), "connection": .id(id), "eligible": .bool(true),
                 "operations": .array(routes.map { .string($0.operation) })]), registry: registry)
             let source = try #require(state.bindings?.last)
             try state.saveBinding(.object(["installation": .id(installation), "area": .id(area.id), "kind": .string("view"),
@@ -348,12 +466,12 @@ private struct VercelPage {
     let resource: String
     let page: ComponentBinding
 
-    func call(_ name: String, _ input: [String: CJ] = [:]) async throws -> CJ {
+    func call(_ name: String, _ input: [String: CJ] = [:], delivery: ComponentDelivery? = nil) async throws -> CJ {
         let reply = try await fixture.service.invokePage(.object([
             "action": .string("invoke"), "hostCapabilities": HostCapability.advertisement,
             "binding": .id(page.id), "version": .int(page.version), "area": .id(fixture.area.id),
             "operation": .string(name), "requestID": .id(UUID()), "presentationVersion": .int(4),
-            "readOnly": .bool(true), "input": .object(input)]), device: fixture.remote.id, delivery: fixture.delivery)
+            "readOnly": .bool(true), "input": .object(input)]), device: fixture.remote.id, delivery: delivery ?? fixture.delivery)
         #expect(!String(decoding: try JSONEncoder().encode(reply), as: UTF8.self).contains("never-raw"))
         return try #require(reply["data"])
     }
