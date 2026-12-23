@@ -33,6 +33,7 @@ final class ComponentMusicSession {
     private(set) var opened = false
     private(set) var uncertain = false
     private(set) var busy = false
+    private var revoked = false
     private var closed = false
     private var work: Task<Void, Never>?
     private var expiry: Task<Void, Never>?
@@ -63,8 +64,8 @@ final class ComponentMusicSession {
         client.installations.contains { $0["id"] == binding["installation"] && $0["generation"] == generation } &&
         client.selectionConnector(for: binding) == source
     }
-    var locked: Bool { !current || busy || waiting != nil }
-    func permits(_ action: Action) -> Bool { actions.contains(action) && !(uncertain && action.review) }
+    var locked: Bool { revoked || !current || busy || waiting != nil }
+    func permits(_ action: Action) -> Bool { !revoked && actions.contains(action) && !(uncertain && action.review) }
     func label(_ key: String) -> String { page.localize("@l10n:ui.music." + key) }
     var canSearch: Bool { Item.valid(query, max: 128) }
     var canCreate: Bool { Item.valid(name, max: 128) && name.trimmed == name }
@@ -335,12 +336,16 @@ final class ComponentMusicSession {
 
     private func fail(_ reply: ComponentJSON, _ action: Action) {
         let reason = reply.text("appleFailure")
+        // Keep the recovery notice visible but retire this session's controls.
+        // A denial of a single approval does not revoke the underlying grant.
+        revoked = ["revoked", "unauthorized"].contains(reason) ||
+            (reply.text("status") == "denied" && !action.review)
         uncertain = uncertain || (action.review && (["unknown", "partial", "timeout"].contains(reason) ||
             !["denied", "failed", "cancelled"].contains(reply.text("status")) && reason != "conflict"))
         forget()
         if uncertain { message = label("unknown") }
         else if reason == "conflict" { message = label("conflict") }
-        else if ["revoked", "unauthorized"].contains(reason) { message = label("denied") }
+        else if revoked { message = label("denied") }
         else if ["unsupported", "unavailable", "offline"].contains(reason) { message = label("unavailable") }
         else { message = reply.pickupNotice ?? label("unavailable") }
     }
