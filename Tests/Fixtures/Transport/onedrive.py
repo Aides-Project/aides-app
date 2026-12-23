@@ -27,7 +27,7 @@ keyUsage = critical, keyCertSign, cRLSign
 basicConstraints = critical, CA:FALSE
 keyUsage = critical, digitalSignature, keyEncipherment
 extendedKeyUsage = serverAuth
-subjectAltName = DNS:graph.microsoft.com,DNS:login.microsoftonline.com,DNS:storage.files.1drv.com,DNS:storage.up.1drv.com
+subjectAltName = DNS:graph.microsoft.com,DNS:login.microsoftonline.com,DNS:storage.files.1drv.com,DNS:storage.up.1drv.com,DNS:school-my.sharepoint.com
 """)
 
 
@@ -104,16 +104,16 @@ class Peer(http.server.BaseHTTPRequestHandler):
             if "code" in params:
                 route = "/oauth/outlook" if mail else "/oauth/onedrive"
                 assert "code_verifier" in params and route in params["redirect_uri"][0]
-            jwt = token(personal if scenario == "personal" else org, params["client_id"][0], scenario)
+            jwt = token(personal if scenario in ("personal","workspacePersonal") else org, params["client_id"][0], scenario)
             scopes = "openid User.Read Mail.ReadBasic" if mail else "openid User.Read Files.Read"
             if scenario == "extra":
                 scopes += " Mail.Send"
-            if scenario in ["workspace","secondUser"]:
+            if scenario in ["workspace","workspacePersonal","secondUser"]:
                 scopes = "openid User.Read Files.ReadWrite"
             return self.reply(dict(token_type="Bearer", expires_in=3600, access_token="mail" if mail else "second" if scenario == "secondUser" else "fixture",
                                    id_token=jwt + ("AA" if scenario == "bad" else ""),
                                    scope=scopes, refresh_token="mail-refresh" if mail else "updated" if "refresh_token" in params else "initial"))
-        if self.headers["Host"].endswith(".1drv.com"):
+        if self.headers["Host"].endswith((".1drv.com",".sharepoint.com")):
             assert self.headers.get("Authorization") is None
             return self.transfer(raw, scenario)
         assert self.headers["Host"] == "graph.microsoft.com"
@@ -124,9 +124,9 @@ class Peer(http.server.BaseHTTPRequestHandler):
             return self.reply(dict(id="Other" if scenario == "account" else user))
         return self.graph(url, raw, scenario)
 
-    @staticmethod
-    def entry(key, parent, name, folder=False, size=4):
-        return dict(id=key, name=name, eTag='"v1"', size=size,
+    def entry(self, key, parent, name, folder=False, size=4):
+        extra = {} if not self.business() else {"webUrl": "https://school-my.sharepoint.com/selected"}
+        return dict(id=key, name=name, eTag='"v1"', size=size, **extra,
                     lastModifiedDateTime="2026-01-01T01:00:00.123Z",
                     parentReference=dict(driveId="D", id=parent),
                     **({"folder": {}} if folder else {"file": {}}))
@@ -137,7 +137,25 @@ class Peer(http.server.BaseHTTPRequestHandler):
     uploads = {}
     expires = "2099-01-01T01:00:00Z"
 
+    def business(self):
+        return self.headers["Host"] == "school-my.sharepoint.com" or (
+            pathlib.Path("scenario").read_text().startswith("copy") and self.headers.get("Authorization") == "Bearer second")
+
     def transfer(self, raw, scenario):
+        if self.business() and self.path == "/up/selected?sig=temporary":
+            assert self.command == "PUT" and raw == b"test"
+            assert self.headers["Content-Range"] == "bytes 0-3/4"
+            with open("copies", "a") as log:
+                log.write(self.command + "\n")
+            if scenario == "copyConflict":
+                return self.reply({}, 409)
+            key, name = self.uploads["key"], self.uploads["name"]
+            self.data[key] = b"oops" if scenario == "copyMismatch" else raw
+            self.files[key] = self.entry(key, self.uploads["folder"], name)
+            if scenario == "copyDropped":
+                self.close_connection = True
+                return
+            return self.reply(self.files[key], 201)
         if self.headers["Host"] == "storage.up.1drv.com":
             assert self.path == "/up/selected?sig=temporary"
             with open("frames", "a") as log:
@@ -207,13 +225,22 @@ class Peer(http.server.BaseHTTPRequestHandler):
             args = json.loads(raw)
             name = args["item"]["name"]
             assert args["item"]["@microsoft.graph.conflictBehavior"] == "fail"
+            if scenario.startswith("copy"):
+                assert self.business() and path[5:7] == ["S:", name + ":"] and self.command == "POST"
+                self.uploads.update(name=name, folder="S", key="COPY" + str(len(self.files)))
+                return self.reply(dict(uploadUrl="https://school-my.sharepoint.com/up/selected?sig=temporary",
+                                       expirationDateTime=self.expires))
             assert path[5:7] == ["F:", name + ":"]
             assert self.command == "POST"
             self.uploads.update(name=name,bytes=b"")
             return self.reply(dict(uploadUrl="https://storage.up.1drv.com/up/selected?sig=temporary",
                                    expirationDateTime=self.expires))
         assert key in self.files
-        current = self.files[key]
+        current = dict(self.files[key]) if scenario.startswith("copy") else self.files[key]
+        if self.business():
+            current["webUrl"] = "https://school-my.sharepoint.com/selected"
+            if scenario == "copyFolderChanged" and key == "S":
+                current["eTag"] = '"stale"'
         if scenario == "limited":
             return self.reply({}, 429)
         if scenario == "restricted":
@@ -223,6 +250,8 @@ class Peer(http.server.BaseHTTPRequestHandler):
                 return self.reply(dict(current, root={}))
             if "downloadUrl" in urllib.parse.unquote(url.query):
                 host = "spoof.invalid" if scenario == "spoof" else "storage.files.1drv.com"
+                if self.business():
+                    host = "school-my.sharepoint.com"
                 ticket = "https://" + host + "/download/" + key + "?secret=synthetic"
                 return self.reply({**current, "@microsoft.graph.downloadUrl": ticket})
             if key == "F":
@@ -255,7 +284,12 @@ class Peer(http.server.BaseHTTPRequestHandler):
             if scenario == "outside":
                 values += [dict(self.entry("X","F","private.txt"), remoteItem={"id":"private"}),
                            dict(self.entry("Y","F","secret.txt"), parentReference={"id":"F","driveId":"E"})]
-            if scenario == "changed":
+            if self.business():
+                for row in values:
+                    row["webUrl"] = "https://school-my.sharepoint.com/selected"
+                    if scenario == "copyFolderChanged" and row["id"] == "S":
+                        row["eTag"] = '"stale"'
+            if scenario == "changed" or (scenario == "copySourceChanged" and not self.business()):
                 values[0]["eTag"] = '"v2"'
             if scenario == "paged":
                 if "$skipToken" in self.path:

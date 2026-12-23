@@ -106,7 +106,19 @@ struct OneDriveTests {
         }
     }
 
-    private func exercise(_ peer: Peer) async throws {
+    @Test func copyAcrossAccounts() async throws {
+        try await loopback { peer in
+            try peer.scenario("workspacePersonal")
+            let provider = try OneDriveOAuth.profile(Self.client)
+            try await OAuthCoordinator.$current.withValue(OAuthCoordinator(providers:[provider],transport:peer.transport)) {
+                try await FileCopyEndpoint.$transport.withValue(peer.transport) {
+                    try await exercise(peer,copy:true)
+                }
+            }
+        }
+    }
+
+    private func exercise(_ peer: Peer, copy: Bool = false) async throws {
         let delivery = ComponentDelivery(testHostHandler: {
             if $0.capability == "file" { return try await FileHost.execute($0) }
             if $0.capability == "sync" { return try await SyncHost.execute($0, transport:peer.transport) }
@@ -160,32 +172,34 @@ struct OneDriveTests {
                 "workspaceID":.id(workspace), "flow":try #require(start["flow"])]),device:owner.id,service:service)
             return try linked.identifier("connection")
         }
-        let id = try await connect(Self.subject)
+        let id = try await connect(copy ? "9188040d-6c67-4c5b-b112-36a304b66dad:A" : Self.subject)
         try peer.scenario("secondUser")
         let second = try await connect("22222222-2222-4222-8222-222222222222:B")
-        try peer.scenario("normal")
+        try peer.scenario(copy ? "copy" : "normal")
         #expect(id != second)
         let packaged = ProcessInfo.processInfo.environment["AIDES_TEST_ONEDRIVE_ARCHIVE"] != nil
         let (source,filesPage,transferPage,widget): (ComponentBinding, ComponentBinding, ComponentBinding, ComponentBinding?) = try await service.store.update { state in
             var options: [String:CJ] = ["installation":.id(installation),"area":.id(area.id),"kind":.string("connector"),
                 "entry":.string("onedrive"), "connection":.id(id), "operations":.array(names.map(CJ.string))]
             options["resources"] = .array([.string("D/F")])
-            let folder = peer.root.appending(path:"downloads")
-            try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false)
-            let grant = try ComponentFileGrant(pin:ComponentFilePin.choose(folder,directory:true),actions:["create"],
-                resource:"D/F",installation:installation.uuidString,area:area.id,entry:"onedrive",binding:nil)
-            let token = UUID()
-            try JSONEncoder().encode(grant).write(to:registry.data.appending(path:token.uuidString + ".file-grant"))
-            let uploads = peer.root.appending(path:"uploads")
-            try FileManager.default.createDirectory(at:uploads,withIntermediateDirectories:false)
-            for name in ["report.docx","second.docx"] {
-                try FileManager.default.copyItem(at:peer.root.appending(path:"report.docx"),to:uploads.appending(path:name))
+            if !copy {
+                let folder = peer.root.appending(path:"downloads")
+                try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false)
+                let grant = try ComponentFileGrant(pin:ComponentFilePin.choose(folder,directory:true),actions:["create"],
+                    resource:"D/F",installation:installation.uuidString,area:area.id,entry:"onedrive",binding:nil)
+                let token = UUID()
+                try JSONEncoder().encode(grant).write(to:registry.data.appending(path:token.uuidString + ".file-grant"))
+                let uploads = peer.root.appending(path:"uploads")
+                try FileManager.default.createDirectory(at:uploads,withIntermediateDirectories:false)
+                for name in ["report.docx","second.docx"] {
+                    try FileManager.default.copyItem(at:peer.root.appending(path:"report.docx"),to:uploads.appending(path:name))
+                }
+                let input = try ComponentFileGrant(pin:ComponentFilePin.choose(uploads,directory:true),actions:["list","read"],
+                    resource:"D/F",installation:installation.uuidString,area:area.id,entry:"onedrive",binding:nil)
+                let selected = UUID()
+                try JSONEncoder().encode(input).write(to:registry.data.appending(path:selected.uuidString + ".file-grant"))
+                options["fileTokens"] = .object(["output":.id(token),"source":.id(selected)])
             }
-            let input = try ComponentFileGrant(pin:ComponentFilePin.choose(uploads,directory:true),actions:["list","read"],
-                resource:"D/F",installation:installation.uuidString,area:area.id,entry:"onedrive",binding:nil)
-            let selected = UUID()
-            try JSONEncoder().encode(input).write(to:registry.data.appending(path:selected.uuidString + ".file-grant"))
-            options["fileTokens"] = .object(["output":.id(token),"source":.id(selected)])
             try state.saveBinding(.object(options),registry:registry)
             let source = try #require(state.bindings?.last)
             func page(_ entry: String, _ kind: String = "view") throws -> ComponentBinding {
@@ -219,6 +233,12 @@ struct OneDriveTests {
         let listing = try #require(try await call("browse")["data"])
         #expect(listing["status"] == .string("ok"))
         #expect(listing["items"]?.list.count == 2)
+        if copy {
+            try await exerciseCopy(peer:peer, service:service, owner:owner.id, remote:remote.id,
+                                   source:source, second:second, operations:names, listing:listing,
+                                   files:filesPage.entry, transfer:transferPage.entry, delivery:delivery)
+            return
+        }
         if let widget {
             #expect(widget.kind == .widget)
             let recent = try #require(try await call("recent")["data"])
