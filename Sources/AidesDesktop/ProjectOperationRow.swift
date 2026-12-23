@@ -9,6 +9,7 @@ struct ProjectOperationRow: View {
     @ViewState private var opened: Key?
     @ViewState private var loaded: Load?
     @ViewState private var refresh = 0
+    @ViewState private var map: ChatMapCard?
 
     private struct Key: Equatable {
         let run: UUID
@@ -60,7 +61,13 @@ struct ProjectOperationRow: View {
                     if let details = loaded.details {
                         DecisionLabels(lines: details.devices.labels(in: workspace, reviewing: expanded && task.status == .waiting))
                         if let status = details.displayStatus { Text(status).fontWeight(.medium) }
-                        if expanded { entries(details) }
+                        if expanded {
+                            entries(details)
+                            if let map, !archived, task.status == .completed,
+                               workspace.state.devices.contains(where: { $0.id == map.device }) {
+                                ChatMapSurface(card:map,device:workspace.deviceLabel(map.device))
+                            }
+                        }
                     } else if let failure = loaded.failure {
                         Text(failure)
                         Button(L10n.text("Reload details")) { refresh += 1 }
@@ -82,19 +89,37 @@ struct ProjectOperationRow: View {
         }
         .fixedSize(horizontal: false, vertical: true)
         .privacySensitive()
+        .onChange(of:workspace.state.revision) {
+            if map != nil { map = nil; opened = nil }
+        }
+        .onDisappear { map = nil }
         .task(id: request) {
+            map = nil
             loaded = nil
             guard let request else { return }
             do {
-                let details: OperationDetails = try await workspace.authenticated().get(
+                let revision = workspace.state.revision
+                var query = [URLQueryItem(name:request.expanded ? "review" : "pending",value:"1")]
+                let display = request.expanded && !archived && task.status == .completed
+                if display { query.append(URLQueryItem(name:"map",value:"1")) }
+                var details: OperationDetails = try await workspace.authenticated().get(
                     ["tasks", task.id.uuidString, "operations"],
-                    query: [URLQueryItem(name: request.expanded ? "review" : "pending", value: "1")])
+                    query:query)
                 try Task.checkCancellation()
                 guard request.key == key else { return }
                 if task.status == .waiting, let sequence = request.key.sequence, details.sequence != sequence {
                     throw ServerError.response(status: 409, message: "")
                 }
+                if display, revision == workspace.state.revision, details.originDevice == workspace.deviceID,
+                   let card = details.mapCard {
+                    map = ChatMapCard(card,task:task.id)
+                }
+                details.mapCard = nil
                 loaded = Load(key: request.key, details: details, expanded: request.expanded)
+                if let duration = map?.ttl {
+                    try await Task.sleep(for:.seconds(duration))
+                    if request.key == key { map = nil }
+                }
             } catch is CancellationError {
             } catch {
                 guard !Task.isCancelled else { return }

@@ -191,6 +191,9 @@ struct AreaDashboard: View {
             ComponentNotesPanel(workspace: workspace, client: client, binding: item, alias: title)
                 .environment(\.selectionSource, item)
                 .id(client.epoch.uuidString + item.fieldID)
+        } else if client.mapConnector(for: item) != nil {
+            ComponentMapPanel(workspace:workspace,client:client,binding:item,title:title)
+                .id(client.epoch.uuidString + item.fieldID)
         } else if client.contactSource(for: item) != nil {
             ComponentContactsPanel(workspace: workspace, client: client, binding: item, alias: title)
         } else if client.usesAppleWeather(item) {
