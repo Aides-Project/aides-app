@@ -62,6 +62,7 @@ final class AutomationSession {
             try preflight(true)
             return result
         } catch {
+            if sentMutation && !unconfirmed && error as? AppleFailure == .partial { throw AppleFailure.partial }
             if sentMutation { throw AppleFailure.unknown }
             throw error
         }

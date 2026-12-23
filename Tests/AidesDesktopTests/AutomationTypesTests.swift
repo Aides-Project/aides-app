@@ -29,7 +29,10 @@ struct AutomationTypesTests {
         let copy = root.appendingPathComponent("Synthetic.pages")
         let output = root.appendingPathComponent("result.pdf")
         let alias = root.appendingPathComponent("Alias.pages")
-        try Data("test".utf8).write(to: copy)
+        let ambiguous = root.appendingPathComponent("NotADeck.key")
+        try Data("Synthetic non-presentation data".utf8).write(to: ambiguous)
+        #expect(throws: AppleFailure.invalid) { try AutomationFiles([.document(ambiguous)], target: .keynote) }
+        try Data([0x50, 0x4b, 0x03, 0x04, 4]).write(to: copy)
         let pins = try AutomationFiles([.document(copy), .output(output)], target: .pages)
         try pins.require(.document(copy), target: .pages)
         #expect(throws: AppleFailure.invalid) { try AutomationFiles([.document(copy)], target: .numbers) }
@@ -39,7 +42,7 @@ struct AutomationTypesTests {
         try manager.removeItem(at: alias)
         try manager.linkItem(at: copy, to: alias)
         #expect(throws: AppleFailure.invalid) { try pins.require(.document(copy), target: .pages) }
-        try Data("other".utf8).write(to: copy, options: .atomic)
+        try Data([0x50, 0x4b, 0x03, 0x04, 5]).write(to: copy, options: .atomic)
         #expect(throws: AppleFailure.conflict) { try pins.require(.document(copy), target: .pages) }
         try Data().write(to: output)
         #expect(throws: AppleFailure.conflict) { try pins.require(.output(output), target: .pages) }

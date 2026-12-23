@@ -50,7 +50,7 @@ struct AutomationWriteTests {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: folder) }
         let copy = folder.appendingPathComponent("copy").appendingPathExtension(try #require(target.nativeExtension))
-        try Data("synthetic".utf8).write(to: copy)
+        try Data([0x50, 0x4b, 0x03, 0x04, 9]).write(to: copy)
         let output = folder.appendingPathComponent("result.pdf")
         let format = try AEExport.pdf.details(target)
         let session = try AutomationSession(target: target, operation: "export", files: [.document(copy), .output(output)],

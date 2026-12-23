@@ -187,7 +187,19 @@ struct AutomationFiles {
             guard lstat(url.path, &meta) == 0, meta.st_mode & S_IFMT == S_IFREG, meta.st_nlink == 1,
                   meta.st_size > 0, meta.st_size <= 256 * 1024 * 1024 else { throw AppleFailure.invalid }
             switch item {
-            case .document where ext == target.nativeExtension: break
+            case .document where ext == target.nativeExtension:
+                // A .key extension is also widely used for private keys. The
+                // adapter must validate the format on selection. Check the
+                // staged flat iWork container independently before dispatch.
+                let fd = Darwin.open(url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+                guard fd >= 0 else { throw AppleFailure.conflict }
+                defer { Darwin.close(fd) }
+                var opened = stat()
+                var signature = [UInt8](repeating: 0, count: 4)
+                guard fstat(fd, &opened) == 0, opened.st_dev == meta.st_dev, opened.st_ino == meta.st_ino,
+                      Darwin.read(fd, &signature, 4) == 4, signature == [0x50, 0x4b, 0x03, 0x04] else {
+                    throw AppleFailure.invalid
+                }
             case .image where ["png", "jpg", "jpeg", "heic", "tiff"].contains(ext): break
             default: throw AppleFailure.invalid
             }
