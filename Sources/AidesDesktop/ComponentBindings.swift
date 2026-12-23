@@ -201,6 +201,7 @@ private struct ComponentBindingEditor: View {
     @ViewState private var directory: URL?
     @ViewState private var fileChoices = ComponentFileChoices()
     private var metricOnly: Bool { ComponentCellMetric.resource(in: connector) != nil }
+    private var logs: Bool { kind == "connector" && ComponentLogAccess.declared(in: connector) }
     private var systemAccess: Bool { kind == "connector" && SystemSelection.operation(in: connector) != nil }
     private var gitAccess: Bool { kind == "connector" && GitPermission.repository(connector) }
     private var gitOnly: Bool {
@@ -295,7 +296,7 @@ private struct ComponentBindingEditor: View {
                             set: { put("expires", .number($0.timeIntervalSince1970.rounded())) })).desktopSelectionControl()
                     }
                     if kind == "skill" { Toggle(L10n.text("Manual only"), isOn: flag("manual")).toggleStyle(.switch) }
-                    if !gitOnly && (kind == "skill" || (kind == "connector" && !metricOnly && !systemAccess)) {
+                    if !gitOnly && !logs && (kind == "skill" || (kind == "connector" && !metricOnly && !systemAccess)) {
                         Toggle(L10n.text("Eligible for cloud approval"), isOn: flag("eligible")).toggleStyle(.switch)
                             .disabled(storage?.allowsCloud(selectedAccount) == false && !draft.value.flag("eligible"))
                     }
@@ -390,7 +391,8 @@ private struct ComponentBindingEditor: View {
                 ComponentFilePicker(local: workspace.isLocalMode, metricOnly: metricOnly,
                                     current: draft.value["fileSelections"] ?? .object([:]),
                                     choices: $fileChoices, error: $error, attachmentOperations: mail == nil ? nil : permitted,
-                                    storageRoles:storage.map { $0.acceptsResources(draft.value.strings("resources")) ? $0.fileRoles(selectedAccount) : [] })
+                                    storageRoles:storage.map { $0.acceptsResources(draft.value.strings("resources")) ? $0.fileRoles(selectedAccount) : [] },
+                                    logs: logs)
             }
             if gitAccess {
                 ComponentGitPicker(local: workspace.isLocalMode, host: workspace.deviceLabel(workspace.files.board.host),
@@ -499,7 +501,7 @@ private struct ComponentBindingEditor: View {
                     throw ServerError.response(status: 403, message: L10n.text("Device unavailable. Check access and reconnect."))
                 }
                 guard !blockedSelection else { throw ServerError.invalidResponse }
-                var binding = gitOnly ? draft.value.updating("eligible", .bool(false)) : draft.value
+                var binding = (gitOnly || logs) ? draft.value.updating("eligible", .bool(false)) : draft.value
                 var resources = binding.strings("resources").map(\.trimmed).filter { !$0.isEmpty }
                 if storage == nil && offersFilePicker && resources.isEmpty {
                     resources = [connector?.items("resources").first?.fieldID ?? "files"]

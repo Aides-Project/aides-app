@@ -48,12 +48,13 @@ struct ComponentFilePicker: View {
     @Binding var error: String?
     var attachmentOperations: Set<String>? = nil
     var storageRoles: Set<String>? = nil
+    var logs = false
 
     private var sourceAllowed: Bool {
         storageRoles?.contains("source") ?? (attachmentOperations?.contains("attach") != false)
     }
     private var outputAllowed: Bool {
-        storageRoles?.contains("output") ?? (attachmentOperations?.contains("attachmentsave") != false)
+        !logs && (storageRoles?.contains("output") ?? (attachmentOperations?.contains("attachmentsave") != false))
     }
 
     var body: some View {
@@ -106,7 +107,14 @@ struct ComponentFilePicker: View {
             }.disabled(!local)
         }
         selection("source")
-        if choices.pins["source"] != nil {
+        if logs {
+            Text(L10n.text("Read logs only on the workspace host. A folder also allows listing its files. Select a single file for the widget."))
+                .desktopUIFont(.caption).foregroundStyle(.secondary)
+            if choices.pins["source"] != nil {
+                Text(choices.actions.sorted().map { L10n.lookup(title($0)) }.joined(separator: " · "))
+                    .desktopUIFont(.caption)
+            }
+        } else if choices.pins["source"] != nil {
             let actions = attachmentOperations == nil && storageRoles == nil ? ["list","read","transfer","update","move","delete"] : ["list","read"]
             ForEach(actions, id: \.self) { action in
                 Toggle(L10n.lookup(title(action)), isOn: Binding(get: { choices.actions.contains(action) }, set: {
@@ -169,7 +177,9 @@ struct ComponentFilePicker: View {
                     choices.actions = ["metric"]
                     choices.metricSheet = ""
                     choices.metricCell = ""
-                } else if role == "source" { choices.actions = ["list"] }
+                } else if role == "source" {
+                    choices.actions = logs ? ComponentLogAccess.actions(folder: folder) : ["list"]
+                }
                 error = nil
             } catch { self.error = L10n.error(error.localizedDescription) }
         }
