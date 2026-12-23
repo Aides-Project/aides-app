@@ -45,7 +45,11 @@ struct PagesExport: Sendable {
                 try compare(page.string ?? "")
             }
         case .word:
-            guard let body = try IWorkArchive(data).members["word/document.xml"] else { throw AppleFailure.invalid }
+            let members = try IWorkArchive(data).members
+            guard !members.keys.contains(where: { $0.lowercased().hasPrefix("word/comments") }) else {
+                throw AppleFailure.unauthorized
+            }
+            guard let body = members["word/document.xml"] else { throw AppleFailure.invalid }
             try compare(Self.content(body, word: true))
         case .epub:
             let archive = try IWorkArchive(data)
@@ -68,8 +72,30 @@ struct PagesExport: Sendable {
               let doc = try? XMLDocument(data: data, options: [.nodeLoadExternalEntitiesNever]),
               doc.rootElement()?.localName == (word ? "document" : "html"),
               let body = try doc.nodes(forXPath: "/*/*[local-name()='body']").first else { throw AppleFailure.invalid }
-        if !word { return body.stringValue ?? "" }
-        // Ignore document metadata, comment and deletion markup.
-        return try body.nodes(forXPath: ".//*[local-name()='t']").compactMap(\.stringValue).joined()
+        let path: String
+        if word {
+            // Only WordprocessingML text runs count. In particular, a moved
+            // or hidden passage must not verify a missing body paragraph.
+            guard let namespace = doc.rootElement()?.uri,
+                  ["http://schemas.openxmlformats.org/wordprocessingml/2006/main",
+                   "http://purl.oclc.org/ooxml/wordprocessingml/main"].contains(namespace),
+                  body.uri == namespace else { throw AppleFailure.invalid }
+            path = """
+                .//*[local-name()='r'
+                    and not(ancestor::*[local-name()='del' or local-name()='moveFrom'])
+                    and not(*[local-name()='rPr']/*[local-name()='vanish' or local-name()='webHidden'
+                        or local-name()='specVanish'][not(@*[local-name()='val' and (.='false' or .='0' or .='off')])])]
+                    /*[local-name()='t']
+                """
+            return try body.nodes(forXPath: path).filter { $0.uri == namespace && $0.parent?.uri == namespace }
+                .compactMap(\.stringValue).joined()
+        } else {
+            // A table of contents can still mention text lost from a chapter.
+            path = """
+                .//text()[not(ancestor::*[@hidden or local-name()='nav' or local-name()='template'
+                    or local-name()='script' or local-name()='style'])]
+                """
+        }
+        return try body.nodes(forXPath: path).compactMap(\.stringValue).joined()
     }
 }
