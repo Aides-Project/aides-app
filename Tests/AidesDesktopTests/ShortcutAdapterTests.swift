@@ -54,7 +54,7 @@ private final class FakeShortcuts: ShortcutProvider, Sendable {
         onSelect()
         return ShortcutChoice(item: item, scope: scope)
     }
-    func file(for choice: ShortcutChoice, expires: Date) async throws -> ComponentFilePin {
+    func file(for choice: ShortcutChoice, expires: Date, check: @escaping ShortcutCheck) async throws -> ComponentFilePin {
         guard let selectedFile, !cancelled else { throw AppleFailure.cancelled }
         return selectedFile
     }

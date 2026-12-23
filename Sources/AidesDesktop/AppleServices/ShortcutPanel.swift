@@ -69,7 +69,7 @@ final class ShortcutPanel: NSObject, ShortcutPicker, NSWindowDelegate {
         return choice
     }
 
-    func file(for choice: ShortcutChoice, expires: Date) async throws -> ComponentFilePin {
+    func file(for choice: ShortcutChoice, expires: Date, check: @escaping ShortcutCheck) async throws -> ComponentFilePin {
         let reply = try await wait(expires) { id in
             let panel = NSOpenPanel()
             panel.allowedContentTypes = [.plainText]
@@ -88,6 +88,7 @@ final class ShortcutPanel: NSObject, ShortcutPicker, NSWindowDelegate {
                 }
                 self.pendingView = Task {
                     do {
+                        try await check()
                         let pin = try await Self.pin(selected)
                         self.finish(id, .success(.file(pin)))
                     } catch { self.finish(id, .failure(error)) }
@@ -146,15 +147,15 @@ final class ShortcutPanel: NSObject, ShortcutPicker, NSWindowDelegate {
     }
 }
 
-private struct ShortcutSelection: View {
+struct ShortcutSelection: View {
     let catalog: ShortcutCatalog
     let actions: Set<String>
     let inspect: (ShortcutIdentity) -> Void
     let finish: (ShortcutChoice?) -> Void
-    @State private var selection = -1
-    @State private var input: ShortcutInput = .none
-    @State private var output: ShortcutOutput = .none
-    @State private var purpose = ""
+    @ViewState private var selection = -1
+    @ViewState private var input: ShortcutInput = .none
+    @ViewState private var output: ShortcutOutput = .none
+    @ViewState private var purpose = ""
     @AppStorage(DesktopTypography.uiKey) private var size = DesktopTypography.defaultUISize
 
     private var item: ShortcutIdentity? {
@@ -169,21 +170,31 @@ private struct ShortcutSelection: View {
                     Text(verbatim: catalog.items[index].name).tag(index)
                 }
             }
+            .desktopSelectionControl()
+            .onChange(of: selection) {
+                input = .none
+                output = .none
+                purpose = ""
+            }
             Button(L10n.lookup("View in Shortcuts")) {
                 if let item { inspect(item) }
             }.disabled(item == nil)
-            TextField(L10n.lookup("Purpose"), text: $purpose)
-                .textFieldStyle(.roundedBorder)
-            Text(verbatim: L10n.lookup("Briefly describe what this shortcut is for (up to 64 UTF-8 bytes)."))
-                .desktopUIFont(.callout).foregroundStyle(.secondary)
+            TextField(L10n.lookup("For example, format meeting notes"), text: $purpose)
+                .desktopInput(label: L10n.lookup("Purpose"))
+            if !purpose.isEmpty && !ShortcutIdentity.safeLabel(purpose, limit: 64) {
+                Text(verbatim: L10n.lookup("Enter a short purpose without links or extra spaces (up to 64 UTF-8 bytes)."))
+                    .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+            }
             if actions.contains("run") {
                 Picker(L10n.lookup("Shortcut input"), selection: $input) {
                     ForEach(ShortcutInput.allCases, id: \.self) { Text(verbatim: $0.label).tag($0) }
                 }
+                .desktopSelectionControl()
                 Picker(L10n.lookup("Output"), selection: $output) {
                     ForEach(ShortcutOutput.allCases, id: \.self) { Text(verbatim: $0.label).tag($0) }
                 }
-                Text(verbatim: L10n.lookup("Aides cannot verify this shortcut’s steps or destinations. It may send data externally or change files. Review its current steps before approving this run."))
+                .desktopSelectionControl()
+                Text(verbatim: L10n.lookup("Connecting does not run the shortcut. Its steps can change and may send data externally or modify files. Review the steps before each run."))
                     .fixedSize(horizontal: false, vertical: true)
             }
             HStack {
@@ -204,5 +215,6 @@ private struct ShortcutSelection: View {
         .frame(width: 480)
         .fixedSize(horizontal: false, vertical: true)
         .environment(\.desktopTypography, DesktopTypography(ui: size))
+        .desktopColors()
     }
 }
