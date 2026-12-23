@@ -82,7 +82,8 @@ struct AccountDetails: View {
             } icon: {
                 Image(systemName: connection.id == highlighted ? "arrow.right.circle" : "link")
             }
-            Text(verbatim: [connection.entry, connection.declaration == connection.entry ? "" : connection.declaration,
+            let purpose = GoogleDrivePurpose(rawValue:connection.entry)
+            Text(verbatim: [purpose?.title ?? connection.entry, connection.declaration == connection.entry ? "" : connection.declaration,
                             connection.status.managementLabel].filter { !$0.isEmpty }.joined(separator: " · "))
                 .desktopUIFont(.callout)
             if account.paused && connection.status == .paused {
