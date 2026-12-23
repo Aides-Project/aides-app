@@ -25,7 +25,10 @@ enum NotionService: ServiceAdapter {
                             inputs: inputs.union(["resource"]))
     }
 
-    static let routes = [route("page"), route("schema")]
+    static let routes = [
+        route("page"), route("schema"), route("blocks", ["search"]),
+        route("query", ["property", "name", "type", "value", "cursor"])
+    ]
 
     static func execute(_ session: ServiceSession) async throws -> CJ {
         let api = try NotionAPI(session)
@@ -71,10 +74,10 @@ struct NotionAPI: Sendable {
         guard parts.first == principal.subject, let id = parts.last, Self.valid(id)
         else { throw ComponentAdapterError.denied }
         switch session.route.operation {
-        case "page":
+        case "page", "blocks":
             guard parts.count == 3, parts[1] == "page" else { throw ComponentAdapterError.denied }
             database = nil
-        case "schema":
+        case "schema", "query":
             guard parts.count == 4, parts[1] == "source", Self.valid(parts[2]) else { throw ComponentAdapterError.denied }
             database = parts[2]
         default: throw ComponentAdapterError.denied
@@ -141,7 +144,7 @@ struct NotionAPI: Sendable {
         let text = rich?.list.map {
             $0["type"] == .string("text") ? ($0["text"]?["content"]?.stringValue ?? "") : "…"
         }.joined() ?? ""
-        return String(text.prefix(2000))
+        return String(decoding: text.utf16.prefix(2000), as: UTF16.self)
     }
 
     func title(_ page: CJ) -> String {
@@ -180,6 +183,8 @@ struct NotionAPI: Sendable {
     }
 
     func read() async throws -> CJ {
+        if operation == "blocks" { return try await blocks() }
+        if operation == "query" { return try await query() }
         if operation == "page" {
             let page = try await page(), version = try page.field("last_edited_time")
             let title = title(page)

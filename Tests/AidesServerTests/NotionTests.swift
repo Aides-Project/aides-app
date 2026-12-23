@@ -161,6 +161,42 @@ struct NotionTests {
         #expect(!String(decoding:try JSONEncoder().encode(snapshot),as:UTF8.self).contains(uid(999)))
         let fields = try #require(try await call("schema",records)["data"]?["items"]?.list)
         #expect(fields.map { $0["title"]?.text } == ["Done","Name","Notes"])
+        let blocks = try #require(try await call("blocks", selected)["data"]?["items"]?.list)
+        #expect(blocks.map { $0["title"]?.text } == ["Root", "Nested", "☑ Child", "Bold", "unsupported"])
+        #expect(blocks.map { $0["depth"]?.intValue } == [0, 1, 1, 0, 0])
+        #expect(blocks.map { $0["editable"]?.boolValue } == [false, true, true, false, false])
+        #expect(!String(decoding:try JSONEncoder().encode(blocks),as:UTF8.self).contains("Private"))
+        let search: [String:CJ] = ["resource":.string(page),"search":.string("Nest")]
+        #expect(try await call("blocks", search)["data"]?["items"]?.list.count == 1)
+        try mode("partial")
+        #expect(try await call("blocks", selected)["data"]?["status"] == .string("partial"))
+        try mode("foreign")
+        await #expect(throws: ComponentAdapterError.denied) { try await call("query", records) }
+        try mode("")
+        let first = try #require(try await call("query", records)["data"])
+        #expect(first["items"]?.list.first?["name"] == .string("Name"))
+        let token = try #require(first["next"])
+        #expect(token.uuid != nil)
+        let continuation: [String:CJ] = ["resource":.string(source),"cursor":token]
+        let second = try #require(try await call("query", continuation)["data"])
+        #expect(second["items"]?.list.first?["id"] == .string(uid(10)))
+        #expect(second["next"] == nil)
+        try mode("repeat")
+        await #expect(throws: ComponentAdapterError.conflict) { try await call("query", continuation) }
+        try mode("")
+        let filter: [String:CJ] = ["resource":.string(source), "property":.string("done"), "type":.string("checkbox"),
+                                   "name":.string("Done"), "value":.string("false")]
+        let filtered = try #require(try await call("query", filter)["data"]?["items"]?.list.first)
+        #expect(filtered["value"] == .string("false"))
+        #expect(filtered["property"] == .string("done"))
+        let different = filter.merging(["cursor":token]) { $1 }
+        await #expect(throws: ComponentAdapterError.denied) { try await call("query", different) }
+        let richFilter: [String:CJ] = ["resource":.string(source), "property":.string("abc%23"), "type":.string("rich_text"),
+                                       "name":.string("Notes"), "value":.string("Al")]
+        #expect(try await call("query", richFilter)["data"]?["items"]?.list.first?["value"] == .string("Alpha"))
+        try mode("rename")
+        await #expect(throws: ComponentAdapterError.conflict) { try await call("query", filter) }
+        try mode("")
         _ = try await manage("disconnect", ["connection":.id(id)])
         await #expect(throws: (any Error).self) { try await call("page", selected) }
     }
