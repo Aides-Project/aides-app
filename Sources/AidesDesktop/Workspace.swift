@@ -62,8 +62,6 @@ final class Workspace {
     private(set) var finishedInitialRestore = false
     @ObservationIgnored private var reconnectTask: Task<Void, Never>?
 
-    @ObservationIgnored private var chatGPTStatusTask: Task<Void, Never>?
-
     init(preview: Bool = false) {
         #if DEBUG
         let fixture = Bundle.main.bundleURL.deletingLastPathComponent().appending(path: "data")
@@ -472,7 +470,6 @@ final class Workspace {
         var next = service
         next.requests = ConnectionRequests { [weak self] in self?.receive(.revoked) }
         client = next
-        chatGPTStatusTask?.cancel()
         draftApprovals.removeAll()
         projectSelections.removeAll()
         turnSelections.removeAll()
@@ -492,8 +489,6 @@ final class Workspace {
         projectSelections.removeAll()
         turnSelections.removeAll()
         chatRoutesSeen.removeAll()
-        chatGPTStatusTask?.cancel()
-        chatGPTStatusTask = nil
         cloudError = nil
         subscriptions.stop()
         serviceReviews.values.forEach { $0.discard() }
@@ -615,43 +610,25 @@ final class Workspace {
         apply(newState)
     }
 
-    var canConnectChatGPTOnThisMac: Bool {
-        isPreview || (isConnected && client?.endpoint.url.host == "127.0.0.1")
-    }
-
-    func startChatGPTSignIn(replacing: Bool) async -> URL? {
-        guard !isPreview else { return nil }
-        var address: URL?
-        let started = await cloudAction {
-            let result: ChatGPTSignIn = try await authenticated().post(["models", "chatgpt", "sign-in"], body: CloudSignInForm(replace: replacing))
-            address = result.url
-        }
-        if started { monitorChatGPTSignIn() }
-        return address
-    }
-
-    private func monitorChatGPTSignIn() {
-        chatGPTStatusTask?.cancel()
-        let previous = state.cloudConnections?.first { $0.method == .chatGPTSubscription }
-        chatGPTStatusTask = Task { [weak self] in
-            for _ in 0..<123 {
-                do {
-                    try await Task.sleep(for: .seconds(5))
-                    guard let self else { return }
-                    let current = state.cloudConnections?.first { $0.method == .chatGPTSubscription }
-                    if current?.id != previous?.id || current?.credentialRevision != previous?.credentialRevision { return }
-                    let status: CloudSignInStatus = try await authenticated().get(["models", "chatgpt", "sign-in"])
-                    if let message = status.error {
-                        cloudError = message
-                        return
-                    }
-                } catch is CancellationError {
-                    return
-                } catch {
-                    // The existing state poll remains responsible for reconnection.
-                    continue
-                }
+    func signInToChatGPT(replacing connection: CloudConnection?) async -> Bool {
+        guard let session = cloudSession, !isPreview, !isWorking else { return false }
+        cloudError = nil
+        do {
+            try CloudCredentialTarget.check(connection, for: .chatGPTSubscription, in: state)
+            let client = try authenticated()
+            guard let requests = client.requests else { return false }
+            let result = try await requests.run {
+                try await ChatGPTBrowserSignIn.server(client).signIn(replacing: connection)
             }
+            guard !Task.isCancelled, cloudSession == session else { return false }
+            apply(result)
+            return true
+        } catch is CancellationError {
+            return false
+        } catch {
+            guard !Task.isCancelled, cloudSession == session else { return false }
+            cloudError = error.localizedDescription
+            return false
         }
     }
 
@@ -735,7 +712,7 @@ final class Workspace {
     }
 
     private func cloudAction(_ operation: () async throws -> Void) async -> Bool {
-        guard !isWorking, ChatSession(self) != nil else { return false }
+        guard !isWorking, cloudSession != nil else { return false }
         isWorking = true
         cloudError = nil
         defer { isWorking = false }
@@ -1139,7 +1116,6 @@ private struct ProjectCreationRequest: Encodable {
 private struct ProjectAdoptionRequest: Encodable { let areaID: UUID }
 private struct ArchiveRequest: Encodable { let report: String? }
 private struct ChatGPTAction: Encodable {}
-private struct ChatGPTSignIn: Decodable { let url: URL }
 private struct ChatGPTSignOut: Decodable { let state: AppState; let revoked: Bool }
 private struct ChatModelSelection: Encodable {
     let modelID: UUID
@@ -1208,11 +1184,5 @@ enum LocalService {
         }.value
     }
 }
-
-private struct CloudSignInStatus: Decodable {
-    let error: String?
-}
-
-private struct CloudSignInForm: Encodable { let replace: Bool }
 
 private struct PreviewHost: Decodable { let port: Int; let credential: AccountCredential }

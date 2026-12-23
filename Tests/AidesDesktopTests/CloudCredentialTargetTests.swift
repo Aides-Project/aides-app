@@ -4,6 +4,19 @@ import Testing
 @testable import AidesDesktop
 
 struct CloudCredentialTargetTests {
+    @Test func remoteCredentialTransportAndLocalization() throws {
+        let local = try ServerEndpoint("http://127.0.0.1:8317")
+        #expect(local.permitsModelCredentials(local: true))
+        #expect(!local.permitsModelCredentials(local: false))
+        #expect(try ServerEndpoint("https://workspace.example.test").permitsModelCredentials(local: false))
+        #expect(throws: ServerError.self) { try ServerEndpoint("http://workspace.example.test") }
+        for failure in [ChatGPTBrowserSignIn.Failure.unsupported, .denied, .expired, .cancelled, .changed,
+                        .browser, .listener, .offline, .failed, .uncertain] {
+            #expect(L10n.error(failure.rawValue, language: .simplifiedChinese) != failure.rawValue)
+            #expect(L10n.error(failure.rawValue, language: .english) == failure.rawValue)
+        }
+    }
+
     @Test func newAndLegacyCredentialsUseDifferentIntents() throws {
         var input = " fixture "
         let add = CloudKeyForm(taking: &input, replacing: nil)
