@@ -34,6 +34,7 @@ extension ComponentClient {
 
 extension ComponentJSON {
     var pickupNotice: String? {
+        if let notice = appleGatewayNotice { return notice }
         switch text("status") {
         case "denied": return L10n.text("Permission denied.")
         case "cancelled": return L10n.text("Cancelled")

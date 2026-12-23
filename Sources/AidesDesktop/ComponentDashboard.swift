@@ -482,7 +482,8 @@ struct ComponentPanel: View {
         .sheet(isPresented: Binding(get: { waiting != nil }, set: { if !$0 { waiting = nil } })) {
             if let approval = waiting {
                 ComponentApprovalSheet(source: label, approval: approval, waiting: $waiting,
-                                       devices: DecisionDevices.localReview(in: workspace), resolve: resolve)
+                                       devices: approval["executionDevice"] == nil ? DecisionDevices.localReview(in: workspace) :
+                                        DecisionDevices(approval).labels(in:workspace,reviewing:true), resolve: resolve)
                     .interactiveDismissDisabled()
                     .task {
                         guard let result = await client.pickup(approval, binding: binding, visible: {
@@ -1233,6 +1234,12 @@ struct ComponentPanel: View {
     }
 
     private func process(_ response: ComponentJSON) throws -> Bool {
+        if let notice = response.appleGatewayNotice {
+            uncertain = response.text("status") == "unknown"
+            form.result = nil
+            message = notice
+            return false
+        }
         switch response.text("status") {
         case "ok", "success", "empty": return true
         case "waiting" where !response.text("approval").isEmpty && !response.text("summary").isEmpty:
