@@ -126,6 +126,21 @@ struct HostAccountVault: Sendable {
         guard unlinkat(dir,generation.uuidString,0) == 0 || errno == ENOENT else { throw ComponentAdapterError.unavailable }
     }
 
+    /// Complete interrupted local cleanup without replaying any provider
+    /// request. Keep failures visible and retryable after startup.
+    func reconcile(_ store: StateStore<ServerState>) async throws {
+        let snapshot = await store.snapshot()
+        let queued = try snapshot.retirementReceipts().filter { !$0.pending.isEmpty }.map(\.id)
+        if !queued.isEmpty {
+            try await store.update { state in
+                for id in queued where state.accountRetirements?[id] != nil {
+                    _ = try state.cleanRetirement(id, vault:self)
+                }
+            }
+        }
+        try reconcile(await store.snapshot())
+    }
+
     /// Recover interruptions before publication or after disconnect. Never
     /// traverse symlinks or touch the sibling credentials of another subsystem.
     func reconcile(_ state: ServerState) throws {
@@ -133,13 +148,17 @@ struct HostAccountVault: Sendable {
         guard let stream = fdopendir(dir) else { close(dir); throw ComponentAdapterError.unavailable }
         defer { closedir(stream) }
         let live = Set(state.components.connections.values.compactMap { $0["generation"]?.uuid ?? $0["httpGeneration"]?.uuid })
+        // A known failed unlink is already inaccessible and belongs to an
+        // explicit cleanup receipt. Leave it to that retry path so one bad
+        // entry cannot prevent the host from starting or hide the receipt.
+        let journaled = Set(try state.retirementReceipts().flatMap(\.pending).filter { !$0.legacy }.map(\.generation))
         while let item = readdir(stream) {
             let name = withUnsafePointer(to:&item.pointee.d_name) { p in
                 p.withMemoryRebound(to:CChar.self,capacity:1024) { String(cString:$0) }
             }
             let pending = name.hasSuffix(".pending")
             guard let id = UUID(uuidString:pending ? String(name.dropLast(8)) : name),
-                  pending || !live.contains(id) else { continue }
+                  pending || (!live.contains(id) && !journaled.contains(id)) else { continue }
             guard unlinkat(dir,name,0) == 0 || errno == ENOENT else { throw ComponentAdapterError.unavailable }
         }
     }
