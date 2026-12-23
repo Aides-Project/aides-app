@@ -58,6 +58,28 @@ struct NotionIssue: Error {
     var retry: Int?
 }
 
+/// Honor provider backoff across all Areas, readers and approvals sharing
+/// one credential generation. Never retry here, including after a write.
+private actor NotionBackoff {
+    static let shared = NotionBackoff()
+    private var until: [UUID:ContinuousClock.Instant] = [:]
+
+    func check(_ id: UUID) throws {
+        guard let deadline = until[id] else { return }
+        let now = ContinuousClock.now
+        if deadline <= now { until.removeValue(forKey:id); return }
+        let remaining = (deadline - now).components
+        throw NotionIssue(status:"rateLimited", retry:Int(remaining.seconds) + (remaining.attoseconds > 0 ? 1 : 0))
+    }
+
+    func wait(_ id: UUID, seconds: Int?) {
+        let now = ContinuousClock.now
+        until = until.filter { $0.value > now }
+        let deadline = now + .seconds(min(max(seconds ?? 1, 1), 86400))
+        until[id] = max(until[id] ?? now, deadline)
+    }
+}
+
 struct NotionAPI: Sendable {
     let session: ServiceSession
     let resource: String
@@ -96,12 +118,25 @@ struct NotionAPI: Sendable {
     }
 
     func send(_ path: [String], command: ServiceCommand = .get, query: [URLQueryItem] = []) async throws -> CJ {
+        let generation = try session.principal().generation
+        try await NotionBackoff.shared.check(generation)
         let response = try await session.send(command, path: path, query: query,
                                              headers: ["Notion-Version": NotionService.version])
+        if [400,401,403,404,429].contains(response.status) {
+            // Reset only for an explicit refusal of the mutation itself.
+            // Failure of a subsequent GET still yields an unknown outcome.
+            switch command {
+            case .post, .patch: session.rejectSpecializedMutation()
+            default: break
+            }
+        }
         switch response.status {
         case 200, 201: return try ComponentJSONDocument.decode(response.body, path: "notion")
         case 401, 403, 404: throw NotionIssue(status: "restricted")
-        case 429: throw NotionIssue(status: "rateLimited", retry: response.retryAfter)
+        case 400: throw ComponentAdapterError.invalid
+        case 429:
+            await NotionBackoff.shared.wait(generation, seconds: response.retryAfter)
+            throw NotionIssue(status: "rateLimited", retry: response.retryAfter ?? 1)
         case 409, 412: throw ComponentAdapterError.conflict
         default: throw NotionIssue(status: "unavailable")
         }
