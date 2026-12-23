@@ -55,13 +55,14 @@ struct ComponentContextRead: Sendable {
         let current = basis == nil || basis?.agentVersion == 1
         let account = settings["connection"]?.uuid.flatMap { state.components.connections[$0] }
         if settings["connection"] != nil {
-            guard account?["installation"]?.text == binding.component,
+            guard let id = settings["connection"]?.uuid, state.accountState(id) == .active,
+                  account?["installation"]?.text == binding.component,
                   account?["entry"]?.text == binding.entry else { return [] }
         }
         let permitted = Set(settings["operations"]?.strings ?? [])
         let declarations = definition["operations"]?.list ?? []
         let label = settings["name"]?.stringValue ?? package.manifest.name
-        let display = [label, account?["name"]?.stringValue, settings["dataset"]?.uuid.flatMap {
+        let display = [label, settings["connection"]?.uuid.flatMap(state.connectionLabel), settings["dataset"]?.uuid.flatMap {
             state.components.datasets[$0]?.name
         }].compactMap { $0 }.joined(separator: " · ")
         let component = local ? label : package.manifest.name

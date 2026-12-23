@@ -57,6 +57,21 @@ struct TurnCatalog: Sendable {
                 if !copies.isEmpty { byBinding[connector.id] = copies }
             }
         }
+        // A paused peer must not turn an ambiguous local choice into an
+        // implicit grant for the remaining personal account (or a fork).
+        // The authenticated picker can still explicitly select that account.
+        var restricted = Set<String>()
+        if includeOperations, !browsing, local, let basis, basis.operationGrants?.isEmpty == false {
+            for peer in state.bindings ?? [] where peer.kind == .connector && peer.area == scope.areaID &&
+                (peer.projects.isEmpty || peer.projects.contains(where: { $0 == scope.projectID })) {
+                guard let connection = state.components.settings[peer.id]?["connection"]?.uuid,
+                      let family = state.installed?[peer.component]?.manifest.id,
+                      state.accountState(connection) != .active ||
+                        (!peer.enabled && state.accounts.links[connection]?.recovery != nil)
+                else { continue }
+                restricted.insert(family + "/" + peer.entry)
+            }
+        }
         let bindings = (includeSkills || includeDocuments || includeOperations ? state.bindings ?? [] : []).filter { binding in
             guard binding.enabled, state.componentsAllowed(binding), state.bindingInTime(binding.id), binding.area == scope.areaID,
                   basis == nil || basis?.componentEpoch == state.components.areaEpochs?[binding.area],
@@ -76,7 +91,9 @@ struct TurnCatalog: Sendable {
             guard let package = state.installed?[binding.component],
                   let (_, entry) = package.manifest.entries.first(where: { $0.0 == binding.kind && $0.1.id == binding.entry }) else { continue }
             if binding.kind == .connector {
-                if includeOperations, filter?.operations.contains(binding.id) != false {
+                if includeOperations, filter?.operations.contains(binding.id) != false,
+                   !restricted.contains(package.manifest.id + "/" + binding.entry) ||
+                    basis?.selectedConnectors?.contains(binding.id) == true {
                     available += try ComponentContextRead.available(binding, package: package, state: state, basis: basis, offset: available.count)
                 }
                 for doc in byBinding[binding.id] ?? [] {
@@ -201,6 +218,17 @@ extension ServerState {
               selection.approved.count <= 64, selection.modelID == model.id,
               selection.connectionID == connection?.id, selection.credentialRevision == connection?.credentialRevision
         else { throw Abort(.conflict, reason: "Context changed. Review this selection again.") }
+        // Freeze cannot silently discard a selected account that has gone
+        // away (for example, an expiry between choosing and submitting).
+        let approved = Set(selection.approved)
+        let scope = try resolve(chat)
+        for binding in bindings ?? [] where binding.kind == .connector && approved.contains(binding.id) {
+            guard binding.area == scope.areaID, binding.enabled, componentsAllowed(binding), bindingInTime(binding.id),
+                  binding.projects.isEmpty || binding.projects.contains(where: { $0 == chat.projectID }),
+                  model.kind.isLocal || (selection.lookup && binding.eligible),
+                  components.settings[binding.id]?["connection"]?.uuid.map(accountState) ?? .active == .active
+            else { throw Abort(.conflict, reason: "Context changed. Review this selection again.") }
+        }
         if let id = selection.reference {
             guard model.kind.isLocal, app.chats.contains(where: { source in
                 source.archivedAt == nil && source.messages.contains { $0.id == id && $0.role != .system && context.traces[id]?.restricted != true }
@@ -285,8 +313,11 @@ func registerTurnRoutes(_ api: RoutesBuilder, service: AidesService) {
     api.post("context", "options") { request in
         let device = try await service.authenticatedDevice(request)
         let draft = try decode(OptionsRequest.self, request)
-        let catalog = try gateway.options(draft, device: device, in: await service.store.snapshot())
-        return try json(ContextOptions(revision: catalog.scope.revision, items: catalog.options()))
+        let state = await service.store.snapshot()
+        let catalog = try gateway.options(draft, device: device, in: state)
+        let issues = state.unavailableAccountTools(in: catalog.scope)
+        return try json(ContextOptions(revision: catalog.scope.revision, items: catalog.options(),
+                                       unavailableAccounts: issues.isEmpty ? nil : issues))
     }
     api.post("context", "preview", ":id", ":revision") { request in
         let device = try await service.authenticatedDevice(request)

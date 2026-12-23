@@ -106,10 +106,30 @@ public struct OptionsRequest: Codable, Sendable {
     }
 }
 
+/// An unavailable connection is explanatory UI metadata, never an option,
+/// model instruction, approval or substitute for the original binding.
+public struct AccountAccessIssue: Codable, Sendable, Identifiable, Equatable {
+    public let id: UUID
+    public let workspace: UUID
+    public let connection: UUID
+    public let label: String
+    public let status: AccountConnectionStatus
+
+    public init(id: UUID, workspace: UUID, connection: UUID, label: String, status: AccountConnectionStatus) {
+        self.id = id
+        self.workspace = workspace
+        self.connection = connection
+        self.label = label
+        self.status = status
+    }
+}
+
 public struct ContextOptions: Codable, Sendable {
     public let revision: Int
     public let items: [TurnOption]
-    public init(revision: Int, items: [TurnOption]) {
+    public let unavailableAccounts: [AccountAccessIssue]?
+    public init(revision: Int, items: [TurnOption], unavailableAccounts: [AccountAccessIssue]? = nil) {
+        self.unavailableAccounts = unavailableAccounts
         self.revision = revision
         self.items = items
     }
