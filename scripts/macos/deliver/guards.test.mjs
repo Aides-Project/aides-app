@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { test } from 'node:test'
+import { sha } from './artifacts.mjs'
 
 const mac = { skip: process.platform !== 'darwin' }
 const scripts = resolve(import.meta.dirname,'..')
@@ -114,4 +115,107 @@ echo '<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle"><
   const valid = generate()
   assert.equal(valid.status,0,valid.stderr)
   assert.equal(existsSync(join(dir,'appcast.xml')),true)
+})
+
+test('CI restore requests a rebuild instead of reusing mismatched or stale products',mac,t=>{
+  const {dir,write,stub,run,contents} = image(t)
+  const commit = '0'.repeat(40), repository = {id:1467282281}
+  write('run.json',JSON.stringify({workflow_runs:[{id:42,path:'.github/workflows/ci.yml',event:'push',
+    repository,head_repository:repository,head_branch:'main',head_sha:commit,status:'completed',conclusion:'success'}]}))
+  stub('gh',`case "$2" in
+    */workflows/ci.yml/runs*) cat "$TMPDIR/run.json" ;;
+    */runs/42/artifacts*) cat "$TMPDIR/artifact.json" ;;
+    */artifacts/55/zip) cat "$TMPDIR/image.zip" ;;
+    *) exit 75 ;;
+  esac`)
+  const destination = join(dir,'products')
+  const dmg = 'Aides-0.8.1-arm64-development.dmg'
+  function archive(filename) {
+    write(filename)
+    rmSync(join(dir,'image.zip'),{force:true})
+    execFileSync('zip',['-q','image.zip',filename],{cwd:dir})
+    const digest = 'sha256:'+sha(readFileSync(join(dir,'image.zip')))
+    write('artifact.json',JSON.stringify({artifacts:[{name:'macOS-development',id:55,digest,
+      expired:false,workflow_run:{id:42,head_sha:commit}}]}))
+  }
+  function restore(version='0.8.1',server='0.8.1') {
+    write(contents+'/Info.plist',JSON.stringify({CFBundleShortVersionString:version}))
+    return run('restore-ci-products.sh',[destination],{RUNNER_TEMP:dir,DEFAULT_BRANCH:'main',
+      GITHUB_SHA:commit,GITHUB_REPOSITORY_ID:String(repository.id),GITHUB_REF_NAME:'v0.8.1',
+      GITHUB_REPOSITORY:'Aides-Project/aides-app',VERSION:server,ARCH:'arm64'})
+  }
+  function reject(...versions) {
+    const result = restore(...versions)
+    assert.equal(result.status,1,result.stderr)
+    assert.equal(existsSync(destination),false)
+  }
+  archive('unexpected.dmg')
+  reject()
+  archive(dmg)
+  reject('0.8.0')
+  reject('0.8.1','0.8.0')
+  write(contents+'/Resources/mlx.metallib','')
+  reject()
+  write(contents+'/Resources/mlx.metallib')
+  const valid = restore()
+  assert.equal(valid.status,0,valid.stderr)
+  assert.equal(existsSync(join(destination,'AidesServer')),true)
+  assert.equal(restore().status,1)
+  assert.equal(existsSync(join(destination,'products')),false)
+})
+
+test('Office build rejects a wrong host or SDK before restore',mac,t=>{
+  const {dir,write,stub,run} = fixture(t)
+  stub('uname','echo "$ARCH"')
+  stub('curl','echo unexpected-download; exit 70')
+  stub('codesign')
+  stub('lipo')
+  stub('dotnet',`case "$1" in
+    --version)
+      if [[ -f "$TMPDIR/probed" ]]; then echo "$SDK"
+      else touch "$TMPDIR/probed"; echo 10.0.405; fi ;;
+    restore) echo restored ;;
+    publish) mkdir -p "$6"; echo helper > "$6/AidesOffice" ;;
+    *) exit 70 ;;
+  esac`)
+  const runtime = 'packages/microsoft.netcore.app.runtime.osx-arm64/10.0.16/'
+  write(runtime+'LICENSE.TXT')
+  write(runtime+'THIRD-PARTY-NOTICES.TXT')
+  write('packages/system.io.packaging/10.0.2/THIRD-PARTY-NOTICES.TXT')
+  const build = (ARCH,SDK)=>run('build-office.sh',[join(dir,'products')],{
+    ARCH,SDK,NUGET_PACKAGES:join(dir,'packages')
+  })
+  for (const result of [build('x86_64','10.0.405'),build('arm64','10.0.404')]) {
+    assert.equal(result.status,1,result.stderr)
+    assert.doesNotMatch(result.stdout,/restored|unexpected-download/)
+  }
+  const valid = build('arm64','10.0.405')
+  assert.equal(valid.status,0,valid.stderr)
+  assert.equal(existsSync(join(dir,'products/AidesOffice')),true)
+})
+
+test('optional VM packaging refuses symlinked assets before copying them',mac,t=>{
+  const {dir,write,stub,run} = fixture(t)
+  stub('uname','echo arm64')
+  stub('sw_vers','echo 26.0')
+  stub('swift','echo "$TMPDIR"')
+  stub('codesign')
+  stub('python3','echo checked')
+  write('AidesLinuxVM')
+  write('target')
+  write('assets/init.tgz')
+  write('assets/alpine.tgz')
+  symlinkSync(join(dir,'target'),join(dir,'assets/kernel'))
+  mkdirSync(join(dir,'Helpers'))
+  const install = ()=>run('install-linux-vm.sh',[dir,'-'],{
+    AIDES_LINUX_VM_ASSETS:join(dir,'assets'),AIDES_LINUX_VM_SWIFTPM_DIR:dir
+  })
+  const refused = install()
+  assert.equal(refused.status,1,refused.stderr)
+  assert.equal(existsSync(join(dir,'Resources/LinuxVM/kernel')),false)
+  rmSync(join(dir,'assets/kernel'))
+  write('assets/kernel')
+  const valid = install()
+  assert.equal(valid.status,0,valid.stderr)
+  assert.match(valid.stdout,/checked/)
 })

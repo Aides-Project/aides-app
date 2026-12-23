@@ -6,7 +6,7 @@ output="${1:?Usage: build-office.sh <Swift products directory>}"
 mkdir -p "$output"
 output="$(cd "$output" && pwd -P)"
 cd "$repo/Helpers/AidesOffice"
-[[ "$(uname -m)" == arm64 ]]
+[[ "$(uname -m)" == arm64 ]] || { echo 'AidesOffice requires an arm64 host.' >&2; exit 1; }
 export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
 export DOTNET_GENERATE_ASPNET_CERTIFICATE=false DOTNET_ADD_GLOBAL_TOOLS_TO_PATH=false
 sdk=10.0.405
@@ -23,7 +23,8 @@ if [[ "$(dotnet --version 2>/dev/null || true)" != "$sdk" ]]; then
     tar xzf "$scratch/sdk.tar.gz" -C "$DOTNET_ROOT"
     export PATH="$DOTNET_ROOT:$PATH"
 fi
-[[ "$(dotnet --version)" == "$sdk" ]]
+installed_sdk="$(dotnet --version)"
+[[ "$installed_sdk" == "$sdk" ]] || { echo "AidesOffice requires .NET SDK $sdk." >&2; exit 1; }
 export NUGET_PACKAGES="${NUGET_PACKAGES:-$HOME/.nuget/packages}"
 dotnet restore --locked-mode --source https://api.nuget.org/v3/index.json
 dotnet publish -c Release --no-restore -o "$scratch/out"

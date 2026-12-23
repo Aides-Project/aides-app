@@ -37,9 +37,10 @@ for ((i=0; i<60; i++)); do
     [[ -z "$child" ]] || break
     sleep 0.05
 done
-[[ -n "$child" ]]
+[[ "$child" =~ ^[1-9][0-9]*$ ]] || { echo "Expected one VM helper" >&2; exit 1; }
 sleep 1
-[[ "$(pgrep -P "$parent" -x AidesLinuxVM)" == "$child" ]]
+[[ "$(pgrep -P "$parent" -x AidesLinuxVM)" == "$child" ]] ||
+    { echo "VM helper changed before parent loss" >&2; exit 1; }
 kill -KILL "$parent"
 wait "$parent" 2>/dev/null || true
 for ((i=0; i<60; i++)); do
