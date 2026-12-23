@@ -113,13 +113,28 @@ def exercise(server, root, preview, linux, reviewer, previous):
             return state["tasks"][-1]["id"], chat, folder / name
 
     def details(task):
-        return peer.request("GET", f"/tasks/{task}/operations")
+        return peer.request("GET", f"/tasks/{task}/operations?review=1")
+
+    def check_visibility(task):
+        route = f"/tasks/{task}/operations"
+        review = details(task)
+        require(review["entries"] and review["originDevice"] == owner["deviceID"]
+                and client.request("GET", route) == review, "Origin and explicit peer review disagree")
+        # Opening a review must not opt other requests into receiving private content.
+        metadata = {"sequence", "originDevice", "executionDevice", "approver", "decisionStatus"}
+        summary = {key: value for key, value in review.items() if key in metadata}
+        summary["entries"] = []
+        for reader, query in ((peer, ""), (peer, "?review=0"), (peer, "?pending=1"),
+                              (peer, "?pending=1&review=1"), (client, "?pending=1")):
+            require(reader.request("GET", route + query) == summary, "Operation details leaked into a summary")
+        return review["entries"][-1]
 
     def pending(task, action):
         wait(peer, task, "waiting")
         result = details(task)
+        require(result["entries"], f"Missing review for {action}")
         item = result["entries"][-1]
-        require(item["status"] == "pending" and item["action"] == action, f"Expected pending {action}, got {item}")
+        require(item["status"] == "pending" and item["action"] == action, f"Expected pending {action}")
         return {"sequence": result["sequence"], "approve": True, "id": item["id"], "fingerprint": item["fingerprint"]}
 
     def completed(task, chat, target, code=0, reviews=0):
@@ -182,19 +197,32 @@ def exercise(server, root, preview, linux, reviewer, previous):
         return
     sample = start("verified.md", "full")
     completed(*sample)
+    check_visibility(sample[0])
     require(hashlib.sha256(b"OUTPUT-SENTINEL\n").hexdigest() in sample[2].read_text(), "Wrong process output hash")
     print("PASS automatic inspect → real Seatbelt check → exclusive create → reopen → one answer")
     requested = start("approval.md")
     task, chat, target = requested
     decision = f"/tasks/{task}/operations/decision"
     first = pending(task, "validate")
-    public.request("GET", f"/tasks/{task}/operations", status=401)
+    route = f"/tasks/{task}/operations"
+    public.request("GET", route, status=401)
+    public.request("GET", route + "?review=1", status=401)
+    public.post(decision, first, 401)
     if preview:
         (server.data / "preview.json").write_text(json.dumps({"port": server.port, "credential": owner}))
         print("Preview ready", root, flush=True)
         return
     if previous:
         reject_old_writer(server, previous)
+    temporary = public.post("/pair", {"code": server.invite(), "name": "Temporary reviewer"})
+    retired = Client(server.port, temporary["token"])
+    require(retired.request("GET", route + "?review=1") == details(task), "Paired review missing")
+    client.request("DELETE", "/devices/" + temporary["deviceID"])
+    retired.request("GET", route, status=401)
+    retired.request("GET", route + "?review=1", status=401)
+    retired.post(decision, first, 401)
+    require(pending(task, "validate") == first, "Unauthorized request changed a pending decision")
+    print("PASS unpaired and revoked clients cannot read or decide even with the exact proposal")
     # Waiting releases the serial queue. A greeting needs no capabilities.
     greeting = uid()
     client.post("/chats", {"id": greeting, "title": "Hello", "role": "task"})
@@ -218,10 +246,15 @@ def exercise(server, root, preview, linux, reviewer, previous):
     with ThreadPoolExecutor(2) as pool:
         require(sorted(pool.map(decide, (client, peer))) == [200, 409], "Approval race")
     second = pending(task, "createReport")
+    proposal = check_visibility(task)
+    require(proposal["id"] == second["id"] and second["id"] in proposal["changes"],
+            "Explicit review omitted the proposed report")
     peer.post(decision, first, 409)
     require(not target.exists() and second["sequence"] > first["sequence"], "Approval crossed operations")
     peer.post(decision, second)
     completed(*requested)
+    require(target.read_text() == proposal["changes"], "Written report differs from the reviewed change")
+    print("PASS private peer summaries, explicit review and exact report across devices")
     client.post(decision, second, 409)
     print("PASS two devices, one winning approval per action, no replay")
     task, chat, target = start("denied.md", "delegate")
@@ -318,6 +351,7 @@ def exercise(server, root, preview, linux, reviewer, previous):
     client.post(f"/chats/{chat}/approval", {"mode": "ask", "previous": version, "confirmed": False})
     peer.post(f"/tasks/{task}/operations/decision", old, 409)
     peer.request("GET", f"/tasks/{task}/operations", status=403)
+    peer.request("GET", f"/tasks/{task}/operations?review=1", status=403)
     peer.post(f"/tasks/{task}/cancel", {})
     require(not target.exists(), "Replacing the policy reauthorized an old proposal")
     # Disabling the loop while waiting must stop both new operations and old approvals.
