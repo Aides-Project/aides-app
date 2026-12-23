@@ -1,5 +1,6 @@
 import AidesCore
 import CoreServices
+import CryptoKit
 import Foundation
 
 struct AppleDictionaryQuery: Sendable {
@@ -116,5 +117,89 @@ actor AppleDictionaryReader {
     private func check(_ expires: Date) throws {
         try Task.checkCancellation()
         guard expires > .now else { throw AppleFailure.timeout }
+    }
+}
+
+extension AppleDictionaryResult {
+    var sourceLabel: String {
+        found ? L10n.lookup("System dictionary · first match") : L10n.lookup("Enabled macOS dictionaries")
+    }
+
+    /// Show as verbatim text, never Markdown or HTML.
+    var message: String {
+        if !found {
+            return L10n.lookup("No definition found. Check that the relevant dictionary is enabled in Dictionary settings.")
+        }
+        if truncated {
+            return definition + "\n\n" + L10n.lookup("Only part of this definition is shown.")
+        }
+        return definition
+    }
+}
+
+@MainActor
+struct AppleDictionaryAdapter: AppleServiceAdapter {
+    let profile = "apple.dictionary"
+    private let reader: AppleDictionaryReader
+
+    init(reader: AppleDictionaryReader = .shared) {
+        self.reader = reader
+    }
+
+    func status() async -> AppleServiceStatus {
+        // Dictionary Services is present on every supported Mac. The public
+        // API has no inventory or TCC prompt. A match is never guaranteed.
+        AppleServiceStatus(profile: profile, access: .authorized, operations: ["lookup"])
+    }
+
+    func selectSource(_ request: AppleSourceRequest) async throws -> AppleSourceSelection {
+        let call = request.invocation
+        guard call.profile == profile, call.authorization, call.operation == "selectSource",
+              !call.mutation, call.resource.isEmpty, call.caller == "view",
+              request.actions == ["lookup"], call.input == .object(["actions": .array([.string("lookup")])])
+        else { throw AppleFailure.invalid }
+        try await request.check()
+        return AppleSourceSelection(resourceID: resource(call), label: L10n.lookup("Enabled macOS dictionaries"))
+    }
+
+    func execute(_ request: AppleServiceRequest) async throws -> ComponentJSON {
+        let call = request.invocation
+        guard call.profile == profile, call.operation == "lookup", !call.authorization, !call.mutation,
+              AppleRoute.resolve(profile: profile, operation: call.operation)?.callers.contains(call.caller) == true
+        else { throw AppleFailure.invalid }
+        guard call.resource == resource(call) else { throw AppleFailure.unauthorized }
+        let query = try AppleDictionaryQuery(call.input)
+        try await request.check()
+        let result = try await reader.read(query, expires: request.expires)
+        try await request.check()
+        return result.projection
+    }
+
+    // The system exposes just one source, the current set of enabled local
+    // dictionaries. Bind its opaque selector to this exact grant. The live
+    // broker lease, not this deterministic identifier, authorizes the read.
+    private func resource(_ call: AppleInvocation) -> String {
+        let ids = [call.workspace, call.area, call.target, call.installation, call.binding, call.generation]
+        let scope = ([profile] + ids.map(\.uuidString) + [call.component]).joined(separator: "|")
+        return SHA256.hash(data: Data(scope.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Native, explicit Look Up on this Mac. Do not route components, models
+    /// or other devices through this user-only selection action.
+    static func lookUpSelection(_ selectedText: String) async throws -> AppleDictionaryResult {
+        try checkSession()
+        let query = try AppleDictionaryQuery(.object(["text": .string(selectedText)]))
+        let result = try await AppleDictionaryReader.shared.read(query, expires: .now.addingTimeInterval(10))
+        try checkSession()
+        return result
+    }
+
+    private static func checkSession() throws {
+        try Task.checkCancellation()
+        switch AppleDesktopSession.current {
+        case .interactive: break
+        case .locked: throw AppleFailure.locked
+        case .headless: throw AppleFailure.headless
+        }
     }
 }
