@@ -129,11 +129,11 @@ struct ServerDeviceSettingsView: View {
             get: { revoking != nil },
             set: { if !$0 { revoking = nil } }
         ), presenting: revoking) { device in
-            Button(L10n.text("Revoke \(device.name)"), role: .destructive) {
+            Button(L10n.text("Revoke \(workspace.deviceLabel(device.id))"), role: .destructive) {
                 Task { await workspace.revokeDevice(device.id) }
             }
         } message: { device in
-            Text(L10n.text("\(device.name) will need a new pairing code to reconnect."))
+            Text(L10n.text("\(workspace.deviceLabel(device.id)) will need a new pairing code to reconnect."))
         }
     }
 

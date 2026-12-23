@@ -92,6 +92,12 @@ struct DocumentImportTarget {
 }
 
 extension Workspace {
+    var importDeviceSummary: String {
+        let source = deviceID.map { deviceLabel($0) } ?? L10n.text("This Mac")
+        let destination = files.board.host.map { deviceLabel($0) } ?? L10n.text("Workspace host")
+        return source + " → " + destination
+    }
+
     func editDocuments(_ action: ComponentChange, client: ComponentClient, revision: Int) async throws {
         guard revision == client.revision, isConnected, connectionError == nil, !hasPendingTransition,
               let currentWorkspaceID, client.catalog?.text("workspaceID") == currentWorkspaceID.uuidString
@@ -114,8 +120,7 @@ extension Workspace {
         let generation = workspaceResetRevision
         let protected = files.protected
         let host = files.board.host
-        let source = state.devices.first { $0.id == sender }?.name ?? L10n.text("This Mac")
-        let destination = state.devices.first { $0.id == host }?.name ?? L10n.text("Workspace host")
+        let devices = importDeviceSummary
         let area = state.areas.first { $0.id == client.area }?.name ?? ""
         func current() -> Bool {
             isConnected && !hasPendingTransition && connectionError == nil && sender == deviceID &&
@@ -132,7 +137,7 @@ extension Workspace {
                 do {
                     let batch = try await Task.detached { try LocalImport.documentSelection(at: url, protected: protected) }.value
                     guard current() else { return }
-                    let lines = [source + " → " + destination + " · " + String(workspace.uuidString.prefix(8)),
+                    let lines = [devices + " · " + String(workspace.uuidString.prefix(8)),
                                  area + " · " + target.fieldName + " · " + String(target.fieldID.prefix(8)),
                                  L10n.text("Copies stay in this workspace. No ongoing access to the originals is granted."),
                                  batch.summary, batch.copyImpact(existing: existing)]

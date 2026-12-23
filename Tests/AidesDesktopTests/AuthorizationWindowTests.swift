@@ -164,6 +164,48 @@ struct AuthorizationWindowTests {
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_AUTHORIZATION_WINDOWS"] != nil))
+    func olderAndOfflineDevicesRemainDistinct() async throws {
+        let suite = "authorization-target-window-" + UUID().uuidString
+        let prefs = try #require(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let settings = DesktopLocalization(preferences: prefs)
+        let workspace = Workspace(preview: true)
+        workspace.previewConnection(WorkspaceConnection(mode: .remote("https://studio.example.test")))
+        let sender = PairedDevice(name: "Laptop"), target = PairedDevice(name: "Desk")
+        workspace.state.devices = [sender, target]
+        workspace.deviceID = sender.id
+        workspace.files.board.host = target.id
+        try await DesktopLocalization.$shared.withValue(settings) {
+            for language in [AppLanguage.english, .simplifiedChinese] {
+                settings.language = language
+                for situation in ["old-host", "old-target", "offline"] {
+                    var profile = DeviceProfile(target.id, alias: "", enabled: true)
+                    if situation != "old-host" { profile.access = DeviceAccess(managed: situation == "offline") }
+                    if situation == "offline" { profile.lastSeen = .now.addingTimeInterval(-300) }
+                    workspace.files.board.profiles = [.init(sender.id, alias: "Desk", enabled: false), profile]
+                    let form = Form {
+                        Section { DeviceControls(workspace: workspace, target: target.id) }
+                    }.formStyle(.grouped)
+                    let window = try await mount(form, size: CGSize(width: 410, height: 550),
+                                                 language: language, dark: language == .simplifiedChinese)
+                    defer { window.close() }
+                    let view = try #require(window.contentView)
+                    let controls = children(NSSwitch.self, in: view)
+                    if situation == "old-host" {
+                        #expect(controls.isEmpty)
+                    } else {
+                        try #require(controls.count == 2)
+                        #expect(controls.allSatisfy { $0.isAccessibilityElement() })
+                        #expect(controls.contains { !$0.isEnabled && $0.state == .off })
+                        #expect(controls.contains { $0.isEnabled && $0.state == .on })
+                    }
+                    try capture(situation + "-" + language.rawValue, view)
+                }
+            }
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_AUTHORIZATION_WINDOWS"] != nil))
     func revokedDeviceCanFindPairingInstructions() async throws {
         let suite = "authorization-pair-window-" + UUID().uuidString
         let prefs = try #require(UserDefaults(suiteName: suite))

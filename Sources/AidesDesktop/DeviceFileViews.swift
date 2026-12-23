@@ -4,13 +4,31 @@ import SwiftUI
 extension Workspace {
     func deviceLabel(_ id:UUID?) -> String {
         guard let id else { return L10n.text("Unknown") }
-        let alias = files.board.profiles.first(where:{ $0.id == id })?.alias ?? ""
-        let name = alias.isEmpty ? state.devices.first(where:{ $0.id == id })?.name ?? L10n.text("Unknown") : alias
+        // Compare the names actually shown, including an alias that matches
+        // another Mac's registered name. Only the UUID determines the target.
+        let unknown = L10n.text("Unknown")
+        var names = [UUID: String]()
+        for device in state.devices {
+            names[device.id] = device.name.trimmed.isEmpty ? unknown : device.name.trimmed
+        }
+        for profile in files.board.profiles {
+            let alias = profile.alias.trimmed
+            names[profile.id] = alias.isEmpty ? names[profile.id] ?? unknown : alias
+        }
+        let name = names[id] ?? unknown
         var parts = [name]
         if deviceID == id { parts.append(L10n.text("This Mac")) }
         if files.board.host == id { parts.append(L10n.text("Workspace host")) }
-        if state.devices.filter({ $0.name == name }).count > 1 || files.board.profiles.filter({ $0.alias == name }).count > 1 {
-            parts.append(String(id.uuidString.prefix(6)))
+        let peers = names.filter { $0.key != id && $0.value.caseInsensitiveCompare(name) == .orderedSame }
+        if !peers.isEmpty {
+            let short = String(id.uuidString.prefix(6))
+            let matches = peers.keys.filter { $0.uuidString.hasPrefix(short) }
+            if matches.isEmpty {
+                parts.append(short)
+            } else {
+                let rank = matches.filter { $0.uuidString < id.uuidString }.count + 1
+                parts.append(short + "-" + String(rank))
+            }
         }
         return parts.joined(separator:" · ")
     }
