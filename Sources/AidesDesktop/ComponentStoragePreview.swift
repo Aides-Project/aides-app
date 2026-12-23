@@ -61,3 +61,34 @@ extension ComponentClient {
         return preview
     }
 }
+
+extension ComponentStorageContext {
+    /// Remote browsing does not require permission to list the Mac. An
+    /// optional file source must stay absent until both grants exist.
+    func allowedSources(_ page: ComponentPage, connector: ComponentJSON) -> Set<String> {
+        let localRoles = profile.fileRoles(account)
+        let hasLocalGrant = localRoles.contains { role in
+            guard let grant = binding["fileSelections"]?[role],
+                  grant["resource"] == binding.items("resources").first else { return false }
+            let actions = Set(grant.strings("actions"))
+            return role == "output" ? actions == ["create"] :
+                !actions.isEmpty && actions.isSubset(of:["read","list"])
+        }
+        let operations = connector.items("operations")
+        return Set(page.sources.compactMap { source in
+            guard let op = operations.first(where:{ $0.fieldID == source.text("operation") }),
+                  let exec = op["execution"], exec.text("adapter") == "host",
+                  exec.text("capability") == "file", exec.text("action") == "list" else { return source.fieldID }
+            return hasLocalGrant && accepts(op) ? source.fieldID : nil
+        })
+    }
+}
+
+extension ComponentClient {
+    func storageSources(_ page: ComponentPage, binding: ComponentJSON) -> Set<String>? {
+        guard let storage = storageContext(binding),
+              let package = installations.first(where:{ $0.fieldID == binding.text("installation") }),
+              let connector = package["connectors"]?[storage.binding.text("entry")] else { return nil }
+        return storage.allowedSources(page,connector:connector)
+    }
+}
