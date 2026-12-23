@@ -48,8 +48,9 @@ struct DeviceFileCloud: Sendable {
     func state(expectCloud: Bool) -> (DeviceFileState, String?) {
         if conflicts == true { return (.conflict, "refresh") }
         if let issue { return (.error, issue) }
+        if excluded { return (.unknown, "iCloudUnavailable") }
         if !ubiquitous {
-            if expectCloud || excluded { return (.unknown, "iCloudUnavailable") }
+            if expectCloud { return (.unknown, "iCloudUnavailable") }
             // A third-party File Provider can also have unmaterialized items.
             if dataless { return (.unknown, "download") }
             return (.local, nil)
@@ -84,6 +85,16 @@ struct DeviceFileCloud: Sendable {
 struct DeviceFileSnapshot: Sendable {
     let metadata: DeviceFileMetadata
     let contentStamp: String
+
+    /// Local bytes can remain present after the provider revokes access.
+    /// Listings may show the recovery state, but content and writes must stop.
+    func requiringAccess() throws -> Self {
+        switch metadata.issue {
+        case "permission", "signIn", "iCloudUnavailable":
+            throw DeviceFileCoordinator.failure(metadata.issue)
+        default: return self
+        }
+    }
 
     static func digest(_ value: String) -> String {
         SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()

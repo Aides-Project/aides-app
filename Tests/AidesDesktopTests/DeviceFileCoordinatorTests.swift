@@ -30,6 +30,9 @@ struct DeviceFileCoordinatorTests {
         #expect(cloud.state(expectCloud: true).0 == .unknown)
         cloud.conflicts = false
         #expect(cloud.state(expectCloud: true).0 == .synced)
+        cloud.excluded = true
+        #expect(cloud.state(expectCloud: true).0 == .unknown)
+        cloud.excluded = false
         cloud.uploading = true
         #expect(cloud.state(expectCloud: true).0 == .pendingUpload)
         cloud.uploading = false
@@ -136,6 +139,38 @@ struct DeviceFileCoordinatorTests {
                 try await download.prepareContent(item, revision: "before", allowDownload: true, maxBytes: 10)
             }
         }
+    }
+
+    @Test func localBytesNeverOverrideAProviderAccessFailure() async throws {
+        for issue in ["permission", "signIn", "iCloudUnavailable"] {
+            let provider = DeviceFileProvider(inspect: { _,_ in
+                let metadata = DeviceFileMetadata(state: .error, revision: "same", byteCount: 10,
+                    isDirectory: false, isPackage: false, isLocal: true, isUbiquitous: true, issue: issue)
+                return DeviceFileSnapshot(metadata: metadata, contentStamp: "original")
+            }, start: { _ in Issue.record("Unexpected hydration") }, online: { false })
+            let expected: AppleFailure = issue == "iCloudUnavailable" ? .unavailable : .unauthorized
+            await #expect(throws: expected) {
+                try await Files(iCloud: true, provider: provider, check: {})
+                    .prepareContent(item, revision: "same", allowDownload: false, maxBytes: 10)
+            }
+        }
+    }
+
+    @Test func losingPermissionAtTheFinalHydrationCheckDiscardsTheResult() async {
+        let stage = Mutex(0)
+        let provider = DeviceFileProvider(inspect: { _,_ in
+            let step = stage.withLock { $0 }
+            let metadata = DeviceFileMetadata(state: step == 0 ? .cloudOnly : step == 1 ? .synced : .error,
+                revision: step == 0 ? "before" : "after", byteCount: 10,
+                isDirectory: false, isPackage: false, isLocal: step != 0, isUbiquitous: true,
+                issue: step == 2 ? "permission" : nil)
+            return DeviceFileSnapshot(metadata: metadata, contentStamp: "selected")
+        }, capacity: { _ in 10 }, start: { _ in stage.withLock { $0 = 1 } }, online: { true })
+        let files = Files(iCloud: true, provider: provider, progress: { _ in stage.withLock { $0 = 2 } }, check: {})
+        await #expect(throws: AppleFailure.unauthorized) {
+            try await files.prepareContent(item, revision: "before", allowDownload: true, maxBytes: 10)
+        }
+        #expect(stage.withLock { $0 } == 2)
     }
 
     @Test func cancellationStopsWaitingWithoutEviction() async throws {

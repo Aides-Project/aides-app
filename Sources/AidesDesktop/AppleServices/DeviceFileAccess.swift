@@ -90,7 +90,7 @@ extension DeviceFileCoordinator {
         let ready = try await prepareContent(url, revision: revision, allowDownload: allowDownload, maxBytes: maxBytes)
         guard !ready.isDirectory, !ready.isPackage, let size = ready.byteCount else { throw AppleFailure.unsupported }
         let data = try await DeviceFileAccess(self).run(url, writing: false) { access in
-            let current = try provider.inspect(url, iCloud).metadata
+            let current = try provider.inspect(url, iCloud).requiringAccess().metadata
             guard current.revision == ready.revision, current.isLocal, current.state != .conflict,
                   current.byteCount == size, !current.isDirectory, !current.isPackage else { throw AppleFailure.conflict }
             if current.isUbiquitous, NSFileVersion.unresolvedConflictVersionsOfItem(at: url)?.isEmpty != true {
@@ -106,7 +106,7 @@ extension DeviceFileCoordinator {
                 }
                 bytes.append(chunk)
             }
-            let after = try provider.inspect(url, iCloud).metadata
+            let after = try provider.inspect(url, iCloud).requiringAccess().metadata
             guard after.revision == current.revision, after.isLocal, after.state != .conflict else {
                 throw AppleFailure.conflict
             }
@@ -121,7 +121,7 @@ extension DeviceFileCoordinator {
     /// escape this read unless the complete native archive passes validation.
     func readKeynote(_ url: URL, revision: String) async throws -> Data {
         let data = try await DeviceFileAccess(self).run(url, writing: false) { access in
-            let metadata = try DeviceFileSnapshot.inspectKeynote(url, iCloud: iCloud).metadata
+            let metadata = try DeviceFileSnapshot.inspectKeynote(url, iCloud: iCloud).requiringAccess().metadata
             guard metadata.revision == revision, metadata.isLocal, metadata.state != .conflict,
                   !metadata.isDirectory, let count = metadata.byteCount, count > 0 else { throw AppleFailure.conflict }
             guard count <= IWorkFormat.documentLimit else { throw AppleFailure.tooLarge }
@@ -156,7 +156,7 @@ extension DeviceFileCoordinator {
                     }
                 }
                 try verify()
-                let after = try DeviceFileSnapshot.inspectKeynote(url, iCloud: iCloud).metadata
+                let after = try DeviceFileSnapshot.inspectKeynote(url, iCloud: iCloud).requiringAccess().metadata
                 guard after.revision == revision, after.isLocal, after.state != .conflict else {
                     throw AppleFailure.conflict
                 }
@@ -190,7 +190,7 @@ extension DeviceFileCoordinator {
             else { try Disk.vacant(name, in: parent) }
         }
         let target = folder.appending(path: name, directoryHint: .notDirectory)
-        let initial = try provider.inspect(folder, iCloud).metadata
+        let initial = try provider.inspect(folder, iCloud).requiringAccess().metadata
         guard initial.isDirectory, !initial.isPackage else { throw AppleFailure.unsupported }
         guard initial.revision == revision, initial.state != .conflict else { throw AppleFailure.conflict }
         try requireSpace(data.count, at: folder)
@@ -201,7 +201,7 @@ extension DeviceFileCoordinator {
             // even if it would later be rejected by the exclusive rename.
             try ChatAttachmentFiles.withDirectory(in: folder) { try vacant(in: $0) }
             stamp = try await DeviceFileAccess(self).run(target, writing: true) { access in
-                let current = try provider.inspect(folder, iCloud).metadata
+                let current = try provider.inspect(folder, iCloud).requiringAccess().metadata
                 guard current.revision == revision, current.state != .conflict else { throw AppleFailure.conflict }
                 let directory = try ComponentFilePin.choose(folder, directory: true)
                 return try directory.withParent { parent in
@@ -218,7 +218,7 @@ extension DeviceFileCoordinator {
                     // the pinned directory identity and lease before rename.
                     try access.reauthorize()
                     try directory.withParent { actual in
-                        guard try provider.inspect(folder, iCloud).metadata.state != .conflict else {
+                        guard try provider.inspect(folder, iCloud).requiringAccess().metadata.state != .conflict else {
                             throw AppleFailure.conflict
                         }
                         try access.check()
@@ -245,6 +245,8 @@ extension DeviceFileCoordinator {
             let cloud = iCloud || initial.isUbiquitous
             let installed = try keynote == nil ? DeviceFileSnapshot.inspect(target, iCloud: cloud) :
                 DeviceFileSnapshot.inspectKeynote(target, iCloud: cloud)
+            // The new leaf may not yet have cloud attributes. Check identity
+            // here, then require fresh access on the read and final receipt.
             guard installed.contentStamp == stamp else { throw AppleFailure.unknown }
             let actual: Data
             if keynote != nil {
@@ -256,7 +258,7 @@ extension DeviceFileCoordinator {
             guard actual == data else { throw AppleFailure.unknown }
             let receipt = try keynote == nil ? provider.inspect(target, cloud) :
                 DeviceFileSnapshot.inspectKeynote(target, iCloud: cloud)
-            guard receipt.contentStamp == stamp, receipt.metadata.revision == installed.metadata.revision else {
+            guard try receipt.requiringAccess().contentStamp == stamp, receipt.metadata.revision == installed.metadata.revision else {
                 throw AppleFailure.unknown
             }
             if receipt.metadata.isUbiquitous, !(await provider.online()) {
