@@ -48,17 +48,22 @@ struct DeviceControls: View {
     }
 
     var body: some View {
-        Picker(L10n.text("Manage device access"), selection:$target) {
-            if let current = workspace.deviceID {
-                Text(verbatim:workspace.deviceLabel(current)).tag(UUID?.none)
+        SettingsField(L10n.text("Manage device access")) {
+            Picker(L10n.text("Manage device access"), selection: $target) {
+                if let current = workspace.deviceID {
+                    Text(verbatim: workspace.deviceLabel(current)).tag(UUID?.none)
+                }
+                ForEach(workspace.state.devices.filter { $0.id != workspace.deviceID }) { entry in
+                    Text(verbatim: workspace.deviceLabel(entry.id)).tag(Optional(entry.id))
+                }
             }
-            ForEach(workspace.state.devices.filter { $0.id != workspace.deviceID }) { entry in
-                Text(verbatim:workspace.deviceLabel(entry.id)).tag(Optional(entry.id))
-            }
+            .labelsHidden()
+            .desktopSelectionControl()
+            .help(workspace.deviceLabel(selected))
+            .accessibilityValue(workspace.deviceLabel(selected))
+            .accessibilityIdentifier("device-access-target")
+            .disabled(editing || files.changingAccess)
         }
-        .desktopSelectionControl()
-        .accessibilityIdentifier("device-access-target")
-        .disabled(editing || files.changingAccess)
         if let profile = files.board.profiles.first(where: { $0.id == selected }) {
             DevicePermissions(workspace:workspace, profile:profile)
             if selected == workspace.deviceID { localAlias }
