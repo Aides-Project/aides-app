@@ -178,6 +178,9 @@ struct AreaDashboard: View {
                 Text(verbatim:title).desktopUIFont(.title3,weight:.semibold)
                 AccountAccessNotice(workspace:workspace,issue:issue)
             }
+        } else if client.contactSource(for: item) != nil {
+            ComponentContactsPanel(workspace: workspace, client: client, binding: item, alias: title)
+                .id(client.epoch.uuidString + item.fieldID)
         } else if client.usesLogs(item) {
             ComponentLogPanel(workspace: workspace, client: client, binding: item, alias: title, navigate: navigate)
                 .id(client.epoch.uuidString + item.fieldID)
