@@ -30,10 +30,27 @@ extension ComponentAccountAccess.Failure {
     static func unavailable(standard: Bool, status: String?) -> String {
         guard standard else { return L10n.text("Browser sign-in is unavailable for this service on the host.") }
         switch status {
+        case "unregistered": return L10n.text("No sign-in service is registered for this installation.")
+        case "offline": return L10n.text("The host is offline and has no valid service list. Reconnect and check for updates.")
+        case "disabled": return L10n.text("This sign-in service is disabled.")
+        case "withdrawn": return L10n.text("This sign-in service was withdrawn. Check for component updates.")
+        case "incompatible": return L10n.text("Update Aides on the workspace host to use this sign-in service.")
         case "expired": return L10n.text("The trusted service list expired. Check for updates before signing in.")
         case "invalid": return L10n.text("The host could not verify the service list. Check for updates before signing in.")
         case "missing": return L10n.text("The host has no trusted service list yet. Check for updates before signing in.")
         default: return L10n.text("This installation has no active sign-in service. Check for component updates.")
+        }
+    }
+}
+
+extension ComponentAccountAccess {
+    var refreshNotice: String? {
+        switch refreshStatus {
+        case "offline":
+            L10n.text("The host could not refresh the service list. The last verified list is still valid.")
+        case "rejected":
+            L10n.text("The host rejected a service update. The last verified list is still valid.")
+        default: nil
         }
     }
 }

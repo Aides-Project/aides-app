@@ -255,7 +255,7 @@ struct ComponentAccountEditor: View {
         } else {
             let origin = workspace.deviceID.map { workspace.deviceLabel($0) } ?? L10n.text("This Mac")
             let host = workspace.files.board.host.map { workspace.deviceLabel($0) } ?? L10n.text("Workspace host")
-            VStack(spacing:4) {
+            VStack(alignment:.leading,spacing:4) {
                 LabeledContent(L10n.text("Initiated on"),value:origin)
                 LabeledContent(L10n.text("Credentials stored on"),value:host)
             }
@@ -394,7 +394,7 @@ struct ComponentAccountEditor: View {
     }
 
     private var signInUnavailable: some View {
-        Text(ComponentAccountAccess.Failure.unavailable(standard:standard,status:access?.profileStatus))
+        Text(ComponentAccountAccess.Failure.unavailable(standard:standard,status:access?.availability ?? access?.profileStatus))
             .desktopUIFont(.callout).foregroundStyle(DesktopWarning()).fixedSize(horizontal:false,vertical:true)
     }
 
@@ -408,6 +408,10 @@ struct ComponentAccountEditor: View {
             if standard, let profile {
                 Text(verbatim:ComponentAccountAccess.title(profile,language:DesktopLocalization.shared.language))
                     .desktopUIFont(.headline)
+                if let notice = access?.refreshNotice {
+                    Text(notice).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                        .fixedSize(horizontal:false,vertical:true)
+                }
                 let issuer = profile.text("issuer")
                 Text(L10n.text("Sign in at \(issuer). Aides uses the account name only as a label."))
                     .desktopUIFont(.callout)
