@@ -67,8 +67,8 @@ struct WebDAVPathTests {
     }
 
     @Test func missingSizeAndWeakTagsCannotOfferTransfers() throws {
-        func actions(_ size:Int, _ type:String, _ tag:String) throws -> Set<FileLocationAction> {
-            let row = CJ.object(["name":.string("doc.txt"),"path":.string("doc.txt"),"kind":.string(type),
+        func actions(_ size:Int, _ type:String, _ tag:String, name:String = "doc.txt") throws -> Set<FileLocationAction> {
+            let row = CJ.object(["name":.string(name),"path":.string(name),"kind":.string(type),
                                  "code":.int(200),"size":.int(size),"etag":.string(tag)])
             return try ResolvedLocationItem(row:row,provider:.webdav,folder:"",
                                             allowed:[.read,.preview,.create,.details,.browse]).actions
@@ -79,6 +79,12 @@ struct WebDAVPathTests {
         #expect(try !actions(FileCopyPlan.maximumBytes + 1,"file",version).contains(.read))
         #expect(try actions(1,"file","W/" + version) == [.details])
         #expect(try actions(0,"folder","") == [.details,.browse])
+        #expect(try actions(128 << 10,"file",version).contains(.preview))
+        #expect(try actions((128 << 10) + 1,"file",version) == [.details,.read])
+        #expect(try actions(1,"file",version,name:"export.bin") == [.details,.read])
+        #expect(try actions(1,"file",version,name:"auth.json") == [.details])
+        #expect(try actions(FormatRegistration.maxBytes,"file",version,name:"report.PDF") == [.details,.preview])
+        #expect(try actions(FormatRegistration.maxBytes + 1,"file",version,name:"report.PDF") == [.details])
     }
 
     @Test func approvedRoutesAreClosed() throws {

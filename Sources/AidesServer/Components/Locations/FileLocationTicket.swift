@@ -43,9 +43,13 @@ struct ResolvedLocationItem: Equatable, Sendable {
                   ["file","folder"].contains(type), row["code"] == .int(200) else { throw ComponentAdapterError.invalid }
             object = name
             version = row["etag"]?.stringValue ?? ""
-            if !WebDAVEntry.strong(version) { actions.subtract([.read, .move, .rename, .preview, .create]) }
-            if !(0...FileCopyPlan.maximumBytes).contains(size ?? -1) { actions.remove(.read) }
-            if !(0...FormatRegistration.maxBytes).contains(size ?? -1) { actions.remove(.preview) }
+            if !WebDAVEntry.strong(version) { actions.subtract([.read, .move, .rename, .create]) }
+            if type == "file" {
+                if (try? ComponentFilePin.validate(name)) == nil || (size ?? Int.max) > FileCopyPlan.maximumBytes {
+                    actions.remove(.read)
+                }
+                if !WebDAVPreviewSupport.permits(name:name,size:size,tag:version) { actions.remove(.preview) }
+            }
             kind = type
             status = nil
         case .onedrive, .googledrive, .apple:

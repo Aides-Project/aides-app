@@ -24,3 +24,18 @@ package enum FilePreviewSupport {
         text.contains((name as NSString).pathExtension.lowercased())
     }
 }
+
+/// A remote directory entry can only offer a preview of a known, pinned file.
+/// The workspace host checks the live server again before and after reading.
+package enum WebDAVPreviewSupport {
+    package static func strong(_ tag: String) -> Bool {
+        (2...512).contains(tag.utf8.count) && tag.first == "\"" && tag.last == "\"" &&
+            tag.utf8.dropFirst().dropLast().allSatisfy { $0 == 33 || (35...126).contains($0) }
+    }
+
+    package static func permits(name: String, size: Int?, tag: String) -> Bool {
+        guard let limit = FilePreviewSupport.maximumBytes(for:name), let size, (0...limit).contains(size),
+              strong(tag), (try? ComponentFilePin.validate(name)) != nil else { return false }
+        return true
+    }
+}
