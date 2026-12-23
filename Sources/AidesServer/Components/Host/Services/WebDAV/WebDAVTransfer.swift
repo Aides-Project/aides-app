@@ -1,0 +1,120 @@
+import AidesCore
+import Foundation
+
+extension WebDAVClient {
+    private static let limit = 32 << 20
+
+    /// Resolve exactly the same view/installation/Area/device/file scope.
+    /// This is an internal H1 read, never a new credential or file grant.
+    private func fileRequest() throws -> HostRequest {
+        let r = session.request
+        guard r.caller == "view", r.selector == "dav", r.capability == "service",
+              ["upload", "replace", "download"].contains(session.route.operation),
+              session.route.scopes.contains("dav.read") else { throw ComponentAdapterError.denied }
+        return HostRequest(input:.object([:]), operation:r.operation, execution:r.execution, settings:r.settings,
+            action:"read", capability:"file", caller:r.caller, profile:nil, binding:r.binding, device:r.device,
+            id:r.id, target:r.target, directory:nil, host:r.host, store:r.store, selector:r.selector,
+            localModel:nil, conditional:nil, check:{ try await session.check() },
+            credential:{ throw ComponentAdapterError.denied })
+    }
+
+    private func read(_ item: WebDAVEntry) async throws -> Data {
+        guard item.kind == "file" else { throw ComponentAdapterError.invalid }
+        guard item.size <= Self.limit else { throw ComponentAdapterError.limit }
+        let headers = item.etag.isEmpty ? [:] : ["If-Match":item.etag]
+        let response = try await session.send(.get, path:item.path.parts, headers:headers, limit:Self.limit)
+        guard response.status == 200 else { throw try WebDAVFailure(response) }
+        guard response.headers["content-range"] == nil,
+              item.etag.isEmpty || response.headers["etag"] == item.etag,
+              item.size < 0 || response.body.count == item.size else { throw ComponentAdapterError.conflict }
+        return response.body
+    }
+
+    func download() async throws -> CJ {
+        let request = try fileRequest()
+        // Even a read-only connector must not stage files from a page data source.
+        let receipt = await request.store.snapshot().components.receipts[request.id]
+        guard receipt?["status"] == .string("dispatching"), receipt?["device"]?.uuid == request.device,
+              receipt?["binding"]?.uuid == request.binding.id, receipt?["operation"] == .string("download")
+        else { throw ComponentAdapterError.denied }
+        try ComponentFilePin.validate(path.name)
+        guard let expected = (input["etag"] ?? .string("")).stringValue else { throw ComponentAdapterError.invalid }
+        let item = try await find(path, depth:0).selfItem
+        guard expected.isEmpty || expected == item.etag else { throw ComponentAdapterError.conflict }
+        let data = try await read(item)
+        let file = try HostFile.stage(data, name:path.name)
+        guard case .staged(_,let digest) = file.source else { throw ComponentAdapterError.failed }
+        let scope = try await HostFiles.scope(request)
+        let token = try await HostFileVault.shared.issue(file,scope:scope)
+        do {
+            try await session.check()
+            var fields = result("ok",rows:[item.row])
+            fields["file"] = file.metadata(token,digest:digest)
+            return .object(fields)
+        } catch {
+            await HostFileVault.shared.revoke(token)
+            throw error
+        }
+    }
+
+    func expectedTag() throws -> String {
+        guard let tag = input["etag"]?.stringValue, WebDAVEntry.strong(tag) else {
+            throw ComponentAdapterError.conflict
+        }
+        return tag
+    }
+
+    func vacant(_ target: WebDAVPath) async throws {
+        let response = try await session.send(.propfind(depth:0),path:target.parts)
+        if response.status == 404 { return }
+        if response.status == 207 || response.status == 200 { throw ComponentAdapterError.conflict }
+        throw try WebDAVFailure(response)
+    }
+
+    func existing(_ target: WebDAVPath) async throws -> WebDAVEntry {
+        let tag = try expectedTag()
+        let item = try await find(target,depth:0).selfItem
+        guard item.kind == "file", item.etag == tag else { throw ComponentAdapterError.conflict }
+        return item
+    }
+
+    private func selected() async throws -> (name:String,data:Data) {
+        let request = try fileRequest()
+        let token = try input.field("handle")
+        let scope = try await HostFiles.scope(request)
+        let item = try await HostFileVault.shared.resolve(token,scope:scope,action:"read")
+        let data = try await HostFiles.read(request,handle:token,limit:Self.limit)
+        return (item.name,data)
+    }
+
+    func uploadReview() async throws -> String {
+        let tag = try session.route.operation == "replace" ? expectedTag() : "*"
+        let (name,bytes) = try await selected()
+        let condition = session.route.operation == "replace" ? "If-Match " + tag : "If-None-Match *"
+        return "\(name.debugDescription) (\(bytes.count) B, SHA-256 \(ComponentAdapterHost.digest(bytes))) → \(path.text.debugDescription) · \(condition)"
+    }
+
+    func upload() async throws -> CJ {
+        let replacing = session.route.operation == "replace"
+        var headers = ["Content-Type":"application/octet-stream"]
+        if replacing {
+            let current = try await existing(path)
+            headers["If-Match"] = current.etag
+        } else {
+            try await vacant(path)
+        }
+        let (_,bytes) = try await selected()
+        let digest = ComponentAdapterHost.digest(bytes)
+        let response = try await session.send(.put(bytes),path:path.parts,headers:headers,limit:65536)
+        try response.requireSuccess()
+        guard replacing ? [200,204].contains(response.status) : response.status == 201 else {
+            throw ComponentAdapterError.unknown
+        }
+        let item = try await find(path,depth:0).selfItem
+        let returned = try await read(item)
+        guard ComponentAdapterHost.digest(returned) == digest else { throw ComponentAdapterError.unknown }
+        var fields = result("verified",rows:[item.row])
+        fields["digest"] = .string(digest)
+        return .object(fields)
+    }
+}
