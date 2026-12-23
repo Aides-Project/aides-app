@@ -305,6 +305,7 @@ struct ComponentPanel: View {
     var scroll: ScrollViewProxy? = nil
     let navigate: (String) -> Bool
     @Binding var daySelection: WidgetDaySelection?
+    var continuedMail: MailReplyDraft? = nil
     @ViewState private var page: ComponentPage?
     @ViewState private var form = ComponentActionForm()
     @ViewState private var data = [String: ComponentJSON]()
@@ -393,7 +394,7 @@ struct ComponentPanel: View {
                     Label(L10n.text("Reload"), systemImage: "arrow.clockwise")
                 }.labelStyle(.iconOnly).help(L10n.text("Reload")).disabled(review != nil || busy || waiting != nil || (isMetric && !canRead))
             }.buttonStyle(.plain)
-            if let inbox {
+            if let inbox = inbox ?? standaloneWriter, continuedMail == nil {
                 Label(inbox.label,systemImage:"person.crop.circle").desktopUIFont(.headline)
                     .textSelection(.enabled)
             }
@@ -454,7 +455,10 @@ struct ComponentPanel: View {
                                   inbox:inbox ?? standaloneWriter, received:received, saveReceipt:saveReceipt,
                                   resetReceived:{ clearReceived() }, selectMessages:selectMessages, highlightedRecord:highlight,
                                   openDay:dayAction,
-                                  clearReceipt:{ form.result = nil; fileReceipt = nil }, scroll:scroll, git:gitPage(page,data:data))
+                                  clearReceipt:{ form.result = nil; fileReceipt = nil }, scroll:scroll, git:gitPage(page,data:data),
+                                  mailReplyMenu:mailReplyMenu,
+                                  stagedMailRow:ComponentMailProfile(rawValue:binding.text("entry"))?.sending == true
+                                    ? form.stagedMailRow(page) : nil)
                     .disabled(busy || waiting != nil || uncertain)
                 if let output = form.result, !page.rendersResult {
                     ComponentResult(output: output)
@@ -557,6 +561,13 @@ struct ComponentPanel: View {
             work?.cancel()
             work = nil
         }
+    }
+
+    private var mailReplyMenu: MailReplyMenu? {
+        guard let profile = ComponentMailProfile(rawValue:binding.text("entry")), !profile.sending,
+              (inbox ?? standaloneWriter)?.operations.contains("compose") == true,
+              !form.fields.text("source").isEmpty, !form.fields.text("sourceTitle").isEmpty else { return nil }
+        return MailReplyMenu(workspace:workspace,client:client,source:binding,fields:form.fields)
     }
 
     private var selectMessages: (() -> Void)? {
@@ -774,6 +785,12 @@ struct ComponentPanel: View {
                 else { throw ComponentPage.Invalid.unsupported }
             }
             fileSources = files
+            let opening = page == nil ? continuedMail : nil
+            if let continuedMail {
+                guard continuedMail.current(client), client.canContinueMail(loaded,view:binding) else {
+                    throw ComponentPage.Invalid.unsupported
+                }
+            }
             if page == nil {
                 form.fields = loaded.content["state"] ?? .object([:])
                 for (key, value) in binding["configuration"]?.objectValue ?? [:] {
@@ -837,6 +854,15 @@ struct ComponentPanel: View {
             }
             if let git = gitPage(loaded,data:batch.data) {
                 form.fields = git.refreshed(from:gitPage(loaded,data:data),page:loaded,fields:form.fields)
+            }
+            if let opening {
+                guard opening.current(client), let fields = opening.opening(loaded,state:form.fields,data:batch.data) else {
+                    page = nil
+                    form = ComponentActionForm()
+                    message = L10n.text("Choose the sending account with the same full email address.")
+                    return
+                }
+                form.fields = fields
             }
             data = batch.data
             if let sources {
@@ -1098,6 +1124,11 @@ struct ComponentPanel: View {
                 // local fields. Do not replace source rows or handles under it.
                 if let editor = page?.editor, let action,
                    editor.fill.contains(action.fieldID) || editor.append?.action == action.fieldID { return }
+                // A local SMTP stage must retain its exact selected identity.
+                // Refreshing identities replaces the opaque credential pin.
+                if action?.text("operation") == "draft", form.result?.text("status") == "verified",
+                   ComponentMailProfile(rawValue:binding.text("entry"))?.sending == true,
+                   client.mailOperation("draft",action:"create",view:binding) != nil { return }
                 if let action, client.storageRead(action,page:binding) { return }
                 let execution = action.flatMap { client.nativeDocumentExecution($0,page:binding) }
                 // A read/stage never changes the original. A committed write

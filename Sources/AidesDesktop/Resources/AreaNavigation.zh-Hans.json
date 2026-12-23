@@ -1,4 +1,9 @@
 {
+  "Continue to sending account": "继续到发件账户",
+  "Choose the same mailbox. Select attachments again in the sending account.": "请选择同一邮箱，并在发件账户中重新选择附件。",
+  "Choose the sending account with the same full email address.": "请选择完整邮箱地址相同的发件账户。",
+  "Connect a sending account for this mailbox in Area Settings.": "请在领域设置中为此邮箱连接发件账户。",
+  "Close this sending draft? Unsaved edits will be lost.": "关闭发件稿？未保存的修改会丢失。",
   "Move to": "移至",
   "Verified": "已核实",
   "Back to inbox": "返回收件箱",
