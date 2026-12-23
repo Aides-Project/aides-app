@@ -44,6 +44,8 @@ struct OAuthProfileFlowTests {
             #expect(provider["callbackPath"] == .string("/oauth/demo"))
             #expect(provider["authorizationURL"] == .string("https://auth.example.com/authorize"))
             #expect(provider["nameZh"] == .string("示例"))
+            #expect(provider["scopes"]?.strings == ["read"])
+            #expect(provider["externalScopes"]?.strings == ["items.read"])
             #expect(catalog["reservedOrigins"]?.strings.contains("https://api.example.com") == true)
             let unscoped = try await request("oauthProfiles",[:])
             #expect(unscoped["profiles"]?.list.contains { $0["standard"] == .bool(true) } == false)
@@ -60,6 +62,10 @@ struct OAuthProfileFlowTests {
             begin["profileEpoch"] = provider["profileEpoch"]
             begin["semanticDigest"] = provider["semanticDigest"]
             let first = try await request("oauthBegin",begin)
+            #expect(first["externalScopes"] == provider["externalScopes"])
+            let items = try #require(URLComponents(string:first.field("authorization"))?.queryItems)
+            let scopes = items.filter { $0.name == "scope" }.compactMap(\.value)
+            #expect(scopes == provider["externalScopes"]?.strings)
             let query = ["flow":try #require(first["flow"])]
             try await publish(2,["name":.string("Renamed")])
             #expect(try await request("oauthPoll",query)["pending"] == .bool(true))
@@ -81,6 +87,13 @@ struct OAuthProfileFlowTests {
             let freshQuery = ["flow":try #require(fresh["flow"])]
             try await publish(5,["clientID":.string("new-client")])
             await #expect(throws:(any Error).self) { try await request("oauthPoll",freshQuery) }
+            try await publish(6,["scopes":.object(["read":.string("items.summary")])])
+            let changed = try await request("oauthProfiles",selection)
+            let summary = try #require(changed["profiles"]?.list.first { $0["standard"] == .bool(true) })
+            #expect(summary["scopes"] == provider["scopes"])
+            #expect(summary["externalScopes"]?.strings == ["items.summary"])
+            begin["profileEpoch"] = summary["profileEpoch"]
+            await #expect(throws:(any Error).self) { try await request("oauthBegin",begin) }
             #expect(await service.store.snapshot().components.connections.isEmpty)
         }
     }

@@ -104,6 +104,11 @@ actor OAuthCoordinator {
         row["issuer"] = provider.issuer.map(CJ.string)
         row["authorizationURL"] = .string(provider.authorizationURL)
         row["verifiesIdentity"] = .bool(provider.verifiesIdentity)
+        if let service = provider.standard {
+            // The UI reviews the exact provider scope, not only the local
+            // permission name. The signed v1 contract has one read mapping.
+            row["externalScopes"] = .array(service.scopes.values.sorted().map(CJ.string))
+        }
         return row
     }
 
