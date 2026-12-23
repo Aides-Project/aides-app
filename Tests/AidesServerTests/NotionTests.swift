@@ -110,8 +110,10 @@ struct NotionTests {
             }
             return pages
         }
-        func call(_ name: String, _ input: [String:CJ] = [:], key: UUID = UUID(), allow: Bool = true) async throws -> CJ {
-            let state = await service.store.snapshot()
+        func call(_ name: String, _ input: [String:CJ] = [:], key: UUID = UUID(), allow: Bool = true,
+                  on server: AidesService? = nil) async throws -> CJ {
+            let instance = server ?? service
+            let state = await instance.store.snapshot()
             let page: ComponentBinding
             if name == "approve" {
                 let pageID = state.components.receipts[key]?["page"]?.uuid
@@ -123,13 +125,13 @@ struct NotionTests {
             let auto = state.installed?[page.component]?.definition(page)?["dataSources"]?.list.contains {
                 $0["operation"] == .string(name)
             } == true
-            let reply = try await service.invokePage(.object(["action":.string(name == "approve" ? "approve" : "invoke"),
+            let reply = try await instance.invokePage(.object(["action":.string(name == "approve" ? "approve" : "invoke"),
                 "hostCapabilities":HostCapability.advertisement,"binding":.id(page.id),"version":.int(page.version),
                 "area":.id(area.id),"operation":.string(name),"approval":.id(key),"allow":.bool(allow),
                 "requestID":.id(key),"presentationVersion":.int(4),"readOnly":.bool(auto),
                 "input":.object(input)]),device:remote.id,delivery:delivery)
             if reply["status"] == .string("waiting"), routes.contains(where: { $0.operation == name && $0.action == "read" }) {
-                return try await call("approve",key:key)
+                return try await call("approve",key:key,on:instance)
             }
             return reply
         }
@@ -268,6 +270,10 @@ struct NotionTests {
         try mode("lost")
         await #expect(throws: ComponentAdapterError.unknown) { try await call("approve",key:lost) }
         #expect(try await call("append",paragraph,key:lost)["status"] == .string("unknown"))
+        let beforeReplay = try Data(contentsOf:calls)
+        let recovered = try await AidesService(host:host)
+        #expect(try await call("append",paragraph,key:lost,on:recovered)["status"] == .string("unknown"))
+        #expect(try Data(contentsOf:calls) == beforeReplay)
         try mode("")
         let observed = try #require(try await call("blocks",selected)["data"]?["items"]?.list)
         #expect(observed.filter { $0["title"] == .string("Check result") }.count == 1)
@@ -330,7 +336,7 @@ struct NotionTests {
         _ = try await manage("disconnect", ["connection":.id(id)])
         let reopened = try await AidesService(host:host)
         #expect(try await readOnly("page", on:reopened)["data"]?["resource"] == .string(other))
-        await #expect(throws: (any Error).self) { try await call("page", selected) }
+        await #expect(throws: (any Error).self) { try await call("page", selected,on:reopened) }
     }
     private func agent(_ service: AidesService, registry: ComponentRegistry, source: ComponentBinding,
                        remote: PairedDevice, delivery: ComponentDelivery, calls: URL, input: CJ) async throws {

@@ -197,20 +197,22 @@ struct OneDriveTests {
             return try (source,files,packaged ? page("transfer") : files,packaged ? page("recent","widget") : nil)
         }
         let account = try HostAccount.decode(#require(await service.store.snapshot().components.connections[id]))
-        func call(_ op: String, _ input: [String:CJ] = [:], key: UUID = UUID(), allow: Bool = true) async throws -> CJ {
+        func call(_ op: String, _ input: [String:CJ] = [:], key: UUID = UUID(), allow: Bool = true,
+                  on server: AidesService? = nil) async throws -> CJ {
+            let instance = server ?? service
             var target = op
             if op == "approve" {
-                target = await service.store.snapshot().components.receipts[key]?["operation"]?.text ?? ""
+                target = await instance.store.snapshot().components.receipts[key]?["operation"]?.text ?? ""
             }
             let page = ["preview","download","list","read","upload"].contains(target) ? transferPage :
                 (target == "recent" ? widget ?? filesPage : filesPage)
-            let reply = try await service.invokePage(.object(["action":.string(op == "approve" ? "approve" : "invoke"),
+            let reply = try await instance.invokePage(.object(["action":.string(op == "approve" ? "approve" : "invoke"),
                 "hostCapabilities":HostCapability.advertisement,"binding":.id(page.id),"version":.int(page.version),
                 "area":.id(area.id),"operation":.string(op),"approval":.id(key),"allow":.bool(allow),
                 "requestID":.id(key),"presentationVersion":.int(4),"readOnly":.bool(["browse","recent","list"].contains(op)),
                 "input":.object(input)]),device:remote.id,delivery:delivery)
             if reply["status"] == .string("waiting"), ["details","versions","preview"].contains(op) {
-                return try await call("approve",key:key)
+                return try await call("approve",key:key,on:instance)
             }
             return reply
         }
@@ -327,6 +329,8 @@ struct OneDriveTests {
         let history = try Data(contentsOf:frames)
         await #expect(throws:(any Error).self) { try await call("approve",key:last) }
         #expect(try await call("upload",another,key:last)["status"] == .string("unknown"))
+        let recovered = try await AidesService(host:host)
+        #expect(try await call("upload",another,key:last,on:recovered)["status"] == .string("unknown"))
         #expect(try Data(contentsOf:frames) == history)
         #expect(try await call("browse",["query":.string("second")])["data"]?["items"]?.list.count == 1)
         try peer.scenario("normal")
@@ -378,8 +382,8 @@ struct OneDriveTests {
                 "entry":.string(filesPage.entry),"connector":.id(binding.id)]),registry:registry)
             return try #require(state.bindings?.last)
         }
-        func otherBrowse() async throws -> CJ {
-            try await service.invokePage(.object(["action":.string("invoke"),"area":.id(other.id),
+        func otherBrowse(on instance:AidesService? = nil) async throws -> CJ {
+            try await (instance ?? service).invokePage(.object(["action":.string("invoke"),"area":.id(other.id),
                 "binding":.id(otherPage.id),"version":.int(otherPage.version),"operation":.string("browse"),
                 "requestID":.id(UUID()),"hostCapabilities":HostCapability.advertisement,
                 "presentationVersion":.int(4),"readOnly":.bool(true),"input":.object([:])]),device:remote.id,delivery:delivery)
@@ -399,7 +403,10 @@ struct OneDriveTests {
         #expect(final.components.sync?[rule] == nil)
         #expect(throws: ComponentAdapterError.unavailable) { try HostAccountVault(host:host).read(account) }
         await #expect(throws:(any Error).self) { try await call("browse") }
-        #expect(try await otherBrowse()["data"]?["version"] == otherListing["version"])
+        let reopened = try await AidesService(host:host)
+        #expect(await reopened.store.snapshot().components.connections[id] == nil)
+        await #expect(throws:(any Error).self) { try await call("browse",on:reopened) }
+        #expect(try await otherBrowse(on:reopened)["data"]?["version"] == otherListing["version"])
         try await service.store.update { state in
             try state.saveBinding(.object(["installation":.id(installation),"area":.id(other.id),"kind":.string("view"),
                 "entry":.string(otherPage.entry),"id":.id(otherPage.id),"version":.int(otherPage.version),
