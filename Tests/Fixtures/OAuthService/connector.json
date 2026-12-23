@@ -1,0 +1,15 @@
+{
+  "connections": [{"id":"demo","origin":"https://api.example.com"}],
+  "resources": [{"id":"service","type":"resource"}],
+  "operations": [{
+    "id":"items",
+    "name":"Read demo items",
+    "connection":"demo",
+    "resources":["service"],
+    "effects":["read","outbound"],
+    "availability":["view"],
+    "execution":{"adapter":"host","version":1,"capability":"service","action":"read","profile":{"id":"oauth.demo"}},
+    "input":{"type":"object","properties":{},"required":[],"additionalProperties":false},
+    "output":{"type":"object","properties":{"title":{"type":"string"}},"required":["title"],"additionalProperties":false}
+  }]
+}
