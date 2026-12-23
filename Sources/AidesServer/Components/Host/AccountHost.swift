@@ -71,6 +71,43 @@ extension HostRequest {
 }
 
 extension ServerState {
+    /// No third-party request or credential disclosure. This checks local
+    /// custody only. The actual service must still validate the remote grant.
+    func accountStatus(_ id: UUID, host: Host, device: UUID) throws -> CJ {
+        guard let row = components.connections[id], row["id"]?.uuid == id else { throw ComponentAdapterError.denied }
+        let vault = HostAccountVault(host:host)
+        let status: String
+        let canRotate: Bool
+        if row["generation"] != nil {
+            let account = try HostAccount.decode(row)
+            let fields = CJ.object(["scopes":row["permissions"] ?? .null,"hostCapabilities":HostCapability.advertisement])
+            canRotate = (try? account.rotating(fields,device:device,generation:UUID(),in:self)) != nil
+            if canRotate, let secret = try? vault.read(account) {
+                status = account.expired || secret.expired ? "expired" : "connected"
+            } else { status = "unavailable" }
+        } else {
+            canRotate = (try? HostAccount.custodian(in:self)) != nil && (try? checkHTTPAccount(row)) != nil
+            status = canRotate && (try? vault.httpKey(for:id,in:self)) != nil ? "connected" : "unavailable"
+        }
+        return .object(["status":.string(status),"canRotate":.bool(canRotate)])
+    }
+
+    func checkHTTPAccount(_ row: CJ) throws {
+        if let owner = row["owner"] {
+            guard row["workspace"]?.uuid == workspaceID, owner.uuid == (try HostAccount.custodian(in:self))
+            else { throw ComponentAdapterError.denied }
+        }
+        let key = try row.identifier("installation"), entry = try row.field("entry"), origin = try row.field("origin")
+        guard !ComponentOAuthService.required(entry:entry,declaration:"",origin:origin),
+              let package = installed?[key.uuidString],
+              let connector = package.manifest.connectors?.first(where:{ $0.id == entry }),
+              let body = package.definitions?[connector.entry],
+              body["operations"]?.list.contains(where: {
+                  $0["connection"] != nil && $0["execution"]?["url"]?.text.hasPrefix(origin+"/") == true
+              }) == true, let domain = URL(string:origin)?.host, origin == "https://"+domain
+        else { throw ComponentAdapterError.denied }
+    }
+
     func checkConnection(_ row: CJ, id: UUID, operation: CJ, definition: CJ) throws {
         guard let declaration = operation["connection"] else { return }
         let host = operation["execution"]?["adapter"] == .string("host")
@@ -80,6 +117,7 @@ extension ServerState {
             guard !ComponentOAuthService.required(entry:row["entry"]?.text ?? "",declaration:declaration.text,
                                                    origin:row["origin"]?.text ?? "")
             else { throw ComponentAdapterError.denied }
+            if row["owner"] != nil { try checkHTTPAccount(row) }
             return
         }
         let account = try HostAccount.decode(row)
@@ -134,7 +172,7 @@ extension Host {
         var failed = false
         for (id,row) in retired {
             do {
-                if let generation = row["generation"]?.uuid { try vault.remove(generation) }
+                if let generation = row["generation"]?.uuid ?? row["httpGeneration"]?.uuid { try vault.remove(generation) }
                 else { try deleteAPIKey(for:id) }
             } catch { failed = true }
         }
