@@ -155,7 +155,31 @@ struct AccountRetirementTests {
         }
     }
 
-    @Test func localCleanupCanBeRetriedByAnotherDeviceAfterRestart() async throws {
+    @Test func restartFinishesAnInterruptedUnlink() async throws {
+        try await fixture { f in
+            let account = try await f.connect()
+            let state = await f.service.store.snapshot()
+            let identity = try #require(state.accounts.links[account.id]?.account)
+            let scope = try RetirementScope(.object(["workspaceID":.id(account.workspace), "account":.id(identity),
+                "action":.string("accountImpact"), "revision":.int(state.contextRevision ?? 0), "remove":.bool(true)]),
+                device:f.owner.id)
+            let id = UUID()
+            // Simulate termination after the local transaction and before file deletion.
+            try await f.service.store.update { state in
+                let plan = try AccountRetirement(scope, in:state)
+                _ = try state.commitRetirement(plan, scope:scope, id:id, vault:f.vault)
+            }
+            #expect(try f.vault.read(account).access == "synthetic-access")
+            let reopened = try await AidesService(host:f.service.host)
+            let current = await reopened.store.snapshot()
+            #expect(try current.retirementReceipts().first?.pending.isEmpty == true)
+            #expect(current.accounts.links[account.id] == nil && current.components.connections[account.id] == nil)
+            #expect(throws:ComponentAdapterError.self) { try f.vault.read(account) }
+        }
+    }
+
+    @Test(arguments:["permissions","directory"])
+    func localCleanupCanBeRetriedByAnotherDeviceAfterRestart(_ issue: String) async throws {
         try await fixture { f in
             let original = try await f.connect()
             let state = await f.service.store.snapshot()
@@ -165,7 +189,13 @@ struct AccountRetirementTests {
             let impact = try await f.manage("accountImpact", query, as:f.remote.id)
             let id = try impact.identifier("preview")
             let path = f.service.host.directory.appending(path:"credentials/host-accounts").path
-            try FileManager.default.setAttributes([.posixPermissions:0o755], ofItemAtPath:path)
+            let generation = path + "/" + original.generation.uuidString
+            if issue == "permissions" {
+                try FileManager.default.setAttributes([.posixPermissions:0o755], ofItemAtPath:path)
+            } else {
+                try f.vault.remove(original.generation)
+                try FileManager.default.createDirectory(atPath:generation, withIntermediateDirectories:false)
+            }
             let command = CJ.object(["action":.string("accountRemove"), "revision":.int(state.contextRevision ?? 0),
                                      "account":.id(identity), "workspaceID":.id(workspace), "preview":.id(id)])
             let gateway = OperationGateway(registry:ComponentRegistry(workspace:f.service.host.directory))
@@ -179,7 +209,12 @@ struct AccountRetirementTests {
             let receipts = try await gateway.manage(.object(["action":.string("accountReceipts"),"workspaceID":.id(workspace)]),
                                                    device:f.owner.id, service:reopened)
             #expect(receipts["receipts"] == .array([reply]))
-            try FileManager.default.setAttributes([.posixPermissions:0o700], ofItemAtPath:path)
+            if issue == "permissions" {
+                try FileManager.default.setAttributes([.posixPermissions:0o700], ofItemAtPath:path)
+            } else {
+                #expect(FileManager.default.fileExists(atPath:generation))
+                try FileManager.default.removeItem(atPath:generation)
+            }
             let retry = CJ.object(["action":.string("accountCleanup"), "workspaceID":.id(workspace), "receipt":.id(id),
                                    "revision":.int(await reopened.store.snapshot().contextRevision ?? 0)])
             let done = try await gateway.manage(retry, device:f.owner.id, service:reopened)
