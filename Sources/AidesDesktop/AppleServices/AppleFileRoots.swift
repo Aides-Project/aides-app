@@ -36,7 +36,9 @@ final class AppleFileRoots {
     private var epoch = UUID()
     private var chooser: UUID?
     private var cleanup: Task<Void, Never>?
-    private var items: [UUID: (grant: AppleFileGrant, chain: AppleFileChain, expires: Date)] = [:]
+    // Retain identities only. A fresh bookmark resolution supplies the scoped
+    // URL for each lease, including a subsequent request for an existing item.
+    private var items: [UUID: (grant: AppleFileGrant, children: [AppleFileIdentity], expires: Date)] = [:]
 
     static let didRevoke = Notification.Name("AidesAppleFileGrantRevoked")
     static let shared: AppleFileRoots = {
@@ -191,7 +193,7 @@ final class AppleFileRoots {
             for key in Array(items.keys.prefix(512)) { items.removeValue(forKey: key) }
         }
         let id = UUID()
-        items[id] = (item.grant, item.chain, Date().addingTimeInterval(900))
+        items[id] = (item.grant, item.chain.children, Date().addingTimeInterval(900))
         return id.uuidString
     }
 
@@ -199,7 +201,7 @@ final class AppleFileRoots {
         if id.isEmpty { return root }
         guard let key = UUID(uuidString: id), let token = items[key],
               token.expires > .now, token.grant == root.grant else { throw AppleFailure.revoked }
-        return try root.item(token.chain)
+        return try root.item(root.chain.restoring(token.children))
     }
 }
 
