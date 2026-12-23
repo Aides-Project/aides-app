@@ -26,6 +26,9 @@ package enum HostCapability: String, CaseIterable, Sendable {
     // reads and cannot safely display a Drive preview or resolve an export.
     package static let driveView = "driveView"
 
+    // Presentation only. Never acceptable as execution.capability.
+    package static let plotView = "plotView"
+
     package static let advertisement = capabilities(for: componentVersion)
 
     package static func capabilities(for release: String) -> ComponentJSON {
@@ -33,7 +36,10 @@ package enum HostCapability: String, CaseIterable, Sendable {
         let supportsApple = supportsHost(release, minimum: AppleRoute.minimumParts)
         let available = allCases.filter { $0 != .apple || supportsApple }
         var result = Dictionary(uniqueKeysWithValues: available.map { ($0.rawValue, ComponentJSON.number(Double(version))) })
-        if supportsHost(release, minimum: [0, 8, 1]) { result[driveView] = .number(Double(version)) }
+        if supportsHost(release, minimum: [0, 8, 1]) {
+            result[driveView] = .number(Double(version))
+            result[plotView] = .number(Double(version))
+        }
         return .object(result)
     }
 
@@ -45,7 +51,7 @@ package enum HostCapability: String, CaseIterable, Sendable {
     package static func accepts(_ requirements: ComponentJSON, advertised: ComponentJSON?) -> Bool {
         guard let fields = requirements.objectValue else { return false }
         return fields.allSatisfy { key, value in
-            (HostCapability(rawValue: key) != nil || key == driveView) && value.intValue == version && advertised?[key] == value
+            (HostCapability(rawValue: key) != nil || key == driveView || key == plotView) && value.intValue == version && advertised?[key] == value
         }
     }
 }
