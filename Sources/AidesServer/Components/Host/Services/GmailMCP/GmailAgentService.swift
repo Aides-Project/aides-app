@@ -76,7 +76,9 @@ enum GmailAgentService: ServiceAdapter {
                       state.context.mail[task]?.active(task,in:state) == true else { throw ComponentAdapterError.denied }
                 try state.requirePairedDevice(decision.device)
                 var responders = fields["serviceApprovers"]?.list ?? []
-                if !responders.contains(.id(decision.device)) { responders.append(.id(decision.device)) }
+                // Keep every grantor for revocation, and the latest one last for the task summary.
+                responders.removeAll { $0 == .id(decision.device) }
+                responders.append(.id(decision.device))
                 fields["serviceApprovers"] = .array(responders)
                 let key = accepted ? "accepted" : "declined"
                 var counts = fields["serviceApprovals"]?.objectValue ?? [:]

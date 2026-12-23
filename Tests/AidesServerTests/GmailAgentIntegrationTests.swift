@@ -151,7 +151,8 @@ extension GmailMCPTests {
                     let deny = trial == "decline" || (trial == "rejectWrite" && prompt.tool == "update_message_labels")
                     let answer = ServiceApprovalAnswer(id:prompt.id,operationID:prompt.operationID,
                                                        choice:deny ? "DENY_ONCE" : "ALLOW_ONCE")
-                    try await ServiceApprovals.shared.answer(answer,at:hostAddress)
+                    let grants = await store.snapshot().components.receipts[request.id]?["serviceApprovals"]?["accepted"]?.intValue ?? 0
+                    try await ServiceApprovals.shared.answer(answer,at:grants == 1 ? address : hostAddress)
                 }
                 Issue.record("Unexpected wait for service approval")
             }
@@ -229,6 +230,7 @@ extension GmailMCPTests {
             let state = await latest()
             if trial == "decline" {
                 #expect(state.agentReceipts(task).first?.1["serviceApprovals"]?["declined"] == .int(1))
+                #expect(state.agentReceipts(task).first?.1["serviceApprovers"]?.list == [.id(owner.id)])
             } else { #expect(state.context.mail.isEmpty) }
             #expect(await ServiceApprovals.shared.prompt(at:.init(store,task:task,device:remote.id)) == nil)
             return
@@ -252,7 +254,11 @@ extension GmailMCPTests {
         let final = await latest()
         #expect(peer.calls == 8)
         #expect(final.context.mail[task]?.evidence.values.contains(.object(["status":.string("verified")])) == true)
-        #expect(final.agentReceipts(task).contains { $0.1["serviceApprovals"]?["accepted"] == .int(3) })
+        let triple = try #require(final.agentReceipts(task).first { $0.1["serviceApprovals"]?["accepted"] == .int(3) }?.1)
+        #expect(triple["serviceApprovers"]?.list == [.id(remote.id),.id(owner.id)])
+        let summary = try await service.operationDetails(task,device:owner.id,summaryOnly:true)
+        #expect(summary.originDevice == remote.id && summary.approver == remote.id)
+        #expect(summary.serviceApprover == owner.id && summary.executionDevice == owner.id)
         for bytes in try [final.workspaceSnapshot()] + Array(final.workspaceRows().values) {
             let text = String(decoding:bytes,as:UTF8.self)
             for marker in ["Agenda m0","Safe message","Preview**","ALLOW_ONCE","requestBinding","synthetic-mcp-access"] {
