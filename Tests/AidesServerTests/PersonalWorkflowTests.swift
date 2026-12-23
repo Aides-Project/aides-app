@@ -211,8 +211,7 @@ private extension PersonalWorkspace {
             try #require(row["review"]?["operation"] == .string(review))
             let decision = OperationDecision(id: try row.identifier("operationID"), fingerprint: try row.field("digest"),
                 sequence: try #require(details.sequence), approve: allow)
-            await #expect(throws: (any Error).self) { try await service.decide(task, input: decision, device: peer) }
-            _ = try await service.decide(task, input: decision, device: user)
+            try await decideFromPeer(service, task: task, proposal: details, decision: decision, origin: user, peer: peer)
             if !allow {
                 #expect(await latest().components.datasets.mapValues(\.revision) == prior)
                 return .null

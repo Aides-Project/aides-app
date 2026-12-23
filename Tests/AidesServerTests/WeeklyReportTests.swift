@@ -178,9 +178,7 @@ private struct WeeklyWorkspace {
         try #require(row["review"]?["operation"] == .string(op))
         let action = OperationDecision(id:try row.identifier("operationID"),fingerprint:try row.field("digest"),
             sequence:try #require(detail.sequence),approve:true)
-        await #expect(throws:(any Error).self) { try await service.decide(task,input:action,device:f.peer) }
-        _ = try await service.decide(task,input:action,device:f.owner)
-        await #expect(throws:(any Error).self) { try await service.decide(task,input:action,device:f.owner) }
+        try await decideFromPeer(service,task:task,proposal:detail,decision:action,origin:f.owner,peer:f.peer)
         let claim = try #require(try await service.store.claimQueuedReply())
         try #require(claim.run.id == task)
         return claim
