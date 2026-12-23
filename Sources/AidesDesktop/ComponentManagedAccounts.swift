@@ -23,7 +23,9 @@ struct ComponentManagedAccounts: View {
         }
     }
 
+    @Environment(\.accountNavigation) private var navigation
     @ViewState private var access = Access.loading
+    @ViewState private var directoryVersion: Int?
 
     var body: some View {
         Section {
@@ -43,9 +45,13 @@ struct ComponentManagedAccounts: View {
                         Text(L10n.text("Update the App Server to test connections and replace credentials from any paired device."))
                             .desktopUIFont(.callout).foregroundStyle(.secondary)
                     }
+                    if case .workspace(let workspaceID) = access, directoryVersion == 1 {
+                        Button(L10n.text("Manage accounts…")) { navigation?.open(workspaceID, nil) }
+                            .disabled(navigation == nil)
+                    }
                     ForEach(client.connections, id: \.fieldID) { account in
                         ManagedAccountRow(workspace: workspace, client: client, account: account, revision: revision,
-                                          access: access) { requestDisconnect(account) }
+                                          access: access, directoryVersion: directoryVersion) { requestDisconnect(account) }
                     }
                 }
             }
@@ -54,9 +60,11 @@ struct ComponentManagedAccounts: View {
         }
         .task(id: client.activityStamp) {
             access = .loading
+            directoryVersion = nil
             guard workspace.componentAccountChannel != nil else { return }
             do {
                 let response = try await client.request("revision")
+                if response["accountDirectory"] != nil { directoryVersion = response["accountDirectory"]?.intValue ?? -1 }
                 access = Access.resolve(response, revision: revision, workspace: workspace.currentWorkspaceID,
                                         catalog: client.catalog)
             } catch {
@@ -106,7 +114,9 @@ struct ManagedAccountRow: View {
     let account: ComponentJSON
     let revision: Int
     let access: ComponentManagedAccounts.Access
+    var directoryVersion: Int? = nil
     let disconnect: () -> Void
+    @Environment(\.accountNavigation) private var navigation
 
     @ViewState var expanded = false
     @ViewState private var review: ComponentAccountReview?
@@ -181,12 +191,22 @@ struct ManagedAccountRow: View {
         if let installation, !installation.flag("invalid"), !installation.flag("incompatible") {
             if let review, review.legacyHTTP, review.allowsReplacement {
                 Button(L10n.text("Replace credential…")) { editing = true }.disabled(testing)
-            } else if account.allowsCredentialReplacement,
+            } else if directoryVersion == nil, account.allowsCredentialReplacement,
                       review?.allowsReplacement == true || (access == .legacy && workspace.componentAccountChannel == .local) {
                 ReplaceComponentAccount(workspace: workspace, client: client, revision: revision,
                                         item: installation, account: account).disabled(testing)
             }
         }
-        Button(L10n.text("Disconnect"), role: .destructive, action: disconnect)
+        if let directoryVersion {
+            if directoryVersion == 1, case .workspace(let id) = access, let connection = UUID(uuidString: account.fieldID) {
+                Button(L10n.text("Manage connection…")) { navigation?.open(id, connection) }
+                    .disabled(navigation == nil)
+                    .accessibilityIdentifier("manage-account-" + account.fieldID)
+            } else {
+                Text(L10n.text("Update Aides to manage this connection.")).foregroundStyle(.secondary)
+            }
+        } else {
+            Button(L10n.text("Disconnect"), role: .destructive, action: disconnect)
+        }
     }
 }

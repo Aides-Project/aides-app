@@ -8,21 +8,28 @@ struct SettingsHistory {
         case close
         case openArea(UUID, WorkspacePage)
         case pane(SettingsPane)
+        case account(AccountLocation)
         case revisit(Int)
     }
 
-    private var visits: [SettingsPane]
+    private struct Visit: Equatable {
+        let pane: SettingsPane
+        var location: AccountLocation? = nil
+    }
+
+    private var visits: [Visit]
     private var position = 0
     var dirty = false
     var pending: Departure?
-    var pane: SettingsPane { visits[position] }
+    var pane: SettingsPane { visits[position].pane }
+    var accountLocation: AccountLocation? { visits[position].location }
 
-    init(entry: SettingsPane) { visits = [entry] }
+    init(entry: SettingsPane) { visits = [Visit(pane: entry)] }
 
     func target(_ direction: Direction, available: (SettingsPane) -> Bool) -> Departure? {
         var index = position + direction.rawValue
         while visits.indices.contains(index) {
-            if visits[index] != pane && available(visits[index]) { return .revisit(index) }
+            if visits[index] != visits[position] && available(visits[index].pane) { return .revisit(index) }
             index += direction.rawValue
         }
         return nil
@@ -32,7 +39,8 @@ struct SettingsHistory {
     /// changed meanwhile, keep the draft and stay on the current page.
     mutating func leave(_ target: Departure, discarding: Bool = false, available: (SettingsPane) -> Bool) -> Bool {
         pending = nil
-        if target == .pane(pane) { return false }
+        if target == .pane(pane) && accountLocation == nil { return false }
+        if let accountLocation, target == .account(accountLocation) { return false }
         if dirty && !discarding {
             pending = target
             return false
@@ -43,10 +51,15 @@ struct SettingsHistory {
         case .pane(let next):
             guard available(next) else { return false }
             visits.removeSubrange((position + 1)...)
-            visits.append(next)
+            visits.append(Visit(pane: next))
+            position += 1
+        case .account(let location):
+            guard available(.accounts) else { return false }
+            visits.removeSubrange((position + 1)...)
+            visits.append(Visit(pane: .accounts, location: location))
             position += 1
         case .revisit(let index):
-            guard visits.indices.contains(index), visits[index] != pane, available(visits[index]) else { return false }
+            guard visits.indices.contains(index), visits[index] != visits[position], available(visits[index].pane) else { return false }
             position = index
         }
         dirty = false
