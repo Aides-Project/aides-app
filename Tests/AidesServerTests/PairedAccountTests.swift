@@ -109,6 +109,23 @@ struct PairedAccountTests {
         }
     }
 
+    @Test func missingCredentialDirectoryStillAllowsLocalRevocation() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let f = try await AccountFixture(root)
+        try f.vault.remove(UUID(),legacy:true)
+        let original = try await f.connect()
+        let credentials = root.appending(path:"credentials")
+        try FileManager.default.removeItem(at:credentials.appending(path:"host-accounts"))
+        #expect(throws:ComponentAdapterError.unavailable) { try f.vault.read(original) }
+        let reply = try await f.manage("disconnect",["connection":.id(original.id)],as:f.remote.id)
+        #expect(reply["local"] == .string("disconnected"))
+        #expect(await f.service.store.snapshot().components.connections[original.id] == nil)
+        #expect(!FileManager.default.fileExists(atPath:credentials.appending(path:"host-accounts").path))
+        try FileManager.default.setAttributes([.posixPermissions:0o755],ofItemAtPath:credentials.path)
+        #expect(throws:ComponentAdapterError.unavailable) { try f.vault.remove(original.generation) }
+    }
+
     @Test func hostMustStillBeVerifiedEvenWhenCallerIsPaired() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }

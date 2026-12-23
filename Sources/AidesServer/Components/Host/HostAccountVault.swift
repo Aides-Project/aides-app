@@ -20,13 +20,17 @@ struct HostAccountVault: Sendable {
         let access: String
     }
 
-    private func directory(create: Bool = false, legacy: Bool = false) throws -> Int32 {
+    /// Missing credential directories are equivalent to an absent file on
+    /// removal only. Never swallow invalid ownership, permissions or links.
+    private func directory(create: Bool = false, legacy: Bool = false) throws -> Int32? {
         var fd = open(host.directory.path,O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
         guard fd >= 0 else { throw ComponentAdapterError.unavailable }
         for name in legacy ? ["credentials"] : ["credentials","host-accounts"] {
             if create { _ = mkdirat(fd,name,0o700) }
             let child = openat(fd,name,O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
+            let missing = child < 0 && errno == ENOENT
             close(fd)
+            if !create && missing { return nil }
             var info = stat()
             guard child >= 0, fstat(child,&info) == 0, info.st_uid == getuid(), info.st_mode & 0o077 == 0 else {
                 if child >= 0 { close(child) }
@@ -38,7 +42,7 @@ struct HostAccountVault: Sendable {
     }
 
     private func bytes(_ generation: UUID, legacy: Bool = false) throws -> Data {
-        let dir = try directory(legacy:legacy)
+        guard let dir = try directory(legacy:legacy) else { throw ComponentAdapterError.unavailable }
         defer { close(dir) }
         let fd = openat(dir,generation.uuidString,O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
         guard fd >= 0 else { throw ComponentAdapterError.unavailable }
@@ -88,7 +92,7 @@ struct HostAccountVault: Sendable {
     }
 
     private func write(_ record: some Encodable, generation: UUID, replacing: Bool) throws {
-        let dir = try directory(create:true)
+        guard let dir = try directory(create:true) else { throw ComponentAdapterError.unavailable }
         defer { close(dir) }
         let pending = UUID().uuidString + ".pending"
         let fd = openat(dir,pending,O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW,0o600)
@@ -115,7 +119,7 @@ struct HostAccountVault: Sendable {
     }
 
     func remove(_ generation: UUID, legacy: Bool = false) throws {
-        let dir = try directory(legacy:legacy)
+        guard let dir = try directory(legacy:legacy) else { return }
         defer { close(dir) }
         guard unlinkat(dir,generation.uuidString,0) == 0 || errno == ENOENT else { throw ComponentAdapterError.unavailable }
     }
