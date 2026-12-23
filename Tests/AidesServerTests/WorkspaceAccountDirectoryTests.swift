@@ -1,0 +1,95 @@
+#if DEBUG
+import AidesCore
+import Foundation
+import Testing
+@testable import AidesServer
+
+struct WorkspaceAccountDirectoryTests {
+    @Test func pairedProjectionIsScopedAndExcludesPrivateIdentityAndResourceFields() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let f = try await AccountFixture(root)
+        let first = try await f.connect(as:f.remote.id)
+        let second = try await f.connect()
+        let (source,_) = try await f.bind(first,in:f.area)
+        _ = try await f.bind(first,in:f.second)
+        let workspace = first.workspace
+        let fields = ["workspaceID":CJ.id(workspace)]
+        let initial = await f.service.store.snapshot()
+        let account = try #require(initial.accounts.links[first.id]?.account)
+        #expect(initial.accounts.links[second.id]?.account != account)
+        #expect(initial.accounts.identities.count == 2)
+        let caps = try await f.manage("revision",[:],as:f.remote.id)
+        #expect(caps["accountDirectory"]?.intValue == 1 && caps["workspaceAccounts"] == .bool(true))
+        let firstReply = try await f.manage("accounts",fields,as:f.remote.id)
+        let data = try JSONEncoder().encode(firstReply)
+        let result = try JSONDecoder().decode(WorkspaceAccountDirectory.self,from:data)
+        #expect(result.workspaceID == workspace && result.revision == initial.contextRevision)
+        let row = try #require(result.accounts.first { $0.id == account }?.connections.first)
+        #expect(row.id == first.id && row.owner == f.owner.id && row.status == .active)
+        #expect(Set(row.bindings.map(\.area)) == [f.area.id,f.second.id])
+        #expect(row.bindings.allSatisfy { Set($0.operations) == ["status","list","refresh"] })
+        #expect(Set(row.scopes) == first.scopes)
+        #expect(!row.canReauthorize && !row.pendingRecovery)
+        for invalid in [[:], ["workspaceID":CJ.id(UUID())], ["workspaceID":.id(workspace),"proof":.string("forged")]] {
+            await #expect(throws:(any Error).self) { try await f.manage("accounts",invalid,as:f.remote.id) }
+        }
+        await #expect(throws:(any Error).self) { try await f.manage("accounts",fields,as:UUID()) }
+        let grant = UUID()
+        try await f.service.store.update { state in
+            state.accounts.identities[account]?.proof = .string("private-proof")
+            state.accounts.identities[account]?.paused = true
+            state.accounts.identities[account]?.category = .education
+            var values = state.components.settings[source.id]?.objectValue ?? [:]
+            values["apple"] = .object(["profile":.string("apple.calendar"),"device":.id(f.owner.id),
+                "label":.string("Events"),"actions":.array([.string("list")]),
+                "grant":.id(grant),"resource":.string("private-root")])
+            state.components.settings[source.id] = .object(values)
+        }
+        let paused = try await f.manage("accounts",fields,as:f.remote.id)
+        let pausedData = try JSONEncoder().encode(paused)
+        let response = try JSONDecoder().decode(WorkspaceAccountDirectory.self,from:pausedData)
+        let owner = try #require(response.accounts.first { $0.id == account })
+        #expect(owner.category == .education && owner.paused)
+        #expect(owner.connections.first?.status == .paused && owner.connections.first?.paused == false)
+        #expect(paused["appleSources"]?.list.first?["id"]?.uuid == source.id)
+        for value in ["private-proof","private-root",grant.uuidString,first.subject,first.generation.uuidString,
+                      "synthetic-access",f.remote.id.uuidString,"authorizedBy","endpoint"] {
+            #expect(pausedData.range(of:Data(value.utf8)) == nil)
+        }
+        let unrelated = try #require(response.accounts.first { $0.id != account })
+        #expect(!unrelated.paused && unrelated.connections.first?.status == .active)
+        let snapshot = await f.service.store.snapshot()
+        #expect(snapshot.components.connections == initial.components.connections)
+        #expect(snapshot.accounts.links == initial.accounts.links)
+        _ = try await f.service.revoke(f.remote.id)
+        await #expect(throws:(any Error).self) { try await f.manage("accounts",fields,as:f.remote.id) }
+    }
+
+    @Test func recoveredRowsRemainVisibleWithoutRestoringActiveCredentials() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let f = try await AccountFixture(root)
+        let first = try await f.connect()
+        let second = try await f.connect()
+        try await f.service.store.update { state in
+            let account = try #require(state.accounts.links[first.id]?.account)
+            #expect(throws:ComponentAdapterError.self) { try state.linkAccount(second.id,to:account) }
+            let row = try #require(state.components.connections[first.id])
+            state.accounts.links[first.id]?.recovery = .object(["row":row])
+            state.accounts.links[first.id]?.status = .disconnected
+            state.components.connections[first.id] = nil
+        }
+        let data = try await f.manage("accounts",["workspaceID":.id(first.workspace)])
+        let all = try JSONDecoder().decode(WorkspaceAccountDirectory.self,from:JSONEncoder().encode(data))
+        let summaries = all.accounts.flatMap(\.connections)
+        #expect(summaries.first { $0.id == first.id }?.status == .disconnected)
+        #expect(summaries.first { $0.id == second.id }?.status == .active)
+        let reopened = try #require(try StateStore<ServerState>.readExisting(directory:root))
+        #expect(reopened.components.connections[first.id] == nil)
+        #expect(reopened.accountState(first.id) == .disconnected)
+        #expect(reopened.accountState(second.id) == .active)
+        #expect(reopened.containsUserData(ignoringLocalDevice:f.owner.id))
+    }
+}
+#endif

@@ -24,6 +24,11 @@ struct ComponentSignInIdentityTests {
     @Test func sameNameNeverSelectsOrCopiesAConnection() throws {
         let choices = ComponentSignInIdentity.choices(profile)
         #expect(choices.count == 2 && Set(choices.map(\.id)) == [school,personal])
+        #expect(!ComponentSignInIdentity.Target.undecided.permits(choices))
+        #expect(ComponentSignInIdentity.Target.undecided.permits([]))
+        #expect(ComponentSignInIdentity.Target.another.permits(choices))
+        #expect(!ComponentSignInIdentity.Target.existing(school).permits([]))
+        #expect(ComponentSignInIdentity.Target.existing(school).permits(choices))
         #expect(ComponentSignInIdentity.choices(profile.updating("verifiesIdentity",.bool(false))).isEmpty)
         var draft = ComponentAccountDraft(name:"My Drive",declaration:"onedrive",method:"oauth",scopeText:"drive.read")
         func payload(_ verified: Bool = true) -> ComponentClient.Payload? {
@@ -60,7 +65,7 @@ struct ComponentSignInIdentityTests {
             let action = input["action"]?.stringValue ?? ""
             actions.append(action)
             switch action {
-            case "catalog": return .object(["workspaceID":workspace,"revision":.number(1)])
+            case "catalog": return .object(["workspaceID":workspace,"revision":.number(1),"installations":.array([])])
             case "oauthBegin":
                 #expect(input["identity"] == .string(school.uuidString))
                 return .object(["flow":flow,"authorization":.string("https://example.org/authorize")])

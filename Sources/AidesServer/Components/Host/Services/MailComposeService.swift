@@ -66,10 +66,9 @@ enum MailComposeService: ServiceAdapter {
         let writer = try MailWriter(session)
         switch session.route.operation {
         case "localdraft","localopen","localdrafts":
-            if writer.smtp, session.route.operation == "localdraft" {
-                _ = try await writer.reply(MailCompose(session.request.input,local:true))
-            }
-            let output = try await MailStorage.offline(session)
+            let original = writer.smtp && session.route.operation == "localdraft"
+                ? try await writer.reply(MailCompose(session.request.input,local:true)) : nil
+            let output = try await MailStorage.offline(session,original:original?.reader.session)
             if writer.smtp, session.route.operation == "localopen" {
                 _ = try await writer.reply(MailCompose(output,local:true))
             }
@@ -108,21 +107,8 @@ struct MailWriter: Sendable {
     /// Reserve the IMAP Message-ID and exact MIME digest before APPEND.
     /// For SMTP only the approved local payload digest is needed.
     func reserve(key:String,digest:String,origin:MailOrigin?) async throws {
-        let request = session.request, account = try session.principal()
-        try await session.check()
-        try await request.store.update { state in
-            var storage = state.components.mail ?? MailStorage()
-            guard state.components.receipts[request.id]?["status"] == .string("dispatching"),
-                  state.components.connections[account.id] == (try CJ.encoding(account)),
-                  state.components.settings[request.binding.id] == request.settings,
-                  try state.activeBinding(request.binding.id).generation == request.binding.generation,
-                  try state.activeBinding(request.binding.id).version == request.binding.version,
-                  storage.remote[key] == nil, storage.remote.count < 50000 else {
-                throw ComponentAdapterError.conflict
-            }
-            storage.remote[key] = .init(scope:scope,origin:origin,digest:digest)
-            state.components.mail = storage
-        }
+        let record = MailStorage.Remote(scope:scope,origin:origin,digest:digest)
+        try await MailStorage.remember(record,key:key,session:session)
     }
 
     func save() async throws -> CJ {

@@ -45,6 +45,18 @@ extension ServerState {
     /// Both management protocols must revoke the same grants. The caller
     /// removes the retired credential files only after the database commits.
     mutating func uninstallComponent(_ key: String) {
+        // Resolve ownership before detach removes connector settings. This
+        // includes legacy Gmail records from no-longer-present Areas.
+        let connections = Set(components.connections.compactMap {
+            $0.value["installation"]?.text == key ? $0.key : nil
+        }).union(components.mail?.owners?.values.compactMap {
+            $0.installation.uuidString == key ? $0.connection : nil
+        } ?? [])
+        let recoveries = Set(accounts.links.compactMap {
+            $0.value.recovery?["row"]?["installation"]?.text == key ? $0.key : nil
+        })
+        purgeConnectionContent(connections.union(recoveries))
+        for id in connections.union(recoveries) { accounts.links[id] = nil }
         for area in components.areaMembers?.keys ?? [:].keys {
             removeMember(key, from: area)
         }
@@ -52,17 +64,15 @@ extension ServerState {
         detach(ids)
         bindings?.removeAll { ids.contains($0.id) }
         installed?[key] = nil
-        for (id, row) in components.connections where row["installation"]?.text == key {
-            if row["declaration"] == .string("gmail") { components.mail?.forgetGmail(id) }
-            components.syncThrottle?[id] = nil
-        }
         components.connections = components.connections.filter { $0.value["installation"]?.text != key }
+        reconcileAccounts()
         for id in components.datasets.keys where components.datasets[id]?.manager?.uuidString == key {
             components.datasets[id]?.manager = nil
         }
     }
 
     mutating func detach(_ ids: Set<UUID>) {
+        purgeDetachedContent(ids)
         cancelComponentReviews(ids)
         for binding in bindings ?? [] where ids.contains(binding.id) {
             let docs = (documents ?? []).filter { $0.binding == binding.id }

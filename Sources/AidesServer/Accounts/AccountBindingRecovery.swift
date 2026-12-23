@@ -51,7 +51,7 @@ extension ServerState {
     }
 
     mutating func accountRecovery(_ payload: CJ, device: UUID, registry: ComponentRegistry,
-                                  host: Host, revision: Int) throws -> CJ {
+                                  host: Host, revision: Int, provider: OAuthProvider?) throws -> CJ {
         let id = try payload.identifier("connection")
         let commit = payload["action"] == .string("restoreBindings")
         guard contextRevision == revision, workspaceID != nil, workspaceID == payload["workspaceID"]?.uuid,
@@ -79,9 +79,10 @@ extension ServerState {
         try package.requireClient(payload)
         try registry.verifyContents(package)
         let secret = try HostAccountVault(host:host).read(account)
-        guard secret.refreshPending != true, secret.oauth != nil, !secret.expired || secret.refresh != nil else {
-            throw ComponentAdapterError.unavailable
-        }
+        guard secret.refreshPending != true, !secret.expired || secret.refresh != nil,
+              let provider, let proof = try OAuthIdentityChoice.proof(account,secret:secret,provider:provider),
+              proof == accounts.identities[link.account]?.proof else { throw ComponentAdapterError.unavailable }
+        try provider.requireCurrent(for:account,in:self)
         var choices = [CJ]()
         var allowed = [UUID:AccountRecovery.Choice]()
         for choice in recovery.choices {
@@ -130,16 +131,23 @@ extension OperationGateway {
                 return .object(counts)
             }
         }
+        let provider: OAuthProvider?
+        if let id = p["connection"]?.uuid, let row = state.components.connections[id],
+           let grant = try? HostAccount.decode(row), grant.id == id {
+            provider = await OAuthCoordinator.current.profile(for:grant,in:state)
+        } else { provider = nil }
         if p["action"] == .string("recoveryPreview") {
             return try await service.store.inspect { current,_ in
                 guard try policy.page(device,in:current) == scope else { throw ComponentAdapterError.denied }
                 var snapshot = current
-                return try snapshot.accountRecovery(p,device:device,registry:registry,host:service.host,revision:revision)
+                return try snapshot.accountRecovery(p,device:device,registry:registry,host:service.host,
+                                                    revision:revision,provider:provider)
             }
         }
         return try await service.store.update { current in
             guard try policy.page(device,in:current) == scope else { throw ComponentAdapterError.denied }
-            return try current.accountRecovery(p,device:device,registry:registry,host:service.host,revision:revision)
+            return try current.accountRecovery(p,device:device,registry:registry,host:service.host,
+                                               revision:revision,provider:provider)
         }
     }
 }

@@ -5,7 +5,7 @@ import Foundation
 /// credential-free connection row and pin settings instead of duplicating
 /// configuration, resource paths, provider data, or credential envelopes.
 struct AccountRecovery: Codable, Sendable {
-    struct Choice: Codable, Sendable {
+    struct Choice: Codable, Sendable, Equatable {
         let id: UUID
         let area: UUID
         let version: Int

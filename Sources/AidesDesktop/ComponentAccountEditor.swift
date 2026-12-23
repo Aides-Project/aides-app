@@ -177,7 +177,7 @@ struct ComponentAccountEditor: View {
     var replacing: ComponentJSON?
     var reauthorizeConnection: UUID?
     var reauthorizationLabel: String?
-    @ViewState private var selectedIdentity: UUID?
+    @ViewState private var selectedIdentity = ComponentSignInIdentity.Target.undecided
     @ViewState private var draft = ComponentAccountDraft()
     @ViewState private var secret = ""
     @ViewState private var access: ComponentAccountAccess?
@@ -251,9 +251,10 @@ struct ComponentAccountEditor: View {
     }
     private var fields: [String:ComponentJSON]? {
         guard access != nil, !unavailable, !blockedEndpoint, !browserRequired || draft.method == "oauth" else { return nil }
-        guard var result = draft.fields(installation:item.fieldID,entry:entry.fieldID,choices:choices,replacing:replacing,
+        guard selectedIdentity.permits(identities),
+              var result = draft.fields(installation:item.fieldID,entry:entry.fieldID,choices:choices,replacing:replacing,
             allowedOAuthScopes:oauthScopes,standard:standard,verifiesIdentity:verifiesIdentity),
-            ComponentSignInIdentity.attach(selectedIdentity,recovery:reauthorizeConnection,profile:profile,to:&result)
+            ComponentSignInIdentity.attach(selectedIdentity.id,recovery:reauthorizeConnection,profile:profile,to:&result)
         else { return nil }
         return result
     }
@@ -384,7 +385,7 @@ struct ComponentAccountEditor: View {
         }
         .onChange(of:workspace.componentAccountChannel) { _,_ in
             signIn?.cancel()
-            selectedIdentity = nil
+            selectedIdentity = .undecided
             secret = ""
             access = nil
             reload = UUID()
@@ -393,14 +394,14 @@ struct ComponentAccountEditor: View {
             if verified { draft.subject = ""; secret = "" }
         }
         .onChange(of:selectedIdentity) { old,new in
-            let prior = identities.first { $0.id == old }?.name
+            let prior = identities.first { $0.id == old.id }?.name
             if draft.name.isEmpty || draft.name == prior {
-                draft.name = identities.first { $0.id == new }?.name ?? ""
+                draft.name = identities.first { $0.id == new.id }?.name ?? ""
             }
             draft.scopeText = storage?.required ?? ""
             error = nil
         }
-        .onChange(of:draft.declaration) { _,_ in selectedIdentity = nil }
+        .onChange(of:draft.declaration) { _,_ in selectedIdentity = .undecided }
         .onChange(of:draft.subject) { _,_ in secret = "" }
         .onDisappear { signIn?.cancel(); secret = "" }
     }
@@ -617,7 +618,7 @@ extension ComponentAccountEditor {
          draft: ComponentAccountDraft, profiles: [ComponentJSON], identity: UUID? = nil) {
         self.init(workspace:workspace,client:client,revision:1,item:item,entry:entry)
         _draft = ViewState(initialValue:draft)
-        _selectedIdentity = ViewState(initialValue:identity)
+        _selectedIdentity = ViewState(initialValue:identity.map(ComponentSignInIdentity.Target.existing) ?? .undecided)
         _access = ViewState(initialValue:ComponentAccountAccess(pairedCallbacks:true,profiles:profiles))
     }
 }
