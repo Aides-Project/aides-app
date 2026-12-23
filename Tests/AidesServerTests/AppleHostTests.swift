@@ -1,0 +1,352 @@
+#if DEBUG
+import AidesCore
+import Foundation
+import Testing
+@testable import AidesServer
+
+private struct AppleHostFixture: Sendable {
+    let service: AidesService
+    let origin = PairedDevice(name:"Twin")
+    let executor = PairedDevice(name:"Twin")
+    let host = PairedDevice(name:"Server")
+    let workspace: UUID
+    let page: ComponentBinding
+    let binding: ComponentBinding
+    let session = UUID()
+    let grant = UUID()
+
+    init(_ root: URL, files: Bool = false) async throws {
+        let server = try Host(environment:["AIDES_DATA_DIR":root.path])
+        service = try await AidesService(host:server)
+        let manifest = #"""
+        {"schemaVersion":1,"minAidesVersion":"0.8.1","id":"demo","name":"Demo","version":"1.0.0",
+         "connectors":[{"id":"source","name":"Source","entry":"connector/source.json"}],
+         "views":[{"id":"panel","name":"Panel","entry":"views/panel.json","requires":["connector:source"]}]}
+        """#
+        let profile = files ? "apple.files" : "apple.calendar"
+        let read = files ? "read" : "list"
+        func descriptor(_ operation:String, _ action:String, _ effects:String) -> String {
+            #"""
+            {"id":"\#(operation)","name":"Example","resources":["apple"],"availability":["view"\#(files ? "" : ",\"agent\"")],
+             "execution":{"adapter":"host","capability":"apple","version":1,"profile":{"id":"\#(profile)"},"action":"\#(action)"},
+             "effects":[\#(effects)],"input":{"type":"object","additionalProperties":false,
+                "properties":{"name":{"type":"string"},"resource":{"type":"string"}}},
+             "output":{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"]}}
+            """#
+        }
+        let r = descriptor(read,"read",#""read""#)
+        let w = descriptor("create","create",files ? #""create""# : #""create","outbound""#)
+        let connector = #"""
+        {"resources":[{"id":"apple","type":"resource"}],"operations":[\#(r),\#(w)]}
+        """#
+        let view = #"""
+        {"title":"Panel","dataSources":[{"id":"rows","operation":"\#(read)"}],
+         "actions":[{"id":"load","operation":"\#(read)"},{"id":"save","operation":"create"}],
+         "layout":[{"type":"button","action":"save"}]}
+        """#
+        let files = ["component.json":Data(manifest.utf8), "connector/source.json":Data(connector.utf8),
+                     "views/panel.json":Data(view.utf8)]
+        let registry = ComponentRegistry(workspace:server.directory)
+        let area = Area(name:"Test",icon:.book,sortOrder:0)
+        (workspace,binding,page) = try await service.store.update { [host,origin,executor,grant] state in
+            state.app.devices += [host,origin,executor]
+            var board = DeviceBoard()
+            board.host = host.id
+            board.profiles = [host,origin,executor].map { device in
+                var info = DeviceProfile(device.id,alias:device.name,enabled:false)
+                info.verifiedHost = device.id == host.id
+                return info
+            }
+            state.devices = board
+            state.app.areas.append(area)
+            try registry.install(LocalImport(source:"test",files:files),state:&state)
+            let key = try #require(state.installed?.keys.first)
+            try state.bind(ComponentBinding(area:area.id,component:key,kind:.connector,entry:"source"))
+            let binding = try #require(state.bindings?.last)
+            let operations = CJ.array([.string(read),.string("create")])
+            state.components.settings[binding.id] = .object([
+                "operations":operations,"resources":.array([.string("apple"),.string("other")]),
+                "apple":.object(["profile":.string(profile),"actions":operations,"device":.id(executor.id),
+                                 "grant":.id(grant),"resource":.string("opaque-device-owned"),
+                                 "label":.string("Selected test source"),"revision":.int(binding.version),"cloud":.bool(false)])])
+            try state.saveBinding(.object(["installation":.string(key),"area":.id(area.id),"kind":.string("view"),
+                "entry":.string("panel"),"connector":.id(binding.id)]),registry:registry)
+            return (try #require(state.workspaceID),binding,try #require(state.bindings?.last))
+        }
+    }
+
+    func send(_ action:String, id:UUID = UUID(), fields: [String:CJ] = [:], device: UUID? = nil) async throws -> CJ {
+        var data: [String:CJ] = ["workspaceID":.id(workspace), "hostCapabilities":HostCapability.advertisement,
+            "binding":.id(page.id),"version":.int(page.version),"area":.id(page.area)]
+        if action == "approve" {
+            data["action"] = .string("approve")
+            data["approval"] = .id(id)
+        } else {
+            data["action"] = .string("invoke")
+            data["requestID"] = .id(id)
+            data["operation"] = .string(action)
+            data["source"] = .string(action == "create" ? "save" : "rows")
+            data["readOnly"] = .bool(action != "create")
+            data["input"] = .object(["name":.string("Private test input")])
+        }
+        data.merge(fields) { _,value in value }
+        return try await service.invokePage(.object(data),device:device ?? origin.id)
+    }
+
+    func receive(_ action: AppleBridgeCall.Action, ticket: AppleBridgeReply? = nil, result: AppleResult? = nil,
+                 capabilities: AppleCapabilities? = nil) async throws -> AppleBridgeReply {
+        try await AppleBroker.shared.receive(AppleBridgeCall(action, workspace:workspace, session:session,
+            capabilities:capabilities,ticket:ticket?.ticket,lease:ticket?.lease,result:result),
+            from:executor.id,in:service.store)
+    }
+
+    func register(_ mode: AppleSession = .interactive) async throws {
+        let profiles = [AppleServiceStatus(profile:"apple.calendar",access:.authorized,operations:["list","create"]),
+                        AppleServiceStatus(profile:"apple.files",access:.authorized,operations:["read","create"])]
+        _ = try await receive(.register,capabilities:AppleCapabilities(os:"fixture",version:"0.8.1",session:mode,services:profiles))
+    }
+
+    func claim() async throws -> AppleBridgeReply {
+        for _ in 0..<120 {
+            let pending = try await receive(.poll)
+            if pending.ticket != nil {
+                let lease = try await receive(.claim,ticket:pending)
+                _ = try await receive(.check,ticket:lease)
+                return lease
+            }
+            try await Task.sleep(for:.milliseconds(15))
+        }
+        throw ComponentAdapterError.unavailable
+    }
+}
+
+struct AppleHostTests {
+    @Test func pageApprovalWithThreeDevicesAndNoDurableContent() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let f = try await AppleHostFixture(root)
+        try await f.register()
+        let read = Task { try await f.send("list") }
+        defer { read.cancel() }
+        let check = try await f.claim()
+        #expect(check.invocation?.mutation == false)
+        #expect(check.invocation?.approver == nil)
+        let output = CJ.object(["ok":.bool(true)])
+        _ = try await f.receive(.complete,ticket:check,result:AppleResult(value:output))
+        #expect(try await read.value["data"] == output)
+        let id = UUID()
+        let prompt = try await f.send("create",id:id)
+        #expect(prompt["status"] == .string("waiting"))
+        #expect(prompt["executionDevice"] == .id(f.executor.id))
+        #expect(prompt["originDevice"] == .id(f.origin.id))
+        #expect(prompt["summary"]?.text.contains("Selected test source") == true)
+        #expect(prompt["summary"]?.text.contains("Private test input") == true)
+        #expect(prompt["summary"]?.text.contains("opaque-device-owned") == false)
+        #expect(try await f.receive(.poll).ticket == nil)
+        let pending = await f.service.store.snapshot()
+        let text = try String(decoding:pending.workspaceSnapshot(),as:UTF8.self)
+        #expect(!text.contains("Private test input"))
+        #expect(pending.components.receipts[id]?["payload"] == nil)
+        let info = try await f.send("approve",id:id,fields:["inspect":.bool(true)],device:f.host.id)
+        #expect(info["summary"] == prompt["summary"])
+        await #expect(throws:(any Error).self) {
+            try await f.send("approve",id:id,fields:["allow":.bool(true)],device:f.host.id)
+        }
+        let approval = Task { try await f.send("approve",id:id,fields:["allow":.bool(true),
+            "reviewDigest":info["reviewDigest"] ?? .null],device:f.host.id) }
+        defer { approval.cancel() }
+        let lease = try await f.claim()
+        let call = try #require(lease.invocation)
+        #expect(call.mutation && !call.authorization)
+        #expect(call.origin == f.origin.id && call.host == f.host.id)
+        #expect(call.approver == f.host.id && call.target == f.executor.id)
+        #expect(call.resource == "opaque-device-owned")
+        #expect(call.binding == f.binding.id && call.generation == f.binding.generation)
+        #expect(call.component == "demo" && call.installation.uuidString == f.binding.component)
+        #expect(call.operation == "create" && call.caller == "view")
+        await #expect(throws:(any Error).self) { try await f.send("approve",id:id,fields:["allow":.bool(true)]) }
+        #expect(try await f.send("create",id:id)["status"] == .string("unknown"))
+        _ = try await f.receive(.complete,ticket:lease,result:AppleResult(value:output))
+        #expect(try await approval.value == .object(["status":.string("ok")]))
+        let picked = try await f.send("approve",id:id,fields:["pickup":.bool(true)])
+        #expect(picked["data"] == output)
+        #expect(try await f.send("approve",id:id,fields:["pickup":.bool(true)])["data"] == nil)
+        #expect(try await f.send("create",id:id)["status"] == .string("ok"))
+        #expect(try await f.receive(.poll).ticket == nil)
+        let final = await f.service.store.snapshot()
+        #expect(final.context.appleReviews[id] == nil)
+        #expect(final.components.receipts[id]?["approver"] == .id(f.host.id))
+        #expect(final.components.receipts[id]?["executionDevice"] == .id(f.executor.id))
+    }
+}
+#endif
+
+#if DEBUG
+extension AppleHostTests {
+    @Test func staleBindingWrongWorkspaceAndProjectNeverDispatch() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let f = try await AppleHostFixture(root)
+        try await f.register()
+        let invalid: [[String:CJ]] = [
+            ["workspaceID":.id(UUID())], ["project":.id(UUID())], ["readOnly":.bool(true)],
+            ["source":.string("other")], ["hostCapabilities":.object([:])],
+            ["input":.object(["device":.id(f.origin.id)])], ["input":.object(["resource":.string("other")])]
+        ]
+        for fields in invalid {
+            await #expect(throws:(any Error).self) { try await f.send("create",fields:fields) }
+        }
+        let request = UUID()
+        _ = try await f.send("create",id:request)
+        try await f.service.store.update { state in
+            var settings = try #require(state.components.settings[f.binding.id]?.objectValue)
+            var source = try #require(settings["apple"]?.objectValue)
+            source["grant"] = .id(UUID())
+            settings["apple"] = .object(source)
+            state.components.settings[f.binding.id] = .object(settings)
+        }
+        await #expect(throws:(any Error).self) { try await f.send("approve",id:request,fields:["allow":.bool(true)]) }
+        #expect(try await f.receive(.poll).ticket == nil)
+        try await f.service.store.update { $0.components.pausedAreas = [f.binding.area] }
+        await #expect(throws:(any Error).self) { try await f.send("list") }
+    }
+
+    @Test func failuresAndInterruptionsHaveNarrowNonReplayableReceipts() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let f = try await AppleHostFixture(root)
+        #expect(try await f.send("list") == AppleFailure.offline.response)
+        try await f.register(.locked)
+        #expect(try await f.send("list") == AppleFailure.locked.response)
+        try await f.register()
+        for reason in [AppleFailure.partial,.unknown,.conflict,.cancelled,.timeout] {
+            let key = UUID()
+            _ = try await f.send("create",id:key)
+            let approval = Task { try await f.send("approve",id:key,fields:["allow":.bool(true)]) }
+            defer { approval.cancel() }
+            let lease = try await f.claim()
+            _ = try await f.receive(.complete,ticket:lease,result:AppleResult(failure:reason))
+            #expect(try await approval.value == reason.response)
+            #expect(try await f.send("create",id:key) == reason.response)
+            #expect(try await f.send("approve",id:key,fields:["pickup":.bool(true)]) == reason.response)
+            #expect(try await f.receive(.poll).ticket == nil)
+        }
+        let key = UUID()
+        _ = try await f.send("create",id:key)
+        let approval = Task { try await f.send("approve",id:key,fields:["allow":.bool(true)]) }
+        defer { approval.cancel() }
+        let lease = try await f.claim()
+        try await f.service.store.update { $0.components.pausedAreas = [UUID()] }
+        _ = try await f.receive(.check,ticket:lease)
+        try await f.service.store.update { $0.components.settings[f.binding.id] = nil }
+        await #expect(throws:(any Error).self) {
+            try await f.receive(.complete,ticket:lease,result:AppleResult(value:.object(["ok":.bool(true)])))
+        }
+        #expect(try await approval.value == AppleFailure.unknown.response)
+        #expect(await f.service.store.snapshot().components.receipts[key]?["status"] == .string("unknown"))
+    }
+
+    @Test func interruptedReviewsExpireAndDispatchedEffectsCannotReenter() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let f = try await AppleHostFixture(root)
+        let key = UUID()
+        _ = try await f.send("create",id:key)
+        var state = await f.service.store.snapshot()
+        state.context.appleReviews = [:]
+        state.recoverChatQueue()
+        #expect(state.components.receipts[key]?["status"] == .string("denied"))
+        var fields = try #require(state.components.receipts[key]?.objectValue)
+        fields["status"] = .string("dispatching")
+        state.components.receipts[key] = .object(fields)
+        state.recoverChatQueue()
+        #expect(state.components.receipts[key]?["status"] == .string("unknown"))
+    }
+
+    @Test func rawFileOperationsRequireAnIndependentTransferPlan() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let f = try await AppleHostFixture(root,files:true)
+        try await f.register()
+        await #expect(throws:(any Error).self) { try await f.send("read") }
+        await #expect(throws:(any Error).self) { try await f.send("create") }
+        @Sendable func transfer(_ name:String, allowed: Bool) async throws -> CJ {
+            try await f.service.transferAppleFile(id:UUID(), page:f.page, binding:f.binding, device:f.origin.id,
+                approver:f.host.id, project:nil, operation:name, input:.object([:])) { state in
+                guard allowed, state.workspaceID == f.workspace else { throw ComponentAdapterError.denied }
+            }
+        }
+        await #expect(throws:(any Error).self) { try await transfer("create",allowed:false) }
+        for name in ["read","create"] {
+            let work = Task { try await transfer(name,allowed:true) }
+            defer { work.cancel() }
+            let lease = try await f.claim()
+            #expect(lease.invocation?.approver == f.host.id)
+            #expect(lease.invocation?.operation == name)
+            _ = try await f.receive(.complete,ticket:lease,result:AppleResult(value:.object(["ok":.bool(true)])))
+            #expect(try await work.value["ok"] == .bool(true))
+        }
+    }
+}
+#endif
+
+#if DEBUG
+extension AppleHostTests {
+    @Test(arguments:["local","wrongTarget","cloud","noCloud"])
+    func chatRequiresTheBoundDeviceAndSeparateCloudConsent(_ mode:String) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let f = try await AppleHostFixture(root)
+        try await f.register()
+        let service = f.service
+        let cloud = mode == "cloud" || mode == "noCloud"
+        let connection = CloudConnection(method:.openAIKey,isEnabled:true)
+        let model = cloud ? ModelProfile(name:"Cloud",kind:.openAI,endpoint:"",model:"fixture",
+                                        hasCredential:true,connectionID:connection.id)
+                          : ModelProfile(name:"Local",kind:.mock,endpoint:"",model:"context-fixture")
+        let chat = Chat(title:"Test",role:.task,areaID:f.binding.area)
+        let binding = try await service.store.update { state in
+            state.app.chats = [chat]
+            state.app.models = [model]
+            if cloud { state.app.cloudConnections = [connection] }
+            let index = try #require(state.bindings?.firstIndex(where:{ $0.id == f.binding.id }))
+            state.bindings?[index].eligible = true
+            var settings = try #require(state.components.settings[f.binding.id]?.objectValue)
+            var source = try #require(settings["apple"]?.objectValue)
+            source["cloud"] = .bool(mode == "cloud")
+            settings["apple"] = .object(source)
+            state.components.settings[f.binding.id] = .object(settings)
+            state.revise()
+            return try state.activeBinding(f.binding.id)
+        }
+        let snapshot = await service.store.snapshot()
+        var choice = TurnSelection(revision:snapshot.contextRevision ?? 0)
+        choice.lookup = true
+        choice.modelID = model.id
+        choice.connectionID = model.connectionID
+        choice.credentialRevision = snapshot.app.cloudConnection(for:model)?.credentialRevision
+        choice.approved = [binding.id]
+        let input = NewMessage(text:"Check the selected calendar", modelID:model.id, approveCloud:cloud,
+            cloudPreferenceRevision:nil, computerObservation:nil, attachments:nil, toolkitResourceID:nil,
+            toolkitMailAccountID:nil, selection:choice, targetDevice:mode == "wrongTarget" ? f.origin.id : f.executor.id)
+        _ = try await service.message(in:chat.id,input:input,deviceID:f.origin.id)
+        let claim = try #require(try await service.store.claimQueuedReply())
+        let pin = try #require(await service.store.snapshot().context.requests[claim.run.id])
+        let gateway = OperationGateway(registry:ComponentRegistry(workspace:service.host.directory))
+        let result = Task { try await gateway.invokeAgent(store:service.store,request:pin,
+            binding:binding,operation:"list",input:.object([:])) }
+        defer { result.cancel() }
+        if mode == "wrongTarget" || mode == "noCloud" {
+            await #expect(throws:(any Error).self) { try await result.value }
+            #expect(try await f.receive(.poll).ticket == nil)
+            return
+        }
+        let lease = try await f.claim()
+        #expect(lease.invocation?.caller == "agent")
+        #expect(lease.invocation?.target == f.executor.id)
+        let output = CJ.object(["ok":.bool(true)])
+        _ = try await f.receive(.complete,ticket:lease,result:AppleResult(value:output))
+        #expect(try await result.value == output)
+    }
+}
+#endif

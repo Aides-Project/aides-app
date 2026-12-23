@@ -25,6 +25,7 @@ struct ComponentInvocation: Sendable {
     let host: Host?
     let areaEpoch: UUID?
     var delivery = ComponentDelivery()
+    var appleTransfer: AppleFileTransferGrant?
     var modelGateway: ModelGateway?
     // Set only by the authenticated approval route, never by the page payload.
     var reviewer: UUID?
@@ -93,6 +94,10 @@ struct ComponentInvocation: Sendable {
             guard !child, source.name == "view", payload["readOnly"] != .bool(true) else { throw invalid }
         }
         _ = try gateway.policy.page(device,in:state)
+        if AppleHost.matches(execution) {
+            guard !child else { throw invalid }
+            _ = try AppleHost(self,op:op,grant:"",state:state)
+        } else if appleTransfer != nil { throw invalid }
         if SystemSamplingHost.matches(execution) {
             _ = try SystemSamplingHost.selection(settings, state:state)
             if case .page(let page) = source {
@@ -393,6 +398,7 @@ struct ComponentInvocation: Sendable {
         let grant = try op["execution"]?["adapter"] == .string("host") ? hostGrant(op,in:initial) : nil
         let effects = Set(op["effects"]?.strings ?? [])
         let sensitive = Self.needsApproval(op,payload:payload)
+        let apple = AppleHost.matches(op["execution"])
         if !sensitive && approval != nil { throw Abort(.conflict) }
         if sensitive {
             let fileDetails = approval == nil && initial.components.receipts[id] == nil
@@ -407,9 +413,13 @@ struct ComponentInvocation: Sendable {
                           previous["generation"] == stamp["generation"], previous["hostGrant"] == stamp["hostGrant"] else { throw Abort(.conflict) }
                     guard previous["status"]?.text == "waiting" else {
                         guard approval == nil else { throw Abort(.conflict) }
+                        if apple, let reason = previous["appleFailure"] { return .object(["status":previous["status"] ?? .null,"appleFailure":reason]) }
                         return .object(["status":previous["status"] == .string("dispatching") ? .string("unknown") : previous["status"] ?? .null])
                     }
                     guard let approval, let time = previous["timestamp"]?.intValue, Date().timeIntervalSince1970 < Double(time)+300 else { throw Abort(.conflict) }
+                    if apple {
+                        guard state.appleReview(previous,id:id)["payload"] == payload else { throw Abort(.conflict) }
+                    }
                     if case .agent = source {
                         guard approval == true, previous["approved"] == .bool(true), previous["source"] == .string("agent") else {
                             throw Abort(.conflict)
@@ -424,6 +434,7 @@ struct ComponentInvocation: Sendable {
                         fields["decisionTime"] = .int(Int(Date().timeIntervalSince1970 * 1000))
                         state.components.receipts[id] = .object(fields)
                     }
+                    if apple { state.context.appleReviews[id] = nil }
                     if let pin = previous["modelTask"] {
                         guard state.modelApproval(id,device:device) == payload else { throw Abort(.conflict) }
                         state.context.modelApprovals[id] = nil
@@ -451,7 +462,10 @@ struct ComponentInvocation: Sendable {
                     fields = String(decoding:bytes,as:UTF8.self)
                 }
                 var target = op["execution"]?["url"]?.text ?? op["execution"]?["program"]?.text ?? op["execution"]?["collection"]?.text ?? name
-                if grant != nil, let execution = op["execution"], let package = state.installed?[binding.component] {
+                let service = apple ? try AppleHost(self,op:op,grant:grant ?? "",state:state) : nil
+                if let service {
+                    target = try service.destination(in:state)
+                } else if grant != nil, let execution = op["execution"], let package = state.installed?[binding.component] {
                     let account = settings["connection"]?.uuid.flatMap { state.components.connections[$0] }
                     let machine = state.devices?.profiles.first { $0.id == state.devices?.host }?.alias ?? ProcessInfo.processInfo.hostName
                     let details = [machine, package.manifest.name + " " + package.manifest.version,
@@ -475,11 +489,11 @@ struct ComponentInvocation: Sendable {
                     target += "\n" + set.name + " · " + set.id.uuidString
                 }
                 let account = settings["connection"]?.uuid.flatMap { state.components.connections[$0]?["name"]?.text } ?? ""
-                let resources = settings["resources"]?.strings ?? []
+                let resources = service.map { [$0.source.label] } ?? settings["resources"]?.strings ?? []
                 if op["execution"]?["adapter"] == .string("cli"), case .page = source {
                     target = ProcessInfo.processInfo.hostName + "\n" + target
                 }
-                if case .agent(let request) = source {
+                if !apple, case .agent(let request) = source {
                     target = try agentDestination(op, state: state, request: request, fallback: target)
                 }
                 let summary = [name, effects.sorted().joined(separator: ", "), target, account,
@@ -494,7 +508,7 @@ struct ComponentInvocation: Sendable {
                 if case .page(let page) = source {
                     pending["pageGrant"] = .string(try state.pageGrant(page,binding))
                 }
-                pending["executionDevice"] = state.devices?.host.map(CJ.id)
+                pending["executionDevice"] = (service?.source.device ?? state.devices?.host).map(CJ.id)
                 pending["summary"] = display
                 pending["review"] = review
                 if ModelHost.supports(op) {
@@ -515,10 +529,19 @@ struct ComponentInvocation: Sendable {
                     state.runs[runIndex].hadComponentReview = true
                     try state.stopReply(claim, status: .waiting, reason: "componentApproval")
                 }
+                var response: [String:CJ] = ["status":.string("waiting"),"approval":.id(id),"summary":display,"review":review,"pickup":.bool(true)]
+                if let service {
+                    pending["apple"] = .bool(true)
+                    pending["project"] = service.project.map(CJ.id)
+                    try state.retainAppleReview(&pending,id:id)
+                    response["executionDevice"] = .id(service.source.device)
+                    response["originDevice"] = .id(device)
+                }
                 state.components.receipts[id] = .object(pending)
-                return .object(["status":.string("waiting"),"approval":.id(id),"summary":display,"review":review,"pickup":.bool(true)])
+                return .object(response)
             }
             if let decision {
+                if apple, decision["status"] == .string("waiting") { AppleReview.scheduleExpiry(id,store:store) }
                 if ModelHost.supports(op), decision["status"] == .string("waiting") {
                     ModelTaskApproval.scheduleExpiry(id,store:store)
                 }
@@ -544,15 +567,24 @@ struct ComponentInvocation: Sendable {
                                 state.context.mail[request.taskID]?.evidence[id] = data
                             }
                         }
+                        if apple {
+                            guard try resolve(state,name:name) == op, try hostGrant(op,in:state) == grant
+                            else { throw ComponentAdapterError.denied }
+                        }
                         state.recordOutcome(ModelHost.completion(confirmation,prior:state.components.receipts[id]), id:id)
+                        if apple, case .agent = source, var fields = state.components.receipts[id]?.objectValue {
+                            try state.retainAppleReview(&fields,id:id)
+                            state.components.receipts[id] = .object(fields)
+                        }
                         state.keepPageResult(data,id:id)
                     }
                 }
             }
             let latest = await store.snapshot()
             if latest.context.pageResults[id] != nil { PageDecisionResult.scheduleExpiry(id,in:store) }
+            if apple, latest.context.appleReviews[id] != nil { AppleReview.scheduleExpiry(id,store:store) }
             _ = try resolve(latest,name:name)
-            if ModelHost.supports(op), latest.components.receipts[id]?["status"] != .string("ok") {
+            if (ModelHost.supports(op) || (apple && sensitive)), latest.components.receipts[id]?["status"] != .string("ok") {
                 throw ComponentAdapterError.denied
             }
             if let grant, try hostGrant(op,in:latest) != grant { throw ComponentAdapterError.denied }
@@ -566,10 +598,21 @@ struct ComponentInvocation: Sendable {
                         let local = op["execution"]?["adapter"] == .string("storage")
                         let journal = state.components.receipts[id]?["fileJournal"]
                         let conflict = (error as? ComponentAdapterError) == .conflict && journal == nil
-                        let terminal = try receipt(local || conflict ? "failed" : "unknown",grant:grant,fileJournal:journal)
+                        let reason = apple ? error as? AppleFailure : nil
+                        var terminal = try receipt(reason?.receiptStatus ?? (local || conflict ? "failed" : "unknown"),grant:grant,fileJournal:journal)
+                        if let reason, var fields = terminal.objectValue {
+                            fields["appleFailure"] = .string(reason.rawValue)
+                            terminal = .object(fields)
+                        }
                         state.recordOutcome(ModelHost.completion(terminal,prior:state.components.receipts[id]), id:id)
                     }
                 }
+            }
+            if apple, case .page = source, let reason = error as? AppleFailure {
+                if sensitive, await store.snapshot().components.receipts[id]?["appleFailure"] != .string(reason.rawValue) {
+                    return AppleFailure.unknown.response
+                }
+                return reason.response
             }
             throw error
         }
@@ -648,7 +691,11 @@ extension AidesService {
                   let allow = p["allow"]?.boolValue else { throw Abort(.conflict) }
             let result = try await invoke(original,from:.page(page),binding:binding,device:origin,in:state,
                 approval:allow,reviewer:device,reviewDigest:p["reviewDigest"],delivery:delivery)
-            if origin != device { return .object(["status":result["status"] ?? .null]) }
+            if origin != device {
+                var fields: [String:CJ] = ["status":result["status"] ?? .null]
+                fields["appleFailure"] = result["appleFailure"]
+                return .object(fields)
+            }
             return result
         }
         let result = try await invoke(p,from:.page(page),binding:binding,device:device,in:state,delivery:delivery)
@@ -661,7 +708,7 @@ extension ServerState {
     mutating func recordOutcome(_ receipt: CJ, id: UUID) {
         var fields = receipt.objectValue ?? [:]
         if let previous = components.receipts[id] {
-            for key in ["approver","executionDevice","decisionTime","serviceApprovals","serviceApprovers","pageGrant"] {
+            for key in ["approver","executionDevice","decisionTime","serviceApprovals","serviceApprovers","pageGrant","apple","project"] {
                 fields[key] = previous[key]
             }
         }
@@ -671,7 +718,8 @@ extension ServerState {
     func projectedReceipts(area:UUID, device:UUID, now:Date = .now) throws -> CJ {
         try requirePairedDevice(device)
         try requireArea(area)
-        let items = components.receipts.compactMap { id,row -> CJ? in
+        let items = components.receipts.compactMap { id,raw -> CJ? in
+            let row = appleReview(raw,id:id)
             guard let origin = row["device"]?.uuid, row["area"]?.uuid == area,
                   let pageID = row["page"]?.uuid, let page = try? activeBinding(pageID),
                   page.area == area, page.generation == row["pageGeneration"]?.uuid, page.version == row["pageVersion"]?.intValue,
@@ -692,6 +740,7 @@ extension ServerState {
             default: return nil
             }
             return .object(["id":.id(id),"status":.string(status == "waiting" ? "waiting" : "unknown"),
+                            "appleFailure":row["appleFailure"] ?? .null,
                             "operation":name,"summary":summary,"binding":.id(pageID),
                             "needsReview":.bool(explicit && status == "waiting"),
                             "modelRunning":.bool(status == "dispatching" && row["modelTask"] != nil),

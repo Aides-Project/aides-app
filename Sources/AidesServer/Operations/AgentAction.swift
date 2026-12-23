@@ -19,6 +19,7 @@ extension ServerState {
     func agentReceipts(_ task: UUID) -> [(UUID,CJ)] {
         components.receipts.compactMap { id, row in
             guard row["source"] == .string("agent"), row["task"]?.uuid == task else { return nil }
+            if row["apple"] == .bool(true) { return (id,appleReview(row,id:id)) }
             if row["mail"] == .bool(true), let turn = context.mail[task], turn.active(task,in:self),
                turn.binding == row["binding"]?.uuid, var fields = row.objectValue {
                 if row["status"] == .string("waiting"), let privateFields = turn.pending[id] {
@@ -45,7 +46,11 @@ extension Policy {
                 .first(where: { $0.id == payload["operation"]?.text }) else { throw denied }
         guard request.deviceTurn?.clarify != true else { throw denied }
         let execution = item.descriptor["execution"]
-        if SystemSamplingHost.matches(execution) {
+        if AppleHost.matches(execution) {
+            guard let settings = state.components.settings[binding.id] else { throw denied }
+            _ = try AppleHost.selection(item.descriptor, caller:"agent", binding:binding, settings:settings,
+                                        state:state, cloud:!basis.target.provider.isLocal, target:request.deviceTurn?.target)
+        } else if SystemSamplingHost.matches(execution) {
             guard let settings = state.components.settings[binding.id] else { throw denied }
             _ = try SystemSamplingHost.selection(settings, state:state, cloud:!basis.target.provider.isLocal,
                                                   target:request.deviceTurn?.target)
@@ -149,7 +154,8 @@ extension OperationGateway {
             guard request.basis?.agentVersion == 1, request.projectWork == nil, requestKey != nil,
                   try JSONEncoder.sortedComponent(input).count <= 8192 else { throw ComponentAdapterError.denied }
         }
-        if let resources = settings["resources"]?.strings, resources.count > 1, item.descriptor["resources"]?.list.isEmpty == false {
+        if !AppleHost.matches(execution), let resources = settings["resources"]?.strings,
+           resources.count > 1, item.descriptor["resources"]?.list.isEmpty == false {
             guard let resource = values["resource"]?.stringValue, resources.contains(resource) else { throw ComponentAdapterError.denied }
         }
         if execution["adapter"] == .string("storage"), review {

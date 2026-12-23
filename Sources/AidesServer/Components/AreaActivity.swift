@@ -17,6 +17,7 @@ extension ServerState {
                   let operation = entry["operation"], let time = entry["timestamp"]?.intValue else { return nil }
             return .object(["id": .id(id), "status": .string(status), "operation": operation,
                             "binding": .id(pageID), "area": .id(area), "version": .int(page.version),
+                            "appleFailure": entry["appleFailure"] ?? .null,
                             "originDevice": .id(origin), "approver": entry["approver"] ?? .null,
                             "executionDevice": entry["executionDevice"] ?? .null,
                             "cancelledBy": entry["cancelledBy"] ?? .null, "timestamp": .int(time)])

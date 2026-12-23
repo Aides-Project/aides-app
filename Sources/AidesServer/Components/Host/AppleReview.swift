@@ -1,0 +1,113 @@
+import AidesCore
+import Foundation
+
+/// Approval input, human-readable details and agent evidence are ephemeral.
+/// A restart or expiry cannot recreate a user's decision or replay the action.
+struct AppleReview: Sendable {
+    let fields: [String:CJ]
+    let expires: Date
+    let pin: String
+
+    static func scheduleExpiry(_ id: UUID, store: StateStore<ServerState>) {
+        Task { [weak store] in
+            try? await Task.sleep(for:.seconds(300))
+            guard let store, let item = await store.snapshot().context.appleReviews[id],
+                  item.expires <= .now else { return }
+            try? await store.update { $0.pruneAppleReviews() }
+        }
+    }
+}
+
+extension ServerState {
+    private func appleReviewPin(_ row: CJ) throws -> String {
+        guard let workspaceID, let device = row["device"]?.uuid, let target = row["executionDevice"]?.uuid,
+              let bindingID = row["binding"]?.uuid, let grant = row["hostGrant"]?.stringValue,
+              let digest = row["digest"]?.stringValue, let operation = row["operation"]?.stringValue,
+              let settings = components.settings[bindingID] else { throw ComponentAdapterError.denied }
+        try requirePairedDevice(device)
+        try requirePairedDevice(target)
+        if let approver = row["approver"]?.uuid { try requirePairedDevice(approver) }
+        let binding = try activeBinding(bindingID)
+        guard let package = installed?[binding.component], binding.generation == row["generation"]?.uuid,
+              binding.version == row["version"]?.intValue else { throw ComponentAdapterError.denied }
+        var fields = [workspaceID.uuidString, devices?.host?.uuidString ?? "", device.uuidString, target.uuidString,
+                      grant, digest, operation, String(context.resourceHandoffFloor.timeIntervalSince1970),
+                      components.areaEpochs?[binding.area]?.uuidString ?? "",
+                      try package.appleProvenance(), try TaskBasis.fingerprint(binding), try agentGrant(binding,settings)]
+        if let page = row["page"]?.uuid {
+            fields.append(try pageGrant(activeBinding(page),binding))
+        }
+        if let project = row["project"]?.uuid {
+            _ = try chatArea(binding.area,projectID:project)
+            fields.append(project.uuidString)
+        }
+        return try TaskBasis.fingerprint(fields)
+    }
+
+    mutating func retainAppleReview(_ row: inout [String:CJ], id: UUID) throws {
+        guard context.appleReviews.count < 32 || context.appleReviews[id] != nil else {
+            throw ComponentAdapterError.limit
+        }
+        var fields = [String:CJ]()
+        for key in ["payload", "summary", "review", "evidence"] { fields[key] = row.removeValue(forKey:key) }
+        guard !fields.isEmpty else { throw ComponentAdapterError.denied }
+        let pin = try appleReviewPin(.object(row))
+        context.appleReviews[id] = AppleReview(fields:fields, expires:.now.addingTimeInterval(300), pin:pin)
+    }
+
+    func appleReview(_ row: CJ, id: UUID) -> CJ {
+        guard row["apple"] == .bool(true), let review = context.appleReviews[id],
+              review.expires > .now, review.pin == (try? appleReviewPin(row)),
+              var fields = row.objectValue else { return row }
+        if row["status"] == .string("waiting") {
+            fields.merge(review.fields) { old,_ in old }
+        } else if row["status"] == .string("ok") {
+            fields["evidence"] = review.fields["evidence"]
+        }
+        return .object(fields)
+    }
+
+    mutating func pruneAppleReviews(restarting: Bool = false) {
+        let keys = restarting ? Array(components.receipts.keys) : Array(context.appleReviews.keys)
+        for key in keys {
+            guard let row = components.receipts[key], row["apple"] == .bool(true),
+                  var fields = row.objectValue else {
+                context.appleReviews[key] = nil
+                continue
+            }
+            let waiting = row["status"] == .string("waiting")
+            let evidence = row["status"] == .string("ok") && row["source"] == .string("agent")
+            if !restarting, waiting || evidence,
+               let review = context.appleReviews[key], review.expires > .now,
+               review.pin == (try? appleReviewPin(row)) { continue }
+            context.appleReviews[key] = nil
+            if restarting && row["status"] == .string("dispatching") {
+                fields["status"] = .string("unknown")
+                components.receipts[key] = .object(fields)
+            } else if waiting {
+                fields["status"] = .string("denied")
+                components.receipts[key] = .object(fields)
+                if let task = row["task"]?.uuid, let i = runs.firstIndex(where:{ $0.id == task && !$0.status.isTerminal }) {
+                    transitionRun(at:i,to:.cancelled)
+                    runs[i].updatedAt = .now
+                    runs[i].error = "Component approval expired. Start a new request."
+                    discardChatAttachments(for:task)
+                }
+            }
+        }
+    }
+}
+
+extension AppleFailure {
+    /// Protocol-compatible terminal states plus a narrow reason code. Partial
+    /// delivery requires the same manual reconciliation as an unknown result.
+    var receiptStatus: String {
+        switch self {
+        case .unknown, .partial: "unknown"
+        case .cancelled: "cancelled"
+        default: "failed"
+        }
+    }
+
+    var response: CJ { .object(["status":.string(receiptStatus), "appleFailure":.string(rawValue)]) }
+}
