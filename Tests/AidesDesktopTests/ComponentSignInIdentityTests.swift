@@ -65,7 +65,7 @@ struct ComponentSignInIdentityTests {
             let action = input["action"]?.stringValue ?? ""
             actions.append(action)
             switch action {
-            case "catalog": return .object(["workspaceID":workspace,"revision":.number(1)])
+            case "catalog": return .object(["workspaceID":workspace,"revision":.number(1),"installations":.array([])])
             case "oauthBegin":
                 #expect(input["identity"] == .string(school.uuidString))
                 return .object(["flow":flow,"authorization":.string("https://example.org/authorize")])
