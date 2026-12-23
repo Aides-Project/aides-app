@@ -230,6 +230,23 @@ struct OneDriveTests {
         #expect(try await call("details",target)["data"]?["items"]?.list.first == row)
         #expect(try await call("versions",target)["data"]?["items"]?.list.first?["title"] == .string("1.0"))
         #expect(try await call("browse",["folder":.string("S"),"query":.string("NoTe")])["data"]?["items"]?.list.first?["id"] == .string("N"))
+        try peer.scenario("paged")
+        let page = try #require(try await call("browse")["data"])
+        #expect(page["items"]?.list.count == 100)
+        let current = await service.store.snapshot()
+        let browse = current.installed?[source.component]?.definition(source)?["operations"]?.list.first { $0["id"] == .string("browse") }
+        if browse?["input"]?["properties"]?["offset"] != nil {
+            #expect(page["next"] == .int(100))
+            let last = try #require(try await call("browse",["offset":.int(100)])["data"])
+            #expect(last["items"]?.list.count == 1 && last["next"] == nil)
+            #expect(last["items"]?.list.first?["id"] == .string("Last"))
+            await #expect(throws:(any Error).self) { try await call("browse",["offset":.int(-1)]) }
+            await #expect(throws:(any Error).self) { try await call("browse",["offset":.int(102)]) }
+        } else {
+            #expect(page["next"] == nil && page["status"] == .string("partial"))
+        }
+        let search = try #require(try await call("browse",["query":.string("RESUME")])["data"])
+        #expect(search["items"]?.list.count == 1 && search["next"] == nil)
         try peer.scenario("alternate")
         #expect(try await call("browse")["data"]?["items"]?.list.count == 2)
         try peer.scenario("repeat")
@@ -427,10 +444,22 @@ struct OneDriveTests {
             let method = route.action == "refresh" ? "read" : route.action
             let resource = route.requiresResource ? #""resources":["drive"],"# : ""
             let capability = route.action == "refresh" ? "sync" : "service"
-            let output = route.operation == "preview" ? MailAttachmentTests.previewSchema : ""
+            let page = #"""
+            "properties":{"resource":{"type":"string"},"folder":{"type":"string"},"query":{"type":"string"},
+                          "offset":{"type":"integer","minimum":0,"maximum":10000}},
+            """#
+            let input = route.operation == "browse" ? page : ""
+            let next = #"""
+            "properties":{"resource":{"type":"string"},"folder":{"type":"string"},"version":{"type":"string"},
+                          "summary":{"type":"array","items":{"type":"object","additionalProperties":true}},
+                          "items":{"type":"array","items":{"type":"object","additionalProperties":true}},"status":{"type":"string"},
+                          "source":{"type":"string"},"asOf":{"type":"string"},"retryAfter":{"type":"integer"},
+                          "next":{"type":"integer","minimum":1,"maximum":10000}},
+            """#
+            let output = route.operation == "preview" ? MailAttachmentTests.previewSchema : (route.operation == "browse" ? next : "")
             return #"""
             {\#(resource)"id":"\#(route.operation)","name":"Test","effects":["\#(method)","outbound"],"availability":["\#(route.action == "refresh" ? "automation" : "view")"],
-            "connection":"onedrive","input":{"type":"object","additionalProperties":true},
+            "connection":"onedrive","input":{"type":"object",\#(input)"additionalProperties":true},
             "output":{"type":"object",\#(output)"additionalProperties":true},
             "execution":{"adapter":"host","capability":"\#(capability)","action":"\#(route.action)","version":1,"profile":{"id":"onedrive"}}}
             """#
