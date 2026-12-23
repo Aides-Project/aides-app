@@ -84,7 +84,12 @@ extension OperationGateway {
             let first = try await currentCatalog(service, scope: scope, distribution: distribution)
             guard first.stamp.revision >= revision, let entry = first.entries.first(where: { $0 == reviewed }) else { throw OfficialCatalog.changed }
             try CatalogSelection(entry: entry, in: state, client: request).checkTarget(request)
-            let (package, origin) = try await distribution.download(entry, advertised: request["hostCapabilities"])
+            let (package, origin) = try await distribution.download(entry, advertised: request["hostCapabilities"]) {
+                // A missing service disables that integration alone. Installing a
+                // verified package does not confer trust on any of its endpoints.
+                _ = await distribution.refreshOAuth(service, scope: scope)
+                try Task.checkCancellation()
+            }
             // The entry may be withdrawn while the archive is in flight. A renewal
             // or a change to another entry is fine if this exact choice remains.
             let current = try await currentCatalog(service, scope: scope, distribution: distribution)
