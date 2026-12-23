@@ -90,9 +90,15 @@ struct PresentationCalendar: View {
         draft = CalendarDraft(day:date,original:item)
     }
 
+    static func newEventLabel(_ action: String, day: Date, locale: Locale) -> String {
+        let date = day.formatted(.dateTime.year().month().day().weekday().locale(locale))
+        return action + " · " + date
+    }
+
     private func dayRow(_ day: Date) -> some View {
         let key = CivilDate.key(day)
         let today = CivilDate.calendar.isDateInToday(day)
+        let add = messages?.message("ui.new_event") ?? L10n.text("New event")
         return HStack(alignment:.top,spacing:10) {
             let date = Text(day,format:.dateTime.weekday().month().day())
                 .fontWeight(today ? .semibold : .regular)
@@ -100,7 +106,7 @@ struct PresentationCalendar: View {
                 .frame(width:115,alignment:.leading)
             if canCreate {
                 Button { edit(day) } label: { date }.buttonStyle(.plain)
-                    .help((messages?.message("ui.new_event") ?? L10n.text("New event")))
+                    .accessibilityHint(add).help(add)
             } else { date }
             VStack(alignment:.leading,spacing:6) {
                 ForEach(rows.indices,id:\.self) { index in
@@ -120,8 +126,9 @@ struct PresentationCalendar: View {
             }
             Spacer(minLength:0)
             if canCreate {
-                Button { edit(day) } label: { Label((messages?.message("ui.new_event") ?? L10n.text("New event")),systemImage:"plus") }
+                Button { edit(day) } label: { Label(add, systemImage: "plus") }
                     .buttonStyle(.plain).labelStyle(.iconOnly).foregroundStyle(.secondary)
+                    .accessibilityLabel(Text(verbatim: Self.newEventLabel(add, day: day, locale: locale)))
             }
         }
         .padding(.horizontal,8).padding(.vertical,5)
