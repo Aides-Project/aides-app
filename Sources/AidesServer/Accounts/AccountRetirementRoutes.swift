@@ -127,9 +127,15 @@ extension OAuthCoordinator {
                                  store: StateStore<ServerState>) async -> String {
         if case .withdrawn(let outcome) = await flight?.value { return outcome }
         let account = grant.account
-        guard let prior = grant.prior, let provider = profile(for:account, in:await store.snapshot()),
-              provider.accepts(prior, for:account) else { return "unconfirmed" }
-        let outcome = await provider.withdraw(prior, for:account, transport:transport)
+        guard let prior = grant.prior else { return "unconfirmed" }
+        let outcome: String
+        if GoogleDrivePurpose(rawValue:account.entry) != nil {
+            outcome = await GoogleDriveOAuth.withdrawRetired(prior,for:account,transport:transport)
+        } else {
+            guard let provider = profile(for:account, in:await store.snapshot()),
+                  provider.accepts(prior, for:account) else { return "unconfirmed" }
+            outcome = await provider.withdraw(prior, for:account, transport:transport)
+        }
         // A missing refresh reply may have issued another token. A response
         // about its predecessor cannot confirm withdrawal of that token.
         return prior.refreshPending == true ? "unconfirmed" : outcome
