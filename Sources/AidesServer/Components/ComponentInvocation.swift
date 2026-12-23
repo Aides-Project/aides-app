@@ -25,6 +25,7 @@ struct ComponentInvocation: Sendable {
     let host: Host?
     let areaEpoch: UUID?
     var delivery = ComponentDelivery()
+    var modelGateway: ModelGateway?
     var input: CJ { payload["input"] ?? .object([:]) }
 
     func resolve(_ state:ServerState, name:String, child:Bool = false) throws -> CJ {
@@ -354,7 +355,16 @@ struct ComponentInvocation: Sendable {
                             throw Abort(.conflict)
                         }
                     }
-                    state.components.receipts[id] = try receipt(approval ? "dispatching" : "denied",grant:grant)
+                    if let pin = previous["modelTask"] {
+                        guard state.modelApproval(id,device:device) == payload else { throw Abort(.conflict) }
+                        state.context.modelApprovals[id] = nil
+                        var next = previous.objectValue ?? [:]
+                        next["status"] = .string(approval ? "dispatching" : "denied")
+                        next["modelTask"] = pin
+                        state.components.receipts[id] = .object(next)
+                    } else {
+                        state.components.receipts[id] = try receipt(approval ? "dispatching" : "denied",grant:grant)
+                    }
                     return approval ? nil : .object(["status":.string("denied")])
                 }
                 guard approval == nil else { throw Abort(.conflict) }
@@ -414,6 +424,10 @@ struct ComponentInvocation: Sendable {
                 var pending = stamp.objectValue ?? [:]
                 pending["summary"] = display
                 pending["review"] = review
+                if ModelHost.supports(op) {
+                    guard let grant, let fileDetails else { throw ComponentAdapterError.denied }
+                    try state.retainModelReview(&pending,id:id,binding:binding,device:device,grant:grant,details:fileDetails)
+                }
                 if case .agent(let request) = source {
                     guard let run = state.runs.first(where: { $0.id == request.taskID }),
                           let attempt = request.attemptID, request.projectWork == nil else { throw Abort(.conflict) }
@@ -451,12 +465,15 @@ struct ComponentInvocation: Sendable {
                                 state.context.mail[request.taskID]?.evidence[id] = data
                             }
                         }
-                        state.components.receipts[id] = confirmation
+                        state.components.receipts[id] = ModelHost.completion(confirmation,prior:state.components.receipts[id])
                     }
                 }
             }
             let latest = await store.snapshot()
             _ = try resolve(latest,name:name)
+            if ModelHost.supports(op), latest.components.receipts[id]?["status"] != .string("ok") {
+                throw ComponentAdapterError.denied
+            }
             if let grant, try hostGrant(op,in:latest) != grant { throw ComponentAdapterError.denied }
             return .object(["status":.string("ok"),"data":data])
         } catch {
@@ -474,7 +491,7 @@ struct ComponentInvocation: Sendable {
                             fields["serviceApprovals"] = audit
                             terminal = .object(fields)
                         }
-                        state.components.receipts[id] = terminal
+                        state.components.receipts[id] = ModelHost.completion(terminal,prior:state.components.receipts[id])
                     }
                 }
             }
@@ -494,7 +511,8 @@ extension AidesService {
         guard let settings = state.components.settings[binding.id] else { throw ComponentAdapterError.denied }
         let gateway = OperationGateway(registry:ComponentRegistry(workspace:host.directory))
         let invocation = try ComponentInvocation(device:device,source:source,binding:binding,payload:payload,settings:settings,
-            id:payload.identifier("requestID"),store:store,gateway:gateway,host:host,areaEpoch:state.components.areaEpochs?[binding.area],delivery:delivery)
+            id:payload.identifier("requestID"),store:store,gateway:gateway,host:host,areaEpoch:state.components.areaEpochs?[binding.area],delivery:delivery,
+            modelGateway:ModelGateway(host:host,store:store,chatGPT:chatGPT,localModels:localModels,client:.init()))
         guard case .page(let page) = source, page.kind == .widget, payload["action"] == .string("invoke"),
               payload["readOnly"] == .bool(true), approval == nil else {
             return try await invocation.dispatch(approval:approval)
@@ -527,7 +545,13 @@ extension AidesService {
         }
         try state.installed?[page.component]?.requireClient(p)
         if p["action"]?.text == "approve" {
-            guard let key = p["approval"]?.uuid, let original = state.components.receipts[key]?["payload"],
+            if let key = p["approval"]?.uuid, p["allow"] == .bool(false),
+               state.components.receipts[key]?["status"] == .string("dispatching"),
+               state.components.receipts[key]?["modelTask"] != nil {
+                return try await store.update { try $0.cancelModelTask(key,payload:p,page:page,device:device) }
+            }
+            guard let key = p["approval"]?.uuid,
+                  let original = state.components.receipts[key]?["payload"] ?? state.modelApproval(key,device:device),
                   original["binding"]?.uuid == page.id, original["requestID"]?.uuid == key,
                   original["area"] == p["area"], original["version"] == p["version"], let allow = p["allow"]?.boolValue else { throw Abort(.conflict) }
             return try await invoke(original,from:.page(page),binding:binding,device:device,in:state,approval:allow,delivery:delivery)

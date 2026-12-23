@@ -18,6 +18,8 @@ enum HostFiles {
               let target = request.target, state.devices?.host == target,
               let resource = request.selector, request.settings["resources"]?.strings.contains(resource) == true,
               ["file","format","system"].contains(request.capability) ||
+                (request.capability == "model" && request.action == "generate" && request.caller == "view" &&
+                 request.profile == "translation" && request.input["handle"]?.stringValue != nil) ||
                 (request.capability == "service" && request.action == "create" && request.caller == "view"
                  && attachmentProviders.contains(request.profile ?? "") && request.operation["id"] == .string("attach")
                  && resource == "attachments"),
