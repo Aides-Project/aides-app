@@ -180,7 +180,7 @@ extension Host {
         for (id,row) in retired {
             do {
                 if let generation = row["generation"]?.uuid ?? row["httpGeneration"]?.uuid { try vault.remove(generation) }
-                else { try deleteAPIKey(for:id) }
+                else { try vault.remove(id,legacy:true) }
             } catch { failed = true }
         }
         if failed { throw ComponentAdapterError.unavailable }

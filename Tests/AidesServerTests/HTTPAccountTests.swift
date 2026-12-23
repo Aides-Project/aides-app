@@ -72,6 +72,36 @@ struct HTTPAccountTests {
         #expect(throws:ComponentAdapterError.self) { try f.vault.httpKey(for:id,in:latest) }
     }
 
+    @Test func legacyFilesCannotRedirectReadsOrRemoval() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let f = try await AccountFixture(root)
+        let component = try await install(f)
+        let id = UUID()
+        let row = CJ.object(["installation":.id(component),"entry":.string("web"),"id":.id(id),
+                             "origin":.string("https://example.org"),"name":.string("Previous")])
+        try await f.service.store.update { $0.components.connections[id] = row }
+        let state = await f.service.store.snapshot()
+        let unrelated = root.appending(path:"unrelated")
+        try FileManager.default.createDirectory(at:unrelated,withIntermediateDirectories:false,
+            attributes:[.posixPermissions:0o700])
+        let item = unrelated.appending(path:id.uuidString)
+        try Data("unrelated".utf8).write(to:item)
+        try FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:item.path)
+        let credentials = root.appending(path:"credentials")
+        try FileManager.default.createSymbolicLink(at:credentials,withDestinationURL:unrelated)
+        #expect(throws:ComponentAdapterError.self) { try f.vault.httpKey(for:id,in:state) }
+        #expect(throws:ComponentAdapterError.self) { try f.service.host.deleteComponentSecrets([id:row]) }
+        #expect(FileManager.default.fileExists(atPath:item.path))
+        try FileManager.default.removeItem(at:credentials)
+        try FileManager.default.createDirectory(at:credentials,withIntermediateDirectories:false,
+            attributes:[.posixPermissions:0o700])
+        try FileManager.default.createSymbolicLink(at:credentials.appending(path:id.uuidString),withDestinationURL:item)
+        #expect(throws:ComponentAdapterError.self) { try f.vault.httpKey(for:id,in:state) }
+        try f.service.host.deleteComponentSecrets([id:row])
+        #expect(FileManager.default.fileExists(atPath:item.path))
+    }
+
     @Test func scopedStatusIsLocalAndFiltered() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }

@@ -20,10 +20,10 @@ struct HostAccountVault: Sendable {
         let access: String
     }
 
-    private func directory(create: Bool = false) throws -> Int32 {
+    private func directory(create: Bool = false, legacy: Bool = false) throws -> Int32 {
         var fd = open(host.directory.path,O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
         guard fd >= 0 else { throw ComponentAdapterError.unavailable }
-        for name in ["credentials","host-accounts"] {
+        for name in legacy ? ["credentials"] : ["credentials","host-accounts"] {
             if create { _ = mkdirat(fd,name,0o700) }
             let child = openat(fd,name,O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
             close(fd)
@@ -37,8 +37,8 @@ struct HostAccountVault: Sendable {
         return fd
     }
 
-    private func read<T: Decodable>(_ type: T.Type, generation: UUID) throws -> T {
-        let dir = try directory()
+    private func bytes(_ generation: UUID, legacy: Bool = false) throws -> Data {
+        let dir = try directory(legacy:legacy)
         defer { close(dir) }
         let fd = openat(dir,generation.uuidString,O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
         guard fd >= 0 else { throw ComponentAdapterError.unavailable }
@@ -47,29 +47,31 @@ struct HostAccountVault: Sendable {
         var info = stat()
         guard fstat(fd,&info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == getuid(),
               info.st_nlink == 1, info.st_mode & 0o077 == 0, (1...200_000).contains(info.st_size),
-              let bytes = try? handle.read(upToCount:200_000), bytes.count == info.st_size,
-              let record = try? JSONDecoder().decode(type,from:bytes)
+              let bytes = try? handle.read(upToCount:200_000), bytes.count == info.st_size
         else { throw ComponentAdapterError.unavailable }
-        return record
+        return bytes
     }
 
     func read(_ account: HostAccount) throws -> HostAccountSecret {
-        let record = try read(Envelope.self,generation:account.generation)
-        guard record.account == account else { throw ComponentAdapterError.unavailable }
+        guard let record = try? JSONDecoder().decode(Envelope.self,from:bytes(account.generation)),
+              record.account == account else { throw ComponentAdapterError.unavailable }
         return record.secret
     }
 
     func httpKey(for id: UUID, in state: ServerState) throws -> String {
-        guard let row = state.components.connections[id], row["generation"] == nil,
+        guard let row = state.components.connections[id], row["id"]?.uuid == id, row["generation"] == nil,
               row["method"] == nil else { throw ComponentAdapterError.denied }
         try state.checkHTTPAccount(row)
         guard let generation = row["httpGeneration"]?.uuid else {
             // Only pre-upgrade records may use the legacy file namespace.
             guard row["httpGeneration"] == nil, row["owner"] == nil else { throw ComponentAdapterError.denied }
-            return try host.apiKey(for:id)
+            guard let key = try String(data:bytes(id,legacy:true),encoding:.utf8), !key.isEmpty,
+                  key.utf8.count <= 8192, !key.contains(where: \.isNewline)
+            else { throw ComponentAdapterError.unavailable }
+            return key
         }
-        let envelope = try read(HTTPEnvelope.self,generation:generation)
-        guard envelope.row == row else { throw ComponentAdapterError.unavailable }
+        guard let envelope = try? JSONDecoder().decode(HTTPEnvelope.self,from:bytes(generation)),
+              envelope.row == row else { throw ComponentAdapterError.unavailable }
         return envelope.access
     }
 
@@ -112,8 +114,8 @@ struct HostAccountVault: Sendable {
         }
     }
 
-    func remove(_ generation: UUID) throws {
-        let dir = try directory()
+    func remove(_ generation: UUID, legacy: Bool = false) throws {
+        let dir = try directory(legacy:legacy)
         defer { close(dir) }
         guard unlinkat(dir,generation.uuidString,0) == 0 || errno == ENOENT else { throw ComponentAdapterError.unavailable }
     }
