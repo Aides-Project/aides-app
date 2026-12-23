@@ -165,7 +165,7 @@ struct ComponentSystemMonitor: View {
 }
 
 /// Viewport callbacks alone cannot detect a minimized or covered window.
-private struct MonitorWindowVisibility: NSViewRepresentable {
+struct MonitorWindowVisibility: NSViewRepresentable {
     let changed: (Bool) -> Void
 
     func makeNSView(context: Context) -> Observer { Observer() }
