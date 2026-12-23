@@ -168,7 +168,7 @@ struct ComponentSources: View {
     @Environment(\.reviewOfficialComponent) private var reviewOfficialComponent
     @Environment(\.componentSetupNavigation) private var setupNavigation
     @ViewState private var setup: ComponentSetupTarget?
-    @ViewState private var disconnectedMail: ComponentJSON?
+    @ViewState private var disconnectedMail: MailDisconnectReceipt?
     @ViewState private var notices: [ComponentJSON] = []
     @Environment(DesktopUpdates.self) private var updates: DesktopUpdates?
 
@@ -287,12 +287,15 @@ struct ComponentSources: View {
                 ComponentSectionHeader(item: item, title: item.componentName)
             }
         }
-        if let account = disconnectedMail, let mail = ComponentMailProfile.account(account) {
+        if let receipt = disconnectedMail {
             Section {
-                Text(verbatim:account.fieldName + " · " + mail.title + " · " + String(account.fieldID.prefix(8)))
-                Text(L10n.text("Disconnected on the workspace host. Revoke this app-specific password with the provider."))
-                    .desktopUIFont(.callout)
-                mail.managePassword
+                Text(verbatim:receipt.label)
+                Label(L10n.text("Disconnected on the workspace host."),systemImage:"checkmark.circle")
+                Text(receipt.message).desktopUIFont(.callout).fixedSize(horizontal:false,vertical:true)
+                ForEach(receipt.links.indices,id:\.self) { index in
+                    let link = receipt.links[index]
+                    Link(link.name,destination:link.url).desktopLink()
+                }
                 Button(L10n.text("Done")) { disconnectedMail = nil }
             }
         }
@@ -314,10 +317,8 @@ struct ComponentSources: View {
                                 summary: connection.disconnectSummary,
                                 button: L10n.text("Disconnect"), destructive: true) {
                                 let result = try await client.disconnectAccount(connection, at:revision)
-                                if ComponentMailProfile.account(connection) != nil, result.text("local") == "disconnected" {
-                                    disconnectedMail = connection
-                                }
-                                if connection.text("method") == "oauth", result.text("provider") != "accepted" {
+                                disconnectedMail = MailDisconnectReceipt(account:connection,result:result)
+                                if disconnectedMail == nil, connection.text("method") == "oauth", result.text("provider") != "accepted" {
                                     error = L10n.text("Disconnected locally. Revocation was not confirmed. Revoke access with the provider.")
                                 }
                             }
@@ -343,7 +344,17 @@ extension LocalImport {
 
 extension ComponentJSON {
     var permissionLabel: String {
-        [fieldName, ComponentImpact.labels(strings("effects")).joined(separator: ", "), self["execution"]?.text("url") ?? ""]
+        var title = fieldName
+        let provider = text("connection")
+        if MailOAuthProvider(rawValue:provider) != nil || ComponentMailProfile(rawValue:provider)?.sending == false {
+            if fieldID == "refresh", MailWidgetCounter.isService(self,provider:provider,action:"refresh",caller:"automation") {
+                title = ComponentMailProfile.permissionLabel("mail.sync",sending:false)
+            } else if let counter = MailWidgetCounter(rawValue:fieldID),
+                      MailWidgetCounter.isService(self,provider:provider,action:"read",caller:"widget") {
+                title = counter.label
+            }
+        }
+        return [title, ComponentImpact.labels(strings("effects")).joined(separator: ", "), self["execution"]?.text("url") ?? ""]
             .filter { !$0.isEmpty }.joined(separator: " · ")
     }
 }

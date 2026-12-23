@@ -170,3 +170,27 @@ extension ComponentMailWidgetTests {
         #expect(requests.last?["operation"] == .string("pending") && requests.last?["binding"] == .string("widget"))
     }
 }
+
+extension ComponentMailWidgetTests {
+    @Test func scheduleShowsOnlyApprovedCountsAndGrantsNoModelActions() throws {
+        let link = try json(#"""
+        {"id":"first","kind":"connector","entry":"fastmail","installation":"install","enabled":true,
+         "version":2,"connection":"a","operations":["refresh","pending","today","important"]}
+        """#)
+        let account = try json(#"""
+        {"id":"a","installation":"install","entry":"fastmail","declaration":"fastmail","origin":"https://api.fastmail.com",
+         "method":"oauth","name":"Studio","scopes":["mail.list","mail.sync","mail.pending","mail.today"]}
+        """#)
+        let disclosure = BackgroundReadDisclosure.scope(link,account:account,input:.object([:]))
+        #expect(disclosure.contains(Counter.pending.label))
+        #expect(disclosure.contains(Counter.today.label + " · " + TimeZone.current.identifier))
+        #expect(!disclosure.contains(Counter.important.label))
+        let narrowed = link.updating("operations",.array([.string("refresh")]))
+        #expect(!BackgroundReadDisclosure.scope(narrowed,account:account,input:.object([:])).contains(Counter.pending.label))
+        let operations: Set<String> = ["find","extract","refresh","important","pending","today"]
+        let scopes = account.strings("scopes")
+        #expect(InboxAccount.authorized(operations,scopes:scopes) == ["refresh","pending","today"])
+        #expect(!InboxAccount.authorized(operations,scopes:scopes + ["mail.agent"]).contains("find"))
+        #expect(InboxAccount.authorized(operations,scopes:scopes + ["mail.agent","mail.local"]).contains("find"))
+    }
+}
