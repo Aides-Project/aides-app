@@ -127,6 +127,7 @@ extension ServerState: WorkspaceRows {
         }
         guard externalCatalog == nil else { throw StorageError("Missing component catalog.") }
         guard !components.datasets.values.contains(where: { $0.externalRecords != nil }) else { throw StorageError("Missing dataset row.") }
+        try validateAccounts()
         try validateReviewCalls()
         try validateRuns()
         var consumed: [UUID: Int] = [:]
