@@ -406,8 +406,28 @@ struct ComponentUpdateTests {
         let initial = try await f.gateway.manage(query, device: f.device.id, service: f.service, distribution: source)
         let entries = try #require(initial["entries"]?.list)
         try #require(!entries.isEmpty)
+        // The signed index alone cannot detect omissions. Compare with an
+        // independent build lock when exercising a release or local batch.
+        if let path = ProcessInfo.processInfo.environment["AIDES_REGISTRY_LOCK"] {
+            let lock = try JSONDecoder().decode(CJ.self, from: Data(contentsOf: URL(fileURLWithPath: path)))
+            let packages = try #require(lock["packages"]?.objectValue)
+            let artifacts = try #require(lock["artifacts"]?.objectValue)
+            let ids = Set(try entries.map { try $0.field("id") })
+            try #require(ids == Set(packages.keys) && ids == Set(artifacts.keys))
+            for entry in entries {
+                let id = try entry.field("id")
+                #expect(entry["commit"] == packages[id], "Different source for \(id)")
+                #expect(entry["version"] == artifacts[id]?["version"], "Different version for \(id)")
+                #expect(entry["digest"] == artifacts[id]?["digest"], "Different archive for \(id)")
+            }
+        }
+        let legacy = try await f.gateway.manage(.object(["action":.string("index")]), device: f.device.id,
+                                                service: f.service, distribution: source)
         for item in entries {
             let id = try #require(item["id"]?.text)
+            let needsHost = item["capabilities"]?.list.contains { $0["adapter"] == .string("host") } == true
+            let expected = needsHost ? "incompatible" : "installable"
+            #expect(legacy["selections"]?[id]?["status"] == .string(expected), "Legacy client: \(id)")
             let index = try await f.gateway.manage(query, device: f.device.id, service: f.service, distribution: source)
             #expect(index["cached"] == .bool(false))
             let entry = try #require(index["entries"]?.list.first { $0["id"] == .string(id) })
@@ -448,8 +468,14 @@ extension ComponentUpdateTests {
                 try await f.gateway.manage(.object(payload),device:f.device.id,service:f.service,distribution:distribution)
             }
             func index() async throws -> CJ { try await manage(["action":.string("index"),"hostCapabilities":HostCapability.advertisement]) }
-            let entries = try #require(try await index()["entries"]?.list)
+            let current = try await index()
+            try #require(current["cached"] == .bool(false))
+            let entries = try #require(current["entries"]?.list)
             try #require(!entries.isEmpty)
+            if stage == "patch" {
+                let ids = Set(try entries.map { try $0.field("id") })
+                try #require(ids == Set(prior.keys))
+            }
             for entry in entries {
                 let id = try entry.field("id")
                 func install(_ expected:String) async throws -> InstalledComponent {
@@ -482,7 +508,10 @@ extension ComponentUpdateTests {
                 }
                 print("Verified",stage,id,item.manifest.version)
             }
-            #expect(await f.service.store.snapshot().installed?.count == entries.count)
+            let state = await f.service.store.snapshot()
+            #expect(state.installed?.count == entries.count)
+            #expect(Set(state.componentMembership[f.area.id] ?? []) == Set(prior.values))
+            #expect(state.bindings?.isEmpty != false && state.components.connections.isEmpty)
         }
         for key in prior.values { try await f.perform("uninstall",["installation":.string(key)]) }
         #expect(await f.service.store.snapshot().installed?.isEmpty != false)
