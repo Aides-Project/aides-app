@@ -88,7 +88,14 @@ struct PagesPlan: Sendable {
             guard scope == .placeholder || tag == nil, scope != .body || index == 1,
                   let text = try string("text", 65536, required: true, multiline: true)
             else { throw AppleFailure.invalid }
-            action = try .replace(scope, index, tag: tag, find: string("find", 4096, multiline: true), text: text)
+            // A blank or omitted match cannot implicitly turn a partial edit
+            // into a rewrite. The separate whole-object action must opt in.
+            let find = try string("find", 4096, multiline: true)
+            if values["whole"] != nil {
+                consumed.insert("whole")
+                guard values["whole"] == .bool(true), values["find"] == nil else { throw AppleFailure.invalid }
+            } else if find == nil { throw AppleFailure.invalid }
+            action = .replace(scope, index, tag: tag, find: find, text: text)
         case "paragraph":
             guard let text = try string("text", 8192, required: true),
                   text.rangeOfCharacter(from: .newlines) == nil else { throw AppleFailure.invalid }
