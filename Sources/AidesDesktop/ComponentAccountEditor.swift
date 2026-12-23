@@ -4,7 +4,7 @@ import AppKit
 
 extension ComponentJSON {
     var accountDetail: String {
-        let title = ComponentMailProfile.account(self)?.title ?? ComponentStorageProfile.account(self)?.title
+        let title = NotionConnection.matches(self) ? "Notion" : ComponentMailProfile.account(self)?.title ?? ComponentStorageProfile.account(self)?.title
         let service = title.map { [$0] } ?? [text("origin"), text("declaration")]
         return (service + [strings("scopes").joined(separator:", ")])
             .filter { !$0.isEmpty }.joined(separator:" · ")
@@ -54,6 +54,18 @@ struct ComponentAccountDraft {
 
     func fields(installation:String,entry:String,choices:[ComponentJSON],replacing:ComponentJSON?,
                 allowedOAuthScopes: [String] = []) -> [String:ComponentJSON]? {
+        if entry == NotionConnection.declaration || declaration == NotionConnection.declaration ||
+            replacing?.text("declaration") == NotionConnection.declaration {
+            guard NotionConnection.matches(entry: entry, choices: choices),
+                  method == "token", endpoint.isEmpty, !privateNetwork, NotionConnection.allows(scopes)
+            else { return nil }
+            if let replacing {
+                guard NotionConnection.matches(replacing) else { return nil }
+            } else {
+                guard declaration == NotionConnection.declaration, NotionConnection.validID(subject.trimmed)
+                else { return nil }
+            }
+        }
         var payload = [String:ComponentJSON]()
         if let replacing {
             guard replacing.text("installation") == installation, replacing.text("entry") == entry,
@@ -136,9 +148,14 @@ struct ComponentAccountEditor: View {
         if let replacing { return ComponentStorageProfile.account(replacing) }
         return ComponentStorageProfile.connector(entry:entry.fieldID,choices:choices)
     }
+    private var notion: Bool {
+        NotionConnection.matches(entry: entry.fieldID, choices: choices) &&
+            (replacing.map(NotionConnection.matches) ?? true)
+    }
+    private var validSecret: Bool { notion ? NotionConnection.validToken(secret) : !secret.isEmpty }
     private var dirty: Bool {
         !secret.isEmpty || !draft.name.isEmpty || !draft.origin.isEmpty || !draft.subject.isEmpty ||
-            !draft.endpoint.isEmpty || !draft.mailServer.host.isEmpty || draft.limited || draft.scopeText != (replacing?.strings("scopes").joined(separator:", ") ?? storage?.required ?? "")
+            !draft.endpoint.isEmpty || !draft.mailServer.host.isEmpty || draft.limited || draft.scopeText != (replacing?.strings("scopes").joined(separator:", ") ?? storage?.required ?? (notion ? NotionConnection.required : ""))
     }
     private var oauthMail: MailOAuthProvider? {
         MailOAuthProvider.connector(entry:entry.fieldID,choices:choices)
@@ -162,6 +179,9 @@ struct ComponentAccountEditor: View {
             Form {
                 if let mail {
                     ComponentMailForm(profile:mail,replacing:replacing,draft:$draft,secret:$secret,offered:offered)
+                    expiration
+                } else if notion {
+                    ComponentNotionAccount(replacing: replacing, draft: $draft, secret: $secret)
                     expiration
                 } else if let storage {
                     ComponentStorageForm(profile:storage,replacing:replacing,oauthScopes:oauthScopes,draft:$draft,secret:$secret)
@@ -188,7 +208,7 @@ struct ComponentAccountEditor: View {
                         .disabled(client.busy || signIn != nil || !workspace.isLocalMode || fields == nil)
                 } else {
                     Button(replacing == nil ? L10n.text("Connect") : L10n.text("Replace credential")) { connect() }
-                        .disabled(client.busy || !workspace.isLocalMode || secret.isEmpty || fields == nil)
+                        .disabled(client.busy || !workspace.isLocalMode || !validSecret || fields == nil)
                 }
             }
         }.padding(20).frame(width:540,height:choices.isEmpty && replacing == nil ? 395 : (replacing == nil ? 605 : 555))
@@ -204,7 +224,9 @@ struct ComponentAccountEditor: View {
             } else if choices.count == 1 && draft.declaration.isEmpty {
                 draft.declaration = choices[0].fieldID
                 if oauthMail != nil { draft.method = "oauth" }
-                if let storage {
+                if notion {
+                    draft.scopeText = NotionConnection.required
+                } else if let storage {
                     draft.method = storage.method
                     draft.scopeText = storage.required
                 } else if let mail {
@@ -214,7 +236,7 @@ struct ComponentAccountEditor: View {
             }
         }
         .task {
-            guard mail == nil, storage != .webdav, replacing == nil, !choices.isEmpty, workspace.isLocalMode,
+            guard !notion, mail == nil, storage != .webdav, replacing == nil, !choices.isEmpty, workspace.isLocalMode,
                   (try? workspace.authenticated().endpoint.isLoopback) == true, let id = client.catalog?["workspaceID"]
             else { return }
             profiles = (try? await client.request("oauthProfiles",["workspaceID":id]).items("profiles")) ?? []
@@ -341,7 +363,7 @@ struct ComponentAccountEditor: View {
             defer { secret = "" }
             do {
                 guard workspace.isLocalMode, try workspace.authenticated().endpoint.isLoopback else { throw ServerError.insecureAddress }
-                guard var payload = fields, client.installations.contains(item),
+                guard validSecret, var payload = fields, client.installations.contains(item),
                       replacing.map(client.connections.contains) ?? true else { throw ServerError.invalidResponse }
                 if !choices.isEmpty || replacing != nil { payload["workspaceID"] = client.catalog?["workspaceID"] }
                 payload["secret"] = .string(secret)

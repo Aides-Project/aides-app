@@ -1,0 +1,12 @@
+{
+  "Read selected Notion content": "读取所选 Notion 内容",
+  "Create pages and records or append blocks": "创建页面和记录，或追加内容块",
+  "Edit individual blocks and record properties": "编辑单个内容块和记录属性",
+  "Notion internal connection": "Notion 内部连接",
+  "Use a dedicated internal connection. In Notion, share only the page or database you need with it.": "请使用独立的内部连接。在 Notion 中，只向此连接共享所需的页面或数据库。",
+  "Notion workspace ID": "Notion 工作区 ID",
+  "Use lowercase UUIDs with hyphens. The host checks the workspace when you use the connection.": "请输入带连字符的小写 UUID。使用连接时，主机会核对工作区。",
+  "Internal connection token": "内部连接令牌",
+  "Check the token for spaces or extra characters.": "请检查令牌是否含有空格或多余字符。",
+  "Select one page or data source and its operations separately in each Area.": "请在每个领域中单独选择一个页面或数据源，并指定允许的操作。"
+}
