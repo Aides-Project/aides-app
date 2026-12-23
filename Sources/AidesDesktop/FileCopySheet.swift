@@ -343,7 +343,7 @@ enum FileCopyMessage {
         case .conflict: L10n.text("A name or version conflict stopped the copy. Refresh both locations or choose another name.")
         case .expired: L10n.text("The selection expired or changed. Review the resource and choose again.")
         case .denied: L10n.text("Check read, transfer and write access for both locations.")
-        case .offline: L10n.text("Reconnect the selected device to copy files.")
+        case .offline: L10n.text("Check the selected device or service connection before copying.")
         case .locked: L10n.text("Unlock the selected Mac and try again.")
         case .unavailable: L10n.text("This location cannot copy files right now.")
         case .limit: L10n.text("Check free space and the 192 KiB copy limit.")
