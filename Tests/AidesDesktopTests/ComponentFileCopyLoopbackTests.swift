@@ -89,7 +89,7 @@ import Testing
                 installation:try #require(installation.stringValue),area:area,entry:"files",binding:nil)
             try JSONEncoder().encode(grant).write(to:grants.appending(path:token.uuidString+".file-grant"))
             var tokens: [String:JSON] = ["source":.string(token.uuidString)]
-            var operations = ["files","receive"]
+            var operations = ["files","receive","preview"]
             if actions.contains("transfer") {
                 let outputToken = UUID()
                 let writable = ComponentFileGrant(pin:try ComponentFilePin.choose(copies,directory:true),actions:["create"],
@@ -136,9 +136,42 @@ import Testing
         let restricted = try await bind(["list","read"])
         do { _ = try await prepare(restricted); Issue.record("No transfer grant") }
         catch ServerError.response(403,_) {}
+        // The aggregate page uses this customer's existing View grant. A
+        // filename search and preview must not grant a copy or a script read.
+        #expect(view.filesPage(restricted) == .organizer)
+        let scope = LocationScope(workspace:workspace,area:area,project:nil)
+        let browser = FileLocationSession(scope:scope,client:view,device:device,connected:{true}) { request in
+            try await remote.post(["file-locations"],body:request)
+        }
+        let note = source.appending(path:"Résumé-报告.txt")
+        try Data("Synthetic note".utf8).write(to:note,options:.withoutOverwriting)
+        browser.reload()
+        await browser.task?.value
+        let rootRow = try #require(browser.locations.first)
+        #expect(!rootRow.actions.contains(.read))
+        browser.open(rootRow)
+        await browser.task?.value
+        browser.search = "resume"
+        browser.browse()
+        await browser.task?.value
+        let report = try #require(browser.directory?.items.first)
+        #expect(browser.directory?.items.count == 1 && report.name == note.lastPathComponent)
+        #expect(!FileCopyPlan.supports(report))
+        browser.select(report)
+        browser.perform(.preview)
+        await browser.task?.value
+        guard case let .text(content) = browser.preview?.content else {
+            Issue.record("Authorized preview missing")
+            return
+        }
+        #expect(content == "Synthetic note")
         for binding in admin.bindings.sorted(by:{ $0.text("kind") > $1.text("kind") }) {
             _ = try await edit("remove",["binding":.string(binding.fieldID)])
         }
+        await browser.revalidate()
+        #expect(browser.locations.isEmpty && browser.directory == nil)
+        #expect(browser.selected == nil && browser.preview == nil)
+        try FileManager.default.removeItem(at:note)
         let binding = try await bind(["list","read","transfer"])
         // A second paired client reviews an explicit copy using the shipped
         // Files connector. Neither client supplies bytes or a trusted path.

@@ -36,6 +36,15 @@ struct AreaDashboard: View {
                 Text(verbatim:client.entryTitle(page)).desktopUIFont(.title2,weight:.semibold)
                 AccountAccessNotice(workspace:workspace,issue:issue)
             } else if case let .component(id) = selection,
+                      let selected = client.pages("view").first(where: { $0.fieldID == id }),
+                      let page = client.filesPage(selected) {
+                FileLocationsPanel(workspace:workspace,client:client,binding:selected,page:page,
+                                   configure:{ show(.areaSettings) }) {
+                    ScrollViewReader { proxy in
+                        ScrollView { panel(selected,scroll:proxy) }
+                    }
+                }.id(client.epoch.uuidString + id)
+            } else if case let .component(id) = selection,
                       let selected = client.pages("view").first(where: { $0.fieldID == id }) {
                 ScrollViewReader { proxy in
                     ScrollView {
