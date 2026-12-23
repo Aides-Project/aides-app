@@ -1,0 +1,18 @@
+{
+  "Credential available on the workspace host.": "工作区主机上有可用凭据。",
+  "This credential has expired.": "此凭据已过期。",
+  "Credential unavailable. Check the service registration or reconnect the account.": "凭据不可用。请检查服务登记状态或重新连接账户。",
+  "Connection test passed.": "连接测试通过。",
+  "The service rejected this credential.": "服务拒绝了此凭据。",
+  "Connection test failed. Check the service and the host’s network connection.": "连接测试失败。请检查服务状态和主机的网络连接。",
+  "Testing is unavailable for this service or credential.": "此服务或凭据当前无法测试。",
+  "Could not check account access. Reload to confirm the workspace and permissions.": "无法检查账户访问权限。请重新载入以确认工作区和权限。",
+  "Update the App Server to test connections and replace credentials from any paired device.": "请更新 App Server，以便在任意配对设备上测试连接和更换凭据。",
+  "The workspace disconnected this account. Revocation was not confirmed. Revoke access with the provider.": "工作区已断开此账户。服务商尚未确认撤销，请到服务商处撤销访问权限。",
+  "Disconnect was not confirmed. Reload to check the account before trying again.": "未能确认是否已断开。请先重新载入并核对账户状态，再决定是否重试。",
+  "Managing from [[1]]. Credentials stay on [[2]].": "发起设备为 [[1]]。凭据由 [[2]] 保管。",
+  "The host will contact this service to test the credential without changing your data.": "测试时，主机将联系此服务核验凭据，不更改你的数据。",
+  "Test connection": "测试连接",
+  "Replacing this token stops the old connection and its automations in every Area. Bind the new connection and review permissions before resuming.": "更换令牌将停用所有领域中的旧连接及相关自动化。恢复前请绑定新连接并核对权限。",
+  "Replacement was not confirmed. Reload to check the account before trying again.": "未能确认是否已更换。请先重新载入并核对账户状态，再决定是否重试。"
+}
