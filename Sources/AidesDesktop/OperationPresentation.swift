@@ -114,6 +114,8 @@ struct OperationReview {
             // the validated summary. Never translate user-supplied text.
             let localized = notice.components(separatedBy:"\n").map { line -> String in
                 switch line {
+                case "Aides cannot verify this shortcut’s steps or destinations. It may send data externally or change files. Review its current steps before approving this run.":
+                    L10n.text("Aides cannot verify this shortcut’s steps or destinations. It may send data externally or change files. Review its current steps before approving this run.")
                 case "This occurrence only": L10n.text("This occurrence only")
                 case "This occurrence and all following occurrences": L10n.text("This occurrence and all following occurrences")
                 case "Changes may sync to other devices and notify people who share the calendar.":

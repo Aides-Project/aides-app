@@ -179,6 +179,9 @@ struct AppleHost: Sendable {
 
     static func impact(_ route: AppleRoute, input: CJ) -> String? {
         guard route.requiresApproval else { return nil }
+        if route.profile == "apple.shortcuts", route.operation == "run" {
+            return "Aides cannot verify this shortcut’s steps or destinations. It may send data externally or change files. Review its current steps before approving this run."
+        }
         if route.profile == "apple.reminders" {
             let warning = "Apple Reminders handles alerts. Changes may sync to other devices and be visible to anyone sharing the list."
             switch route.operation {
