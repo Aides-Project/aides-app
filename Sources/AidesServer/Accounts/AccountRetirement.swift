@@ -95,12 +95,15 @@ extension ServerState {
     }
 
     mutating func commitRetirement(_ plan: AccountRetirement, scope: RetirementScope, id: UUID,
-                                   vault: HostAccountVault) throws -> [RetiredOAuthGrant] {
+                                   vault: HostAccountVault) throws -> ([RetiredOAuthGrant], Set<UUID>) {
         try editContext(scope.revision, device:scope.device)
         var grants: [RetiredOAuthGrant] = []
         var receipt = RetirementReceipt(id:id, scopeDigest:try TaskBasis.fingerprint(scope),
             revision:scope.revision, removing:scope.removing, pending:[], results:[])
         let ids = Set(plan.ids)
+        // Fence stale pages, running writes and pending agent decisions before
+        // recording the page versions eligible for later, explicit recovery.
+        let revoked = try stopConnectionWork(ids)
         if !scope.removing {
             for key in plan.ids where components.connections[key] != nil {
                 try captureAccountRecovery(key)
@@ -143,7 +146,7 @@ extension ServerState {
         // Also invalidate pending browser selections of this identity.
         accounts.identities[scope.identity]?.generation = UUID()
         try saveRetirement(receipt)
-        return grants
+        return (grants, revoked)
     }
 
     /// Always after publication. A failed transaction can leave a pending
