@@ -7,6 +7,21 @@ extension ResolvedFileLocation {
         return provider == .apple ? item.object : item.directory
     }
 
+    /// Older attachment pickers expose a resource-only schema. Do not add
+    /// unsupported paging fields or replay the first page as a continuation.
+    static func hostListing(schema: CJ?, resource: String, offset: Int) throws -> CJ {
+        let fields = schema?["properties"]
+        let open = schema?["additionalProperties"] == .bool(true)
+        var input = [String:CJ]()
+        if fields?["resource"] != nil { input["resource"] = .string(resource) }
+        if fields?["limit"] != nil || open {
+            input["limit"] = .int(min(100,fields?["limit"]?["maximum"]?.intValue ?? 100))
+        }
+        if fields?["offset"] != nil || open { input["offset"] = .int(offset) }
+        else if offset != 0 { throw ComponentAdapterError.invalid }
+        return .object(input)
+    }
+
     func browseInput(_ request: FileLocationRequest) throws -> CJ {
         guard item == nil || item?.actions.contains(.browse) == true,
               let operation = operations[.browse] else { throw ComponentAdapterError.denied }
@@ -15,8 +30,7 @@ extension ResolvedFileLocation {
         switch provider {
         case .host:
             guard item == nil else { throw ComponentAdapterError.denied }
-            values = ["limit":.int(min(100,fields?["limit"]?["maximum"]?.intValue ?? 100)), "offset":.int(request.offset)]
-            if fields?["resource"] != nil { values["resource"] = .string(resource) }
+            return try Self.hostListing(schema:operation.definition["input"], resource:resource, offset:request.offset)
         case .apple:
             values = ["folder":.string(directory), "offset":.int(request.offset), "limit":.int(100), "query":.string(request.query)]
         case .webdav:
@@ -122,6 +136,11 @@ enum FileLocationProjection {
             guard (1...10000).contains(next), next > request.offset, !rows.isEmpty || status == .partial else { throw ComponentAdapterError.limit }
         } else if output["more"] == .bool(true) || output["next"] != nil { throw ComponentAdapterError.invalid }
         var values = [ResolvedLocationItem](), partial = status == .partial
+        if next != nil, resolved.provider == .host, let schema = resolved.operations[.browse]?.definition["input"],
+           schema["properties"]?["offset"] == nil, schema["additionalProperties"] != .bool(true) {
+            next = nil
+            partial = true
+        }
         var seen = Set<String>()
         for row in rows {
             try Task.checkCancellation()

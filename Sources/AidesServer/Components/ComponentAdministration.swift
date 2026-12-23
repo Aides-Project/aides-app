@@ -200,7 +200,7 @@ extension ServerState {
                         "workspaceID":workspaceID.map(CJ.id) ?? .null, "memberships":.bool(true),"backgroundUpdates":.bool(true),
                         "areaEnabled":.bool(area.map(componentsEnabled) ?? true),
                         "revision":.int(contextRevision ?? 0),"installations":.array(packages),"bindings":.array(rows),
-                        "selectionHandoffs":.bool(true),
+                        "selectionHandoffs":.bool(true),"fileLocationPicker":.int(1),
                         "widgetRevision":.int(components.widgetRevision ?? 0),"activity":.bool(true),
                         "datasets":.array(sets),"connections":.array(connections),
                         "unavailablePages":.array(unavailable),
