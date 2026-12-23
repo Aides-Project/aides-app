@@ -1,0 +1,61 @@
+import AidesCore
+import Foundation
+
+/// The epoch records *continuous* authorization semantics. Restoring earlier
+/// endpoint data in a later trusted revision never restores an old grant.
+struct OAuthStandardService: Sendable {
+    let profile: OAuthServiceProfile
+    let epoch: Int
+    let workspace: UUID
+    let installation: UUID
+
+    func matches(_ other: Self) -> Bool {
+        workspace == other.workspace && installation == other.installation &&
+        epoch == other.epoch && profile.semanticDigest == other.profile.semanticDigest
+    }
+
+    func validate(_ account: HostAccount) throws {
+        guard account.workspace == workspace, account.installation == installation,
+              account.entry == profile.entry, account.scopes == [profile.read.scope]
+        else { throw ComponentAdapterError.denied }
+    }
+
+    func identity(_ proof: OAuthProof) async throws -> String {
+        let endpoint = try ServiceEndpoint(official:profile.origin + profile.identityPath)
+        let response = try await proof.transport.send(endpoint,url:endpoint.url(),method:"GET",
+            headers:["Authorization":"Bearer " + proof.access,"Accept":"application/json"],
+            limit:65_536,timeout:15,beforeWrite:proof.check)
+        guard response.status == 200, Self.isJSON(response),
+              let body = try? ComponentJSONDocument.decode(response.body,path:"identity",maxDepth:16),
+              body["error"] == nil, let subject = body[profile.identityField]?.stringValue,
+              (try? HostAccount.validate(subject,limit:512)) != nil,
+              ![proof.access,proof.response["refresh_token"]?.stringValue,proof.response["id_token"]?.stringValue]
+                .compactMap({ $0 }).contains(where:{ !$0.isEmpty && subject.contains($0) })
+        else { throw ComponentAdapterError.denied }
+        return subject
+    }
+
+    static func isJSON(_ response: ServiceResponse) -> Bool {
+        response.headers["content-type"]?.lowercased().split(separator:";").first == "application/json" &&
+            String(data:response.body,encoding:.utf8) != nil
+    }
+}
+
+extension OAuthProvider {
+    static func standardAdapter(_ profile: OAuthServiceProfile, epoch: Int, workspace: UUID,
+                                installation: UUID) throws -> OAuthProvider {
+        guard profile.isActive, (1...profile.revision).contains(epoch),
+              let scope = profile.scopes[profile.read.scope]
+        else { throw ComponentAdapterError.denied }
+        let service = OAuthStandardService(profile:profile,epoch:epoch,workspace:workspace,installation:installation)
+        return try OAuthProvider(id:profile.id,origin:profile.origin,declaration:profile.declaration,
+            authorize:profile.authorizationURL,token:profile.tokenURL,revoke:profile.revocationURL,
+            issuer:profile.issuer,client:.registered(profile.clientID),scopes:[profile.read.scope],service:service,
+            requested:{ _ in [scope] },
+            granted:{ response,_ in
+                guard response["scope"] == .string(scope), response["refresh_token"]?.stringValue != nil
+                else { throw ComponentAdapterError.denied }
+                return [scope]
+            },verify:service.identity)
+    }
+}
