@@ -175,6 +175,30 @@ struct OAuthIdentityChoiceTests {
         }
     }
 
+    @Test func managedPauseRetiresLoginAndRecoveryWithoutReplayingAfterResume() async throws {
+        try await fixture { x in
+            let initial = try await x.request("oauthPoll",x.begin("outlook"))
+            let mail = try initial.identifier("connection")
+            let before = await x.f.service.store.snapshot()
+            let school = try #require(before.accounts.links[mail]?.account)
+            let attempt = try await x.begin("onedrive",identity:school)
+            let recovery = try await x.begin("outlook",recovery:mail,local:true)
+            let action: [String:CJ] = ["workspaceID":.id(x.workspace), "account":.id(school)]
+            _ = try await x.f.manage("pauseAccount",action.merging(["paused":.bool(true)]) { _,new in new },as:x.f.remote.id)
+            #expect(try await x.options().isEmpty)
+            await #expect(throws:(any Error).self) { try await x.begin("onedrive",identity:school) }
+            _ = try await x.f.manage("pauseAccount",action.merging(["paused":.bool(false)]) { _,new in new })
+            await #expect(throws:(any Error).self) { try await x.request("oauthPoll",attempt) }
+            await #expect(throws:(any Error).self) { try await x.request("oauthPoll",recovery,local:true) }
+            let resumed = await x.f.service.store.snapshot()
+            #expect(resumed.components.connections == before.components.connections)
+            #expect(resumed.accountState(mail) == .active)
+            let fresh = try await x.request("oauthPoll",x.begin("onedrive",identity:school))
+            let drive = try fresh.identifier("connection")
+            #expect(await x.f.service.store.snapshot().accounts.links[drive]?.account == school)
+        }
+    }
+
     @Test func oldClientsNeverMergeByNameOrBypassAnAccountPause() async throws {
         try await fixture { x in
             _ = try await x.f.connect(["name":.string("Same label"),"subject":.string(OneDriveTests.subject)])
