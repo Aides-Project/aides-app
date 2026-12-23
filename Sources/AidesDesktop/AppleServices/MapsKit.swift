@@ -11,6 +11,7 @@ protocol AppleMapProvider {
     var locationAccess: AppleAccess { get }
     var locationEligible: Bool { get }
     var canOpen: Bool { get }
+    func preparePrompt() async throws
     func start(_ action: AppleMapAction, finish: @escaping AppleMapCompletion) -> AppleMapCancellation
 }
 
@@ -27,6 +28,18 @@ struct AppleMapKit: AppleMapProvider {
     var locationAccess: AppleAccess {
         guard locationEligible else { return .unavailable }
         return Self.access(CLLocationManager().authorizationStatus)
+    }
+
+    // A paired selection may arrive while another app is in front on
+    // this Mac. Core Location requires an active GUI to present the prompt.
+    func preparePrompt() async throws {
+        guard let app = NSApp else { throw AppleFailure.headless }
+        if !app.isActive { app.activate() }
+        for _ in 0..<20 {
+            if app.isActive { return }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        throw AppleFailure.unavailable
     }
 
     static func access(_ status: CLAuthorizationStatus) -> AppleAccess {
