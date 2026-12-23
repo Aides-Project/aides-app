@@ -117,7 +117,9 @@ struct CloudProviderSettings: View {
                 workspace.cloudError = nil
                 dialog = .add
             }
+            .disabled(workspace.cloudSession == nil)
         }
+        .onChange(of: workspace.cloudSession) { removal = nil }
         .confirmationDialog(
             L10n.text("Remove cloud connection?"),
             isPresented: Binding(get: { removal != nil }, set: { if !$0 { removal = nil } }),
@@ -272,8 +274,9 @@ struct CloudProviderModal: View {
 
     var body: some View {
         ModelsModalCard(preferredHeight: { cardWidth in
-            let initialChooserHeight: CGFloat = cardWidth < 518 || typography.uiSize > 16 ? 450 : 365
-            return dialog.replacing ? 435 : (provider == nil ? initialChooserHeight : 515)
+            let needsRoom = cardWidth < 518 || typography.uiSize > 16
+            if dialog.replacing { return needsRoom ? 535 : 390 }
+            return provider == nil ? (needsRoom ? 450 : 365) : 515
         }, dismiss: close) {
             VStack(spacing: 0) {
                 header
@@ -283,12 +286,12 @@ struct CloudProviderModal: View {
                         if dialog.replacing, let provider {
                             HStack(spacing: 9) {
                                 CloudSeriesLogo(provider: provider)
-                                CloudSeriesTitle(provider: provider, prominence: .headline)
+                                Text(provider.displayLabel).desktopUIFont(.headline, weight: .semibold)
                             }
                         } else {
                             providerPicker.disabled(signInStarted)
                         }
-                        if let provider {
+                        if let provider, !dialog.replacing || method == .chatGPTSubscription {
                             methodPicker(for: provider).disabled(signInStarted)
                         }
                         if let method {
@@ -445,8 +448,9 @@ struct CloudProviderModal: View {
                     Text(L10n.text("Finish signing in in your browser. Aides will return to the provider list when sign-in succeeds."))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
-                } else if !workspace.isPreview {
-                    Text(L10n.text("Sign in using the browser on this Mac. Enable the connection separately to use its models."))
+                } else {
+                    Text(dialog.replacing ? L10n.text("Sign in using the browser on this Mac.") :
+                            L10n.text("Sign in using the browser on this Mac. Enable the connection separately to use its models."))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
