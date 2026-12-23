@@ -106,6 +106,10 @@ package struct ComponentMessages: Sendable {
     /// Only fixed host enums are translated. Provider data and resource
     /// identities must never be interpreted as translation keys.
     package static func driveLabels(_ profile: String) -> [String:[String]] {
+        if profile == "webdav" {
+            return ["status":["ok","empty","partial","restricted","rateLimited","unavailable","verified",
+                              "pending","unknown","offline","unsupported"], "kind":["file","folder","error"]]
+        }
         guard profile == "googledrive" || profile == "onedrive" else { return [:] }
         return ["status":["ok","empty","partial","restricted","rateLimited","unavailable","verified","pending","unknown"],
                 "kind":["external","managed","staged","directory"], "downloadable":["true","false"],
@@ -173,15 +177,16 @@ package struct ComponentMessages: Sendable {
                 if widgetLinks.contains(id), let route = AppleRoute.resolve(op, caller: "widget") {
                     panelLabels.formUnion(route.panelLabels(for: "widget"))
                 }
-                guard viewLinks.contains(id) else { continue }
                 if let execution = op["execution"], execution["adapter"] == .string("host"),
                    execution["capability"] == .string("service"), let profile = execution["profile"]?["id"]?.stringValue,
-                   op["availability"]?.arrayValue?.contains(.string("view")) == true {
+                   let callers = op["availability"]?.arrayValue,
+                   (viewLinks.contains(id) && callers.contains(.string("view"))) ||
+                   (profile == "webdav" && widgetLinks.contains(id) && callers.contains(.string("widget"))) {
                     for (key,values) in Self.driveLabels(profile) {
                         panelLabels.formUnion(values.map { "ui." + key + "." + $0 })
                     }
                 }
-                guard let route = AppleRoute.resolve(op, caller: "view") else { continue }
+                guard viewLinks.contains(id), let route = AppleRoute.resolve(op, caller: "view") else { continue }
                 panelLabels.formUnion(route.panelLabels(for: "view"))
                 if route.operation == "templates" {
                     labels += ["ui.template_default","ui.template_clear","ui.template_next"]

@@ -44,3 +44,26 @@ struct NativeFieldLabelContractTests {
         _ = try ComponentMessages.preflight(files("ui.kind.number",profile:"apple.numbers",operation:"create"))
     }
 }
+
+extension NativeFieldLabelContractTests {
+    @Test func webDAVLabelsAreOptionalAndScopedToLinkedCallers() throws {
+        func validate(_ key: String, caller: String, linked: Bool = true) throws {
+            let manifest: [String:Any] = [
+                "minAidesVersion":"0.8.1","connectors":[["id":"custom","entry":"connector/custom.json"]],
+                "widgets":[["entry":"widgets/demo.json","requires":linked ? ["connector:custom"] : []]]
+            ]
+            let op: [String:Any] = ["id":"snapshot","availability":[caller],"execution":[
+                "adapter":"host","version":1,"capability":"service","action":"read","profile":["id":"webdav"]]]
+            let page: [String:Any] = ["presentationVersion":4,"title":"Demo","layout":[["type":"text","text":"Demo"]]]
+            let input: [String:Any] = ["component.json":manifest,"connector/custom.json":["operations":[op]],
+                                       "widgets/demo.json":page,"locales/en.json":[key:"{value}"]]
+            _ = try ComponentMessages.preflight(input.mapValues { try JSONSerialization.data(withJSONObject:$0) })
+        }
+        for key in ["ui.status.offline","ui.kind.folder","ui.kind.error","ui.status.pending"] {
+            #expect(throws:(any Error).self) { try validate(key,caller:"widget") }
+            try validate(key,caller:"view")
+            try validate(key,caller:"widget",linked:false)
+        }
+        try validate("ui.kind.private",caller:"widget")
+    }
+}
