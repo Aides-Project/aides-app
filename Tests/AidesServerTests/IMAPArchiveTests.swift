@@ -8,7 +8,7 @@ import Testing
 /// Optional integration with the separately versioned Email archive. Only
 /// replace the network transport with the test CA and TLS loopback peer.
 struct IMAPArchiveTests {
-    static let path = ProcessInfo.processInfo.environment["AIDES_TEST_IMAP_ARCHIVE"] ?? MailAttachmentTests.path
+    static let path = MailStatisticsTests.path ?? ProcessInfo.processInfo.environment["AIDES_TEST_IMAP_ARCHIVE"] ?? MailAttachmentTests.path
 
     @Test(.enabled(if:Self.path != nil),arguments:["imap","icloud","agent","revoke"])
     func isolatedArchive(_ mode:String) async throws {
@@ -41,7 +41,8 @@ struct IMAPArchiveTests {
                 return id
             }
             let incoming = !agent && MailAttachmentTests.path != nil
-            let routes = (IMAPService.routes + (incoming ? MailAttachmentService.routes : [])).filter { $0.profile == accountType }
+            let statistics = !agent && MailStatisticsTests.path != nil
+            let routes = (IMAPService.routes + (statistics ? MailStatisticsService.routes : []) + (incoming ? MailAttachmentService.routes : [])).filter { $0.profile == accountType }
             let gateway = OperationGateway(registry:registry)
             let permissions = Set(routes.flatMap(\.scopes)).union(agent ? ["mail.cloud"]:[])
             let initial = await service.store.snapshot()
@@ -122,6 +123,10 @@ struct IMAPArchiveTests {
                 "hostCapabilities":HostCapability.advertisement,"presentationVersion":.int(4),"readOnly":.bool(true),
                 "input":.object([:])]),device:remote.id,delivery:delivery)
             #expect(snapshot["data"]?["unread"] == .int(2))
+            if statistics {
+                try await MailStatisticsTests.checkWidgets(service,registry:registry,source:source,
+                    device:remote.id,otherDevice:owner.id,delivery:delivery,rule:rule,stale:false,partial:false)
+            }
             #expect(before == peer.calls.count)
             if incoming {
                 try peer.mode("attachment")

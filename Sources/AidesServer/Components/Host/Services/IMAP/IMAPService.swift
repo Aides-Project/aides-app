@@ -220,7 +220,11 @@ struct IMAPReader: Sendable {
             return .object(fields)
         }
         return try await session.sync(queryVersion:version) { _ in
-            try await .page([.upsert("inbox",.int(client.unread(folder:"INBOX")))],next:nil,baseline:nil)
+            if let plan = try await MailStatistics.plan(session) {
+                let rows = try await client.connected { try await $0.inboxStatistics(plan) }
+                return .page(rows,next:nil,baseline:nil)
+            }
+            return try await .page([.upsert("inbox",.int(client.unread(folder:"INBOX")))],next:nil,baseline:nil)
         } project: { rows in
             guard let count = rows["inbox"] else { throw ComponentAdapterError.invalid }
             return .object(["status":.string("ok"),"unread":count,

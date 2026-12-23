@@ -131,10 +131,14 @@ struct FastmailTests {
         let service = try await AidesService(host:host)
         let owner = PairedDevice(name:"Host"), remote = PairedDevice(name:"Remote")
         let area = Area(name:"Mail",icon:.book,sortOrder:0)
+        let statistics = !compose && !incoming && revoke == nil ? MailStatisticsTests.path : nil
         let routes = FastmailService.routes + (compose ? FastmailComposeService.routes : [])
             + (incoming ? MailAttachmentService.routes.filter { $0.profile == "fastmail" } : [])
+            + (statistics == nil ? [] : MailStatisticsService.routes.filter { $0.profile == "fastmail" })
         let archive: LocalImport
-        if let path = incoming ? MailAttachmentTests.path : ProcessInfo.processInfo.environment[compose ? "AIDES_TEST_COMPOSE_ARCHIVE" : "AIDES_TEST_EMAIL_ARCHIVE"] {
+        if let statistics {
+            archive = try ComponentArchive.unpack(Data(contentsOf:URL(filePath:statistics)))
+        } else if let path = incoming ? MailAttachmentTests.path : ProcessInfo.processInfo.environment[compose ? "AIDES_TEST_COMPOSE_ARCHIVE" : "AIDES_TEST_EMAIL_ARCHIVE"] {
             archive = try ComponentArchive.unpack(Data(contentsOf:URL(filePath:path)))
         } else {
             archive = try fixture(routes, compose:compose)
@@ -347,14 +351,25 @@ struct FastmailTests {
         #expect(history.filter { $0 == "Mailbox/changes" }.count == 2)
         #expect(history.filter { $0 == "Thread/changes" }.count == 2)
         #expect(history.filter { $0 == "Email/changes" }.count == 2)
-        #expect(history.suffix(4).contains("Thread/get"))
-        #expect(!history.suffix(4).contains("Email/get"))
+        if statistics == nil {
+            #expect(history.suffix(4).contains("Thread/get"))
+            #expect(!history.suffix(4).contains("Email/get"))
+        } else {
+            #expect(history.suffix(6).contains("Thread/get"))
+            #expect(history.suffix(2) == ["Email/query","Email/get"])
+        }
         let complete = try await service.store.snapshot().components.checkpoint(rule)?.committed?.token
         #expect(complete != nil && complete != saved)
         try peer.scenario("broken")
         let failed = try await refresh()
         #expect(failed.syncIssue != nil)
         #expect(try await service.store.snapshot().components.checkpoint(rule)?.committed?.token == complete)
+        if statistics != nil {
+            let previous = try Data(contentsOf:calls)
+            try await MailStatisticsTests.checkWidgets(service,registry:registry,source:source,
+                device:remote.id,otherDevice:owner.id,delivery:delivery,rule:rule,stale:true,partial:true)
+            #expect(try Data(contentsOf:calls) == previous)
+        }
         if ProcessInfo.processInfo.environment["AIDES_TEST_EMAIL_ARCHIVE"] != nil {
             let widget = try await service.store.update { state in
                 try state.saveBinding(.object(["installation":.id(installation),"area":.id(area.id),

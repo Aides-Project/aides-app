@@ -86,6 +86,22 @@ extension OutlookMail {
         }
     }
 
+    private func statistics(_ plan: MailStatistics, inbox: String) async throws -> [SyncChange] {
+        let response = try await session.send(.get,path:["me","mailFolders",inbox,"messages"],query:[
+            .init(name:"$select",value:"id,parentFolderId,flag,isRead,receivedDateTime"),
+            .init(name:"$orderby",value:"receivedDateTime desc"), .init(name:"$top",value:"50")
+        ],headers:Self.prefer)
+        let page = try OutlookOAuth.json(response)
+        let items = try Self.rows(page,max:50).map { row -> MailStatistics.Item in
+            guard row["parentFolderId"] == .string(inbox), let read = row["isRead"]?.boolValue,
+                  let status = row["flag"]?["flagStatus"]?.stringValue,
+                  ["flagged","notFlagged","complete"].contains(status) else { throw ComponentAdapterError.conflict }
+            return try .init(starred:status == "flagged",unread:!read,
+                             received:MailStatistics.Item.timestamp(row.field("receivedDateTime")))
+        }
+        return try plan.changes(items,partial:page["@odata.nextLink"] != nil)
+    }
+
     func refresh() async throws -> CJ {
         try await session.syncWithRows(queryVersion:Self.syncVersion,mode:.snapshot) { _, committed in
             var rows = [SyncChange]()
@@ -100,6 +116,9 @@ extension OutlookMail {
             guard rows.contains(where:{ if case .upsert(let id,_) = $0 { return key == id }; return false }),
                   let count = inbox["unreadItemCount"]?.intValue, count >= 0 else { throw ComponentAdapterError.conflict }
             rows.append(.upsert("unread",.int(count)))
+            if let plan = try await MailStatistics.plan(session) {
+                rows += try await statistics(plan,inbox:Self.remote(inbox))
+            }
             return .page(rows,next:nil,baseline:"folders")
         } project: { rows in
             guard let count = rows["unread"]?.intValue else { throw ComponentAdapterError.invalid }

@@ -156,17 +156,21 @@ struct OutlookTests {
         let delivery = ComponentDelivery(testHostHandler: {
             if $0.capability == "file" { return try await FileHost.execute($0) }
             if $0.capability == "sync" { return try await SyncHost.execute($0, transport:peer.transport) }
-            return try await ServiceHost.execute($0,adapters:[OutlookService.self,Incoming.self],transport:peer.transport)
+            return try await ServiceHost.execute($0,adapters:[OutlookService.self,Incoming.self,MailStatisticsService.self],transport:peer.transport)
         })
         let host = try Host(environment:["AIDES_DATA_DIR":peer.root.appending(path:"workspace").path])
         let service = try await AidesService(host:host)
         let owner = PairedDevice(name:"Host"), remote = PairedDevice(name:"Remote")
         let area = Area(name:"Mail",icon:.book,sortOrder:0)
+        let statistics = !compose && !incoming && revoke == nil ? MailStatisticsTests.path : nil
         let routes = OutlookService.routes.filter { item in
             compose || !OutlookService.composeRoutes.contains(where:{ $0.operation == item.operation })
         } + (incoming ? Incoming.routes : [])
+            + (statistics == nil ? [] : MailStatisticsService.routes.filter { $0.profile == "outlook" })
         let archive: LocalImport
-        if let path = incoming ? MailAttachmentTests.path : ProcessInfo.processInfo.environment[compose ? "AIDES_TEST_OUTLOOK_COMPOSE_ARCHIVE" : "AIDES_TEST_OUTLOOK_ARCHIVE"] {
+        if let statistics {
+            archive = try ComponentArchive.unpack(Data(contentsOf:URL(filePath:statistics)))
+        } else if let path = incoming ? MailAttachmentTests.path : ProcessInfo.processInfo.environment[compose ? "AIDES_TEST_OUTLOOK_COMPOSE_ARCHIVE" : "AIDES_TEST_OUTLOOK_ARCHIVE"] {
             archive = try ComponentArchive.unpack(Data(contentsOf:URL(filePath:path)))
         } else {
             archive = try fixture(routes, compose:compose)
@@ -352,7 +356,7 @@ struct OutlookTests {
         #expect(history.filter { $0 == "GET mailFolders/Work/messages/delta" }.count == 6)
         #expect(history.filter { $0 == "GET mailFolders/Inbox/messages/delta" }.count == 4)
         let complete = try await service.store.snapshot().components.checkpoint(rule)?.committed
-        #expect(complete?.rows.count == 7)
+        #expect(complete?.rows.count == (statistics == nil ? 7:10))
         #expect(complete?.rows.values.allSatisfy { !$0.text.contains("://") } == true)
         try peer.scenario("swapped")
         let swapped = try await refresh()
@@ -362,6 +366,12 @@ struct OutlookTests {
         let failed = try await refresh()
         #expect(failed.syncIssue != nil)
         #expect(try await service.store.snapshot().components.checkpoint(rule)?.committed?.rows == complete?.rows)
+        if statistics != nil {
+            let previous = try Data(contentsOf:calls)
+            try await MailStatisticsTests.checkWidgets(service,registry:registry,source:source,
+                device:remote.id,otherDevice:owner.id,delivery:delivery,rule:rule,stale:true,partial:false)
+            #expect(try Data(contentsOf:calls) == previous)
+        }
         if ProcessInfo.processInfo.environment["AIDES_TEST_OUTLOOK_ARCHIVE"] != nil {
             let widget = try await service.store.update { state in
                 try state.saveBinding(.object(["installation":.id(installation),"area":.id(area.id),

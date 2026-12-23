@@ -134,6 +134,18 @@ extension IMAPFrame {
         let section = body ? /BODY\[\] $/ : /BODY\[HEADER\.FIELDS \([A-Z\- ]+\)\] $/
         guard let marker = head.firstMatch(of: section) else { throw invalid }
         let text = String(head[..<marker.range.lowerBound]) + tail.dropLast().uppercased()
+        let (uid,flags,date,octets) = try Self.attributes(text)
+        guard let size = octets, let ref = refs.first(where: { $0.uid == uid }) else { throw invalid }
+        let stable = flags.subtracting(["\\RECENT"]).sorted()
+        let version = try TaskBasis.fingerprint([namespace, TaskBasis.fingerprint(ref), String(size),
+                                                 String(date.timeIntervalSince1970), TaskBasis.fingerprint(stable)])
+        return IMAPMessage(ref: ref, headers: body ? Data() : literal, date: date, size: size,
+                           seen: flags.contains("\\SEEN"), starred: flags.contains("\\FLAGGED"),
+                           draft: flags.contains("\\DRAFT"), version: version)
+    }
+
+    static func attributes(_ text: String) throws -> (UInt32, Set<String>, Date, Int?) {
+        let invalid = ComponentAdapterError.invalid
         var remaining = text[...]
         var uid: UInt32?
         var flags: Set<String>?
@@ -159,14 +171,9 @@ extension IMAPFrame {
                 remaining = remaining[field.range.upperBound...]
             } else { throw invalid }
         }
-        guard let uid, let flags, let date, let size, let ref = refs.first(where: { $0.uid == uid }) else { throw invalid }
+        guard let uid, let flags, let date else { throw invalid }
         guard !flags.contains("\\DELETED") else { throw ComponentAdapterError.conflict }
-        let stable = flags.subtracting(["\\RECENT"]).sorted()
-        let version = try TaskBasis.fingerprint([namespace, TaskBasis.fingerprint(ref), String(size),
-                                                 String(date.timeIntervalSince1970), TaskBasis.fingerprint(stable)])
-        return IMAPMessage(ref: ref, headers: body ? Data() : literal, date: date, size: size,
-                           seen: flags.contains("\\SEEN"), starred: flags.contains("\\FLAGGED"),
-                           draft: flags.contains("\\DRAFT"), version: version)
+        return (uid,flags,date,size)
     }
 }
 

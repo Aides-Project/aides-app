@@ -51,3 +51,44 @@ struct MailStatisticsTests {
         }
     }
 }
+
+#if DEBUG
+extension MailStatisticsTests {
+    static let path = ProcessInfo.processInfo.environment["AIDES_TEST_MAIL_STATISTICS_ARCHIVE"]
+
+    static func checkWidgets(_ service: AidesService, registry: ComponentRegistry, source: ComponentBinding,
+                             device: UUID, otherDevice: UUID, delivery: ComponentDelivery,
+                             rule: UUID, stale: Bool, partial: Bool) async throws {
+        let state = await service.store.snapshot()
+        let result = try state.automation(#require(state.components.rules[rule]))
+        let updated = try #require(result.result?["updated"])
+        #expect(result.result?.objectValue?.count == 3)
+        let checkpoint = try state.components.checkpoint(rule)
+        #expect(checkpoint?.draft == nil)
+        let rows = try #require(checkpoint?.committed?.rows)
+        #expect(rows.keys.filter { $0.hasPrefix("mail.") }.count == 3)
+        let installation = try #require(UUID(uuidString:source.component))
+        for (name,count) in [("important",2),("pending",1),("today",0)] {
+            let widget = try await service.store.update { state in
+                try state.saveBinding(.object(["installation":.id(installation),"area":.id(source.area),
+                    "kind":.string("widget"),"entry":.string(source.entry + "-" + name),
+                    "connector":.id(source.id)]),registry:registry)
+                return try #require(state.bindings?.last)
+            }
+            func read(_ client: UUID, operation: String) async throws -> CJ {
+                let response = try await service.invokePage(.object(["action":.string("invoke"),"area":.id(source.area),
+                    "binding":.id(widget.id),"version":.int(widget.version),"operation":.string(operation),
+                    "requestID":.id(UUID()),"hostCapabilities":HostCapability.advertisement,
+                    "presentationVersion":.int(4),"readOnly":.bool(true),"input":.object([:])]),
+                    device:client,delivery:delivery)
+                return try #require(response["data"])
+            }
+            let value = try await read(device,operation:name)
+            #expect(value == .object(["status":.string(partial ? "partial":"ok"),"count":.int(count),
+                                      "updated":updated,"stale":.bool(stale)]))
+            #expect(try await read(otherDevice,operation:name) == .object(["status":.string("empty")]))
+            await #expect(throws:(any Error).self) { try await read(device,operation:"snapshot") }
+        }
+    }
+}
+#endif

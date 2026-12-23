@@ -199,6 +199,11 @@ class Peer(http.server.BaseHTTPRequestHandler):
             return self.reply(result)
         if path[-1] == "messages" and self.command == "GET":
             assert "body" not in query["$select"][0]
+            if query["$select"] == ["id,parentFolderId,flag,isRead,receivedDateTime"]:
+                assert path == ["mailFolders", "Inbox", "messages"]
+                assert query["$top"] == ["50"] and query["$orderby"] == ["receivedDateTime desc"]
+                return self.reply(dict(value=[selected(dict(self.item,id="stat"+str(n),isRead=bool(n),
+                    flag=dict(flagStatus="flagged"),receivedDateTime="2024-01-01T00:00:00Z")) for n in range(2)]))
             result = dict(value=[selected(self.item)])
             if scenario == "filtered" and "$skip" not in query:
                 assert "contains(subject,'Agenda')" in query["$filter"][0]

@@ -65,7 +65,7 @@ struct ServiceRoute: Sendable {
 enum ServiceHost {
     static let adapters: [any ServiceAdapter.Type] = [
         CloudflareService.self, FastmailService.self, FastmailComposeService.self,
-        MailAttachmentService.self, OutlookService.self, IMAPService.self, MailComposeService.self, GmailAgentService.self
+        MailAttachmentService.self, MailStatisticsService.self, OutlookService.self, IMAPService.self, MailComposeService.self, GmailAgentService.self
     ] + (GmailOAuth.installed == nil ? [] : [GmailService.self, GmailAttachmentService.self])
 
     static func execute(_ request: HostRequest, adapters: [any ServiceAdapter.Type] = adapters,
