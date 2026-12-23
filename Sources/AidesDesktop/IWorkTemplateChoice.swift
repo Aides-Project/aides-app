@@ -21,8 +21,12 @@ struct IWorkTemplateSource: Equatable {
               make.text("operation") == "create",
               let value = list["input"]?["offset"]?.stringValue, value.hasPrefix("$state."),
               let connector = client.bindings.first(where: { $0["id"] == binding["connector"] }),
-              let apple = connector["apple"] else { return nil }
-        let profile = apple.text("profile")
+              let installation = client.installations.first(where: { $0.fieldID == binding.text("installation") }),
+              let operation = installation["connectors"]?[connector.text("entry")]?.items("operations")
+                .first(where: { $0.fieldID == "templates" }),
+              let profile = AppleRoute.resolve(operation, caller: "view")?.profile else { return nil }
+        // Keep the field read-only even when the grant has been removed.
+        let apple = connector["apple"] ?? .null
         switch profile {
         case "apple.pages", "apple.numbers": field = "template"
         case "apple.keynote": field = "theme"
@@ -35,7 +39,8 @@ struct IWorkTemplateSource: Equatable {
         self.reset = reset
         epoch = client.epoch
         offset = String(value.dropFirst("$state.".count))
-        let live = online && device != nil && UUID(uuidString: apple.text("device")).map(paired) == true
+        let live = online && device != nil && apple.text("profile") == profile
+            && UUID(uuidString: apple.text("device")).map(paired) == true
             && connector.strings("resources").contains("apple")
             && apple["revision"]?.intValue != nil && apple["revision"] == connector["version"]
         func allowed(_ action: ComponentJSON) -> Bool {
@@ -91,7 +96,7 @@ struct IWorkTemplateChoice {
     mutating func accept(_ result: ComponentJSON, approval: ComponentJSON?,
                          source: IWorkTemplateSource, form: ComponentActionForm) throws {
         guard source.browse, self.source == nil || self.source == source,
-              let token = approval?.stringValue, !token.isEmpty,
+              let token = approval?.stringValue, UUID(uuidString: token) != nil,
               form.actionID == "templates", form.submittedRow == .null,
               form.fields == form.submittedFields, let offset = form.fields[source.offset]?.intValue,
               let offered = IWorkTemplateList(result, offset: offset)

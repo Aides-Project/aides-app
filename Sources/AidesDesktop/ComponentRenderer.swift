@@ -51,6 +51,7 @@ struct ComponentRenderer: View {
     var scroll: ScrollViewProxy?
     var git: GitPage?
     var completedAppleWrite: String?
+    var templates: IWorkTemplateControls?
     var mailReplyMenu: MailReplyMenu?
     var stagedMailRow: ComponentJSON?
     private struct Replacement {
@@ -81,7 +82,10 @@ struct ComponentRenderer: View {
             }
             if let editing {
                 HStack {
-                    Button { self.editing = nil } label: {
+                    Button {
+                        if templates != nil { clearReceipt?(); submittedRow = nil }
+                        self.editing = nil
+                    } label: {
                         Label(L10n.text("Back"),systemImage:"chevron.left")
                     }.buttonStyle(.desktopFlat).keyboardShortcut(.cancelAction)
                     Text(page.localize(editing.text("title"))).desktopUIFont(.headline)
@@ -188,6 +192,9 @@ struct ComponentRenderer: View {
         let action = node.text("action")
         let children = node.items("children")
         let kind = node.text("type")
+        if let templates, kind == "input", key == templates.source.field {
+            return AnyView(IWorkTemplateField(title: title, controls: templates))
+        }
         if kind == "input", key == "incoming", inbox != nil || page.action("attachments")?.text("operation") == "attachments" {
             guard let received, row == received.row, !received.choices.isEmpty else { return AnyView(EmptyView()) }
             return AnyView(InboxAttachmentPicker(title:title,choices:received.choices,state:$state))
@@ -251,7 +258,10 @@ struct ComponentRenderer: View {
         case "sheet":
             return AnyView(HStack {
                 Spacer()
-                Button { editing = node } label: {
+                Button {
+                    if templates != nil { clearReceipt?(); submittedRow = nil }
+                    editing = node
+                } label: {
                     Label(title,systemImage:"square.and.pencil")
                 }.buttonStyle(.desktopFlat)
             })
@@ -313,7 +323,8 @@ struct ComponentRenderer: View {
             }.desktopSelectionControl().fixedSize())
         case "button":
             if let entry = page.action(action),
-               inbox?.operations.contains(entry.text("operation")) == false || git?.allows(entry) == false {
+                templates?.permits(action) == false ||
+                inbox?.operations.contains(entry.text("operation")) == false || git?.allows(entry) == false {
                 return AnyView(Label(title,systemImage:"lock").foregroundStyle(.secondary)
                     .accessibilityHint(L10n.text("Permission denied.")).help(L10n.text("Permission denied.")))
             }
@@ -366,6 +377,9 @@ struct ComponentRenderer: View {
             return AnyView(PresentationBars(title:title,rows:rows,columns:columns))
         case "result":
             guard let result, resultAction == action, row == .null || row == submittedRow else { return AnyView(EmptyView()) }
+            if let templates, action == "templates" {
+                return AnyView(IWorkTemplateRows(title: title, controls: templates))
+            }
             return AnyView(PresentationResult(node:node,title:title,result:result,columns:columns,
                 query:state.text(node.text("highlight")),reference:useReference(node)))
         case "image":

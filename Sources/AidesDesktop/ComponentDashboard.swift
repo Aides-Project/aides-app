@@ -344,6 +344,7 @@ struct ComponentPanel: View {
     @ViewState private var busy = false
     @ViewState private var uncertain = false
     @ViewState private var appleWrite: AppleWriteReceipt?
+    @ViewState private var templateChoice = IWorkTemplateChoice()
     @ViewState private var showingSource = false
     @ViewState private var work: Task<Void, Never>?
     @ViewState private var fileSources: PageFileSources?
@@ -493,7 +494,7 @@ struct ComponentPanel: View {
                                   resetReceived:{ clearReceived() }, selectMessages:selectMessages, highlightedRecord:highlight,
                                   openDay:dayAction,
                                   clearReceipt:clearReceipt, scroll:scroll, git:gitPage(page,data:data),
-                                  completedAppleWrite:completedAppleWrite, mailReplyMenu:mailReplyMenu,
+                                  completedAppleWrite:completedAppleWrite, templates:templateControls, mailReplyMenu:mailReplyMenu,
                                   stagedMailRow:ComponentMailProfile(rawValue:binding.text("entry"))?.sending == true
                                     ? form.stagedMailRow(page) : nil)
                     .disabled(busy || waiting != nil || uncertain)
@@ -527,6 +528,7 @@ struct ComponentPanel: View {
                         }), waiting == approval else { return }
                         waiting = nil
                         if let notice = result.pickupNotice {
+                            checkTemplateAccess(result)
                             message = notice
                             if result.text("status") == "ok" { rememberAppleWrite() }
                             uncertain = result.text("status") == "unknown"
@@ -560,6 +562,11 @@ struct ComponentPanel: View {
         }
         .environment(\.selectionSource,binding)
         .onChange(of:visibleMailSources) { updateMailReads() }
+        .onChange(of: templateSource) { before, after in
+            guard let before, before != after else { return }
+            templateChoice.invalidate(before.field, form: &form)
+            waiting = nil
+        }
         .onChange(of:driveListing) { previous, current in
             if page != nil && previous != nil && current != previous { clearDriveAccess() }
         }
@@ -766,6 +773,29 @@ struct ComponentPanel: View {
         form.fields = form.fields.updating("incoming",.string(""))
     }
 
+    private var templateSource: IWorkTemplateSource? {
+        guard let page else { return nil }
+        return IWorkTemplateSource(page: page, binding: binding, client: client,
+            online: online, reset: workspace.workspaceResetRevision,
+            host: workspace.files.board.host, device: workspace.deviceID,
+            paired: { target in workspace.state.devices.contains { $0.id == target } })
+    }
+
+    private func checkTemplateAccess(_ response: ComponentJSON) {
+        guard let source = templateSource, let failure = AppleFailure(rawValue: response.text("appleFailure")),
+              [.revoked, .unauthorized, .offline, .conflict].contains(failure) else { return }
+        templateChoice.invalidate(source.field, form: &form)
+    }
+
+    private var templateControls: IWorkTemplateControls? {
+        guard let source = templateSource else { return nil }
+        return IWorkTemplateControls(source: source, choice: templateChoice) { row in
+            guard !busy, work == nil, waiting == nil, !uncertain, templateSource == source,
+                  templateChoice.select(row, source: source, form: &form) else { return }
+            appleWrite = nil
+        }
+    }
+
     private var driveListing: ComponentDriveListing? {
         page.flatMap { client.driveListing($0,binding:binding) }
     }
@@ -945,7 +975,12 @@ struct ComponentPanel: View {
                 for id in files.changed(from:form.fields,to:cleared) { data[id] = nil; offers[id] = nil }
                 form.fields = cleared
             }
+            let initialLoad = page == nil
             page = loaded
+            if initialLoad, let source = templateSource {
+                // Neither package defaults nor binding configuration can supply an ID.
+                templateChoice.invalidate(source.field, form: &form)
+            }
             if !uncertain { message = nil }
             if isRSS {
                 let reader = try RSSReader(client:client,binding:binding,page:loaded)
@@ -1138,6 +1173,19 @@ struct ComponentPanel: View {
                 input = try received.request(input,for:route,fields:form.fields,row:row,binding:binding,epoch:client.epoch)
             }
         }
+        if let source = templateSource {
+            switch action.text("operation") {
+            case "create":
+                guard action.fieldID == "create", templateChoice.permits(input, source: source) else {
+                    throw ComponentPage.Invalid.missingValue
+                }
+            case "templates":
+                guard !readOnly, action.fieldID == "templates", source.browse else {
+                    throw ComponentPage.Invalid.unsupported
+                }
+            default: break
+            }
+        }
         let fileAction = client.nativeFileAction(action,page:binding)
         let transfer = fileAction == "read" && input.flag("transfer")
         let interactive = fileAction == "preview" || transfer || client.isDrivePreview(action,page:binding) ||
@@ -1242,11 +1290,13 @@ struct ComponentPanel: View {
         busy = true
         let submitted = form.fields
         let epoch = client.epoch
+        let originalTemplates = templateSource
         message = nil
         do {
             let response = try await operation()
             try Task.checkCancellation()
             busy = false
+            if let originalTemplates, originalTemplates != templateSource { return }
             form.result = nil
             let route = inbox == nil ? nil : form.actionID.flatMap(InboxAttachmentAction.init(rawValue:))
             if route != nil {
@@ -1303,6 +1353,12 @@ struct ComponentPanel: View {
                     return
                 }
                 if submitted == form.fields, epoch == client.epoch, client.bindings.contains(binding) {
+                    if let originalTemplates, form.actionID == "templates" {
+                        let result = response["data"] ?? .null
+                        try templateChoice.accept(result, approval: approval, source: originalTemplates, form: form)
+                        form.result = result
+                        return
+                    }
                     if let editor = page?.editor, let action {
                         guard form.submittedFields == submitted, let output = response["data"] else { return }
                         form.fields = try editor.applying(action.fieldID,output:output,to:submitted,data:actionData)
@@ -1379,6 +1435,7 @@ struct ComponentPanel: View {
 
     private func process(_ response: ComponentJSON) throws -> Bool {
         if let notice = response.appleGatewayNotice {
+            checkTemplateAccess(response)
             uncertain = response.text("status") == "unknown"
             form.result = nil
             message = notice

@@ -22,6 +22,7 @@ struct IWorkTemplateTests {
         var allowed = ["templates", "create"]
         var revision = 1
         var paired = true
+        var granted = true
         var online = true
         var requests = [ComponentClient.Payload]()
         var binding: JSON {
@@ -67,8 +68,8 @@ struct IWorkTemplateTests {
                 "id": .string("grant"), "kind": .string("connector"), "enabled": .bool(true),
                 "installation": .string("test"), "area": .string(area.uuidString), "entry": .string("service"),
                 "version": .number(1), "operations": ids, "resources": .array([.string("apple")]),
-                "apple": .object(["profile": .string(profile), "actions": ids, "device": .string(device.uuidString),
-                                  "revision": .number(Double(revision))])])
+                "apple": granted ? .object(["profile": .string(profile), "actions": ids, "device": .string(device.uuidString),
+                                  "label": .string("Demo"), "revision": .number(Double(revision))]) : .null])
             let item = JSON.object(["id": .string("test"), "connectors": .object(["service": operations])])
             return .object(["revision": .number(Double(revision)), "installations": .array([item]),
                             "bindings": .array([binding, grant])])
@@ -98,7 +99,7 @@ struct IWorkTemplateTests {
         #expect(throws: ServerError.self) {
             try choice.accept(result, approval: nil, source: source, form: form)
         }
-        try choice.accept(result, approval: .string("approved"), source: source, form: form)
+        try choice.accept(result, approval: .string(UUID().uuidString), source: source, form: form)
         #expect(choice.selected == nil)
         form.result = result
         let row = try #require(choice.list?.rows.last)
@@ -126,7 +127,7 @@ struct IWorkTemplateTests {
         let source = try await fixture.source()
         var form = try fixture.submitted()
         var choice = IWorkTemplateChoice()
-        try choice.accept(result, approval: .string("approved"), source: source, form: form)
+        try choice.accept(result, approval: .string(UUID().uuidString), source: source, form: form)
         form.result = result
         let row = try #require(choice.list?.rows.last)
         let other = try await fixture.source(reset: 2)
@@ -146,6 +147,10 @@ struct IWorkTemplateTests {
         fixture.allowed = ["create"]
         let blank = try await fixture.source()
         #expect(!blank.browse && blank.create && choice.permits(form.fields, source: blank))
+        fixture.granted = false
+        let revoked = try await fixture.source()
+        #expect(!revoked.create && !revoked.browse)
+        fixture.granted = true
         fixture.revision = 2
         let stale = try await fixture.source()
         #expect(!stale.browse && !stale.create)
