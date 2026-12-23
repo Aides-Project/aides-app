@@ -275,3 +275,26 @@ extension WorkspaceDeviceAuthorizationTests {
         #expect(await f.service.store.snapshot().runs.first?.status == .waiting)
     }
 }
+
+extension WorkspaceDeviceAuthorizationTests {
+    @Test func revocationRemovesOnlySharesFromThatDeviceAndInvalidatesOpenProjections() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let server = try await service(at: root)
+        let a = try await server.pair(code: server.host.createInvite(), name: "A").deviceID
+        let b = try await server.pair(code: server.host.createInvite(), name: "B").deviceID
+        let c = try await server.pair(code: server.host.createInvite(), name: "C").deviceID
+        let shared = UUID(), separate = UUID()
+        let before = try await server.store.update { state in
+            state.components.shares = [shared: .object(["grantor": .id(b)]), separate: .object(["grantor": .id(a)])]
+            return state.contextRevision ?? 0
+        }
+        _ = try await server.revoke(b, deviceID: c)
+        let state = await server.store.snapshot()
+        #expect(state.components.shares?[shared] == nil)
+        #expect(state.components.shares?[separate]?["grantor"] == .id(a))
+        #expect(state.contextRevision == before + 1)
+        _ = try await server.revoke(c, deviceID: a)
+        #expect(await server.store.snapshot().contextRevision == before + 1)
+    }
+}
