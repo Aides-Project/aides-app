@@ -197,7 +197,7 @@ struct AreaDashboard: View {
         } else if client.contactSource(for: item) != nil {
             ComponentContactsPanel(workspace: workspace, client: client, binding: item, alias: title)
         } else if client.usesApplePhotos(item) {
-            ComponentPhotosPanel(workspace: workspace, client: client, binding: item, alias: title)
+            ComponentPhotosPanel(workspace: workspace, client: client, binding: item, alias: title, scroll: scroll)
                 .id(client.epoch.uuidString + item.fieldID)
         } else if client.usesAppleWeather(item) {
             ComponentWeatherPanel(workspace:workspace, client:client, binding:item, alias:title, navigate:navigate)

@@ -63,7 +63,9 @@ extension ComponentPhotoSessionTests {
 
     private func checkPanel(_ fixture: Fixture, workspace: Workspace) async throws {
         workspace.isConnected = true
-        workspace.deviceID = UUID()
+        let origin = PairedDevice(name: "Origin Mac")
+        workspace.deviceID = origin.id
+        workspace.state.devices = [origin, fixture.target]
         let panel = ComponentPhotosPanel(workspace: workspace, client: fixture.client,
                                          binding: fixture.binding, alias: fixture.page.title)
         let view = NSHostingView(rootView: ScrollView { panel }.frame(width: 540, height: 520))
@@ -82,7 +84,9 @@ extension ComponentPhotoSessionTests {
         }
         #expect(fixture.pageReads == 1 && fixture.requests.isEmpty)
         #expect(hasInput(view))
-        workspace.isConnected = false
+        if fixture.client.componentPreferences == ["en"] {
+            workspace.state.devices = [origin]
+        } else { workspace.isConnected = false }
         for _ in 0..<80 where hasInput(view) {
             try await Task.sleep(for: .milliseconds(20))
             view.layoutSubtreeIfNeeded()

@@ -11,7 +11,8 @@ struct ComponentPhotoSessionTests {
     @MainActor
     final class Fixture {
         let area = UUID()
-        let device = JSON.string(UUID().uuidString)
+        let target = PairedDevice(name: "Target Mac")
+        var device: JSON { .string(target.id.uuidString) }
         var enabled = Set(Action.allCases.map(\.operation)).sorted()
         var connected = true
         var pageReads = 0
