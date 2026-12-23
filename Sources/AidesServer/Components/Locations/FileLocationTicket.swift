@@ -61,7 +61,10 @@ struct ResolvedLocationItem: Equatable, Sendable {
             }
             if provider == .googledrive {
                 guard type != "package" else { throw ComponentAdapterError.invalid }
-                if row["downloadable"] != .bool(true) || size == nil {
+                if row["downloadable"] == .bool(true), let size {
+                    if size > FileCopyPlan.maximumBytes { actions.remove(.read) }
+                    if size > (FilePreviewSupport.maximumBytes(for:name) ?? -1) { actions.remove(.preview) }
+                } else {
                     actions.subtract([.read, .preview])
                 }
             }
