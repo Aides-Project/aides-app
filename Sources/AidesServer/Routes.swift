@@ -2,14 +2,32 @@ import AidesCore
 import Foundation
 import Vapor
 
+/// Clients discard the whole pairing on 401. A membership check deep in
+/// an operation may have failed for its origin, executor or approver instead.
+private struct PairingFailureMiddleware: AsyncMiddleware {
+    let service: AidesService
+
+    func respond(to request: Request, chainingTo next: AsyncResponder) async throws -> Response {
+        do {
+            return try await next.respond(to: request)
+        } catch let error as Abort where error.status == .unauthorized {
+            // Check the actual bearer against the latest state, including
+            // revocations committed while this request was in flight.
+            _ = try await service.authenticatedDevice(request)
+            throw Abort(.conflict, reason: "A participating device was revoked.")
+        }
+    }
+}
+
 func configureRoutes(_ app: Application, service: AidesService) {
-    let api = app.grouped("api", "v1")
-    api.get("health") { _ in try json(HealthResult()) }
-    api.post("pair") { request in
+    let v1 = app.grouped("api", "v1")
+    v1.get("health") { _ in try json(HealthResult()) }
+    v1.post("pair") { request in
         let input = try decode(PairingRequest.self, request)
         return try await json(service.pair(code: input.code, name: input.name))
     }
 
+    let api = v1.grouped(PairingFailureMiddleware(service: service))
     if ProcessInfo.processInfo.environment["AIDES_DISABLE_SYNC"] != "1" {
         api.get("sync", "bootstrap") { request in
             let device = try await service.authenticatedDevice(request)
