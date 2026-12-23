@@ -4,7 +4,20 @@ import Foundation
 extension ComponentPage {
     /// Use only the current host-projected source and operation. Never derive
     /// a profile from a page name, a result field or an untrusted response.
-    func resultLabels(for node: ComponentJSON, actionID: String?, connector: ComponentJSON?) -> [String:[String]] {
+    func resultLabels(for node: ComponentJSON, actionID: String?, connector: ComponentJSON?,
+                      webDAVOperations: Set<String> = []) -> [String:[String]] {
+        if localized, !webDAVOperations.isEmpty {
+            let source: ComponentJSON?
+            if node.text("type") == "result" {
+                guard let actionID, node.text("action") == actionID else { return [:] }
+                source = action(actionID)
+            } else {
+                source = sources.first { $0.fieldID == node.text("source") }
+            }
+            if let operation = source?["operation"]?.stringValue, webDAVOperations.contains(operation) {
+                return ComponentMessages.driveLabels("webdav")
+            }
+        }
         guard localized, node.text("type") == "result", let actionID, node.text("action") == actionID,
               let operation = action(actionID)?["operation"]?.stringValue,
               let connector, connector.flag("enabled"), connector.strings("resources").contains("apple"),

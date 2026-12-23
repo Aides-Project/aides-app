@@ -157,3 +157,42 @@ import Testing
         #expect(form.result == nil)
     }
 }
+
+extension ComponentStoragePreviewTests {
+    @Test func webDAVDisplayNeedsTheCurrentServiceGrant() async throws {
+        let (client,page) = try await setup(.webdav,remote:true)
+        #expect(client.webDAVOperations(page) == ["previewfile"])
+        #expect(client.webDAVOperations(page.updating("connectorVersion",.number(2))).isEmpty)
+        client.invalidate()
+        #expect(client.webDAVOperations(page).isEmpty)
+        let (other,drive) = try await setup(.onedrive)
+        #expect(other.webDAVOperations(drive).isEmpty)
+    }
+
+    @Test func webDAVColumnsLocalizeOnlyFixedFieldsOfMatchingOperations() throws {
+        let source = ComponentJSON.object(["id":.string("recent"),"operation":.string("snapshot")])
+        let list = ComponentJSON.object(["source":.string("recent"),"type":.string("list"),
+                                        "fields":.array(["name","status","kind"].map(ComponentJSON.string))])
+        let save = ComponentJSON.object(["id":.string("export"),"operation":.string("save")])
+        let receipt = ComponentJSON.object(["type":.string("result"),"action":.string("export"),
+                                           "fields":.array([.string("status")])])
+        let spec = ComponentJSON.object(["presentationVersion":.number(4),"title":.string("Files"),
+            "dataSources":.array([source]),"actions":.array([save]),"layout":.array([list,receipt])])
+        let en = ComponentJSON.object(["ui.status.ok":.string("OK"),"ui.status.pending":.string("Pending"),
+            "ui.kind.file":.string("File"),"ui.kind.private":.string("Hidden")])
+        let zh = ComponentJSON.object(["ui.status.ok":.string("正常"),"ui.kind.file":.string("文件")])
+        let page = try ComponentPage(spec,tables:["en":en,"zh-Hans":zh],preferences:["zh-Hans"])
+        func column(_ key:String, _ node:ComponentJSON, _ authorized:Set<String>) -> PageColumn {
+            let labels = page.resultLabels(for:node,actionID:"export",connector:nil,webDAVOperations:authorized)
+            return PageColumn(key,in:node,page:page,resultLabels:labels)
+        }
+        #expect(column("status",list,["snapshot"]).display(.string("ok")) == "正常")
+        #expect(column("kind",list,["snapshot"]).display(.string("file")) == "文件")
+        #expect(column("name",list,["snapshot"]).display(.string("file")) == "file")
+        #expect(column("kind",list,["snapshot"]).display(.string("private")) == "private")
+        #expect(column("kind",list,["browse"]).display(.string("file")) == "file")
+        #expect(column("status",receipt,["save"]).display(.string("pending")) == "Pending")
+        #expect(column("status",receipt,[]).display(.string("pending")) == "pending")
+        #expect(page.resultLabels(for:receipt,actionID:"other",connector:nil,webDAVOperations:["save"]).isEmpty)
+    }
+}
