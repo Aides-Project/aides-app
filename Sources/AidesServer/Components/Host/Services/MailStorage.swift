@@ -26,7 +26,10 @@ struct MailStorage: Codable, Sendable {
     var submissions = [UUID:MailSubmission]()
 
     static func scope(_ session: ServiceSession) throws -> String {
-        let account = try session.principal(), binding = session.request.binding
+        try scope(session.principal(),binding:session.request.binding)
+    }
+
+    static func scope(_ account: HostAccount, binding: ComponentBinding) throws -> String {
         guard let generation = binding.generation else { throw ComponentAdapterError.denied }
         let value = try TaskBasis.fingerprint([account.workspace.uuidString, account.owner.uuidString,
             account.installation.uuidString, account.declaration, account.origin, account.subject,

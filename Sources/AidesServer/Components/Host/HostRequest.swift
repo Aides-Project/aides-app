@@ -27,6 +27,12 @@ struct HostRequest: Sendable {
 
     var mailBasis: TaskBasis?
     var modelGateway: ModelGateway?
+    // Only trusted View mail routes use this context to resolve a second,
+    // explicitly selected read grant in the same approval.
+    var mailInvocation: ComponentInvocation?
+    #if DEBUG
+    var testIncomingTransport: ServiceTransport?
+    #endif
 
     fileprivate func perform(_ kind: HostCapability) async throws -> CJ {
         switch kind {
@@ -88,7 +94,21 @@ extension ComponentInvocation {
         return value
     }
 
-    private func hostRequest(_ op:CJ, state:ServerState, grant:String, reviewing:Bool) throws -> HostRequest {
+    /// Only the IMAP original check may share a send approval. Never dispatch
+    /// an arbitrary operation or forward the sender's grant to another account.
+    func mailOriginalRequest(in state: ServerState, sending: HostRequest) throws -> HostRequest {
+        let op = try resolve(state,name:"compose")
+        guard source.name == "view", IMAPService.providers[binding.entry] != nil,
+              sending.id == id, sending.device == device, sending.caller == "view",
+              op["execution"]?["profile"]?["id"] == .string(binding.entry),
+              op["execution"]?["capability"] == .string("service"),
+              op["execution"]?["action"] == .string("read"),
+              Set(op["effects"]?.strings ?? []) == ["read","outbound"] else { throw ComponentAdapterError.denied }
+        return try hostRequest(op,state:state,grant:hostGrant(op,in:state),reviewing:true,additionalCheck:sending.check)
+    }
+
+    private func hostRequest(_ op:CJ, state:ServerState, grant:String, reviewing:Bool,
+                             additionalCheck:(@Sendable () async throws -> Void)? = nil) throws -> HostRequest {
         guard let execution = op["execution"], let kind = HostCapability(rawValue:execution["capability"]?.text ?? ""),
               let action = execution["action"]?.stringValue, let name = op["id"]?.stringValue,
               let record = state.installed?[binding.component],
@@ -98,6 +118,7 @@ extension ComponentInvocation {
         _ = try ComponentRead.entry(record,path:entry.entry,registry:gateway.registry)
         let check: @Sendable () async throws -> Void = {
             try Task.checkCancellation()
+            try await additionalCheck?()
             let current = await store.snapshot()
             guard try resolve(current,name:name) == op, try hostGrant(op,in:current) == grant else {
                 throw ComponentAdapterError.denied
@@ -113,7 +134,7 @@ extension ComponentInvocation {
         if case .agent(let request) = source { basis = request.basis } else { basis = nil }
         let target = SystemSamplingHost.matches(execution)
             ? try SystemSamplingHost.selection(settings, state:state).device : state.devices?.host
-        return HostRequest(input:input, operation:op, execution:execution, settings:settings,
+        var request = HostRequest(input:input, operation:op, execution:execution, settings:settings,
             action:action, capability:kind.rawValue, caller:source.name, profile:execution["profile"]?["id"]?.stringValue,
             binding:binding, device:device, id:id, target:target,
             directory:state.components.directories[binding.id].map { URL(fileURLWithPath:$0,isDirectory:true) },
@@ -124,6 +145,10 @@ extension ComponentInvocation {
                 // Host adapters must request explicit scopes via accountSecret.
                 throw ComponentAdapterError.denied
             }, mailBasis:basis, modelGateway:kind == .model ? modelGateway : nil)
+        if source.name == "view", kind == .service, MailComposeService.providers[request.profile ?? ""] != nil {
+            request.mailInvocation = self
+        }
+        return request
     }
 
     func fileReview(_ op: CJ, state: ServerState, grant: String?) async throws -> String? {

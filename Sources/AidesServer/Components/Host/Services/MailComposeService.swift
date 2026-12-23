@@ -44,7 +44,9 @@ enum MailComposeService: ServiceAdapter {
         let writer = try MailWriter(session)
         let local = route.operation == "localdraft", sending = route.operation == "send"
         let mail = try MailCompose(request.input,sending:sending,local:local)
-        if local {
+        let original = try await writer.reply(mail)
+        let details = try original?.summary() ?? ""
+        if local && original == nil {
             return "LOCAL DRAFT ONLY\n" + String(decoding:try JSONEncoder.sortedComponent(.object(mail.json)),as:UTF8.self)
         }
         let attachments = try writer.pins(mail).map(\.file)
@@ -54,15 +56,24 @@ enum MailComposeService: ServiceAdapter {
         let identity = sending ? try writer.identity(mail):nil
         if sending { _ = try await writer.staged(mail) }
         let review = try mail.review(identity:identity,files:attachments)
-        let label = !sending && writer.smtp ? review.replacingOccurrences(of:"SAVE REMOTE DRAFT",with:"STAGE LOCALLY",
-            options:.anchored) : review
-        return account.name + " · " + address + "\n" + label
+        let label = !sending && writer.smtp ? review.replacingOccurrences(of:"SAVE REMOTE DRAFT",
+            with:local ? "LOCAL DRAFT ONLY" : "STAGE LOCALLY",options:.anchored) : review
+        let check = sending && original != nil ? "Recheck IMAP original before SMTP submission.\n" : ""
+        return account.name + " · " + address + "\n" + details + check + label
     }
 
     static func execute(_ session:ServiceSession) async throws -> CJ {
         let writer = try MailWriter(session)
         switch session.route.operation {
-        case "localdraft","localopen","localdrafts": return try await MailStorage.offline(session)
+        case "localdraft","localopen","localdrafts":
+            if writer.smtp, session.route.operation == "localdraft" {
+                _ = try await writer.reply(MailCompose(session.request.input,local:true))
+            }
+            let output = try await MailStorage.offline(session)
+            if writer.smtp, session.route.operation == "localopen" {
+                _ = try await writer.reply(MailCompose(output,local:true))
+            }
+            return output
         case "attach": return try await writer.attach()
         case "identities": return try writer.identities()
         case "reconcile": return try await writer.reconcile()
@@ -118,7 +129,8 @@ struct MailWriter: Sendable {
         let mail = try MailCompose(input)
         let files = try await files(mail)
         if !smtp { return try await IMAPReader(session).append(mail,files:files,writer:self) }
-        guard mail.fields["source"] == "", mail.fields["from"] == (try session.principal().subject) else {
+        _ = try await reply(mail)
+        guard mail.fields["from"] == (try session.principal().subject) else {
             throw ComponentAdapterError.conflict
         }
         let key = try TaskBasis.fingerprint([scope,"smtp",session.request.id.uuidString])
@@ -140,8 +152,7 @@ struct MailWriter: Sendable {
 
     func identity(_ mail:MailCompose) throws -> String {
         let value:String = try refs.read("identity",input.field("identity"))
-        guard value == (try session.principal().subject), mail.fields["from"] == value,
-              mail.fields["source"] == "" else { throw ComponentAdapterError.conflict }
+        guard value == (try session.principal().subject), mail.fields["from"] == value else { throw ComponentAdapterError.conflict }
         return value
     }
 
@@ -160,7 +171,8 @@ struct MailWriter: Sendable {
         _ = try identity(mail)
         let key = try await staged(mail)
         let attachments = try await files(mail)
-        let response = try await SMTPClient.submit(session,mail:mail,files:attachments,key:key)
+        let original = try await reply(mail)
+        let response = try await SMTPClient.submit(session,mail:mail,files:attachments,key:key,reply:original)
         return result(session.request.id,response)
     }
 

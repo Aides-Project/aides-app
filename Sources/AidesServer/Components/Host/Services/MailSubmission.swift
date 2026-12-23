@@ -17,6 +17,8 @@ struct MailSubmission: Codable, Sendable {
     var submission: String?
     var status = "unknown"
     var filed = false
+    // One approved IMAP composition cannot be replayed by staging it again.
+    var replyID: UUID?
 
     var result: CJ {
         .object(["status":.string(status), "operation":.id(operation), "filed":.bool(filed)])
@@ -29,7 +31,9 @@ struct MailSubmission: Codable, Sendable {
                   state.components.receipts[operation]?["status"] == .string("dispatching"),
                   storage.remote[key]?.scope == scope,
                   storage.submissions.count < 50000, storage.submissions[operation] == nil,
-                  !storage.submissions.values.contains(where: { $0.key == key && $0.status != "rejected" })
+                  !storage.submissions.values.contains(where: {
+                      ($0.key == key || (replyID != nil && $0.replyID == replyID)) && $0.status != "rejected"
+                  })
             else { throw ComponentAdapterError.conflict }
             // Workspace date encoding may truncate to seconds. Preserve
             // dispatch order across restarts and concurrent client calls.

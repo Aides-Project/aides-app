@@ -65,7 +65,8 @@ class Peer(socketserver.StreamRequestHandler):
                 self.reply("+ ")
                 identity = base64.b64decode(self.rfile.readline())
                 second = identity == b"\x00second\x00fixture2"
-                authorized = second or identity == b"\x00user\x00fixture"
+                authorized = second or identity in (b"\x00user\x00fixture", b"\0me@example.test\0fixture",
+                                                     b"\0sender@icloud.com\0fixture", b"\0other@example.test\0fixture")
                 if mode == "stat-refuse":
                     self.reply(tag + " NO [AUTHENTICATIONFAILED] invalid credentials")
                     return
@@ -174,6 +175,11 @@ class Peer(socketserver.StreamRequestHandler):
                         uid = "1"
                     fields = b"From: Mail <mail@test.invalid>\r\nMessage-ID: <m@test.invalid>\r\n\r\n"
                     mime = fields + b"\r\nA6 OK fake\r\n* BYE\r\n"
+                    if mode in ("reply", "tampered"):
+                        fields = (b'From: Alice <mail@test.invalid>\r\nReply-To: first@example.test\r\n'
+                                  b'Cc: second@example.test\r\nBcc: private@test.invalid\r\n'
+                                  b'Message-ID: <m@test.invalid>\r\nSubject: Original\r\n\r\n')
+                        mime = fields + (b'Original' if mode == "reply" else b'Tampered') + b'\r\n'
                     if mode in ("attachment", "changed"):
                         fields = b'From: Alice <mail@test.invalid>\r\nContent-Type: multipart/mixed; boundary=x\r\n\r\n'
                         body = b'--x\r\nContent-Type: text/plain\r\n\r\nHello\r\n'

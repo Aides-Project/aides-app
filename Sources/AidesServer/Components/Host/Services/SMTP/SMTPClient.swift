@@ -53,32 +53,35 @@ enum SMTPClient {
     /// M7 has already verified draft version, identity, references, attachment
     /// grants and the review. Bind the bytes again to this exact dispatch.
     static func submit(_ session: ServiceSession, mail: MailCompose, files: [SMTPAttachment] = [],
-                       key: String) async throws -> SMTPReceipt {
+                       key: String, reply: IMAPReply? = nil) async throws -> SMTPReceipt {
         let request = session.request, route = session.route, account = try session.principal()
         guard case .specialized = route.endpoint, request.capability == "service", request.caller == "view",
               route.action == "send", request.action == "send", route.operation == "send",
               request.operation["id"] == .string("send"), account.declaration == route.profile,
               route.profile == request.profile, account.origin == route.origin,
+              (mail.fields["source"] == "") == (reply == nil),
               route.scopes.contains("mail.send"), files.isEmpty || route.scopes.contains("mail.attachment"),
               try TaskBasis.fingerprint(MailCompose(request.input,sending:true).fields) == TaskBasis.fingerprint(mail.fields)
         else { throw ComponentAdapterError.denied }
         let target = try endpoint(account)
-        let message = try SMTPMessage(mail:mail, sender:account.subject, files:files)
+        let message = try SMTPMessage(mail:mail, sender:account.subject, files:files, parent:reply?.proof.messageID)
         let scope = try MailStorage.scope(session)
         guard let draft = await request.store.snapshot().components.mail?.remote[key], draft.scope == scope
         else { throw ComponentAdapterError.conflict }
+        try await reply?.verify()
         let secret = try await request.accountSecret(account, requiring:route.scopes)
         let auth = Data(("\0" + account.subject + "\0" + secret).utf8).base64EncodedString()
         guard auth.utf8.count <= 12288 else { throw ComponentAdapterError.limit }
 
         let row = MailSubmission(operation:request.id, scope:scope, key:key, email:message.messageID,
-            identity:"", baseline:draft.digest, blob:ComponentAdapterHost.digest(message.data), sent:"", drafts:"")
+            identity:"", baseline:draft.digest, blob:ComponentAdapterHost.digest(message.data), sent:"", drafts:"", replyID:reply?.proof.id)
         let reserved = try await row.reserve(request)
         let evidence = OSAllocatedUnfairLock(initialState:SMTPReceipt(recipients:Array(repeating:nil,count:message.envelope.count)))
         do {
             try await session.check()
+            try await reply?.reader.session.check()
             try await session.transport.mail(target, timeout:120) { stream in
-                let wire = SMTPWire(stream:stream, session:session, reservation:reserved, evidence:evidence)
+                let wire = SMTPWire(stream:stream, session:session, reservation:reserved, evidence:evidence, incoming:reply?.reader.session)
                 try await wire.authenticate(auth, greeting:target.scheme == "smtps")
                 try await session.beginSpecializedMutation()
                 try await wire.send(message)
@@ -112,8 +115,11 @@ private struct SMTPWire {
     let reservation: MailSubmission
     let evidence: OSAllocatedUnfairLock<SMTPReceipt>
 
+    let incoming: ServiceSession?
+
     private func check() async throws {
         try await session.check()
+        try await incoming?.check()
         let state = await session.request.store.snapshot()
         guard try !session.principal().expired,
               let draft = state.components.mail?.remote[reservation.key],

@@ -2,7 +2,7 @@ import AidesCore
 import Foundation
 
 extension IMAPReader {
-    private func template(_ ref:IMAPReference,version:String,mode:String,from:String) async throws -> MailCompose {
+    private func template(_ ref:IMAPReference,version:String,mode:String,from:String, prior:IMAPOriginalProof? = nil) async throws -> MailCompose {
         try client.require("mail.body")
         let data = try await client.content(ref,version:version)
         let mime = try MailMIME(data)
@@ -15,7 +15,16 @@ extension IMAPReader {
         let title = [mode,sender.joined(separator:", "),"Reply-To: " + reply.joined(separator:", "),subject]
             .joined(separator:" · ")
         let id = try JSONEncoder().encode(ref).base64EncodedString()
-        let origin = MailOrigin(id:id,mode:mode,digest:version)
+        let digest = ComponentAdapterHost.digest(data)
+        guard prior == nil || prior?.content == digest else { throw ComponentAdapterError.conflict }
+        var origin = MailOrigin(id:id,mode:mode,digest:version)
+        if let invocation = session.request.mailInvocation {
+            let state = await session.request.store.snapshot()
+            let proof = try IMAPOriginalProof(id:prior?.id ?? UUID(),lease:invocation.mailLease(state),
+                content:digest,from:from,title:TaskBasis.fingerprint(title),
+                messageID:mode == "forward" ? nil : IMAPMessage.messageID(data))
+            origin.imap = proof
+        }
         return try MailCompose.template(mode:mode,from:from,sender:sender,reply:reply,to:header.addresses("to"),
             cc:header.addresses("cc"),subject:subject,text:text,source:refs.seal("original",origin),title:title)
     }
@@ -30,7 +39,7 @@ extension IMAPReader {
     private func original(_ origin:MailOrigin,from:String) async throws -> MailCompose {
         guard let data = Data(base64Encoded:origin.id) else { throw ComponentAdapterError.conflict }
         let ref = try JSONDecoder().decode(IMAPReference.self,from:data)
-        return try await template(ref,version:origin.digest,mode:origin.mode,from:from)
+        return try await template(ref,version:origin.digest,mode:origin.mode,from:from,prior:origin.imap)
     }
 
     private func key(_ id:UUID) throws -> String {
