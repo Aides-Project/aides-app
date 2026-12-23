@@ -132,6 +132,7 @@ struct PagesDocumentTests {
             let result = try doc.inspect(.item, index: 1, offset: 0, version: "rev")
             #expect(result["hasBody"] == .bool(false))
             #expect(result["paragraphs"] == .number(0))
+            #expect(result["textItems"] == .number(1) && result["items"] == nil)
             #expect(result["text"] == .string(f.text))
             #expect(result["version"] == .string("rev"))
             #expect(throws: AppleFailure.unsupported) { try doc.textObject(.body, 1) }

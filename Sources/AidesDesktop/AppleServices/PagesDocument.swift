@@ -90,7 +90,7 @@ struct PagesDocument {
         fields["hasBody"] = .bool(hasBody)
         let paragraphs = try hasBody ? ae.count(.paragraph, of: doc.property(.bodyText)) : 0
         fields["paragraphs"] = .number(Double(paragraphs))
-        for (field, kind) in [("items", AEKind.textItem), ("shapes", .shape), ("placeholders", .placeholder)] {
+        for (field, kind) in [("textItems", AEKind.textItem), ("shapes", .shape), ("placeholders", .placeholder)] {
             fields[field] = try .number(Double(ae.count(kind, of: doc)))
         }
         if part != .summary {
