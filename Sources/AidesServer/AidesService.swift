@@ -11,6 +11,7 @@ struct AidesService: Sendable {
     let widgetReads = WidgetReads()
     let componentUpdates = ComponentUpdateCoordinator()
     let fileViews = FileViews()
+    let fileCopyQueue = FileCopyQueue()
     let chatGPT: ChatGPTConnection
     let localModels: LocalModelLibrary
     let cloudCatalog: @Sendable (CloudConnectionMethod, String) async throws -> [CloudModel]
