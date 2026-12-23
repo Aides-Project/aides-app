@@ -153,7 +153,12 @@ class Peer(http.server.BaseHTTPRequestHandler):
             value = self.uploads.pop("bytes")
             assert value == pathlib.Path("report.docx").read_bytes()
             with zipfile.ZipFile(io.BytesIO(value)) as office:
-                assert office.read("word/document.xml").count(b"Report") == 9000
+                xml = office.read("word/document.xml")
+                if scenario == "weekly":
+                    assert all(term in xml for term in (b"Cloudflare GraphQL", b"Vercel", b"github.com/demo/sample/pull/81"))
+                    assert b"pull/82" not in xml
+                else:
+                    assert xml.count(b"Report") == 9000
             if scenario == "late":
                 return self.reply({},409)
             name = self.uploads.pop("name")
