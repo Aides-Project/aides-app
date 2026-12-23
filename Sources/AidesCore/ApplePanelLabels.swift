@@ -77,7 +77,7 @@ private enum PanelLabels {
 
     static let forecast = [
         "alertTitle", "alertsUnavailable", "alertsUnsupported", "cached", "details", "fresh",
-        "legal", "noAlerts", "now", "updated"
+        "legal", "noAlerts", "now", "temp", "updated"
     ].map { "ui.weather." + $0 } + conditions.map { "ui.weather.condition." + $0 }
 
     static let weather = forecast + [
