@@ -218,7 +218,7 @@ struct PackageContract {
                 manifest = .object(fields)
             }
         }
-        try ComponentMessages(locales).validate(pages: localizedPages, manifest: manifest)
+        try ComponentMessages(locales).validate(pages: localizedPages, manifest: manifest, definitions: definitions)
         for name in files.keys where !allowed.contains(name) {
             guard name.wholeMatch(of: /licenses\/[A-Za-z0-9_.-]+\.txt|assets\/[A-Za-z0-9_.-]+\.png/) != nil else { throw StorageError("undeclared: \(name)") }
         }

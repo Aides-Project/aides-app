@@ -69,6 +69,7 @@ package struct ComponentMessages: Sendable {
         let manifest = try ComponentJSONDocument.decode(raw,path:"component.json")
         guard manifest["defaultLocale"] == nil else { throw invalid("defaultLocale") }
         var pages = [Value]()
+        var definitions = [String:Value]()
         for item in (manifest["views"]?.arrayValue ?? []) + (manifest["widgets"]?.arrayValue ?? []) {
             guard let path = item["entry"]?.stringValue, let bytes = files[path] else { throw invalid("entry") }
             let page = try ComponentJSONDocument.decode(bytes,path:path)
@@ -76,6 +77,7 @@ package struct ComponentMessages: Sendable {
                 guard page["defaultLocale"] == nil else { throw invalid(path) }
                 try NativePresentation.validate(page)
                 pages.append(page)
+                definitions[path] = page
             }
         }
         if !pages.isEmpty {
@@ -91,7 +93,13 @@ package struct ComponentMessages: Sendable {
             guard parts.count >= 3, let major = Int(parts[0]), let minor = Int(parts[1]),
                   major > 0 || (interactive ? (minor >= 8 && !version.hasPrefix("0.8.0-")) : (minor >= 7 && !version.hasPrefix("0.7.0-"))) else { throw invalid("minAidesVersion") }
         }
-        try result.validate(pages:pages, manifest:manifest)
+        if !pages.isEmpty {
+            for item in manifest["connectors"]?.arrayValue ?? [] {
+                guard let path = item["entry"]?.stringValue, let bytes = files[path] else { continue }
+                definitions[path] = try ComponentJSONDocument.decode(bytes,path:path)
+            }
+        }
+        try result.validate(pages:pages, manifest:manifest, definitions:definitions)
         return result
     }
 
@@ -104,7 +112,8 @@ package struct ComponentMessages: Sendable {
                 "type":profile == "onedrive" ? ["file","folder","version"] : ["file","folder"]]
     }
 
-    package func validate(pages: [ComponentJSON], manifest: ComponentJSON? = nil) throws {
+    package func validate(pages: [ComponentJSON], manifest: ComponentJSON? = nil,
+                          definitions: [String:ComponentJSON] = [:]) throws {
         let modern = pages.filter { NativePresentation.localized($0) }
         if modern.isEmpty && tables.isEmpty { return }
         guard !modern.isEmpty, let english = tables["en"]?.objectValue else { throw Self.invalid("en.json") }
@@ -116,7 +125,7 @@ package struct ComponentMessages: Sendable {
         // Names and built-in controls are displayed without template arguments.
         var labels = ["component.name", "component.description"]
         labels += ["previous_week","next_week","today","start_date","new_event","move_event","event_title",
-                   "all_day_date","cancel","create_event","filter","no_results","no_visible_entries","copy"].map { "ui." + $0 }
+                   "all_day_date","cancel","create_event","filter","no_results","no_visible_entries","copy","bool.true","bool.false"].map { "ui." + $0 }
         for kind in ["view", "widget", "connector", "skill"] {
             for entry in manifest?[kind + "s"]?.arrayValue ?? [] {
                 if let id = entry["id"]?.stringValue {
@@ -124,11 +133,28 @@ package struct ComponentMessages: Sendable {
                 }
             }
         }
+        var viewLinks = Set<String>()
         for view in manifest?["views"]?.arrayValue ?? [] {
             let required = (view["requires"]?.arrayValue ?? []).compactMap(\.stringValue).filter { $0.hasPrefix("connector:") }
             let references = required.isEmpty ? (view["optionalRequires"]?.arrayValue ?? []).compactMap(\.stringValue) : required
+            if let path = view["entry"]?.stringValue, let page = definitions[path], NativePresentation.localized(page) {
+                viewLinks.formUnion(references)
+            }
             for reference in references where reference.hasPrefix("connector:") {
                 for (key,values) in Self.driveLabels(String(reference.dropFirst("connector:".count))) {
+                    labels += values.map { "ui." + key + "." + $0 }
+                }
+            }
+        }
+        for connector in manifest?["connectors"]?.arrayValue ?? [] {
+            guard let id = connector["id"]?.stringValue, viewLinks.contains("connector:" + id),
+                  let path = connector["entry"]?.stringValue else { continue }
+            for op in definitions[path]?["operations"]?.arrayValue ?? [] {
+                guard let route = AppleRoute.resolve(op, caller: "view") else { continue }
+                if route.operation == "templates" {
+                    labels += ["ui.template_default","ui.template_clear","ui.template_next"]
+                }
+                for (key,values) in route.resultLabels {
                     labels += values.map { "ui." + key + "." + $0 }
                 }
             }
@@ -201,6 +227,28 @@ package struct ComponentMessages: Sendable {
             default: break
             }
             try walk(v,next,signatures,args:params)
+        }
+    }
+}
+
+extension AppleRoute {
+    /// Only these host-defined output values have a native label. The same
+    /// names in another service, a filename or user content are ordinary data.
+    package var resultLabels: [String:[String]] {
+        switch profile {
+        case "apple.numbers":
+            guard ["inspect","cells","formula","format","sort"].contains(operation) else { return [:] }
+            return ["kind":["text","number","boolean","date","empty"]]
+        case "apple.pages", "apple.keynote":
+            switch operation {
+            case "templates", "inspect": return [:]
+            case "open": return ["status":["opened"]]
+            case "present", "next", "previous", "stop": return ["status":["playing","stopped"]]
+            default:
+                return ["status":["verified"],
+                        "state":["local","cloudOnly","downloading","pendingUpload","synced","conflict","error","unknown"]]
+            }
+        default: return [:]
         }
     }
 }

@@ -173,8 +173,9 @@ struct ComponentRenderer: View {
         let fields = node.strings("fields")
         let response = data[node.text("source")]
         let rows = ComponentPage.rows(response)
+        let labels = page.resultLabels(for:node, actionID:resultAction, connector:connector)
         let columns = fields.map {
-            let column = PageColumn($0, in:node, page:page, drive:driveActions)
+            let column = PageColumn($0, in:node, page:page, drive:driveActions, resultLabels:labels)
             return git?.column(column,in:node) ?? column
         }
         let raw: String
