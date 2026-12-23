@@ -84,7 +84,7 @@ extension ComponentInvocation {
         }
         if execution["adapter"] == .string("http") {
             var client = ComponentAdapterHost()
-            let allowed = settings["resources"]?.strings ?? []
+            let allowed = AppleSourceGrant.ordinaryResources(settings)
             let key = input["resource"]?.stringValue ?? (allowed.count == 1 ? allowed.first : nil)
             if let key { guard allowed.contains(key) else { throw ComponentAdapterError.denied } }
             else if op["resources"]?.list.isEmpty == false { throw ComponentAdapterError.denied }
@@ -154,8 +154,8 @@ extension OperationGateway {
             guard request.basis?.agentVersion == 1, request.projectWork == nil, requestKey != nil,
                   try JSONEncoder.sortedComponent(input).count <= 8192 else { throw ComponentAdapterError.denied }
         }
-        if !AppleHost.matches(execution), let resources = settings["resources"]?.strings,
-           resources.count > 1, item.descriptor["resources"]?.list.isEmpty == false {
+        let resources = AppleSourceGrant.ordinaryResources(settings)
+        if !AppleHost.matches(execution), resources.count > 1, item.descriptor["resources"]?.list.isEmpty == false {
             guard let resource = values["resource"]?.stringValue, resources.contains(resource) else { throw ComponentAdapterError.denied }
         }
         if execution["adapter"] == .string("storage"), review {

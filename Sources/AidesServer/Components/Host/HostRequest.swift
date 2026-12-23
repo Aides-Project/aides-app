@@ -109,7 +109,7 @@ extension ComponentInvocation {
             guard input["resource"] == nil else { throw ComponentAdapterError.denied }
             return nil
         }
-        let allowed = settings["resources"]?.strings ?? []
+        let allowed = AppleSourceGrant.ordinaryResources(settings)
         guard let value = input["resource"] == nil && allowed.count == 1 ? allowed.first : input["resource"]?.stringValue,
               allowed.contains(value), !value.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
               value.utf8.count <= 512, !value.contains(where:{ $0.isNewline || $0 == "\0" })

@@ -237,7 +237,7 @@ struct ComponentInvocation: Sendable {
             resource["programDigest"] = pin["digest"]
         }
         let legacy = try PackageContract.precedes(record.manifest.minAidesVersion ?? "0.5.0","0.8.0")
-        let resources = settings["resources"]?.strings ?? []
+        let resources = AppleSourceGrant.ordinaryResources(settings)
         let selector = args["resource"]?.stringValue ?? (resources.count == 1 ? resources.first : nil)
         if let selector {
             guard resources.contains(selector) else { throw ComponentAdapterError.denied }
@@ -246,7 +246,7 @@ struct ComponentInvocation: Sendable {
         resource.merge(resolved.objectValue ?? [:]) { current,_ in current }
         if case .rule = source { client.conditional = delivery.conditional }
         client.resource = .object(resource)
-        client.publicResources = settings["resources"] ?? .array([])
+        client.publicResources = .array(resources.map(CJ.string))
         client.check = { _ in _ = try resolve(await store.snapshot(),name:name,child:child) }
         client.credential = {
             let current = await store.snapshot()
@@ -489,7 +489,7 @@ struct ComponentInvocation: Sendable {
                     target += "\n" + set.name + " · " + set.id.uuidString
                 }
                 let account = settings["connection"]?.uuid.flatMap { state.components.connections[$0]?["name"]?.text } ?? ""
-                let resources = service.map { [$0.source.label] } ?? settings["resources"]?.strings ?? []
+                let resources = service.map { [$0.source.label] } ?? AppleSourceGrant.ordinaryResources(settings)
                 if op["execution"]?["adapter"] == .string("cli"), case .page = source {
                     target = ProcessInfo.processInfo.hostName + "\n" + target
                 }
