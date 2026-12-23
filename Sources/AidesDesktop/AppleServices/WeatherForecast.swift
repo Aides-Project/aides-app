@@ -176,12 +176,24 @@ struct AppleWeatherForecast: Sendable {
     }
 
     private static func link(_ url: URL, mark: Bool = false) throws -> JSON {
-        guard url.scheme == "https", url.user == nil, url.password == nil, url.port == nil,
-              let host = url.host()?.lowercased(),
-              host == "apple.com" || host.hasSuffix(".apple.com") ||
-                (mark && (host == "mzstatic.com" || host.hasSuffix(".mzstatic.com")))
-        else { throw AppleFailure.unavailable }
+        guard validURL(url, mark: mark) else { throw AppleFailure.unavailable }
         return .string(url.absoluteString)
+    }
+
+    /// Apply the same allowlist when projecting SDK values and rendering a
+    /// paired response. Only an unambiguous HTTPS authority can be followed.
+    static func validURL(_ url: URL, mark: Bool = false) -> Bool {
+        let text = url.absoluteString
+        guard text.hasPrefix("https://"), text.utf8.count <= 8192, url.baseURL == nil,
+              let raw = url.host(percentEncoded: true), raw.utf8.count <= 253,
+              text.dropFirst(8).prefix(while: { !"/?#".contains($0) }) == raw,
+              raw.split(separator: ".", omittingEmptySubsequences: false).allSatisfy({ label in
+                  (1...63).contains(label.utf8.count) && label.first != "-" && label.last != "-" &&
+                  label.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
+              }) else { return false }
+        let host = raw.lowercased()
+        return host == "apple.com" || host.hasSuffix(".apple.com") ||
+            (mark && (host == "mzstatic.com" || host.hasSuffix(".mzstatic.com")))
     }
 
     func value(cached: Bool) -> JSON {

@@ -97,7 +97,9 @@ struct AppleWeatherForecastTests {
 
     @Test func refuseInvalidOrOversizeReports() throws {
         let invalid = ["https://evilapple.com/", "https://weather.apple.com.example.org/", "http://apple.com/",
-                       "https://alice@apple.com/", "https://apple.com:8443/", "file:///tmp/test", "https://mzstatic.com/"]
+                       "https://alice@apple.com/", "https://apple.com:8443/", "file:///tmp/test", "https://mzstatic.com/",
+                       "https://%61pple.com/", "https://apple.com:/", "https://.apple.com/", "https://a..apple.com/",
+                       "https://a-.apple.com/", "https://-a.apple.com/"]
         for link in invalid {
             let url = try #require(URL(string: link))
             let alert = AppleWeatherForecast.Alert(summary: "Warning", source: "Test", details: url, region: nil, severity: .minor)
