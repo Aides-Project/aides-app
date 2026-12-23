@@ -49,6 +49,20 @@ struct AutomationTypesTests {
         #expect(throws: AppleFailure.unsupported) { try AEExport.excel.details(.pages) }
     }
 
+    @Test func stagedPictureCannotChangeInPlaceBeforeInsertion() throws {
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let image = root.appendingPathComponent("Insertion.png")
+        try Data([4, 5, 6]).write(to: image)
+        let pins = try AutomationFiles([.image(image)], target: .keynote)
+        try pins.require(.image(image), target: .keynote)
+        let file = try FileHandle(forWritingTo: image)
+        try file.write(contentsOf: Data([1, 2, 3]))
+        try file.close()
+        #expect(throws: AppleFailure.conflict) { try pins.require(.image(image), target: .keynote) }
+    }
+
     @Test func selectionCannotReadNotesAndBindingCannotTraverseParents() {
         let folder = AEObject.application.child(.account, .id("a")).child(.folder, .id("f"))
         let note = folder.child(.note, .id("n"))

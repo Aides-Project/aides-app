@@ -155,13 +155,25 @@ enum AutomationFile: Sendable, Equatable {
     }
 }
 
-/// Adapters supply only staged copies and new destinations. Pin the inode of
-/// each copy (or destination parent) and recheck immediately before use.
+/// Pin the revision of each input, but only the identity of the output
+/// directory, whose contents change during a save.
 struct AutomationFiles {
     private struct Pin {
         let item: AutomationFile
-        let device: dev_t
-        let inode: ino_t
+        let original: stat
+
+        func matches(_ now: stat) -> Bool {
+            guard now.st_dev == original.st_dev, now.st_ino == original.st_ino else { return false }
+            switch item {
+            case .output, .verification: return true
+            case .document, .image:
+                return now.st_size == original.st_size &&
+                    now.st_mtimespec.tv_sec == original.st_mtimespec.tv_sec &&
+                    now.st_mtimespec.tv_nsec == original.st_mtimespec.tv_nsec &&
+                    now.st_ctimespec.tv_sec == original.st_ctimespec.tv_sec &&
+                    now.st_ctimespec.tv_nsec == original.st_ctimespec.tv_nsec
+            }
+        }
     }
     private let pins: [Pin]
 
@@ -169,14 +181,14 @@ struct AutomationFiles {
         guard items.count <= 32, items.isEmpty || target.nativeExtension != nil else { throw AppleFailure.invalid }
         pins = try items.map {
             let stat = try Self.inspect($0, target: target)
-            return Pin(item: $0, device: stat.st_dev, inode: stat.st_ino)
+            return Pin(item: $0, original: stat)
         }
     }
 
     func require(_ item: AutomationFile, target: AutomationTarget) throws {
         guard let pin = pins.first(where: { $0.item == item }) else { throw AppleFailure.unauthorized }
         let stat = try Self.inspect(item, target: target)
-        guard stat.st_dev == pin.device, stat.st_ino == pin.inode else { throw AppleFailure.conflict }
+        guard pin.matches(stat) else { throw AppleFailure.conflict }
     }
 
     /// A staged destination is not an input capability. Only its matching,
@@ -192,7 +204,7 @@ struct AutomationFiles {
         }
         var parent = stat()
         guard lstat(output.deletingLastPathComponent().path, &parent) == 0,
-              parent.st_dev == destination.device, parent.st_ino == destination.inode else {
+              destination.matches(parent) else {
             throw AppleFailure.conflict
         }
         let copy = try AutomationCopy(output, target: target)
