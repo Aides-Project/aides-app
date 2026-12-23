@@ -1,4 +1,5 @@
 {
+  "Only the selected account’s read operation is available in this view.": "此页面仅可使用所选账户的读取操作。",
   "No pending resource requests.": "暂无待处理的资源选取请求。",
   "Update Aides on the workspace host to choose resources from this device.": "请更新工作区主机上的 Aides，之后即可从此设备选择资源。",
   "Device or resource access is unavailable. Check pairing and permissions.": "设备或资源不可用，请检查配对状态和访问权限。",

@@ -247,6 +247,10 @@ private struct ComponentBindingEditor: View {
 
     private var kind: String { draft.value.text("kind") }
     private var connector: ComponentJSON? { item["connectors"]?[entry.fieldID] }
+    private var standard: StandardOAuthBinding? {
+        guard kind == "connector" else { return nil }
+        return StandardOAuthBinding(connector:connector,entry:entry.fieldID,installation:item.fieldID)
+    }
     private var mail: ComponentMailProfile? {
         guard kind == "connector" else { return nil }
         return ComponentMailProfile.connector(entry:entry.fieldID,choices:ComponentAccountDraft.declarations(connector))
@@ -268,6 +272,7 @@ private struct ComponentBindingEditor: View {
         kind == "connector" && NotionConnection.matches(entry: entry.fieldID, choices: ComponentAccountDraft.declarations(connector))
     }
     private var accounts: [ComponentJSON] {
+        if let standard { return client.connections.filter(standard.accepts) }
         if notion {
             return client.connections.filter { $0["installation"] == item["id"] && NotionConnection.matches($0) }
         }
@@ -282,6 +287,7 @@ private struct ComponentBindingEditor: View {
         accounts.first { $0.fieldID == draft.value.text("connection") }
     }
     private var permitted: Set<String>? {
+        if let standard { return selectedAccount == nil ? [] : [standard.operation] }
         if gmailAgent {
             return GmailAgentPermissions.permitted(connector, account:selectedAccount, installation:item.fieldID)
         }
@@ -294,6 +300,7 @@ private struct ComponentBindingEditor: View {
         return storage?.permitted(operations,account:selectedAccount) ?? mail?.permitted(operations,account:selectedAccount)
     }
     private var invalidAccountSelection: Bool {
+        if let standard { return !standard.valid(draft.value,account:selectedAccount) }
         if gmailAgent && draft.value.flag("eligible") && !allowsCloud { return true }
         if let storage, !draft.validStorage(storage,account:selectedAccount,files:fileChoices) { return true }
         guard let permitted else { return false }
@@ -353,7 +360,7 @@ private struct ComponentBindingEditor: View {
                             set: { put("expires", .number($0.timeIntervalSince1970.rounded())) })).desktopSelectionControl()
                     }
                     if kind == "skill" { Toggle(L10n.text("Manual only"), isOn: flag("manual")).toggleStyle(.switch) }
-                    if !gitOnly && !logs && (kind == "skill" || (kind == "connector" && !metricOnly && !systemAccess)) {
+                    if !gitOnly && !logs && (kind == "skill" || (kind == "connector" && !metricOnly && !systemAccess && standard == nil)) {
                         Toggle(L10n.text("Eligible for cloud approval"), isOn: flag("eligible")).toggleStyle(.switch)
                             .disabled(!allowsCloud && !draft.value.flag("eligible"))
                     }
@@ -420,6 +427,11 @@ private struct ComponentBindingEditor: View {
             }
             if !connector.items("connections").isEmpty {
                 link("connection", L10n.text("Account"), accounts)
+                if let standard {
+                    Text(verbatim: standard.origin + " · " + standard.entry).desktopUIFont(.callout).textSelection(.enabled)
+                    Text(L10n.text("Only the selected account’s read operation is available in this view."))
+                        .desktopUIFont(.caption).foregroundStyle(.secondary)
+                }
                 if notion, let selectedAccount {
                     ComponentNotionResources(draft: $draft).id(selectedAccount.fieldID)
                 }
@@ -436,7 +448,7 @@ private struct ComponentBindingEditor: View {
                         Text(L10n.text("Choose at least one available operation for this Notion resource."))
                             .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
                     }
-                } else if invalidAccountSelection && (selectedAccount == nil || storage?.acceptsResources(draft.value.strings("resources")) != false) {
+                } else if standard == nil && invalidAccountSelection && (selectedAccount == nil || storage?.acceptsResources(draft.value.strings("resources")) != false) {
                     Text(L10n.text("Select the matching account and turn off operations outside its permissions."))
                         .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
                 }
@@ -472,7 +484,7 @@ private struct ComponentBindingEditor: View {
                 ComponentSystemPicker(workspace: workspace, draft: $draft)
             } else if RSSBinding.matches(connector) {
                 RSSBindingPicker(draft:$draft)
-            } else if !notion && storage == nil && !offersFilePicker && connector.items("resources").contains(where: { $0.text("type") != "documents" }) {
+            } else if standard == nil && !notion && storage == nil && !offersFilePicker && connector.items("resources").contains(where: { $0.text("type") != "documents" }) {
                 TextField("", text: Binding(
                     get: { draft.value.strings("resources").joined(separator: "\n") },
                     set: { put("resources", .array($0.components(separatedBy: "\n").map(ComponentJSON.string))) }
@@ -562,6 +574,10 @@ private struct ComponentBindingEditor: View {
     }
     private func string(_ key: String, fallback: String = "", optional: Bool = false) -> Binding<String> {
         Binding(get: { draft.value[key]?.stringValue ?? fallback }, set: { value in
+            if key == "connection", let standard {
+                draft.value = standard.selecting(value,in:draft.value)
+                return
+            }
             if key == "connection", notion {
                 draft.selectNotionAccount(value)
                 return
@@ -596,6 +612,9 @@ private struct ComponentBindingEditor: View {
                 }
                 guard !blockedSelection else { throw ServerError.invalidResponse }
                 var binding = (gitOnly || logs) ? fileBinding.updating("eligible", .bool(false)) : fileBinding
+                if let standard, binding["connection"] != nil {
+                    binding = binding.updating("resources",.array([.string(standard.entry)]))
+                }
                 var staged = [URL]()
                 defer { for file in staged { try? FileManager.default.removeItem(at: file) } }
                 if fileChoices.changed {
