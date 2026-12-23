@@ -34,7 +34,16 @@ struct FileSaveFixture {
         """#
         let rules = ["rename","duplicates"]
         let reads = ["list","plan","receipt","compare","transform","scope","pinned"] + rules, writes = ["create","move","update","delete"]
+        let transfer = grants.contains("transfer") ? ["receive"] : []
         func descriptor(_ name: String) -> String {
+            if name == "receive" {
+                return #"""
+                {"id":"receive","name":"Receive","effects":["read"],"availability":["view"],
+                 "resources":["file"],"input":{"type":"object","properties":{"handle":{"type":"string"},"transfer":{"type":"boolean"}}},
+                 "output":{"type":"object","additionalProperties":true},
+                 "execution":{"adapter":"host","capability":"file","action":"read","version":1}}
+                """#
+            }
             let operation = (["plan","receipt","compare","scope"] + rules).contains(name) ? "read" : (name == "pinned" ? "list" : name)
             let availability = name == "pinned" ? #""view","widget""# : #""view""#
             let capability = name == "transform" ? "format" : "file"
@@ -51,10 +60,11 @@ struct FileSaveFixture {
             list.map { #"{"id":"use-\#($0)","operation":"\#($0)"}"# }.joined(separator: ",")
         }
         let connector = #"""
-        {"resources":[{"id":"file","type":"directory"}],"operations":[\#((reads + writes).map(descriptor).joined(separator: ","))]}
+        {"resources":[{"id":"file","type":"directory"}],"operations":[\#((reads + writes + transfer).map(descriptor).joined(separator: ","))]}
         """#
+        let explicit = transfer.isEmpty ? "" : #"{"id":"receive","operation":"receive","input":{"transfer":true}},"#
         let view = #"""
-        {"title":"Panel","dataSources":[\#(controls(reads.filter { !rules.contains($0) }))],"actions":[{"id":"explicit","operation":"scope"},\#(controls(writes + rules))],"layout":[{"type":"text","text":"Files"}]}
+        {"title":"Panel","dataSources":[\#(controls(reads.filter { !rules.contains($0) }))],"actions":[\#(explicit){"id":"explicit","operation":"scope"},\#(controls(writes + rules))],"layout":[{"type":"text","text":"Files"}]}
         """#
         let card = #"""
         {"title":"Card","dataSources":[{"id":"pin","operation":"pinned"}],"layout":[{"type":"list","source":"pin","fields":["name"]}]}
@@ -83,7 +93,7 @@ struct FileSaveFixture {
                 "entry":.string("source"),"resources":.array([.string("file")]),
                 "fileTokens":.object(["source":try stage(single ? folder.appending(path: "a.txt") : folder, grants, directory: !single),
                                       "output":try stage(output, ["create"])]),
-                "operations":.array((reads + writes).map(CJ.string))]),registry:registry)
+                "operations":.array((reads + writes + transfer).map(CJ.string))]),registry:registry)
             let source = try #require(state.bindings?.last)
             try state.saveBinding(.object(["installation":.string(id),"area":.id(area.id),"kind":.string(widget ? "widget" : "view"),
                 "entry":.string(widget ? "card" : "panel"),"connector":.id(source.id)]),registry:registry)

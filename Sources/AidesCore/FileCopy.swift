@@ -77,11 +77,13 @@ package struct FileCopyReply: Codable, Equatable, Sendable {
     package let status: FileCopyStatus
     package let review: FileCopyReview?
     package let pending: [UUID]
+    package let recent: [UUID]
 
-    package init(_ status: FileCopyStatus, id: UUID? = nil, review: FileCopyReview? = nil, pending: [UUID] = []) {
+    package init(_ status: FileCopyStatus, id: UUID? = nil, review: FileCopyReview? = nil, pending: [UUID] = [], recent: [UUID] = []) {
         self.status = status
         self.id = id
         self.review = review
         self.pending = pending
+        self.recent = recent
     }
 }
