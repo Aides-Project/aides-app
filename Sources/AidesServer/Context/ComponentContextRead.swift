@@ -179,7 +179,27 @@ extension TurnCatalog {
                 $0.title.lowercased() == action.title.lowercased())
         }
         let selected = peers.filter(\.explicit)
-        return Set((selected.isEmpty ? peers : selected).map(\.binding.id)) == [action.binding.id]
+        if Set((selected.isEmpty ? peers : selected).map(\.binding.id)) == [action.binding.id] {
+            return true
+        }
+        // Comparing two explicitly chosen local reports uses separate operation
+        // handles. FilePlanning and HostFiles still enforce each binding's grant.
+        // Never extend this exception to writes, transfers or remote services.
+        guard selected.count == 2, selected.contains(where: { $0.binding.id == action.binding.id }),
+              selected.allSatisfy({ item in
+                  guard item.binding.component == action.binding.component, item.binding.entry == action.binding.entry,
+                        item.effects == "read", let execution = item.fileExecution else { return false }
+                  switch (execution["capability"]?.text, execution["action"]?.text) {
+                  case ("file","list"): return execution["profile"] == nil
+                  case ("format","inspect"): return true
+                  default: return false
+                  }
+              }) else { return false }
+        let labels = selected.map {
+            $0.component.trimmingCharacters(in: .whitespacesAndNewlines).folding(
+                options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: Locale(identifier:"en_US_POSIX"))
+        }
+        return !labels.contains("") && labels[0] != labels[1] && selected[0].title != selected[1].title
     }
 
     func ranked(_ query: String, all: Bool = false, binding: UUID? = nil) -> [ComponentContextRead] {
