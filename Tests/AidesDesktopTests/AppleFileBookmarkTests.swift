@@ -27,7 +27,7 @@ final class FileDeviceSample: Sendable {
     func call(_ operation: String, _ resource: String = "", input: ComponentJSON = .object([:]),
               target: UUID? = nil, area: UUID? = nil, generation: UUID? = nil) -> AppleInvocation {
         let mutation = ["download", "create", "open", "reveal", "preview", "grapher"].contains(operation)
-        return AppleInvocation(workspace: workspace, origin: origin, host: origin, approver: mutation ? origin : nil,
+        return AppleInvocation(workspace: workspace, origin: origin, host: origin, approver: mutation || operation == "read" ? origin : nil,
             target: target ?? self.target, area: area ?? self.area, project: nil, component: "sample",
             installation: installation, binding: binding, generation: generation ?? self.generation,
             resource: resource, profile: "apple.files", operation: operation, input: input, mutation: mutation,

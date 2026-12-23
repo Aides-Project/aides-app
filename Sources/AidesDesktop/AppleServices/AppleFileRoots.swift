@@ -38,6 +38,7 @@ final class AppleFileRoots {
     private var cleanup: Task<Void, Never>?
     private var items: [UUID: (grant: AppleFileGrant, chain: AppleFileChain, expires: Date)] = [:]
 
+    static let didRevoke = Notification.Name("AidesAppleFileGrantRevoked")
     static let shared: AppleFileRoots = {
         let keys = LocalKeychain(service: "org.typogalaxy.aides.apple-file-roots")
         let vault = AppleFileVault(read: { try keys.read(account: $0) },
@@ -66,6 +67,8 @@ final class AppleFileRoots {
         }
     }
 
+    func clearHandles() { items.removeAll() }
+
     func stop() {
         cleanup?.cancel()
         cleanup = nil
@@ -89,6 +92,9 @@ final class AppleFileRoots {
             let live = Set(try await vault.index(device).map(\.grant))
             guard session == epoch else { return }
             items = items.filter { live.contains($0.value.grant) }
+            for entry in snapshot where !live.contains(entry.grant) {
+                NotificationCenter.default.post(name: Self.didRevoke, object: entry.grant.resource)
+            }
         } catch {
             // A network error or an incomplete response is never evidence of
             // revocation. Every operation still requires a fresh online lease.
@@ -119,8 +125,10 @@ final class AppleFileRoots {
         let record: AppleFileBookmark
         do {
             record = try await Task.detached {
-                try AppleFileBookmark(selection: choice.url, synced: choice.syncFolder,
-                                      request: request, protected: paths)
+                try DeviceFileSnapshot.withoutHydration {
+                    try AppleFileBookmark(selection: choice.url, synced: choice.syncFolder,
+                                          request: request, protected: paths)
+                }
             }.value
         } catch { throw AppleFailure.unauthorized }
         try await request.check()
@@ -156,8 +164,11 @@ final class AppleFileRoots {
         let paths = try scope(call, session: session)
         try await request.check()
         let chain: AppleFileChain
-        do { chain = try await Task.detached { try record.open(protected: paths) }.value }
-        catch { throw AppleFailure.revoked }
+        do {
+            chain = try await Task.detached {
+                try DeviceFileSnapshot.withoutHydration { try record.open(protected: paths) }
+            }.value
+        } catch { throw AppleFailure.revoked }
         defer { chain.root.stopAccessingSecurityScopedResource() }
         let root = AppleFileRoot(chain: chain, grant: record.grant, location: record.location) { [weak self] item in
             guard let self else { throw AppleFailure.revoked }
