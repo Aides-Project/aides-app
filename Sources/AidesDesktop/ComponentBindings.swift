@@ -216,7 +216,12 @@ private struct ComponentBindingEditor: View {
         guard kind == "connector" else { return nil }
         return ComponentMailProfile.connector(entry:entry.fieldID,choices:ComponentAccountDraft.declarations(connector))
     }
+    private var storage: ComponentStorageProfile? {
+        guard kind == "connector" else { return nil }
+        return ComponentStorageProfile.connector(entry:entry.fieldID,choices:ComponentAccountDraft.declarations(connector))
+    }
     private var accounts: [ComponentJSON] {
+        if let storage { return storage.accounts(in:client.connections,installation:item.fieldID) }
         if let mail { return mail.accounts(in:client.connections,installation:item.fieldID) }
         return client.connections.filter { $0.text("installation") == item.fieldID && $0.text("entry") == entry.fieldID }
     }
@@ -224,11 +229,17 @@ private struct ComponentBindingEditor: View {
         accounts.first { $0.fieldID == draft.value.text("connection") }
     }
     private var permitted: Set<String>? {
-        mail?.permitted(connector?.items("operations") ?? [],account:selectedAccount)
+        let operations = connector?.items("operations") ?? []
+        return storage?.permitted(operations,account:selectedAccount) ?? mail?.permitted(operations,account:selectedAccount)
     }
-    private var invalidMailSelection: Bool {
+    private var invalidAccountSelection: Bool {
+        if let storage, !draft.validStorage(storage,account:selectedAccount,files:fileChoices) { return true }
         guard let permitted else { return false }
         return selectedAccount == nil || !Set(draft.value.strings("operations")).isSubset(of:permitted)
+    }
+    private var blockedSelection: Bool {
+        if storage != nil && !fileChoices.pins.isEmpty { return invalidAccountSelection }
+        return draft.value.flag("enabled") && (missing || invalidAccountSelection)
     }
     private var requiresConnector: Bool { entry.strings("requires").contains { $0.hasPrefix("connector:") } }
     private var dependencies: [ComponentJSON] { draft.candidates(for: entry, in: client.bindings) }
@@ -261,6 +272,7 @@ private struct ComponentBindingEditor: View {
                     if kind == "skill" { Toggle(L10n.text("Manual only"), isOn: flag("manual")).toggleStyle(.switch) }
                     if kind == "skill" || (kind == "connector" && !metricOnly) {
                         Toggle(L10n.text("Eligible for cloud approval"), isOn: flag("eligible")).toggleStyle(.switch)
+                            .disabled(storage?.allowsCloud(selectedAccount) == false && !draft.value.flag("eligible"))
                     }
                     if kind == "widget" && client.widgetRevision == nil {
                         Picker(L10n.text("Size"), selection: string("size", fallback: "medium")) {
@@ -298,7 +310,7 @@ private struct ComponentBindingEditor: View {
                 }.keyboardShortcut(.cancelAction).disabled(client.busy)
                 Spacer()
                 Button(L10n.text("Save")) { save() }.buttonStyle(.desktopFlatProminent)
-                    .disabled(client.busy || draft.value.text("name").trimmed.isEmpty || fileChoices.metric?.isValid == false || ((missing || invalidMailSelection) && draft.value.flag("enabled")))
+                    .disabled(client.busy || draft.value.text("name").trimmed.isEmpty || fileChoices.metric?.isValid == false || blockedSelection)
             }
         }.padding(18).frame(width: 540, height: 500)
         .onAppear { if original == nil { original = draft.value } }
@@ -313,14 +325,17 @@ private struct ComponentBindingEditor: View {
         Section {
             if !connector.items("connections").isEmpty {
                 link("connection", L10n.text("Account"), accounts)
+                if let storage {
+                    ComponentStorageResources(profile:storage,account:selectedAccount,draft:$draft,files:$fileChoices)
+                }
                 if let mail {
                     Text(mail.title).desktopUIFont(.headline)
                     Text(L10n.text("Changing accounts clears operation, file and cloud approval choices for this binding."))
                         .desktopUIFont(.caption).foregroundStyle(.secondary)
-                    if invalidMailSelection {
-                        Text(L10n.text("Select the matching account and turn off operations outside its permissions."))
-                            .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
-                    }
+                }
+                if invalidAccountSelection && (selectedAccount == nil || storage?.acceptsResources(draft.value.strings("resources")) != false) {
+                    Text(L10n.text("Select the matching account and turn off operations outside its permissions."))
+                        .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
                 }
             }
             if !connector.items("datasets").isEmpty || connector.items("resources").contains(where: { $0.text("type") == "documents" }) {
@@ -344,9 +359,10 @@ private struct ComponentBindingEditor: View {
             if offersFilePicker {
                 ComponentFilePicker(local: workspace.isLocalMode, metricOnly: metricOnly,
                                     current: draft.value["fileSelections"] ?? .object([:]),
-                                    choices: $fileChoices, error: $error, attachmentOperations: permitted)
+                                    choices: $fileChoices, error: $error, attachmentOperations: mail == nil ? nil : permitted,
+                                    storageRoles:storage.map { $0.acceptsResources(draft.value.strings("resources")) ? $0.fileRoles(selectedAccount) : [] })
             }
-            if !offersFilePicker && connector.items("resources").contains(where: { $0.text("type") != "documents" }) {
+            if storage == nil && !offersFilePicker && connector.items("resources").contains(where: { $0.text("type") != "documents" }) {
                 TextField("", text: Binding(
                     get: { draft.value.strings("resources").joined(separator: "\n") },
                     set: { put("resources", .array($0.components(separatedBy: "\n").map(ComponentJSON.string))) }
@@ -413,6 +429,10 @@ private struct ComponentBindingEditor: View {
     }
     private func string(_ key: String, fallback: String = "", optional: Bool = false) -> Binding<String> {
         Binding(get: { draft.value[key]?.stringValue ?? fallback }, set: { value in
+            if key == "connection", let storage {
+                draft.selectStorage(storage,account:value,files:&fileChoices)
+                return
+            }
             if key == "connection", mail != nil {
                 draft.selectMailAccount(value,files:&fileChoices)
                 return
@@ -434,10 +454,10 @@ private struct ComponentBindingEditor: View {
     private func save() {
         Task {
             do {
-                guard !invalidMailSelection || !draft.value.flag("enabled") else { throw ServerError.invalidResponse }
+                guard !blockedSelection else { throw ServerError.invalidResponse }
                 var binding = draft.value
                 var resources = binding.strings("resources").map(\.trimmed).filter { !$0.isEmpty }
-                if offersFilePicker && resources.isEmpty {
+                if storage == nil && offersFilePicker && resources.isEmpty {
                     resources = [connector?.items("resources").first?.fieldID ?? "files"]
                 }
                 binding = binding.updating("resources", .array(resources.map(ComponentJSON.string)))
@@ -480,10 +500,12 @@ extension ComponentClient {
         let ids = Set(slots.values.map { $0.text("dataset") } + [row.text("dataset")])
         let names = datasets.filter { ids.contains($0.fieldID) }.map(\.fieldName).sorted().joined(separator:" · ")
         let accountName = account.map { account in
-            guard let mail = ComponentMailProfile.account(account) else { return account.fieldName }
-            return account.fieldName + " · " + mail.title + " · " + String(account.fieldID.prefix(8))
+            let title = ComponentMailProfile.account(account)?.title ?? ComponentStorageProfile.account(account)?.title
+            guard let title else { return account.fieldName }
+            return account.fieldName + " · " + title + " · " + String(account.fieldID.prefix(8))
         }
-        return [accountName, names.isEmpty ? nil : names, row["directoryName"]?.stringValue]
+        let folder = account.flatMap { ComponentStorageProfile.account($0) == .onedrive ? row.strings("resources").first : nil }
+        return [accountName, folder, names.isEmpty ? nil : names, row["directoryName"]?.stringValue]
             .compactMap { $0 }.joined(separator: " · ")
     }
 }

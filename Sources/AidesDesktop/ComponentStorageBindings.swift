@@ -1,0 +1,151 @@
+import AidesCore
+import SwiftUI
+
+extension ComponentStorageProfile {
+    func accounts(in rows: [ComponentJSON], installation: String) -> [ComponentJSON] {
+        rows.filter { $0.text("installation") == installation && Self.account($0) == self }
+    }
+
+    func acceptsResources(_ resources: [String]) -> Bool {
+        guard resources.count == 1 else { return false }
+        if self == .webdav { return resources == ["dav"] }
+        let ids = resources[0].components(separatedBy:"/")
+        return ids.count == 2 && ids[1].lowercased() != "root" &&
+            ids.allSatisfy { $0.wholeMatch(of: /[A-Za-z0-9_!=-]{1,200}/) != nil }
+    }
+
+    func allowsCloud(_ account: ComponentJSON?) -> Bool {
+        guard let account, Self.account(account) == self else { return false }
+        let required = self == .onedrive ? ["drive.agent"] : ["dav.agent","dav.cloud"]
+        return Set(account.strings("scopes")).isSuperset(of:required)
+    }
+
+    /// The account is an upper bound only. Source grants are read-only,
+    /// output grants are create-only, and neither is implied by remote access.
+    func fileRoles(_ account: ComponentJSON?) -> Set<String> {
+        guard let account, Self.account(account) == self else { return [] }
+        let scopes = Set(account.strings("scopes"))
+        guard scopes.contains(required) else { return [] }
+        var roles = Set<String>()
+        if self == .onedrive {
+            if scopes.isSuperset(of:["drive.upload","drive.write"]) { roles.insert("source") }
+            if scopes.contains("drive.download") { roles.insert("output") }
+        } else if scopes.contains("dav.read") {
+            if !scopes.isDisjoint(with:["dav.create","dav.replace"]) { roles.insert("source") }
+            roles.insert("output")
+        }
+        return roles
+    }
+
+    func permitted(_ operations: [ComponentJSON], account: ComponentJSON?) -> Set<String> {
+        guard let account, Self.account(account) == self else { return [] }
+        let scopes = Set(account.strings("scopes"))
+        guard scopes.contains(required) else { return [] }
+        let roles = fileRoles(account)
+        return Set(operations.filter { op in
+            guard let exec = op["execution"], exec.text("adapter") == "host",
+                  exec["version"]?.intValue == 1 else { return false }
+            let action = exec.text("action")
+            if exec.text("capability") == "file" {
+                guard op["connection"] == nil, exec["profile"] == nil,
+                      op.strings("availability") == ["view"] else { return false }
+                switch action {
+                case "list": return !roles.isEmpty
+                case "read": return roles.contains("source")
+                case "preview", "create": return self == .webdav && roles.contains("output")
+                default: return false
+                }
+            }
+            guard op.text("connection") == rawValue else { return false }
+            if exec.text("capability") == "account" { return action == "status" }
+            guard exec["profile"]?.fieldID == rawValue else { return false }
+            if exec.text("capability") == "sync" {
+                return action == "refresh" && op.fieldID == "refresh" &&
+                    scopes.contains(self == .onedrive ? "drive.sync" : "dav.sync")
+            }
+            guard exec.text("capability") == "service" else { return false }
+            switch (self,action,op.fieldID) {
+            case (.onedrive,"read","browse"), (.onedrive,"read","details"), (.onedrive,"read","versions"),
+                 (.onedrive,"read","recent"), (.webdav,"read","browse"), (.webdav,"read","capabilities"),
+                 (.webdav,"read","inspect"): return true
+            case (.onedrive,"read","preview"), (.onedrive,"create","download"), (.webdav,"read","download"):
+                return roles.contains("output")
+            case (.onedrive,"create","upload"): return roles.contains("source")
+            case (.onedrive,"create","mkdir"), (.onedrive,"update","rename"), (.onedrive,"update","move"):
+                return scopes.contains("drive.write")
+            case (.webdav,"create","upload"): return scopes.isSuperset(of:["dav.create","dav.read"])
+            case (.webdav,"create","copy"), (.webdav,"create","mkdir"): return scopes.contains("dav.create")
+            case (.webdav,"update","replace"): return scopes.isSuperset(of:["dav.replace","dav.read"])
+            case (.webdav,"update","move"): return scopes.contains("dav.move")
+            case (.webdav,"read","snapshot"): return scopes.contains("dav.sync")
+            default: return false
+            }
+        }.map(\.fieldID))
+    }
+}
+
+extension BindingDraft {
+    mutating func selectStorage(_ profile: ComponentStorageProfile, account: String,
+                                folder: String? = nil, files: inout ComponentFileChoices) {
+        if account == value.text("connection") && folder == nil { return }
+        let next = profile == .webdav ? "dav" : (folder ?? "")
+        let resources = account.isEmpty || next.isEmpty ? [] : [next]
+        guard account != value.text("connection") || resources != value.strings("resources") else { return }
+        files = ComponentFileChoices()
+        files.removed = Set(value["fileSelections"]?.objectValue?.keys.map { $0 } ?? [])
+        value = value.updating("connection",account.isEmpty ? nil : .string(account))
+            .updating("resources",.array(resources.map(ComponentJSON.string)))
+            .updating("operations",.array([])).updating("eligible",.bool(false))
+    }
+
+    func validStorage(_ profile: ComponentStorageProfile, account: ComponentJSON?,
+                      files: ComponentFileChoices) -> Bool {
+        guard let account, value.text("connection") == account.fieldID, value["installation"] == account["installation"],
+              ComponentStorageProfile.account(account) == profile, value.text("entry") == profile.rawValue,
+              profile.acceptsResources(value.strings("resources")),
+              !value.flag("eligible") || profile.allowsCloud(account) else { return false }
+        let roles = profile.fileRoles(account)
+        guard Set(files.pins.keys).isSubset(of:roles),
+              files.pins["source"] == nil || (!files.actions.isEmpty && files.actions.isSubset(of:["list","read"])) else {
+            return false
+        }
+        for (role,grant) in value["fileSelections"]?.objectValue ?? [:] where !files.removed.contains(role) && files.pins[role] == nil {
+            guard roles.contains(role), grant.text("resource") == value.strings("resources").first,
+                  Set(grant.strings("actions")).isSubset(of:role == "source" ? ["list","read"] : ["create"]) else { return false }
+        }
+        return true
+    }
+}
+
+struct ComponentStorageResources: View {
+    let profile: ComponentStorageProfile
+    let account: ComponentJSON?
+    @Binding var draft: BindingDraft
+    @Binding var files: ComponentFileChoices
+
+    var body: some View {
+        if let account {
+            Text(verbatim:profile.title + " · " + account.fieldName + " · " + String(account.fieldID.prefix(8)))
+                .desktopUIFont(.headline).textSelection(.enabled)
+            if profile == .onedrive {
+                TextField("",text:Binding(get:{ draft.value.strings("resources").joined(separator:", ") },set:{
+                    draft.selectStorage(profile,account:account.fieldID,folder:$0,files:&files)
+                }),prompt:Text(verbatim:"drive-id/folder-item-id"))
+                    .desktopInput(label:L10n.text("Drive ID / folder item ID"))
+                Text(L10n.text("Use one case-sensitive ID pair. The drive root is excluded. Changing folders clears previous permissions."))
+                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+                if !profile.acceptsResources(draft.value.strings("resources")) {
+                    Text(L10n.text("Enter the drive ID and folder item ID separated by a single slash."))
+                        .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
+                }
+                Text(L10n.text("Uploads create new files only. A name conflict stops the upload."))
+                    .desktopUIFont(.callout)
+            } else {
+                Text(L10n.text("Only the WebDAV folder registered with this account is available. Replacement requires a matching version and approval."))
+                    .desktopUIFont(.callout)
+            }
+        }
+        Text(L10n.text("Changing accounts clears operation, file and cloud approval choices for this binding."))
+            .desktopUIFont(.caption).foregroundStyle(.secondary)
+    }
+}
