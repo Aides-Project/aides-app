@@ -14,13 +14,22 @@ func registerFileCopy(_ api: RoutesBuilder, service: AidesService) {
     }
 }
 
-private func copyFailure(_ error: any Error, writing: Bool = false) -> FileCopyStatus {
+func copyFailure(_ error: any Error, writing: Bool = false) -> FileCopyStatus {
     if error as? ComponentAdapterError == .conflict || error as? AppleFailure == .conflict { return .conflict }
     if error as? AppleFailure == .partial { return .partial }
     // Revocation, timeout or cancellation after dispatch cannot prove that
     // the destination failed to commit. Do not invite a blind retry.
     if writing { return .unknown }
     if error is CancellationError { return .cancelled }
+    if let transport = error as? ServiceTransportError {
+        switch transport {
+        case .timeout: return .timeout
+        case .connection: return .offline
+        case .limit: return .limit
+        case .pagination,.response: return .unavailable
+        case .address,.endpoint,.redirect,.request: return .denied
+        }
+    }
     if let issue = error as? AppleFailure {
         switch issue {
         case .offline: return .offline
