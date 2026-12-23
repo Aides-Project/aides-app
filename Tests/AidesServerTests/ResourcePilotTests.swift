@@ -18,8 +18,8 @@ private struct PilotWorkspace {
     var store: StateStore<ServerState> { f.service.store }
     var gateway: OperationGateway { OperationGateway(registry:registry) }
 
-    init() async throws {
-        source = URL(fileURLWithPath:try #require(ProcessInfo.processInfo.environment["AIDES_PILOT_PACKS"]))
+    init(sourceVariable:String = "AIDES_PILOT_PACKS") async throws {
+        source = URL(fileURLWithPath:try #require(ProcessInfo.processInfo.environment[sourceVariable]))
         f = try await OperationFixture()
         area = try #require(f.chat.areaID)
         registry = ComponentRegistry(workspace:f.service.host.directory,testImports:true)
@@ -144,6 +144,86 @@ private struct PilotWorkspace {
 }
 
 struct ResourcePilotTests {
+    /// Supply both checked Flashcards archives under comp-flashcards/dist.
+    @Test(.enabled(if:ProcessInfo.processInfo.environment["AIDES_FLASHCARD_MIGRATION_PACKS"] != nil))
+    func flashcardsOptionalMigration() async throws {
+        let w = try await PilotWorkspace(sourceVariable:"AIDES_FLASHCARD_MIGRATION_PACKS")
+        defer { w.f.cleanup() }
+        let installation = try await w.install("flashcards",version:"1.0.0")
+        let dataset = try await w.call("createDataset",["area":.id(w.area),"entry":.string("flashcards"),
+            "name":.string("Study"),"installation":.id(installation)]).identifier("dataset")
+        let grant = CJ.object(["dataset":.id(dataset),"permissions":.array([.string("read"),.string("manage")])])
+        let original = try await w.bind(installation,entry:"flashcards",slots:["flashcards":grant])
+        let stored = CJ.object(["id":.string("old"),"question":.string("Review"),"answer":.string("Synthetic"),
+            "nextDate":.string("2026-12-24"),"interval":.int(7),"version":.int(6),
+            "document":.id(UUID()),"versionOfDocument":.int(2),"location":.string("p. 3"),"sourceName":.string("Test page")])
+        try await w.store.update { state in
+            state.components.datasets[dataset]?.records["flashcards"] = [stored]
+            try state.components.datasets[dataset]?.validate()
+        }
+        let directory = w.registry.workspace
+        func persisted() throws -> ComponentDataset {
+            try #require(try StateStore<ServerState>.readExisting(directory:directory)?.components.datasets[dataset])
+        }
+        let prior = try persisted()
+        #expect(prior.definition["version"] == .int(1))
+        let card = CJ.object(["id":.string("new"),"question":.string("Word"),"answer":.string("Meaning"),
+                              "nextDate":.string("2026-12-25"),"interval":.int(1)])
+        @Sendable func write(_ set:inout ComponentDataset) throws {
+            _ = try set.perform(.object(["action":.string("commit"),"collection":.string("flashcards")]),
+                input:.object(["records":.array([card]),"revision":.int(set.revision)]),effects:["create"],installation:installation)
+        }
+        var old = prior
+        #expect(throws:(any Error).self) { try write(&old) }
+        await #expect(throws:(any Error).self) {
+            try await w.call("install",["installation":.id(installation),"zip":.string("YWJj")])
+        }
+        #expect(try await w.store.snapshot().activeBinding(original.id).enabled)
+        _ = try await w.install("flashcards",version:"1.1.0",replacing:installation)
+        #expect((try? await w.store.snapshot().activeBinding(original.id)) == nil)
+        let transfer = ["area":CJ.id(w.area),"installation":.id(installation),"dataset":.id(dataset)]
+        let preview = try await w.call("migrationPreview",transfer)
+        let ticket = try #require(preview["migration"])
+        #expect(ticket["changes"]?.strings == ["document","versionOfDocument","location","sourceName"].map {
+            "flashcards.\($0): required → optional"
+        })
+        #expect(!String(decoding:try JSONEncoder().encode(ticket),as:UTF8.self).contains("Synthetic"))
+        await #expect(throws:(any Error).self) { try await w.call("transfer",transfer) }
+        var wrong = try #require(ticket.objectValue)
+        wrong["changes"] = .array([])
+        let tampered = transfer.merging(["migration":.object(wrong)]) { a,_ in a }
+        await #expect(throws:(any Error).self) { try await w.call("transfer",tampered) }
+        #expect(try persisted().definition == prior.definition)
+        #expect(try persisted().records == prior.records)
+        await #expect(throws:(any Error).self) {
+            try await w.bind(installation,entry:"flashcards",slots:["flashcards":grant])
+        }
+        let approval = transfer.merging(["migration":ticket]) { a,_ in a }
+        try await w.call("transfer",approval)
+        await #expect(throws:(any Error).self) { try await w.call("transfer",approval) }
+        let upgraded = try persisted()
+        #expect(upgraded.definition["version"] == .int(2))
+        #expect(upgraded.records == prior.records)
+        #expect(upgraded.revision == prior.revision+1)
+        #expect(upgraded.id == prior.id && upgraded.area == prior.area && upgraded.manager == installation)
+        let schema = try #require(upgraded.definition["collections"]?.list.first?["schema"])
+        #expect(schema["required"]?.strings == ["id","question","answer","nextDate","interval"])
+        #expect(schema["properties"] == prior.definition["collections"]?.list.first?["schema"]?["properties"])
+        #expect(await w.store.snapshot().components.settings[original.id]?["slots"]?["flashcards"] == nil)
+        let binding = try await w.bind(installation,entry:"flashcards",slots:["flashcards":grant])
+        let page = try await w.bind(installation,entry:"flashcards",kind:"view",connector:binding)
+        try await w.store.update { state in
+            var set = try #require(state.components.datasets[dataset])
+            try write(&set)
+            state.components.datasets[dataset] = set
+        }
+        let result = try await w.invoke(page,"list",device:w.f.peer)
+        let rows = try #require(result["data"]?["items"]?.arrayValue)
+        #expect(rows.count == 2 && rows.contains(stored))
+        let fresh = try #require(rows.first(where:{ $0["id"] == .string("new") }))
+        #expect(fresh["document"] == nil && fresh["sourceName"] == nil && fresh["location"] == nil && fresh["versionOfDocument"] == nil)
+    }
+
     @Test(.enabled(if:ProcessInfo.processInfo.environment["AIDES_PILOT_PACKS"] != nil),arguments:["calendar","finance"])
     func upgradeAndApprove(_ product:String) async throws {
         let workspace = try await PilotWorkspace()
