@@ -157,6 +157,7 @@ final class IMAPWire {
         guard let session else { return }
         let principal = try session.principal()
         try await session.request.store.update { state in
+            try session.request.checkConnectionLease(in: state)
             guard state.components.connections[principal.id] == (try CJ.encoding(principal)) else {
                 throw ComponentAdapterError.denied
             }

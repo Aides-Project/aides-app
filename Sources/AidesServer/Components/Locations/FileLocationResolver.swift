@@ -168,9 +168,12 @@ private struct LocationScope {
                       let execution = op["execution"], execution["adapter"] == .string("host"),
                       let action = try action(for:op, execution:execution, name:name, provider:provider, account:account, live:live),
                       allowed.contains(action), operations[action] == nil else { continue }
+                if provider == .apple && live {
+                    _ = try AppleHost.selection(op,caller:"view",binding:binding,settings:settings,state:state,target:device)
+                }
                 let source = body["dataSources"]?.list.first { $0["operation"] == .string(name) }
                 let manual = body["actions"]?.list.first { $0["operation"] == .string(name) }
-                let automatic = action == .browse && source != nil
+                let automatic = (action == .browse || action == .details && manual == nil) && source != nil
                 guard let id = (automatic ? source : manual)?["id"]?.stringValue else { continue }
                 operations[action] = LocationOperation(page:page, presentation:body["presentationVersion"] ?? .int(NativePresentation.version),
                                                        definition:op, source:id, grant:live ? try state.pageGrant(page,binding) : "", automatic:automatic)
@@ -188,7 +191,13 @@ private struct LocationScope {
         var actions = Set(operations.keys)
         if provider == .host && allowed.contains(.select) { actions.insert(.select) }
         if provider == .webdav && actions.contains(.move) { actions.insert(.rename) }
-        let label = account.map { Self.label($0.name, fallback:"•••") + " · " + $0.id.uuidString.prefix(8) }
+        let label = account.map { account -> String in
+            let alias = state.accounts.links[account.id].flatMap { state.accounts.identities[$0.account]?.name }
+            var parts = [Self.label(account.name, fallback:"•••")]
+            if let alias, alias != account.name { parts.insert(Self.label(alias, fallback:"•••"), at:0) }
+            parts.append(String(account.id.uuidString.prefix(8)))
+            return parts.joined(separator:" · ")
+        }
         let location = FileLocation(reference:reference, provider:provider, name:Self.label(package.manifest.name, fallback:provider.rawValue),
                                     account:label, device:device, root:Self.label(root, fallback:String(binding.id.uuidString.prefix(8))),
                                     status:status, actions:live ? actions : [],
@@ -230,6 +239,7 @@ private struct LocationScope {
             case "download": return .read
             case "upload": return .create
             case "inspect": return .details
+            case "previewfile": return .preview
             case "browse","details","versions","mkdir","rename","move","preview","read","create":
                 return FileLocationAction(rawValue:name)
             default: return nil

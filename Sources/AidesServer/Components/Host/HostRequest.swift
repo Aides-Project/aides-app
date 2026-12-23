@@ -31,6 +31,7 @@ struct HostRequest: Sendable {
     // Only trusted View mail routes use this context to resolve a second,
     // explicitly selected read grant in the same approval.
     var mailInvocation: ComponentInvocation?
+    var accountLease: UUID?
     #if DEBUG
     var testIncomingTransport: ServiceTransport?
     #endif
@@ -175,6 +176,7 @@ extension ComponentInvocation {
         if source.name == "view", kind == .service, MailComposeService.providers[request.profile ?? ""] != nil {
             request.mailInvocation = self
         }
+        request.accountLease = try settings["connection"]?.uuid.map { try state.connectionEpoch($0) }
         return request
     }
 
