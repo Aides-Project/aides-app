@@ -28,6 +28,9 @@ struct ContextRows: Sendable {
     var operationChange: (revision: Int, run: UUID, action: ProjectAction)?
     var checkpointFailure: UUID?
     var resourceChoices = [UUID:ResourceChoice]()
+    // The old picker protocol has no issuer identity, so reject staging
+    // files created before this process or the last host transition.
+    var resourceHandoffFloor = Date.now
     var replyRevision: Int?
     var transitions: (revision: Int, indices: Set<Int>)?
     var titleChange: (revision: Int, chatID: UUID, origin: UUID)?

@@ -16,7 +16,16 @@ struct ServerState: Codable, Sendable {
     var legacy = LegacyArchive()
     var workspaceID: UUID?
     var oauthDelivery = OAuthDelivery()
-    var devices: DeviceBoard?
+    var devices: DeviceBoard? {
+        didSet {
+            // A previous host can still be paired and even become host again.
+            // Its unfinished picker requests must not revive on that switch.
+            if let prior = oldValue?.host, prior != devices?.host {
+                context.resourceChoices.removeAll()
+                context.resourceHandoffFloor = .now
+            }
+        }
+    }
     @InstalledCatalog var installed: [String: InstalledComponent]? = nil
     var externalCatalog: String?
     var checkFolders: [UUID: ProjectGrant]?
