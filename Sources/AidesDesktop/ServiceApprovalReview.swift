@@ -108,6 +108,29 @@ final class ServiceApprovalReview {
     }
 }
 
+/// The authenticated host reserves this provider and these tool names for its
+/// own final review. A Google tool may ask a separate question in the same
+/// operation. Neither the subject nor the message text can choose the review.
+enum GmailWriteReview: String {
+    case draft = "Aides · Draft"
+    case send = "Aides · Send"
+
+    static let provider = "Aides · Gmail"
+}
+
+extension ServiceApprovalPrompt {
+    var gmailReview: GmailWriteReview? {
+        provider == GmailWriteReview.provider ? GmailWriteReview(rawValue: tool) : nil
+    }
+
+    fileprivate var validReview: Bool {
+        if provider != GmailWriteReview.provider { return !tool.hasPrefix("Aides · ") }
+        return gmailReview != nil && choices.count == 2 &&
+            choices.contains { $0.id == "DENY_ONCE" && $0.denies && !$0.persistent } &&
+            choices.contains { $0.id == "ALLOW_ONCE" && !$0.denies && !$0.persistent }
+    }
+}
+
 private extension ServiceApprovalPrompt {
     var isDisplayable: Bool {
         func literal(_ value: String, multiline: Bool = false) -> Bool {
@@ -116,7 +139,7 @@ private extension ServiceApprovalPrompt {
                     CharacterSet.controlCharacters.contains($0) && !(multiline && [9, 10, 13].contains($0.value))
                 }
         }
-        return literal(provider) && literal(account) && literal(tool) && literal(question) &&
+        return validReview && literal(provider) && literal(account) && literal(tool) && literal(question) &&
             literal(message, multiline: true) && !choices.isEmpty &&
             Set(choices.map(\.id)).count == choices.count && Set(choices.map(\.label)).count == choices.count &&
             choices.allSatisfy { literal($0.id) && literal($0.label) && !($0.persistent && $0.denies) }

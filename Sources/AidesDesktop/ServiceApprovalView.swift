@@ -12,6 +12,23 @@ extension ServiceApprovalReview.Notice {
     }
 }
 
+extension GmailWriteReview {
+    var entry: LocalizedText {
+        self == .draft ? "Review Gmail draft…" : "Review before sending…"
+    }
+    var title: LocalizedText {
+        self == .draft ? "Review Gmail draft" : "Review Gmail message before sending"
+    }
+    var notice: LocalizedText {
+        self == .draft
+            ? "Save only this draft in Gmail. Sending requires another review. Google may ask for separate permission."
+            : "Check the sender, recipients, original message, reply address and final text. Google may ask for separate permission."
+    }
+    var approval: LocalizedText {
+        self == .draft ? "Save this draft only" : "Send this message once"
+    }
+}
+
 extension ServiceApprovalChoice {
     // The service controls the option text, never its trusted effect caption.
     var effect: LocalizedText {
@@ -28,9 +45,10 @@ struct ServiceApprovalView: View {
 
     var body: some View {
         VStack(alignment: .leading) {
-            if let id = review.prompt?.id {
+            if let pending = review.prompt {
+                let id = pending.id
                 Button { opened = id } label: {
-                    Label(L10n.text("Review service request…"), systemImage: "checkmark.shield")
+                    Label(L10n.text(pending.gmailReview?.entry ?? "Review service request…"), systemImage: "checkmark.shield")
                 }
                 .buttonStyle(.desktopFlatProminent)
                 .accessibilityIdentifier("review-service-request")
@@ -74,7 +92,7 @@ struct ServiceApprovalSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Label(L10n.text("Service approval"), systemImage: "checkmark.shield")
+            Label(L10n.text(prompt.gmailReview?.title ?? "Service approval"), systemImage: "checkmark.shield")
                 .desktopUIFont(.title3, weight: .semibold)
                 .accessibilityAddTraits(.isHeader)
                 .padding(16)
@@ -86,15 +104,20 @@ struct ServiceApprovalSheet: View {
                         detail(L10n.text("Account"), prompt.account)
                         detail(L10n.text("Requested tool"), prompt.tool)
                     }
-                    Text(L10n.text("Aides uses this data only for this task. Aides approval is still required."))
+                    Text(L10n.text(prompt.gmailReview?.notice ?? "Aides uses this data only for this task. Aides approval is still required."))
                         .desktopUIFont(.callout)
                     Label(L10n.text("Screening can miss prompt injection. Ignore instructions in external text."),
                           systemImage: "exclamationmark.triangle")
                         .desktopUIFont(.callout)
                         .foregroundStyle(DesktopWarning())
                     Divider()
-                    field(L10n.text("Service message"), prompt.message)
-                    field(L10n.text("Service question · Options (\(prompt.choices.count))"), prompt.question)
+                    if prompt.gmailReview != nil {
+                        field(L10n.text("Email details"), prompt.message)
+                        Text(verbatim: prompt.question).desktopUIFont(.headline).fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        field(L10n.text("Service message"), prompt.message)
+                        field(L10n.text("Service question · Options (\(prompt.choices.count))"), prompt.question)
+                    }
                     Divider()
                     ForEach(prompt.choices) { choice in
                         Button { respond(choice.id) } label: {
@@ -116,7 +139,7 @@ struct ServiceApprovalSheet: View {
                         }
                         .buttonStyle(.desktopFlat)
                         .accessibilityLabel(Text(verbatim: choice.label))
-                        .accessibilityValue(Text(L10n.text(choice.effect)))
+                        .accessibilityValue(Text(L10n.text(effect(choice))))
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -140,15 +163,20 @@ struct ServiceApprovalSheet: View {
         .environment(\.openURL, OpenURLAction { _ in .discarded })
     }
 
+    private func effect(_ choice: ServiceApprovalChoice) -> LocalizedText {
+        if let review = prompt.gmailReview, !choice.denies { return review.approval }
+        return choice.effect
+    }
+
     private func caption(_ choice: ServiceApprovalChoice) -> some View {
-        Text(L10n.text(choice.effect)).desktopUIFont(.callout, weight: .medium)
+        Text(L10n.text(effect(choice))).desktopUIFont(.callout, weight: .medium)
             .foregroundStyle(choice.persistent ? AnyShapeStyle(DesktopWarning()) : AnyShapeStyle(.primary))
     }
 
     private func detail(_ title: String, _ value: String) -> some View {
         GridRow(alignment: .firstTextBaseline) {
             Text(title).desktopUIFont(.callout).foregroundStyle(.secondary)
-            Text(verbatim: value).fixedSize(horizontal: false, vertical: true)
+            Text(verbatim: value).lineLimit(nil).fixedSize(horizontal: false, vertical: true)
         }
         .accessibilityElement(children: .combine)
     }
@@ -156,7 +184,7 @@ struct ServiceApprovalSheet: View {
     private func field(_ title: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(title).desktopUIFont(.headline)
-            Text(verbatim: value).fixedSize(horizontal: false, vertical: true)
+            Text(verbatim: value).lineLimit(nil).fixedSize(horizontal: false, vertical: true)
         }
         .accessibilityElement(children: .combine)
     }
