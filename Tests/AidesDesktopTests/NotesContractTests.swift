@@ -59,6 +59,13 @@ struct NotesContractTests {
         #expect(try NotesInput(f.call("create", ["text": .string("a\r\nb")])).text == "a\nb")
     }
 
+    @Test func escapesTextEvenWhenPunctuationHasCombiningMarks() {
+        let text = "<\u{0301}>&\u{0301}x>\u{0301}"
+        let html = NotesText.html(text)
+        #expect(html == "<div>&lt;\u{0301}&gt;&amp;\u{0301}x&gt;\u{0301}</div>")
+        #expect(NotesText.simple(html: html, text: text))
+    }
+
     @Test func onlyVerifiablyPlainMarkupIsWritable() {
         for string in ["First\n第二行", "<script>alert(1)</script>&amp;\t'", "abc\n\ndef", "🌿\n"] {
             let html = NotesText.html(string)
