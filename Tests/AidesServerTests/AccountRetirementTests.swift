@@ -56,6 +56,8 @@ struct AccountRetirementTests {
             #expect(result["cleanupPending"] == .bool(false))
             let state = await f.service.store.snapshot()
             #expect(state.accountState(account.id) == .disconnected)
+            #expect(state.context.connectionHandoffFloors[account.id] != nil)
+            #expect(state.context.connectionHandoffFloors[second.id] == nil)
             #expect(state.recoveryBindings(account.id) == [first.id,other.id])
             #expect(state.components.receipts[dispatch]?["status"] == .string("unknown"))
             #expect(state.components.receipts[dispatch]?["payload"] == nil)
@@ -94,6 +96,35 @@ struct AccountRetirementTests {
             #expect(reopened.accounts.identities[identity] == nil)
             #expect(reopened.accounts.links[account.id] == nil && reopened.accounts.links[second.id] == nil)
             #expect(try reopened.retirementReceipts().count == 2)
+        }
+    }
+
+    @Test(arguments:[false,true])
+    func retiringAnAccountCancelsItsOutstandingRead(_ removing: Bool) async throws {
+        try await fixture { f in
+            let account = try await f.connect()
+            let (_,page) = try await f.bind(account, in:f.area)
+            let identity = try #require(await f.service.store.snapshot().accounts.links[account.id]?.account)
+            let (events, signal) = AsyncStream.makeStream(of:Bool.self)
+            let timeout = Task { try await Task.sleep(for:.seconds(6)); signal.finish() }
+            let delivery = ComponentDelivery(testHostHandler: { request in
+                _ = try await request.account()
+                signal.yield(true)
+                do { try await Task.sleep(for:.seconds(4)) }
+                catch { signal.yield(false); throw error }
+                Issue.record("A retired request was left running")
+                return .object(["ok":.bool(true)])
+            })
+            let operation = Task { try await f.call(page, "list", using:delivery) }
+            defer { signal.finish(); timeout.cancel(); operation.cancel() }
+            var iterator = events.makeAsyncIterator()
+            try #require(await iterator.next() == true)
+            let review = try await f.manage("accountImpact", ["workspaceID":.id(account.workspace),
+                "account":.id(identity), "remove":.bool(removing)])
+            _ = try await f.manage(removing ? "accountRemove" : "accountDisconnect", ["workspaceID":.id(account.workspace),
+                "account":.id(identity), "preview":try #require(review["preview"])])
+            #expect(await iterator.next() == false)
+            await #expect(throws:(any Error).self) { try await operation.value }
         }
     }
 
