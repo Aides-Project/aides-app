@@ -50,6 +50,23 @@ struct AppleMapsContractTests {
         }
     }
 
+    #if DEBUG
+    @Test func localizedAppleMapsGrant() throws {
+        let suite = "AppleMapGrant-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let copy = DesktopLocalization(preferences: defaults)
+        try DesktopLocalization.$shared.withValue(copy) {
+            copy.language = .simplifiedChinese
+            let chinese = try AppleMapGrant.selection(f.selection())
+            #expect(chinese.label == "Apple 地图")
+            copy.language = .english
+            let english = try AppleMapGrant.selection(f.selection())
+            #expect(english.label == "Apple Maps")
+        }
+    }
+    #endif
+
     @Test func explicitPointsAndClosedInputs() throws {
         let id = try AppleMapGrant.selection(f.selection()).resourceID
         #expect(try AppleMapAction(f.call("geocode", f.query, id)) == .search("Example City", addressesOnly: true))

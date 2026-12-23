@@ -51,7 +51,7 @@ enum AppleMapGrant {
               call.input == .object(["actions": .array(request.actions.map(ComponentJSON.string))])
         else { throw AppleFailure.invalid }
         let mask = actions.map { chosen.contains($0) ? "1" : "0" }.joined()
-        return AppleSourceSelection(resourceID: handle(call, mask), label: "Apple Maps")
+        return AppleSourceSelection(resourceID: handle(call, mask), label: L10n.text("Apple Maps"))
     }
 
     static func includes(_ call: AppleInvocation) -> Bool {
