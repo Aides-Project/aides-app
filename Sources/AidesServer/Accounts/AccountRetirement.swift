@@ -103,7 +103,12 @@ extension ServerState {
         let ids = Set(plan.ids)
         // Fence stale pages, running writes and pending agent decisions before
         // recording the page versions eligible for later, explicit recovery.
-        let revoked = try stopConnectionWork(ids)
+        let now = Date.now
+        let revoked = try stopConnectionWork(ids, now:now)
+        // Recovery keeps the logical connection ID. A resource selection
+        // minted before disconnect still belongs to its old authorization.
+        context.connectionHandoffFloors = context.connectionHandoffFloors.filter { now.timeIntervalSince($0.value) < 120 }
+        for key in ids { context.connectionHandoffFloors[key] = now }
         if !scope.removing {
             for key in plan.ids where components.connections[key] != nil {
                 try captureAccountRecovery(key)

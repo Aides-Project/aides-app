@@ -88,6 +88,8 @@ extension OAuthCoordinator {
         }
         if let (grants, revoked) = commit {
             await ServiceApprovals.shared.invalidate(store, operations:revoked)
+            await AccountConnectionWork.shared.cancelStale(in:store)
+            invalidateSuspended(in:await store.snapshot(), store:store)
             // By now no old token is routable. Failed file deletion remains
             // journaled and cannot suppress the independent withdrawal attempt.
             _ = try? await store.update { state in try state.cleanRetirement(id, vault:vault) }
