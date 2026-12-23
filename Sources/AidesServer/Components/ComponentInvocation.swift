@@ -443,7 +443,12 @@ struct ComponentInvocation: Sendable {
                 state.components.receipts[id] = .object(pending)
                 return .object(["status":.string("waiting"),"approval":.id(id),"summary":display,"review":review])
             }
-            if let decision { return decision }
+            if let decision {
+                if ModelHost.supports(op), decision["status"] == .string("waiting") {
+                    ModelTaskApproval.scheduleExpiry(id,store:store)
+                }
+                return decision
+            }
         }
         do {
             let data:CJ

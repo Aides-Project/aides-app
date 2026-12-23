@@ -11,6 +11,17 @@ struct ModelTaskApproval: Sendable {
     let destination: String
     let expires: Date
 
+    // Do not keep the payload or a workspace alive in the expiry task.
+    static func scheduleExpiry(_ id: UUID, store: StateStore<ServerState>) {
+        Task { [weak store] in
+            try await Task.sleep(for:.seconds(300))
+            guard let store, await store.snapshot().context.modelApprovals[id] != nil else { return }
+            try await store.update { state in
+                state.context.modelApprovals[id] = nil
+            }
+        }
+    }
+
     func active(_ id: UUID, in state: ServerState) -> Bool {
         guard Date.now < expires, let input = payload["input"],
               let receipt = state.components.receipts[id], receipt["status"] == .string("waiting"),
