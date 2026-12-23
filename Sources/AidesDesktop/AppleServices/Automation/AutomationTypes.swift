@@ -1,0 +1,193 @@
+import AidesCore
+import Foundation
+
+/// Local Swift vocabulary. None of these types is Decodable. The AppleEvent
+/// codes are host constants from the public Cocoa, iWork and Notes dictionaries.
+enum AEKind: String, Sendable {
+    case document = "docu", template = "tmpl", theme = "Knth", layout = "KnMs", slide = "KnSd"
+    case sheet = "NmSh", table = "NmTb", row = "NMRw", column = "NMCo", cell = "NmCl", range = "NmCR"
+    case paragraph = "cpar", placeholder = "cpla", page = "cPag", section = "cSec"
+    case textItem = "shtx", shape = "sshp", image = "imag", chart = "shct"
+    case account = "acct", folder = "cfol", note = "note", attachment = "atts"
+}
+
+enum AEField: String, Sendable {
+    case name = "pnam", id = "ID  ", file = "file", modified = "imod", documentTemplate = "Tmpl"
+    case bodyText = "pTxt", documentBody = "pDbo", tag = "cplt", objectText = "pDTx", font = "font", size = "ptsz"
+    case width = "sitw", height = "sith", position = "sipo", description = "dscr", protectedDocument = "pwpt"
+    case rowCount = "NmTr", columnCount = "NmTc", headerRowCount = "NmHr", headerColumnCount = "NmHC"
+    case value = "NMCv", formattedValue = "NMfv", formula = "NMCf", format = "NMCT", fontName = "NMfn"
+    case fontSize = "NMfs", textWrap = "wrap", address = "NMad", activeSheet = "NmAS"
+    case documentTheme = "Kndt", baseLayout = "smas", bodyShowing = "Kbsh", titleShowing = "Ktsh"
+    case defaultBodyItem = "sdbi", defaultTitleItem = "sdti", skipped = "Kskp", slideNumber = "KSdN"
+    case presenterNotes = "ksnt", currentSlide = "crsl", playing = "Plng", autoPlay = "aupy"
+    case body = "body", plaintext = "text", creationDate = "ascd", modificationDate = "asmo"
+    case shared = "shrd", passwordProtected = "pwpr", container = "cntr"
+}
+
+enum AEKey: Equatable, Sendable {
+    case index(Int), id(String), name(String)
+}
+
+struct AEObject: Equatable, Sendable {
+    enum Step: Equatable, Sendable {
+        case child(AEKind, AEKey)
+        case property(AEField)
+    }
+    static let application = AEObject(steps: [])
+    let steps: [Step]
+
+    func child(_ kind: AEKind, _ key: AEKey) -> Self { Self(steps: steps + [.child(kind, key)]) }
+    func property(_ field: AEField) -> Self { Self(steps: steps + [.property(field)]) }
+
+    var kind: AEKind? {
+        if case let .child(kind, _) = steps.last { return kind }
+        return nil
+    }
+
+    var parent: Self { Self(steps: Array(steps.dropLast())) }
+
+    var id: String? {
+        if case let .child(_, .id(id)) = steps.last { return id }
+        return nil
+    }
+}
+
+enum AEFormat: String {
+    case automatic = "faut", number = "nmbr", currency = "fcur", text = "ctxt"
+    case percent = "fper", date = "fdtm", checkbox = "fcch", scientific = "fsci"
+}
+
+enum AEValue {
+    case text(String), integer(Int), number(Double), boolean(Bool), reference(AEObject), image(URL)
+    case format(AEFormat), formula(String), point(Int, Int)
+}
+
+enum AEExport: Sendable {
+    case pdf, word, epub, excel, csv, powerPoint, images
+
+    func details(_ target: AutomationTarget) throws -> (code: String, suffix: String?) {
+        switch (target, self) {
+        case (.pages, .pdf): ("Ppdf", "pdf")
+        case (.pages, .word): ("Pwrd", "docx")
+        case (.pages, .epub): ("Pepu", "epub")
+        case (.numbers, .pdf): ("Npdf", "pdf")
+        case (.numbers, .excel): ("Nexl", "xlsx")
+        case (.numbers, .csv): ("Ncsv", "csv")
+        case (.keynote, .pdf): ("Kpdf", "pdf")
+        case (.keynote, .powerPoint): ("Kppt", "pptx")
+        case (.keynote, .images): ("Kimg", nil)
+        default: throw AppleFailure.unsupported
+        }
+    }
+}
+
+enum AETableEdit: String {
+    case rowAbove = "NMTbARab", rowBelow = "NMTbARaf"
+    case columnBefore = "NMTbACbf", columnAfter = "NMTbACaf", remove = "NmTbDLT "
+}
+
+enum AEChart: String { case pie = "pie2", line = "lin2", bar = "vbr2" }
+enum AEShow: String { case next, previous, stop }
+
+enum AutomationNotes: Sendable {
+    case selection
+    case folder(account: String, folder: String)
+
+    func permits(_ object: AEObject, counting kind: AEKind?) -> Bool {
+        switch self {
+        case .selection:
+            // Only the local picker may enumerate accounts and folders.
+            guard kind == nil || kind == .account || kind == .folder else { return false }
+            return object.steps.allSatisfy { step in
+                switch step {
+                case .child(.account, _), .child(.folder, _), .property(.name), .property(.id): true
+                default: false
+                }
+            }
+        case let .folder(account, folder):
+            let root = AEObject.application.child(.account, .id(account)).child(.folder, .id(folder))
+            guard object.steps.starts(with: root.steps), kind == nil || kind == .note || kind == .attachment else {
+                return false
+            }
+            let tail = object.steps.dropFirst(root.steps.count)
+            // A note cannot escape the selected folder through a parent,
+            // alias or nested container reference.
+            guard !tail.isEmpty else { return kind == nil || kind == .note }
+            switch tail.first {
+            case .child(.note, .index), .child(.note, .id):
+                return tail.count == 1 || (tail.count == 2 && tail.last?.isProperty == true && kind == nil)
+            case .property(.id), .property(.name), .property(.shared): return tail.count == 1 && kind == nil
+            default: return false
+            }
+        }
+    }
+}
+
+private extension AEObject.Step {
+    var isProperty: Bool {
+        if case .property = self { true } else { false }
+    }
+}
+
+enum AutomationFile: Sendable, Equatable {
+    case document(URL), image(URL), output(URL)
+
+    var url: URL {
+        switch self {
+        case let .document(url), let .image(url), let .output(url): url
+        }
+    }
+}
+
+/// Adapters supply only staged copies and new destinations. Pin the inode of
+/// each copy (or destination parent) and recheck immediately before use.
+struct AutomationFiles {
+    private struct Pin {
+        let item: AutomationFile
+        let device: dev_t
+        let inode: ino_t
+    }
+    private let pins: [Pin]
+
+    init(_ items: [AutomationFile], target: AutomationTarget) throws {
+        guard items.count <= 32, items.isEmpty || target.nativeExtension != nil else { throw AppleFailure.invalid }
+        pins = try items.map {
+            let stat = try Self.inspect($0, target: target)
+            return Pin(item: $0, device: stat.st_dev, inode: stat.st_ino)
+        }
+    }
+
+    func require(_ item: AutomationFile, target: AutomationTarget) throws {
+        guard let pin = pins.first(where: { $0.item == item }) else { throw AppleFailure.unauthorized }
+        let stat = try Self.inspect(item, target: target)
+        guard stat.st_dev == pin.device, stat.st_ino == pin.inode else { throw AppleFailure.conflict }
+    }
+
+    private static func inspect(_ item: AutomationFile, target: AutomationTarget) throws -> stat {
+        let url = item.url
+        guard url.isFileURL, url.baseURL == nil, url.host == nil || url.host == "",
+              !url.lastPathComponent.isEmpty, url.lastPathComponent != "/",
+              url.query == nil, url.fragment == nil, url.path == url.standardizedFileURL.path,
+              url.path == url.resolvingSymlinksInPath().path else { throw AppleFailure.invalid }
+        let ext = url.pathExtension.lowercased()
+        var meta = stat()
+        switch item {
+        case .output:
+            let parent = url.deletingLastPathComponent()
+            guard lstat(url.path, &meta) != 0, errno == ENOENT, lstat(parent.path, &meta) == 0,
+                  meta.st_mode & S_IFMT == S_IFDIR, parent.resolvingSymlinksInPath().path == parent.path else {
+                throw AppleFailure.conflict
+            }
+        case .document, .image:
+            guard lstat(url.path, &meta) == 0, meta.st_mode & S_IFMT == S_IFREG, meta.st_nlink == 1,
+                  meta.st_size > 0, meta.st_size <= 256 * 1024 * 1024 else { throw AppleFailure.invalid }
+            switch item {
+            case .document where ext == target.nativeExtension: break
+            case .image where ["png", "jpg", "jpeg", "heic", "tiff"].contains(ext): break
+            default: throw AppleFailure.invalid
+            }
+        }
+        return meta
+    }
+}
