@@ -47,6 +47,8 @@
     <string>Aides browses the photos and albums you choose, saves selected images and organizes albums at your request.</string>
     <key>NSLocationUsageDescription</key>
     <string>Aides uses this Mac’s location when you choose your current location on a map or for a route.</string>
+    <key>NSLocationWhenInUseUsageDescription</key>
+    <string>Aides uses this Mac’s location when you choose your current location on a map or for a route.</string>
     <key>NSAppleMusicUsageDescription</key>
     <string>Aides shows your music library and can create playlists or add songs you select.</string>
     <key>NSAppleEventsUsageDescription</key>

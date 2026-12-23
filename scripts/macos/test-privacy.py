@@ -21,11 +21,32 @@ for profile in ["calendar", "reminders", "contacts", "photos", "pages", "numbers
     if ApplePrivacy.permits(profile: "apple." + profile) { print(profile) }
 }
 if ApplePrivacy.permits(profile: "apple.maps", operation: "locate") { print("locate") }
+if CommandLine.arguments.contains("--location-descriptions") {
+    for key in ["NSLocationUsageDescription", "NSLocationWhenInUseUsageDescription"] {
+        print(Bundle.main.object(forInfoDictionaryKey: key) as? String ?? "absent")
+    }
+}
 print(Bundle.main.object(forInfoDictionaryKey: "NSContactsUsageDescription") as? String ?? "absent")
 '''
 
 
 class ServiceConfiguration(unittest.TestCase):
+    def test_location_purposes(self):
+        info = plistlib.loads((here / "Info.plist").read_bytes())
+        privacy["validate_info"](info)
+        for key in ("NSLocationUsageDescription", "NSLocationWhenInUseUsageDescription"):
+            for replacement in (None, "  ", True):
+                changed = info.copy()
+                if replacement is None:
+                    del changed[key]
+                else:
+                    changed[key] = replacement
+                with self.subTest(key=key, replacement=replacement), self.assertRaisesRegex(ValueError, "location"):
+                    privacy["validate_info"](changed)
+        for key in ("NSLocationAlwaysUsageDescription", "NSLocationAlwaysAndWhenInUseUsageDescription"):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "location"):
+                privacy["validate_info"]({**info, key: "Background"})
+
     def test_profile_scope(self):
         team = "ABC1234567"
         grants = {"com.apple.developer.team-identifier": team,
@@ -94,8 +115,8 @@ class DesktopSignature(unittest.TestCase):
                     args.extend(["--entitlements", desktop])
                 subprocess.run(args + [path], check=True, stderr=subprocess.PIPE)
 
-            def probe(path, language="en"):
-                return subprocess.check_output([path, "-AppleLanguages", "(" + language + ")"],
+            def probe(path, language="en", *args):
+                return subprocess.check_output([path, "-AppleLanguages", "(" + language + ")", *args],
                                                text=True).splitlines()
 
             for helper in ("AidesServer", "AidesComponentRunner", "AidesFormatRunner", "AidesOffice"):
@@ -109,6 +130,10 @@ class DesktopSignature(unittest.TestCase):
                                             "pages", "numbers", "keynote", "notes", "locate"])
             self.assertTrue(results[-1].startswith("Aides looks up"))
             self.assertTrue(probe(exe, "zh-Hans")[-1].startswith("Aides 会查找"))
+            for lang, prefix in (("en", "Aides uses this Mac"), ("zh-Hans", "当你在地图")):
+                descriptions = probe(exe, lang, "--location-descriptions")[-3:-1]
+                self.assertTrue(descriptions[0].startswith(prefix))
+                self.assertEqual(descriptions[0], descriptions[1])
 
             # Even an incorrectly entitled nested helper must fail the runtime identity check.
             sign(helper_path, True)
