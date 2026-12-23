@@ -159,7 +159,7 @@ struct LocationDirectory {
             guard let moving, let folder = path.last, folder.actions.contains(.browse),
                   item == nil else { throw ServerError.invalidResponse }
             target = moving
-        case .details, .versions, .preview, .download, .open, .reveal, .rename:
+        case .details, .versions, .preview, .download, .open, .grapher, .reveal, .rename:
             guard moving == nil, let item, items.contains(item), item.actions.contains(action),
                   action != .preview || (1...500).contains(offset) else { throw ServerError.invalidResponse }
             target = item

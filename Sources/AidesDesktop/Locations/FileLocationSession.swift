@@ -222,7 +222,7 @@ final class FileLocationSession {
                 let status: FileLocationStatus
                 if !current { status = .denied }
                 else if case ServerError.response(409,_) = error { status = .conflict }
-                else if let action, [.move,.mkdir,.rename,.open,.reveal].contains(action) { status = .unknown }
+                else if let action, [.move,.mkdir,.rename,.open,.grapher,.reveal].contains(action) { status = .unknown }
                 else { status = .unavailable }
                 invalidate(status.locationNotice)
             }
@@ -307,7 +307,7 @@ final class FileLocationSession {
         var rows = [FileLocationItem]()
         guard [.available,.partial,.empty].contains(status) else { invalidate(status.locationNotice); return }
         if call.action == .details {
-            guard let selected, let row = data["items"]?.arrayValue?.first,
+            guard let selected, let row = data["items"]?.arrayValue?.first ?? (location?.provider == .apple ? data : nil),
                   (row["version"] ?? row["etag"]) == .string(selected.version),
                   (row["title"] ?? row["name"]) == .string(selected.name) else {
                 invalidate(FileLocationStatus.conflict.locationNotice)
@@ -378,7 +378,7 @@ final class FileLocationSession {
             closeDirectory()
             notice = partial ? FileLocationStatus.partial.locationNotice :
                 L10n.text("Review the updated location before continuing. Cloud sync is not confirmed.")
-        case .open, .preview, .reveal:
+        case .open, .grapher, .preview, .reveal:
             if reply.status == .available { notice = L10n.text("Completed on the selected Mac.") }
         case .select, .create, .read: throw ServerError.invalidResponse
         }

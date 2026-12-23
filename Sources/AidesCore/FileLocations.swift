@@ -7,7 +7,37 @@ package enum FileLocationProvider: String, Codable, Sendable, CaseIterable {
 }
 
 package enum FileLocationAction: String, Codable, Sendable, CaseIterable {
-    case browse, details, preview, versions, download, reveal, open, read, create, mkdir, rename, move, select
+    case browse, details, preview, versions, download, reveal, open, grapher, read, create, mkdir, rename, move, select
+}
+
+/// A location can suppress impossible actions using just a listing. This
+/// never authorizes an open. The Mac rechecks identity, type, bytes and app.
+package enum DevicePresentationFormat: Sendable {
+    case text, pdf, png, jpeg, grapher
+
+    package init?(name: String) {
+        guard let dot = name.lastIndex(of: "."), dot != name.startIndex else { return nil }
+        switch name[name.index(after: dot)...].lowercased() {
+        case "txt", "md", "csv", "tsv", "log": self = .text
+        case "pdf": self = .pdf
+        case "png": self = .png
+        case "jpg", "jpeg": self = .jpeg
+        case "gcx": self = .grapher
+        default: return nil
+        }
+    }
+
+    package var maximumBytes: Int {
+        switch self {
+        case .text: 2 << 20
+        case .jpeg, .png: 24 << 20
+        case .pdf, .grapher: 32 << 20
+        }
+    }
+
+    package var actions: Set<FileLocationAction> {
+        self == .grapher ? [.grapher] : [.open, .preview]
+    }
 }
 
 package enum FileLocationStatus: String, Codable, Sendable, CaseIterable {
