@@ -76,7 +76,7 @@ struct DeviceFileCoordinator: Sendable {
     /// another client's local copy and is not a cancellation mechanism.
     func prepareContent(_ url: URL, revision: String, allowDownload: Bool, maxBytes: Int) async throws -> DeviceFileMetadata {
         try await validate()
-        let initial = try provider.inspect(url, iCloud)
+        let initial = try provider.inspect(url, iCloud).requiringAccess()
         let file = initial.metadata
         guard file.revision == revision else { throw AppleFailure.conflict }
         guard !file.isDirectory || file.isPackage else { throw AppleFailure.unsupported }
@@ -84,7 +84,7 @@ struct DeviceFileCoordinator: Sendable {
         guard file.state != .conflict else { throw AppleFailure.conflict }
         if file.isLocal {
             try await validate()
-            let verified = try provider.inspect(url, iCloud).metadata
+            let verified = try provider.inspect(url, iCloud).requiringAccess().metadata
             guard verified.revision == revision, verified.state != .conflict, verified.isLocal,
                   verified.isUbiquitous == file.isUbiquitous else { throw AppleFailure.conflict }
             return verified
@@ -97,7 +97,7 @@ struct DeviceFileCoordinator: Sendable {
         guard await provider.online() else { throw AppleFailure.offline }
         try await validate()
         try requireSpace(size, at: url)
-        let current = try provider.inspect(url, iCloud).metadata
+        let current = try provider.inspect(url, iCloud).requiringAccess().metadata
         guard current.revision == revision, current.isUbiquitous, current.state != .conflict else {
             throw AppleFailure.conflict
         }
@@ -110,7 +110,7 @@ struct DeviceFileCoordinator: Sendable {
         var last: DeviceFileState?
         while true {
             try await validate()
-            let snapshot = try provider.inspect(url, iCloud)
+            let snapshot = try provider.inspect(url, iCloud).requiringAccess()
             let status = snapshot.metadata
             guard snapshot.contentStamp == initial.contentStamp, status.isUbiquitous,
                   status.byteCount == size, status.state != .conflict else { throw AppleFailure.conflict }
@@ -120,7 +120,7 @@ struct DeviceFileCoordinator: Sendable {
             }
             if status.isLocal {
                 try await validate()
-                let verified = try provider.inspect(url, iCloud).metadata
+                let verified = try provider.inspect(url, iCloud).requiringAccess().metadata
                 guard verified.revision == status.revision, verified.isUbiquitous,
                       verified.isLocal, verified.state != .conflict else { throw AppleFailure.conflict }
                 return verified

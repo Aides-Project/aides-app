@@ -121,6 +121,27 @@ struct DeviceFileAccessTests {
         #expect(try Data(contentsOf: file) == original)
     }
 
+    @Test func providerRevocationWhileStagingRemovesOnlyTheDraft() async throws {
+        let file = try setup()
+        defer { try? cleanup() }
+        let provider = DeviceFileProvider(inspect: { url, _ in
+            let snapshot = try DeviceFileSnapshot.inspect(url, iCloud: false)
+            let info = snapshot.metadata
+            guard info.isDirectory,
+                  try FileManager.default.contentsOfDirectory(atPath: url.path).contains(where: { $0.hasPrefix(".aides-save-") })
+            else { return snapshot }
+            let denied = DeviceFileMetadata(state: .error, revision: info.revision, byteCount: nil,
+                isDirectory: true, isPackage: false, isLocal: true, isUbiquitous: true, issue: "permission")
+            return DeviceFileSnapshot(metadata: denied, contentStamp: snapshot.contentStamp)
+        })
+        let files = Files(provider: provider, check: {})
+        await #expect(throws: AppleFailure.unauthorized) {
+            try await files.saveCopy(original, to: directory, revision: Files.metadata(directory).revision, name: "copy.txt")
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == ["report.txt"])
+        #expect(try Data(contentsOf: file) == original)
+    }
+
     @Test func lostLeaseAfterRenameIsUnknownAndNeverReplayed() async throws {
         let file = try setup()
         defer { try? cleanup() }
