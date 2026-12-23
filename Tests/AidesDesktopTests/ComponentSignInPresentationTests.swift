@@ -20,8 +20,13 @@ struct ComponentSignInPresentationTests {
         for language in [AppLanguage.english,.simplifiedChinese] {
             local.language = language
             DesktopLocalization.$shared.withValue(local) {
-                let unavailable = ["invalid","expired","missing","available"].map { Failure.unavailable(standard:true,status:$0) }
-                let copy = unavailable + errors.map { Failure.message($0,browser:false) }
+                let unavailable = ["invalid","expired","missing","available","unregistered","offline","disabled",
+                                   "withdrawn","incompatible"].map { Failure.unavailable(standard:true,status:$0) }
+                let notices = ["idle","accepted","offline","rejected"].compactMap {
+                    ComponentAccountAccess(pairedCallbacks:true,profiles:[],refreshStatus:$0).refreshNotice
+                }
+                #expect(notices.count == 2)
+                let copy = unavailable + notices + errors.map { Failure.message($0,browser:false) }
                 for message in copy {
                     #expect(!message.contains("sensitive"))
                     #expect(!message.isEmpty && messages.insert(message).inserted)
