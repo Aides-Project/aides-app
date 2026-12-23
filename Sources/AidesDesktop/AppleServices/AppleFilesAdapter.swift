@@ -15,8 +15,14 @@ struct AppleFilesAdapter: AppleServiceAdapter {
     private let operations: [String]
     private static let transferLimit = 192 << 10
 
+    init(roots: AppleFileRoots = .shared, presenter: DevicePresentation = DevicePresentation()) {
+        self.init(roots: roots, presentation: { request, item, metadata in
+            try await presenter.present(request, item: item, metadata: metadata)
+        }, dismiss: { presenter.preview.dismiss() })
+    }
+
     init(roots: AppleFileRoots = .shared,
-         presentation: AppleFilePresentation? = nil,
+         presentation: AppleFilePresentation?,
          dismiss: @escaping @MainActor @Sendable () -> Void = {}) {
         self.roots = roots
         self.present = presentation
@@ -31,11 +37,16 @@ struct AppleFilesAdapter: AppleServiceAdapter {
     }
 
     func status() async -> AppleServiceStatus {
-        .init(profile: profile, access: .limited, operations: operations)
+        var supported = operations
+        if present != nil, await !DevicePresentationApp.hasGrapher() {
+            supported.removeAll { $0 == "grapher" }
+        }
+        return .init(profile: profile, access: .limited, operations: supported)
     }
 
     func selectSource(_ request: AppleSourceRequest) async throws -> AppleSourceSelection {
-        guard request.actions.allSatisfy(operations.contains) else { throw AppleFailure.unsupported }
+        let supported = await status().operations
+        guard request.actions.allSatisfy(supported.contains) else { throw AppleFailure.unsupported }
         return try await roots.selectSource(request)
     }
 
