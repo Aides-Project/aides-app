@@ -74,6 +74,19 @@ enum GoogleDriveOAuth {
         return try adapter(.view,client:review.clientID) { try review.validate() }
     }
 
+    /// A disabled review must stop new access, not prevent cleanup. Recreate
+    /// only the original grant fingerprint from the host vault and the fixed
+    /// Google endpoints. Never expose this adapter to discovery or execution.
+    static func withdrawRetired(_ secret: HostAccountSecret, for account: HostAccount,
+                                transport: ServiceTransport) async -> String {
+        guard let purpose = GoogleDrivePurpose(rawValue:account.entry),
+              let registration = secret.oauth, registration.verifiedSubject != nil,
+              registration.client.wholeMatch(of:/[1-9][0-9]*-[a-z0-9]+\.apps\.googleusercontent\.com/) != nil,
+              let provider = try? adapter(purpose,client:registration.client,check:{}),
+              provider.accepts(secret,for:account) else { return "unconfirmed" }
+        return await provider.withdraw(secret,for:account,transport:transport)
+    }
+
     fileprivate static func adapter(_ purpose: GoogleDrivePurpose, client: String,
                                     check: @escaping @Sendable () throws -> Void) throws -> OAuthProvider {
         try check()
