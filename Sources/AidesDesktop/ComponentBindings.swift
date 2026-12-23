@@ -399,8 +399,7 @@ private struct ComponentBindingEditor: View {
                     .desktopUIFont(.callout).foregroundStyle(.secondary)
             }
             ForEach(connector.items("operations"), id: \.fieldID) { operation in
-                let label = allowed == nil ? nil : MailWidgetCounter(rawValue:operation.fieldID)?.label
-                Toggle(label.map { $0 + " · " + operation.permissionLabel } ?? operation.permissionLabel, isOn: includes("operations", operation.fieldID)).toggleStyle(.switch)
+                Toggle(operation.permissionLabel, isOn: includes("operations", operation.fieldID)).toggleStyle(.switch)
                     .disabled(allowed?.contains(operation.fieldID) == false && !draft.value.strings("operations").contains(operation.fieldID))
             }
         } header: {

@@ -68,6 +68,17 @@ enum BackgroundReadDisclosure {
         if let account {
             fields.append([account.fieldName, String(account.fieldID.prefix(8)), account.text("origin")]
                 .filter { !$0.isEmpty }.joined(separator:" · "))
+            let provider = binding.text("entry")
+            if binding["connection"] == account["id"], binding["installation"] == account["installation"],
+               account["entry"] == binding["entry"], binding.strings("operations").contains("refresh"),
+               ComponentMailProfile.account(account)?.sending == false ||
+                  MailOAuthProvider(rawValue:provider)?.matches(account) == true {
+                let scopes = Set(account.strings("scopes"))
+                for count in MailWidgetCounter.allCases where count.allowed(by:scopes) &&
+                    (count == .snapshot || binding.strings("operations").contains(count.rawValue)) {
+                    fields.append(count == .today ? count.label + " · " + TimeZone.current.identifier : count.label)
+                }
+            }
         }
         let resources = binding.strings("resources")
         if let resource = input["resource"]?.stringValue {

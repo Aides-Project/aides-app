@@ -166,8 +166,8 @@ extension InboxAccount {
     static func authorized(_ operations: Set<String>, scopes: [String]) -> Set<String> {
         var allowed = operations
         for (scope, actions) in [
-            ("mail.list", ["inbox","folders","thread"]),
-            ("mail.body", ["open","compose"]),
+            ("mail.list", ["inbox","folders","thread","find"]),
+            ("mail.body", ["open","compose","extract"]),
             ("mail.draft", ["localdrafts","localopen","localdraft","draft","reopen"]),
             ("mail.send", ["identities","send","reconcile"]),
             ("mail.attachment", ["filelist","fileinspect","attach"] + InboxAttachmentAction.allCases.map(\.rawValue)),
@@ -175,6 +175,9 @@ extension InboxAccount {
             ("mail.folderRename", ["folderrename"]), ("mail.folderDelete", ["folderdelete"])
         ] where !scopes.contains(scope) { allowed.subtract(actions) }
         let grants = Set(scopes)
+        if !grants.contains("mail.agent") || grants.isDisjoint(with:["mail.local","mail.cloud"]) {
+            allowed.subtract(["find","extract"])
+        }
         if !MailWidgetCounter.prerequisites.isSubset(of:grants) { allowed.remove("refresh") }
         for item in MailWidgetCounter.allCases where !item.allowed(by:grants) { allowed.remove(item.rawValue) }
         return allowed

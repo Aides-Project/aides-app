@@ -344,7 +344,17 @@ extension LocalImport {
 
 extension ComponentJSON {
     var permissionLabel: String {
-        [fieldName, ComponentImpact.labels(strings("effects")).joined(separator: ", "), self["execution"]?.text("url") ?? ""]
+        var title = fieldName
+        let provider = text("connection")
+        if MailOAuthProvider(rawValue:provider) != nil || ComponentMailProfile(rawValue:provider)?.sending == false {
+            if fieldID == "refresh", MailWidgetCounter.isService(self,provider:provider,action:"refresh",caller:"automation") {
+                title = ComponentMailProfile.permissionLabel("mail.sync",sending:false)
+            } else if let counter = MailWidgetCounter(rawValue:fieldID),
+                      MailWidgetCounter.isService(self,provider:provider,action:"read",caller:"widget") {
+                title = counter.label
+            }
+        }
+        return [title, ComponentImpact.labels(strings("effects")).joined(separator: ", "), self["execution"]?.text("url") ?? ""]
             .filter { !$0.isEmpty }.joined(separator: " · ")
     }
 }
