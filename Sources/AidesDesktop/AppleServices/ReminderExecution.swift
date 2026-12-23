@@ -5,7 +5,7 @@ protocol SystemReminderStore: Actor {
     func access() -> AppleAccess
     func authorize() async throws
     func lists() throws -> [SystemReminderList]
-    func fetch(in list: SystemReminderList, status: String) async throws -> [SystemReminderRecord]
+    func fetch(in list: SystemReminderList, matching input: SystemReminderInput) async throws -> [SystemReminderRecord]
     /// Re-resolve the exact list and compare the current version immediately before commit.
     /// A failure after submission must be reported as unknown, never automatically retried.
     func commit(_ change: SystemReminderChange, in list: SystemReminderList) throws -> String
@@ -113,13 +113,13 @@ final class AppleRemindersAdapter: AppleServiceAdapter {
         var before: SystemReminderRecord?
         if call.operation != "create" {
             try await request.check()
-            let status = call.operation == "list" ? input.status : "all"
-            let records = try await store.fetch(in: list, status: status)
+            let records = try await store.fetch(in: list, matching: input)
             try await request.check()
             guard await store.access() == .authorized, try await store.lists().contains(list) else {
                 throw AppleFailure.revoked
             }
             if call.operation == "list" {
+                let status = input.status
                 let page = try records.filter { item in
                     try Task.checkCancellation()
                     return (status == "all" || item.completed == (status == "done")) &&

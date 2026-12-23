@@ -127,8 +127,15 @@ struct FileLocationTickets: Sendable {
     static func scheduleExpiry(in store:StateStore<ServerState>) {
         Task { [weak store] in
             while let deadline = await store?.snapshot().context.fileLocationTickets.entries.values.map(\.expires).min() {
-                try await Task.sleep(until:deadline,clock:.continuous)
-                try await store?.update { $0.context.fileLocationTickets.expire() }
+                do {
+                    try await Task.sleep(until:deadline,clock:.continuous)
+                    try await store?.update { $0.context.fileLocationTickets.expire() }
+                } catch is CancellationError { return }
+                catch {
+                    // Expired tickets already fail lookup. Defer cleanup on
+                    // transient storage errors instead of spinning.
+                    try? await Task.sleep(for:.seconds(30))
+                }
             }
         }
     }

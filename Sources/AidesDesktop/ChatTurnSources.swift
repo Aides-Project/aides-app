@@ -191,6 +191,11 @@ struct ChatTurnBar: View {
                 if valid, let items = sources.options?.items {
                     chips(selection, items: items)
                 } else if scoped || target == nil {
+                    if scoped, let issue = sources.options?.unavailableAccounts?.first(where: {
+                        selection.approved.contains($0.id) && $0.workspace == workspace.currentWorkspaceID
+                    }) {
+                        AccountAccessNotice(workspace:workspace,issue:issue)
+                    }
                     HStack {
                         Label(L10n.text("Review sources after a model or permission change."), systemImage: "exclamationmark.triangle")
                         Button(L10n.text("Review sources")) { review(nil) }.disabled(target == nil)
@@ -206,7 +211,8 @@ struct ChatTurnBar: View {
                     }
                     Button(L10n.text("Clear")) { sources.failure = nil; sources.mention = nil; document = nil }
                 }.foregroundStyle(.secondary).desktopUIFont(.callout)
-            } else if let incoming, let offer = incoming.offer {
+            } else if let incoming, scoped, let target, let options = sources.options,
+                      let offer = incoming.currentOffer(for:target,options:options) {
                 VStack(alignment:.leading,spacing:6) {
                     Text(offer.text("details")).desktopUIFont(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                     Text(offer.text("label")).desktopUIFont(.callout,weight:.medium)
@@ -215,19 +221,17 @@ struct ChatTurnBar: View {
                             .frame(maxWidth:.infinity,alignment:.leading)
                     }.frame(maxHeight:125)
                     HStack {
-                        if scoped, let target, let options = sources.options {
-                            if target.route.kind.isLocal || offer.flag("eligible") {
-                                Button(target.route.kind.isLocal ? L10n.text("Use in a Chat") : L10n.text("Send this record to the cloud model once")) {
-                                    guard ChatSession(workspace) == target.session, target.route.available(in:workspace.state),
-                                          target.revision == workspace.state.revision, valid else { return }
-                                    var choice = selection ?? target.initialSelection(options.revision)
-                                    choice.record = incoming.document
-                                    choice.approveRecord = !target.route.kind.isLocal
-                                    workspace.turnSelections[chat.id] = choice
-                                    document = nil
-                                }
-                            } else { Text(L10n.text("Permission denied.")) }
-                        } else if target == nil { Text(L10n.text("Choose model")) }
+                        if target.route.kind.isLocal || offer.flag("eligible") {
+                            Button(target.route.kind.isLocal ? L10n.text("Use in a Chat") : L10n.text("Send this record to the cloud model once")) {
+                                guard ChatSession(workspace) == target.session, target.route.available(in:workspace.state),
+                                      target.revision == workspace.state.revision, valid else { return }
+                                var choice = selection ?? target.initialSelection(options.revision)
+                                choice.record = incoming.document
+                                choice.approveRecord = !target.route.kind.isLocal
+                                workspace.turnSelections[chat.id] = choice
+                                document = nil
+                            }
+                        } else { Text(L10n.text("Permission denied.")) }
                         Button(L10n.text("Cancel")) { document = nil }
                     }
                 }
@@ -337,6 +341,11 @@ struct ChatTurnBar: View {
             guard !Task.isCancelled, requested == scope, ChatSession(workspace) == target.session else { return }
             sources.options = options
             sources.loaded = target
+            if let incoming, incoming.offer != nil, incoming.currentOffer(for:target,options:options) == nil {
+                document = nil
+                sources.failure = L10n.text("This record is no longer available. Reload to see the latest items.")
+                return
+            }
             if let incoming, incoming.offer == nil {
                 guard let item = incoming.find(in: options, for: target),
                       target.route.kind.isLocal || item.eligible else {

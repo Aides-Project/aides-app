@@ -76,7 +76,7 @@ extension ComponentClient {
                           field["enum"] == nil, field["maxLength"]?.intValue == 8192 else { return nil }
                 }
             }
-            let label = [account.fieldName,profile.title,String(view.text("connector").prefix(8))].joined(separator:" · ")
+            let label = [accountLabel(account),profile.title,String(view.text("connector").prefix(8))].joined(separator:" · ")
             return MailReplyDestination(binding:view,label:label)
         }
     }

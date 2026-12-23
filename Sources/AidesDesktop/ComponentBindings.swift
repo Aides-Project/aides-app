@@ -66,7 +66,9 @@ struct ComponentEntrySettings: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Label(nickname.isEmpty ? client.entryTitle(binding) : nickname, systemImage:
                             binding.flag("enabled") ? "checkmark.circle" : "pause.circle")
-                        if !detail.isEmpty || bound.count > 1 {
+                        if let issue = client.accountIssue(for:binding) {
+                            AccountAccessNotice(workspace:workspace,issue:issue,inSheet:true)
+                        } else if !detail.isEmpty || bound.count > 1 {
                             Text(verbatim: detail.isEmpty ? String(binding.fieldID.prefix(8)) : detail)
                                 .desktopUIFont(.caption).foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -254,16 +256,16 @@ private struct ComponentBindingEditor: View {
         kind == "connector" && NotionConnection.matches(entry: entry.fieldID, choices: ComponentAccountDraft.declarations(connector))
     }
     private var accounts: [ComponentJSON] {
-        if let standard { return client.connections.filter(standard.accepts) }
+        if let standard { return client.availableAccounts.filter(standard.accepts) }
         if notion {
-            return client.connections.filter { $0["installation"] == item["id"] && NotionConnection.matches($0) }
+            return client.availableAccounts.filter { $0["installation"] == item["id"] && NotionConnection.matches($0) }
         }
         if gmailAgent {
-            return client.connections.filter { GmailAgentPermissions.matches($0, installation:item.fieldID) }
+            return client.availableAccounts.filter { GmailAgentPermissions.matches($0, installation:item.fieldID) }
         }
-        if let storage { return storage.accounts(in:client.connections,installation:item.fieldID) }
-        if let mail { return mail.accounts(in:client.connections,installation:item.fieldID) }
-        return client.connections.filter { $0.text("installation") == item.fieldID && $0.text("entry") == entry.fieldID && (oauthMail?.matches($0) ?? true) }
+        if let storage { return storage.accounts(in:client.availableAccounts,installation:item.fieldID) }
+        if let mail { return mail.accounts(in:client.availableAccounts,installation:item.fieldID) }
+        return client.availableAccounts.filter { $0.text("installation") == item.fieldID && $0.text("entry") == entry.fieldID && (oauthMail?.matches($0) ?? true) }
     }
     private var selectedAccount: ComponentJSON? {
         accounts.first { $0.fieldID == draft.value.text("connection") }
@@ -282,6 +284,7 @@ private struct ComponentBindingEditor: View {
         return storage?.permitted(operations,account:selectedAccount) ?? mail?.permitted(operations,account:selectedAccount)
     }
     private var invalidAccountSelection: Bool {
+        if draft.value["connection"] != nil && selectedAccount == nil { return true }
         if let standard { return !standard.valid(draft.value,account:selectedAccount) }
         if gmailAgent && draft.value.flag("eligible") && !allowsCloud { return true }
         if let storage, !draft.validStorage(storage,account:selectedAccount,files:fileChoices) { return true }
@@ -307,6 +310,7 @@ private struct ComponentBindingEditor: View {
     private var requiresConnector: Bool { entry.strings("requires").contains { $0.hasPrefix("connector:") } }
     private var dependencies: [ComponentJSON] {
         draft.candidates(for: entry, in: client.bindings).filter { row in
+            guard client.accountIssue(for:row) == nil else { return false }
             guard kind == "widget", let service = item["connectors"]?[row.text("entry")],
                   NotionConnection.matches(entry: row.text("entry"), choices: ComponentAccountDraft.declarations(service))
             else { return true }
@@ -547,7 +551,8 @@ private struct ComponentBindingEditor: View {
     private var references: [String:[ComponentJSON]] {
         let provider = dependencies.first { $0.fieldID == draft.value.text("connector") }
         let resources = (provider ?? draft.value).strings("resources").map { ComponentJSON.object(["id": .string($0)]) }
-        return ["account": accounts, "credential": accounts, "connection": accounts,
+        let labels = accounts.map { $0.updating("name",.string(client.accountLabel($0))) }
+        return ["account": labels, "credential": labels, "connection": labels,
                 "dataset": client.datasets, "resource": resources]
     }
 
@@ -555,13 +560,23 @@ private struct ComponentBindingEditor: View {
         Picker(title, selection: string(key, optional: true)) {
             Text(L10n.text("None")).tag("")
             if !draft.value.text(key).isEmpty && !choices.contains(where: { $0.fieldID == draft.value.text(key) }) {
-                Text(L10n.text("Unavailable")).tag(draft.value.text(key))
+                let current = draft.value.text(key)
+                if key == "connection", let row = client.connections.first(where: { $0.fieldID == current }),
+                   row["installation"] == item["id"], row["entry"] == entry["id"],
+                   client.accountStatus(current) != .active {
+                    Text(verbatim:client.accountLabel(row) + " · " + client.accountStatus(current).managementLabel)
+                        .tag(current).disabled(true)
+                } else {
+                    Text(L10n.text("Unavailable")).tag(current).disabled(true)
+                }
             }
             ForEach(choices, id: \.fieldID) { item in
-                let name = key == "connector" ? client.entryTitle(item) : item.fieldName
+                let name = key == "connector" ? client.entryTitle(item) :
+                    (key == "connection" ? client.accountLabel(item) : item.fieldName)
                 let source = key == "connector" ? client.bindingSource(item, workspace: workspace) :
                     (key == "connection" ? (ComponentMailProfile.account(item)?.title ?? item.accountDetail) : "")
-                Text(verbatim: [name, source, String(item.fieldID.prefix(8))].filter { !$0.isEmpty }.joined(separator: " · ")).tag(item.fieldID)
+                let shortID = String(item.fieldID.prefix(8))
+                Text(verbatim: [name, source, name.hasSuffix(" · " + shortID) ? "" : shortID].filter { !$0.isEmpty }.joined(separator: " · ")).tag(item.fieldID)
             }
         }.desktopSelectionControl()
     }
@@ -648,6 +663,7 @@ extension ComponentClient {
     /// Use the same frozen dependency check as the page itself. A stale row
     /// must not acquire the name of the newly selected account or data.
     func bindingSource(_ row: ComponentJSON, workspace: Workspace? = nil) -> String {
+        if let issue = accountIssue(for:row) { return issue.label + " · " + issue.reason }
         if let source = row["apple"], let target = UUID(uuidString: source.text("device")) {
             let device = workspace.map { model in
                 model.state.devices.contains(where: { $0.id == target }) ?
@@ -675,12 +691,15 @@ extension ComponentClient {
         let ids = Set(slots.values.map { $0.text("dataset") } + [row.text("dataset")])
         let names = datasets.filter { ids.contains($0.fieldID) }.map(\.fieldName).sorted().joined(separator:" · ")
         let accountName = account.map { account in
+            let label = accountLabel(account)
+            let shortID = String(account.fieldID.prefix(8))
+            let identity = label.hasSuffix(" · " + shortID) ? label : label + " · " + shortID
             if NotionConnection.matches(account), let target = NotionTarget(resources: row.strings("resources")) {
-                return [target.label, account.fieldName, String(account.fieldID.prefix(8)), target.item].joined(separator: " · ")
+                return [target.label, identity, target.item].joined(separator: " · ")
             }
             let title = ComponentMailProfile.account(account)?.title ?? ComponentStorageProfile.account(account)?.title
-            guard let title else { return account.fieldName }
-            return account.fieldName + " · " + title + " · " + String(account.fieldID.prefix(8))
+            guard let title else { return label }
+            return identity + " · " + title
         }
         let folder = account.flatMap { ComponentStorageProfile.account($0) == .onedrive ? row.strings("resources").first : nil }
         return [accountName, folder, names.isEmpty ? nil : names, row["directoryName"]?.stringValue]

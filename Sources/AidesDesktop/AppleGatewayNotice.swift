@@ -23,3 +23,32 @@ extension ComponentJSON {
         }
     }
 }
+
+/// A list refresh can discard a submitted row and reset its editor. Keep
+/// only a short status and the top-level button to lock, never the output.
+struct AppleWriteReceipt {
+    enum Status { case submitted, verified, completed }
+    let status: Status
+    let blockedAction: String?
+
+    init?(_ form: ComponentActionForm, operation: ComponentJSON, confirmed: Bool = false) {
+        guard let action = form.actionID, let row = form.submittedRow,
+              form.submittedFields == form.fields, form.result != nil || confirmed,
+              let execution = operation["execution"], execution["adapter"] == .string("host"),
+              execution["capability"] == .string("apple"),
+              ["create","update","delete"].contains(execution.text("action")) else { return nil }
+        blockedAction = row == .null ? action : nil
+        if form.result?["status"] == .string("submitted") { status = .submitted }
+        else if form.result?["status"] == .string("verified"), form.result?.flag("readBack") == true {
+            status = .verified
+        } else { status = .completed }
+    }
+
+    var message: String {
+        switch status {
+        case .submitted: L10n.text("Submitted. The change was not read back.")
+        case .verified: L10n.text("Verified on the selected Mac.")
+        case .completed: L10n.text("Completed")
+        }
+    }
+}

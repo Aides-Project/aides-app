@@ -9,7 +9,17 @@ struct ChatDocumentRequest: Equatable {
     let version: Int
     let chatID: UUID
     var offer: ComponentJSON? = nil
+    var offerSession: ChatSession? = nil
+    var offerRevision: Int? = nil
     private let nonce = UUID()
+
+    /// A rendered record preview belongs to the exact component read lease.
+    /// Never re-label cached text with a fresh permission revision.
+    func currentOffer(for target: ChatTurnTarget, options: ContextOptions) -> ComponentJSON? {
+        guard target.session == offerSession, target.chatID == chatID, target.area != nil,
+              options.revision == offerRevision else { return nil }
+        return offer
+    }
 }
 
 struct ChatSession: Hashable, Identifiable {

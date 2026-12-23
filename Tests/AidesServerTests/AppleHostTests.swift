@@ -106,12 +106,12 @@ private struct AppleHostFixture: Sendable {
         _ = try await receive(.register,capabilities:AppleCapabilities(os:"fixture",version:"0.8.1",session:mode,services:profiles))
     }
 
-    func claim() async throws -> AppleBridgeReply {
+    func claim(started: Bool = true) async throws -> AppleBridgeReply {
         for _ in 0..<120 {
             let pending = try await receive(.poll)
             if pending.ticket != nil {
                 let lease = try await receive(.claim,ticket:pending)
-                _ = try await receive(.check,ticket:lease)
+                if started { _ = try await receive(.check,ticket:lease) }
                 return lease
             }
             try await Task.sleep(for:.milliseconds(15))
@@ -121,6 +121,20 @@ private struct AppleHostFixture: Sendable {
 }
 
 struct AppleHostTests {
+    @Test func calendarAndRemindersWarnAboutScopeAndSharedChanges() throws {
+        func warning(_ profile: String, _ operation: String, span: String = "this") throws -> String? {
+            let route = try #require(AppleRoute.resolve(profile:profile,operation:operation))
+            return AppleHost.impact(route,input:.object(["span":.string(span)]))
+        }
+        #expect(try warning("apple.calendar","update")?.contains("occurrence only") == true)
+        #expect(try warning("apple.calendar","delete",span:"future")?.contains("all following") == true)
+        #expect(try warning("apple.calendar","create")?.contains("occurrence") == false)
+        #expect(try warning("apple.reminders","complete")?.contains("next occurrence") == true)
+        #expect(try warning("apple.reminders","delete")?.contains("future occurrences") == true)
+        #expect(try warning("apple.reminders","reopen")?.contains("sharing the list") == true)
+        #expect(try warning("apple.reminders","list") == nil)
+    }
+
     @Test func pageApprovalWithThreeDevicesAndNoDurableContent() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }
@@ -139,6 +153,9 @@ struct AppleHostTests {
         #expect(prompt["status"] == .string("waiting"))
         #expect(prompt["executionDevice"] == .id(f.executor.id))
         #expect(prompt["originDevice"] == .id(f.origin.id))
+        #expect(prompt["review"]?["appleNotice"]?.text.contains("notify people") == true)
+        #expect(prompt["summary"]?.text.contains("may sync to other devices") == true)
+        #expect(prompt["review"]?["resources"]?.strings == ["Selected test source"])
         #expect(prompt["summary"]?.text.contains("Selected test source") == true)
         #expect(prompt["summary"]?.text.contains("Private test input") == true)
         #expect(prompt["summary"]?.text.contains("opaque-device-owned") == false)
@@ -219,16 +236,26 @@ extension AppleHostTests {
         try await f.register(.locked)
         #expect(try await f.send("list") == AppleFailure.locked.response)
         try await f.register()
-        for reason in [AppleFailure.partial,.unknown,.conflict,.cancelled,.timeout] {
+        // Once a write has started a transport failure is not proof of
+        // non-delivery. Approval, retry and pickup must agree on this.
+        let outcomes: [(AppleFailure,Bool,AppleFailure)] = [
+            (.partial,true,.partial), (.unknown,true,.unknown), (.conflict,true,.conflict), (.cancelled,true,.cancelled),
+            (.timeout,false,.timeout), (.revoked,false,.revoked), (.offline,false,.offline),
+            (.timeout,true,.unknown), (.revoked,true,.unknown), (.offline,true,.unknown)
+        ]
+        for (reason,started,expected) in outcomes {
             let key = UUID()
             _ = try await f.send("create",id:key)
             let approval = Task { try await f.send("approve",id:key,fields:["allow":.bool(true)]) }
             defer { approval.cancel() }
-            let lease = try await f.claim()
+            let lease = try await f.claim(started:started)
             _ = try await f.receive(.complete,ticket:lease,result:AppleResult(failure:reason))
-            #expect(try await approval.value == reason.response)
-            #expect(try await f.send("create",id:key) == reason.response)
-            #expect(try await f.send("approve",id:key,fields:["pickup":.bool(true)]) == reason.response)
+            let first = try await approval.value
+            let duplicate = try await f.send("create",id:key)
+            let pickup = try await f.send("approve",id:key,fields:["pickup":.bool(true)])
+            #expect(first == expected.response)
+            #expect(duplicate == expected.response)
+            #expect(pickup == expected.response)
             #expect(try await f.receive(.poll).ticket == nil)
         }
         let key = UUID()
@@ -384,6 +411,10 @@ extension AppleHostTests {
         let row = try #require(final.components.receipts[decision.id])
         #expect(row["status"] == .string("ok"))
         #expect(row["evidence"] == nil && row["payload"] == nil)
+        var finished = final
+        #expect(finished.context.appleReviews[decision.id] != nil)
+        finished.finishAgentReceipts(pin.taskID)
+        #expect(finished.context.appleReviews[decision.id] == nil)
     }
 }
 #endif

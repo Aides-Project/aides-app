@@ -52,7 +52,7 @@ struct AreaSubscription: ViewModifier {
             }
             .onChange(of: active?.client.revision) {
                 guard let active, active.client.revision != nil else { return }
-                let ids = Set(active.client.pages("view").map(\.fieldID))
+                let ids = Set(active.client.displayPages("view").map(\.fieldID))
                 navigation.reconcilePages(ids, in: active.scope.id)
             }
             .task(id: ActivityKey(epoch: active?.client.epoch, stamp: active?.client.activityStamp,

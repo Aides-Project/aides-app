@@ -688,7 +688,8 @@ struct WorkspaceView: View {
                         let location = DraftChatLocation(location:.area(area.id),projectID:nil)
                         showComposer(at:location)
                         if let chat = unsentChats[location] {
-                            documentRequest = ChatDocumentRequest(document:id,version:0,chatID:chat.id,offer:offer)
+                            documentRequest = ChatDocumentRequest(document:id,version:0,chatID:chat.id,offer:offer,
+                                offerSession:active.scope.session, offerRevision:active.client.revision)
                         }
                     })
                     .environment(\.componentReference, { id, version in

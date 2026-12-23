@@ -66,8 +66,11 @@ struct AccountBusinessTests {
         let delivery = ComponentDelivery(testHostHandler:{ request in
             _ = try await request.account()
             for paused in [true,false] {
-                _ = try await f.manage("pauseAccount",["workspaceID":.id(school.workspace),"account":.id(owner),
-                                                       "paused":.bool(paused)])
+                // The management request must outlive cancellation of the read it pauses.
+                _ = try await Task {
+                    try await f.manage("pauseAccount", ["workspaceID":.id(school.workspace),
+                        "account":.id(owner), "paused":.bool(paused)], as: f.remote.id)
+                }.value
             }
             return .object(["ok":.bool(true)])
         })

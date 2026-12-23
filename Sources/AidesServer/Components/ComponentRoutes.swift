@@ -218,7 +218,7 @@ func registerComponentRoutes(_ api: RoutesBuilder, service: AidesService) {
         let device = try await service.authenticatedDevice(request)
         let edit = try decode(ComponentEdit.self, request)
         do {
-            let (removed, retired) = try await service.store.update { state in
+            let (removed, cleanup) = try await service.store.update { state in
                 // Only a desktop proven local can redeem a workspace-local
                 // staging token. Paired devices submit explicit copies instead.
                 switch edit.change {
@@ -228,11 +228,9 @@ func registerComponentRoutes(_ api: RoutesBuilder, service: AidesService) {
                     }) == true else { throw Abort(.forbidden) }
                 default: break
                 }
-                let prior = state.components.connections
-                let files = try gateway.apply(edit, device: device, state: &state)
-                return (files, prior.filter { state.components.connections[$0.key] == nil })
+                return try gateway.applyComponentEdit(edit,device:device,state:&state)
             }
-            try service.host.deleteComponentSecrets(retired)
+            try await service.finishUninstallCleanup(cleanup)
             for url in removed where url.deletingLastPathComponent().resolvingSymlinksInPath().path == url.deletingLastPathComponent().path {
                 try? FileManager.default.removeItem(at: url)
                 if UUID(uuidString: url.lastPathComponent) != nil {
@@ -408,7 +406,11 @@ extension OperationGateway {
             case "uninstall":
                 let key = try p.identifier("installation").uuidString
                 guard current.installed?[key] != nil else { throw Abort(.notFound) }
+                let previous = current.components.connections
                 current.uninstallComponent(key)
+                if let id = try current.journalUninstall(key,previous:previous) {
+                    return .object(["cleanup":.id(id)])
+                }
             case "bind":
                 guard let raw = p["binding"] else { throw Abort(.badRequest) }
                 try current.requireMember(raw.identifier("installation").uuidString, in: raw.identifier("area"))
@@ -435,10 +437,8 @@ extension OperationGateway {
             }
             return .object([:])
         }
+        let response = action == "uninstall" ? try await service.finishUninstallCleanup(result["cleanup"]?.uuid) : result
         let latest = await service.store.snapshot()
-        if action == "uninstall" {
-            try service.host.deleteComponentSecrets(state.components.connections.filter { latest.components.connections[$0.key] == nil })
-        }
         if action == "deleteDataset" {
             for doc in state.documents ?? [] where doc.binding == p["dataset"]?.uuid {
                 try? FileManager.default.removeItem(at:registry.file(doc.id))
@@ -447,7 +447,7 @@ extension OperationGateway {
         }
         if action == "bind" { index(latest.documents ?? [],store:service.store) }
         guard try policy.page(device, in: latest) == principal else { throw Abort(.forbidden) }
-        return result
+        return response
     }
 }
 
