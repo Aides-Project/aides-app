@@ -18,7 +18,7 @@ struct ComponentStorageFolders: Equatable {
     }
 
     init?(storage: ComponentStorageContext, source: ComponentJSON, fields: ComponentJSON, result: ComponentJSON?) {
-        let drive = storage.profile == .onedrive
+        let drive = storage.profile != .webdav
         let argument = drive ? "folder" : "path"
         func stateKey(_ key: String) -> String? {
             guard let expression = source["input"]?[key]?.stringValue, expression.hasPrefix("$state."),
@@ -95,7 +95,7 @@ struct ComponentStorageToolbar: View {
                 Text(L10n.text("Download folder") + " · " + output).desktopUIFont(.callout).textSelection(.enabled)
             }
             if !Set(storage.binding.strings("operations")).isDisjoint(with:["upload","replace"]) {
-                Text(storage.profile == .onedrive ? L10n.text("Uploads create new files only. A name conflict stops the upload.") :
+                Text(storage.profile != .webdav ? L10n.text("Uploads create new files only. A name conflict stops the upload.") :
                         L10n.text("New uploads stop on conflict. Replacing a file requires its current version and approval."))
                     .desktopUIFont(.caption).foregroundStyle(.secondary)
             }
@@ -116,7 +116,7 @@ struct ComponentStorageToolbar: View {
 
     private var account: String {
         var parts = [storage.profile.title,storage.account.fieldName,String(storage.account.fieldID.prefix(8))]
-        if storage.profile == .onedrive { parts.append(contentsOf:storage.binding.strings("resources")) }
+        if storage.profile != .webdav { parts.append(contentsOf:storage.binding.strings("resources")) }
         if let folders, !folders.current.isEmpty { parts.append(folders.current) }
         return parts.joined(separator:" · ")
     }
