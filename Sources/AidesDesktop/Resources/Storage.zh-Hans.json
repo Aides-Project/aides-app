@@ -1,0 +1,21 @@
+{
+  "Browse the selected folder": "浏览所选文件夹",
+  "Download and preview files": "下载和预览文件",
+  "Create folders, rename and move items": "创建文件夹、重命名和移动项目",
+  "Upload new files": "上传新文件",
+  "Create folders, copy files and upload new files with read access": "创建文件夹、复制文件，获准读取后还可上传新文件",
+  "Replace files after checking the version": "核对版本后替换文件",
+  "Move and rename files": "移动和重命名文件",
+  "Refresh recent changes in the background": "在后台刷新最近变动",
+  "Allow selected storage actions in Chat": "允许在聊天中执行所选云存储操作",
+  "Share approved file details with local models": "与本地模型共享经批准的文件信息",
+  "Share approved file details with cloud models": "与云端模型共享经批准的文件信息",
+  "Sign in separately from Outlook. Microsoft grants drive access. Select a single folder when binding this account to an Area.": "OneDrive 需独立于 Outlook 登录。Microsoft 授予云盘访问权限。在领域中绑定此账户时，请选择一个文件夹。",
+  "OneDrive sign-in is unavailable on this host. A registered Microsoft client is required.": "此主机暂不支持 OneDrive 登录。需要先注册 Microsoft 客户端。",
+  "Microsoft tenant ID and user ID": "Microsoft 租户 ID 和用户 ID",
+  "Enter the lowercase tenant UUID, a colon and the Graph user ID. Sign in with that same account.": "输入小写租户 UUID、英文冒号和 Graph 用户 ID。请使用该账户登录。",
+  "Name this connection for its folder. Use a separate connection for each WebDAV root.": "请用文件夹名称标识此连接。每个 WebDAV 根目录需要单独建立连接。",
+  "WebDAV username": "WebDAV 用户名",
+  "HTTPS folder address": "HTTPS 文件夹地址",
+  "Check the HTTPS folder URL and network setting. Encode spaces as %20 and omit credentials, queries and fragments.": "请核对 HTTPS 文件夹地址和网络设置。空格应写作 %20，地址不得包含凭据、查询参数或片段。"
+}
