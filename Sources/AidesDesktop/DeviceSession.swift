@@ -30,7 +30,7 @@ final class DeviceSession {
     private let keys = LocalKeychain(service:"org.typogalaxy.aides.device-folders")
     private var key: String { workspaceID.uuidString + "/" + device.uuidString }
     private var support: URL { FileManager.default.homeDirectoryForCurrentUser.appending(path:"Library/Application Support") }
-    private var protected: [String] {
+    var protected: [String] {
         let home = FileManager.default.homeDirectoryForCurrentUser
         let workspaces = (workspace?.protectedWorkspaces ?? []).flatMap { [$0, $0 + ".model-cache"] }
         return workspaces + ["Aides","Aides Model Cache","Aides Local Workspaces","Aides Desktop","Aides Server Control"]

@@ -288,6 +288,7 @@ struct ComponentPanel: View {
     @ViewState private var received: InboxAttachments?
     @ViewState private var saveReceipt: ComponentJSON?
     @ViewState private var filePreview: ComponentFilePreview?
+    @ViewState private var fileCopy: ComponentFileCopy?
     @ViewState private var contentPreview: ComponentContentPreview?
     @ViewState private var rss: RSSSnapshot?
     private var isRSS: Bool { client.rssConnector(for:binding) != nil }
@@ -490,6 +491,16 @@ struct ComponentPanel: View {
                     workspace.isConnected && workspace.connectionError == nil && !workspace.hasPendingTransition,
                 server:try? workspace.authenticated())
         }
+        .sheet(item:$fileCopy) { item in
+            ComponentFileCopySheet(item:item,source:workspace.deviceLabel(item.host),
+                receiver:workspace.deviceLabel(item.device),server:try? workspace.authenticated()) {
+                guard item.epoch == client.epoch, fileCopy?.id == item.id, client.bindings.contains(binding),
+                      workspace.files.board.host == item.host, workspace.deviceID == item.device,
+                      workspace.isConnected, workspace.connectionError == nil, !workspace.hasPendingTransition
+                else { return nil }
+                return workspace.files.protected
+            }
+        }
         .sheet(item:$contentPreview) { item in
             ComponentContentSheet(item:item,label:label) {
                 item.epoch == client.epoch && contentPreview?.id == item.id && client.bindings.contains(binding) &&
@@ -505,17 +516,19 @@ struct ComponentPanel: View {
             do { try await Task.sleep(until:deadline,clock:.continuous) } catch { return }
             if received?.expiry == deadline { clearReceived() }
         }
-        .onChange(of:workspace.workspaceResetRevision) { clearReceived(revoke:true); filePreview = nil; contentPreview = nil }
+        .onChange(of:workspace.workspaceResetRevision) { clearReceived(revoke:true); filePreview = nil; fileCopy = nil; contentPreview = nil }
         .onChange(of:workspace.isConnected && workspace.connectionError == nil && !workspace.hasPendingTransition) {
             clearReceived(revoke:true)
+            fileCopy = nil
         }
         .onChange(of:workspace.files.board.host) {
             clearReceived(revoke:true)
             filePreview = nil
+            fileCopy = nil
             contentPreview = nil
             if isMetric { clearMetric() }
         }
-        .onChange(of:client.epoch) { clearReceived(revoke:true); filePreview = nil; contentPreview = nil }
+        .onChange(of:client.epoch) { clearReceived(revoke:true); filePreview = nil; fileCopy = nil; contentPreview = nil }
         .onScrollVisibilityChange(threshold: 0.01) { visible in
             if isWidget { inViewport = visible }
         }
@@ -555,6 +568,7 @@ struct ComponentPanel: View {
         .onDisappear {
             clearReceived(revoke:true)
             filePreview = nil
+            fileCopy = nil
             contentPreview = nil
             if isMetric { clearMetric() }
             stopReading()
@@ -726,6 +740,7 @@ struct ComponentPanel: View {
         selectionRead?.cancel()
         fileReceipt = nil
         filePreview = nil
+        fileCopy = nil
         contentPreview = nil
         message = nil
         highlight = nil
@@ -916,6 +931,7 @@ struct ComponentPanel: View {
         stopReading()
         fileReceipt = nil
         filePreview = nil
+        fileCopy = nil
         contentPreview = nil
         data = [:]
         offers = [:]
@@ -978,6 +994,15 @@ struct ComponentPanel: View {
             (action.text("operation") == "download" && client.storageRead(action,page:binding))
         guard !readOnly || (!interactive && !client.nativeContentAction(action,page:binding))
         else { throw ComponentPage.Invalid.unsupported }
+        let epoch = client.epoch, host = workspace.files.board.host, device = workspace.deviceID
+        let selected: ComponentJSON?
+        if transfer, client.copyOperation(action,page:binding) {
+            guard let page else { throw CancellationError() }
+            selected = try ComponentFileCopy.selected(action,page:page,fields:form.fields,data:data) {
+                client.nativeFileAction($0,page:binding) == "list"
+            }
+            guard selected?["handle"] == input["handle"], host != nil, device != nil else { throw ComponentPage.Invalid.missingValue }
+        } else { selected = nil }
         let response = try await client.pageRequest("invoke", binding: binding, fields: [
             "operation": .string(action.text("operation")),
             "input": input, "source": .string(action.fieldID),
@@ -988,7 +1013,14 @@ struct ComponentPanel: View {
         }
         // Never make pixels, private text or a transfer continuation available
         // to declarative $result expressions, clipboard controls or a second action.
-        do { filePreview = try ComponentFilePreview(value,action:fileAction,epoch:client.epoch) }
+        guard client.epoch == epoch, client.bindings.contains(binding), form.fields == form.submittedFields,
+              workspace.isConnected, workspace.connectionError == nil, !workspace.hasPendingTransition,
+              host == workspace.files.board.host, device == workspace.deviceID else { throw CancellationError() }
+        if let selected, let host, let device {
+            fileCopy = try ComponentFileCopy(value,selected:selected,epoch:epoch,host:host,device:device)
+            return response.updating("data",nil)
+        }
+        do { filePreview = try ComponentFilePreview(value,action:fileAction,epoch:epoch) }
         catch {
             throw ServerError.response(status:400,message:L10n.text("File preview unavailable. Reload and try again."))
         }

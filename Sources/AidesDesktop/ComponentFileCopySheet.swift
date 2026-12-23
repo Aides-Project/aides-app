@@ -1,0 +1,114 @@
+import AidesCore
+import AppKit
+import SwiftUI
+
+struct ComponentFileCopySheet: View {
+    let item: ComponentFileCopy
+    let source, receiver: String
+    let server: ServerClient?
+    let permissions: @MainActor () -> [String]?
+    @Environment(\.dismiss) private var dismiss
+    @ViewState private var destination: ComponentFileCopy.Destination?
+    @ViewState private var status: String?
+    @ViewState private var saving = false
+    @ViewState private var finished = false
+    @ViewState private var progress = 0.0
+    @ViewState private var panel: NSOpenPanel?
+
+    var body: some View {
+        VStack(alignment:.leading,spacing:12) {
+            Text(L10n.text("Save a copy on this Mac")).desktopUIFont(.title3,weight:.semibold)
+            if permissions() != nil {
+                ScrollView {
+                    VStack(alignment:.leading,spacing:10) {
+                        Text(verbatim:source).foregroundStyle(.secondary)
+                        Text(verbatim:item.name).desktopUIFont(.headline)
+                        Text(verbatim:"\(item.size) B · SHA-256\n" + item.digest)
+                            .desktopCodeFont().textSelection(.enabled).foregroundStyle(.secondary)
+                        Divider()
+                        Text(verbatim:receiver).foregroundStyle(.secondary)
+                        if let destination {
+                            Text(verbatim:destination.url.path).textSelection(.enabled)
+                        }
+                        if !finished && !saving {
+                            Button(L10n.text("Choose destination folder…")) { choose() }
+                                .disabled(panel != nil)
+                            Text(L10n.text("The original stays on the host. Existing files cannot be replaced."))
+                                .desktopUIFont(.callout).foregroundStyle(.secondary)
+                        }
+                        if saving {
+                            ProgressView(value:progress).accessibilityLabel(L10n.text("Receiving file"))
+                                .task { await receive() }
+                        }
+                        if let status { Text(verbatim:status) }
+                    }
+                    .fixedSize(horizontal:false,vertical:true)
+                    .frame(maxWidth:.infinity,alignment:.leading)
+                }
+            }
+            HStack {
+                Spacer()
+                Button(L10n.text(finished ? "Close" : "Cancel")) {
+                    saving = false
+                    dismiss()
+                }.keyboardShortcut(.cancelAction)
+                if !finished {
+                    Button(L10n.text("Save Copy")) { saving = true }
+                        .disabled(saving || destination == nil || panel != nil || permissions() == nil)
+                        .accessibilityIdentifier("component-save-copy")
+                }
+            }
+        }
+        .desktopUIFont(.body).padding(20).frame(minWidth:330,idealWidth:490,minHeight:315,idealHeight:420)
+        .accessibilityIdentifier("component-file-copy")
+        .onChange(of:permissions() != nil,initial:true) { if permissions() == nil { dismiss() } }
+        .onDisappear { saving = false; panel?.cancel(nil); panel = nil }
+        .task {
+            do { try await Task.sleep(for:.seconds(120)) } catch { return }
+            if !finished { saving = false; dismiss() }
+        }
+    }
+
+    private func choose() {
+        guard let window = NSApp.keyWindow, permissions() != nil, panel == nil, !saving else { return }
+        let picker = NSOpenPanel()
+        picker.canChooseFiles = false
+        picker.canChooseDirectories = true
+        picker.allowsMultipleSelection = false
+        picker.canCreateDirectories = false
+        picker.resolvesAliases = false
+        picker.prompt = L10n.text("Choose")
+        picker.message = L10n.text("Choose a folder on this Mac for the new copy.")
+        destination = nil
+        status = nil
+        panel = picker
+        picker.beginSheetModal(for:window) { result in
+            guard self.panel === picker else { return }
+            self.panel = nil
+            guard result == .OK, picker.urls.count == 1, let url = picker.url, let protected = permissions() else { return }
+            do { destination = try item.choose(url,protected:protected) }
+            catch ComponentFileCopy.Failure.conflict { status = L10n.text("A file with this name exists. Choose another folder.") }
+            catch { status = L10n.text("Choose a different folder outside protected locations.") }
+        }
+    }
+
+    private func receive() async {
+        guard saving, let destination, let server else { saving = false; return }
+        do {
+            try await item.save(to:destination,server:server,check:{
+                guard saving, let protected = permissions() else { throw CancellationError() }
+                return protected
+            },progress:{ done,total in
+                guard saving, permissions() != nil else { throw CancellationError() }
+                progress = Double(done) / Double(max(total,1))
+            })
+            status = L10n.text("Saved and verified on this Mac.")
+        } catch ComponentFileCopy.Failure.unknown {
+            status = L10n.text("Save could not be verified. Check the destination before trying again.")
+        } catch {
+            status = L10n.text("Copy failed. Check access and the destination, then select the file again.")
+        }
+        finished = true
+        saving = false
+    }
+}

@@ -49,7 +49,7 @@ actor HostFileTransfer {
         return bytes
     }
 
-    /// Single-use check after the receiving Mac has verified its draft.
+    /// Check before opening a draft and consume once after the receiving Mac has verified it.
     /// The path and the local folder grant never leave the receiving device.
     func confirm(_ input: CJ, device: UUID, store: StateStore<ServerState>) async throws {
         guard let key = input["transfer"]?.stringValue, let lease = leases[key], lease.expiry > .now,
@@ -63,7 +63,9 @@ actor HostFileTransfer {
         // A zero-length read still reopens the pinned source and checks the
         // active package, workspace, area, binding, host and paired caller.
         _ = try await HostFiles.readRange(lease.request, handle: lease.handle, range: file.size..<file.size)
-        guard lease.expiry > .now, leases.removeValue(forKey: key) != nil else { throw ComponentAdapterError.denied }
+        guard lease.expiry > .now, leases[key] != nil else { throw ComponentAdapterError.denied }
+        if input["preflight"] == nil { leases[key] = nil }
+        else if input["preflight"] != .bool(true) { throw ComponentAdapterError.denied }
     }
 }
 
@@ -75,7 +77,7 @@ func registerHostFileTransfer(_ api: RoutesBuilder, service: AidesService) {
             try await HostFileTransfer.shared.confirm(input, device: device, store: service.store)
         } catch { throw Abort(.forbidden) }
         guard try await service.authenticatedDevice(request) == device else { throw Abort(.unauthorized) }
-        return try json(CJ.object(["confirmed":.bool(true)]))
+        return try json(CJ.object([input["preflight"] == .bool(true) ? "checked" : "confirmed":.bool(true)]))
     }
     api.on(.POST, "components", "file-range", body: .collect(maxSize: "1kb")) { request in
         let device = try await service.authenticatedDevice(request)

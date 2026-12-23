@@ -310,7 +310,7 @@ struct LocalKeychain {
 extension ServerClient {
     /// The sink is temporary. Publish it only after the final digest matches.
     /// Each request belongs to the current connection, including the final block.
-    @MainActor func streamComponentFile(_ metadata: ComponentJSON, limit: Int,
+    @MainActor func streamComponentFile(_ metadata: ComponentJSON, limit: Int, host: UUID? = nil,
         consume: @escaping @Sendable (Data) async throws -> Void,
         progress: @escaping @Sendable (Int, Int) async throws -> Void = { _,_ in }) async throws {
         guard let requests, let credential else { throw CancellationError() }
@@ -322,7 +322,7 @@ extension ServerClient {
                 request.setValue("Bearer \(credential.token)", forHTTPHeaderField: "Authorization")
                 request.setValue("application/octet-stream", forHTTPHeaderField: "Accept")
                 request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                request.httpBody = try JSONEncoder().encode(payload)
+                request.httpBody = try JSONEncoder().encode(payload.updating("host",host.map { .string($0.uuidString) }))
                 let (bytes, response) = try await Self.session.bytes(for: request)
                 guard let http = response as? HTTPURLResponse else { throw ServerError.invalidResponse }
                 guard http.statusCode == 200 else {
