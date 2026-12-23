@@ -14,9 +14,9 @@ private struct MonitorFixture: Sendable {
     let selector: SystemSelection
     let connector: ComponentBinding
 
-    init(_ root: URL, remote:Bool = false) async throws {
+    init(_ root: URL, remote:Bool = false, cloud:Bool = false) async throws {
         let host = try Host(environment:["AIDES_DATA_DIR":root.path])
-        service = try await AidesService(host:host)
+        service = try await AidesService(host:host, cloudCatalog:{ _,_ in [.init(id:"gpt-test",name:"Fixture")] })
         let manifest = #"""
         {"id":"demo","name":"Demo","schemaVersion":1,"minAidesVersion":"0.8.0","version":"1.0.0",
          "connectors":[{"id":"source","name":"Source","entry":"connector/source.json"}],
@@ -36,7 +36,7 @@ private struct MonitorFixture: Sendable {
         let archive = LocalImport(source:"test",files:["component.json":Data(manifest.utf8),
             "connector/source.json":Data(spec.utf8),"views/panel.json":Data(panel.utf8),"widgets/small.json":Data(panel.utf8)])
         let registry = ComponentRegistry(workspace:host.directory)
-        selector = SystemSelection(device:remote ? peer.id : owner.id,grant:grant,cloud:false)
+        selector = SystemSelection(device:remote ? peer.id : owner.id,grant:grant,cloud:cloud)
         (connector,page,widget) = try await service.store.update { [owner,peer,selector] state in
             state.app.devices += [owner,peer]
             var board = DeviceBoard()
@@ -53,7 +53,7 @@ private struct MonitorFixture: Sendable {
             try registry.install(archive,state:&state)
             let id = try #require(state.installed?.keys.first)
             try state.saveBinding(.object(["installation":.string(id),"area":.id(area.id),"kind":.string("connector"),
-                "entry":.string("source"),"operations":.array([.string("sample")]),
+                "entry":.string("source"),"eligible":.bool(cloud),"operations":.array([.string("sample")]),
                 "resources":.array([.string(selector.selector)])]),registry:registry)
             let connector = try #require(state.bindings?.last)
             func bind(_ kind:String, _ entry:String) throws -> ComponentBinding {
@@ -200,6 +200,70 @@ extension SystemSamplingHostTests {
         let f = try await MonitorFixture(root,remote:true)
         await #expect(throws:ComponentAdapterError.unavailable) { try await f.call(sender:f.owner.id) }
         #expect(try await f.poll(f.peer.id) == nil)
+    }
+}
+#endif
+
+#if DEBUG
+extension SystemSamplingHostTests {
+    @Test(arguments:["local","cloud","wrongTarget","missingConsent"])
+    func chatGatewayRespectsUserSelectedDeviceAndCloudGrant(mode:String) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let cloud = mode == "cloud" || mode == "missingConsent"
+        let f = try await MonitorFixture(root, remote:true, cloud:mode == "cloud")
+        let service = f.service
+        let model: ModelProfile
+        var consent: TurnSelection?
+        if cloud {
+            let saved = try await service.saveCloudKey(.init(apiKey:"fixture-key",replace:false),
+                                                       method:.openAIKey,deviceID:f.owner.id)
+            let id = try #require(saved.cloudConnections?.first?.id)
+            let enabled = try await service.enableCloudConnection(id,deviceID:f.owner.id)
+            model = try #require(enabled.chatModels.first)
+            var selection = TurnSelection(revision:await service.store.snapshot().contextRevision ?? 0)
+            selection.modelID = model.id
+            selection.connectionID = id
+            selection.credentialRevision = enabled.cloudConnection(for:model)?.credentialRevision
+            selection.lookup = true
+            if mode == "cloud" { selection.approved = [f.connector.id] }
+            consent = selection
+        } else {
+            model = ModelProfile(name:"Local",kind:.mock,endpoint:"",model:"context-fixture")
+        }
+        let chat = Chat(title:"Status",role:.task,areaID:f.connector.area)
+        try await service.store.update { state in
+            if !cloud { state.app.models = [model] }
+            state.app.chats = [chat]
+            state.revise()
+        }
+        let input = NewMessage(text:"Check CPU and memory",modelID:model.id,approveCloud:cloud,
+            cloudPreferenceRevision:nil,computerObservation:nil,attachments:nil,toolkitResourceID:nil,
+            toolkitMailAccountID:nil,selection:consent,targetDevice:mode == "wrongTarget" ? f.owner.id : f.peer.id)
+        _ = try await service.message(in:chat.id,input:input,deviceID:f.owner.id)
+        let claim = try #require(try await service.store.claimQueuedReply())
+        let pin = try #require(await service.store.snapshot().context.requests[claim.run.id])
+        let gateway = OperationGateway(registry:ComponentRegistry(workspace:service.host.directory))
+        let result = Task { try await gateway.invokeAgent(store:service.store, request:pin, binding:f.connector,
+                                                           operation:"sample", input:.object([:])) }
+        defer { result.cancel() }
+        if mode == "wrongTarget" || mode == "missingConsent" {
+            await #expect(throws:(any Error).self) { try await result.value }
+            #expect(try await f.poll(f.peer.id) == nil)
+            return
+        }
+        let probe = try await f.claim()
+        let sample = try AppJSON.decoder().decode(SystemSample.self, from: Data("""
+        {"timestamp":"\(Date().ISO8601Format())","cpuStatus":"ready","cpuPercent":25,"windowMs":5000,"pressure":"normal"}
+        """.utf8))
+        _ = try await f.poll(f.peer.id,delivery:SystemDelivery(probe:probe,sample:sample))
+        let data = try await result.value
+        let row = try #require(data["items"]?.list.first)
+        #expect(row["device"] == .string("paired") && row["cpuPercent"] == .int(25))
+        #expect(data["items"]?.list.count == 1)
+        let encoded = String(decoding:try JSONEncoder().encode(data),as:UTF8.self)
+        #expect(!encoded.contains("SECRET") && !encoded.contains(f.peer.id.uuidString))
+        #expect(!encoded.contains(f.grant.uuidString))
     }
 }
 #endif
