@@ -75,11 +75,11 @@ final class AutomationSession {
 
     @discardableResult
     private func send(_ command: AutomationCommand, _ parameters: [String: D], evidence: Bool = true,
-                      pin: AutomationFile? = nil, verify: (() throws -> Void)? = nil) throws -> AEReply {
+                      pin: AutomationFile? = nil, validate: (() throws -> Void)? = nil) throws -> AEReply {
         guard !finished else { throw AppleFailure.revoked }
         try preflight(command.changesState || (unconfirmed && !readBack))
         if let pin { try files.require(pin, target: target) }
-        try verify?()
+        try validate?()
         if command.changesState {
             unconfirmed = true
             readBack = false
