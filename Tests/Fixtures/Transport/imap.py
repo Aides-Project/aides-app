@@ -141,6 +141,15 @@ class Peer(socketserver.StreamRequestHandler):
                 pathlib.Path("moved").touch()
                 self.reply("* OK [COPYUID 21 %s 99] moved" % ("10" if mode == "wrongmap" else "42"))
                 self.reply("* 1 EXPUNGE")
+            elif command.startswith("UID FETCH ") and command.endswith("(UID FLAGS INTERNALDATE)"):
+                assert command == "UID FETCH 44,42,40 (UID FLAGS INTERNALDATE)" and not writable
+                if mode == "stat-drop":
+                    return
+                for uid, flags in ((44, "\\Flagged \\Seen"), (42, "\\Flagged"), (40, "")):
+                    if mode == "stat-partial" and uid == 40:
+                        continue
+                    self.reply('* 1 FETCH (FLAGS (%s) INTERNALDATE "22-Dec-2024 00:15:12 +0200" UID %d)' %
+                               (flags, uid))
             elif command.startswith("UID FETCH "):
                 if mode == "midreset":
                     self.reply("* OK [UIDVALIDITY 18] changed")

@@ -167,6 +167,12 @@ class Peer(http.server.BaseHTTPRequestHandler):
                     row = dict(id=mid, threadId="t", mailboxIds=Peer.membership, keywords=Peer.keywords,
                                subject="Agenda " + mid, receivedAt="2026-01-01T01:00:00.125Z",
                                **{"from": [dict(email="a@example.org")]})
+                    if set(args["properties"]) == {"id", "keywords", "receivedAt", "mailboxIds"}:
+                        assert len(args["ids"]) <= 50
+                        row["keywords"] = {"$flagged": True, "$seen": True} if mid == "m1" else (
+                            {"$flagged": True} if mid == "m0" else {})
+                        row["mailboxIds"] = {"Inbox": True}
+                        row["receivedAt"] = "2024-01-01T01:00:00.125Z"
                     if "bodyValues" in args["properties"]:
                         with open("calls", "a") as log:
                             log.write("Body\n")

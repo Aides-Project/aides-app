@@ -3,6 +3,7 @@ import Foundation
 
 enum FastmailOAuth {
     static let permissions: Set<String> = [
+        "mail.important", "mail.pending", "mail.today",
         "mail.list", "mail.body", "mail.attachment", "mail.organize", "mail.trash",
         "mail.folderRename", "mail.folderDelete", "mail.draft", "mail.send", "mail.sync", "mail.agent", "mail.local", "mail.cloud"
     ]

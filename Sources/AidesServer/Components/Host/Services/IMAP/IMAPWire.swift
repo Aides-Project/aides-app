@@ -266,6 +266,28 @@ extension IMAPWire {
         return uids.sorted(by: >)
     }
 
+    /// EXAMINE once for both projections. No headers, literals or body.
+    func inboxStatistics(_ plan: MailStatistics) async throws -> [SyncChange] {
+        _ = try await select("INBOX")
+        let unread = try await search("UNDELETED UNSEEN").count
+        let ids = try await search("UNDELETED")
+        var changes: [SyncChange] = [.upsert("inbox",.int(unread))]
+        guard !ids.isEmpty else { return try changes + plan.changes([],partial:false) }
+        let wanted = ids.prefix(50)
+        let batch = wanted.map(String.init).joined(separator:",")
+        let frames = try await command("UID FETCH \(batch) (UID FLAGS INTERNALDATE)")
+        var found = Set<UInt32>()
+        var items = [MailStatistics.Item]()
+        for frame in frames {
+            guard let match = frame.line.uppercased().wholeMatch(of:/\* [1-9][0-9]* FETCH \((.*)\)/) else { continue }
+            let (uid,flags,date,_) = try IMAPFrame.attributes(String(match.1))
+            guard wanted.contains(uid), found.insert(uid).inserted else { throw ComponentAdapterError.conflict }
+            items.append(.init(starred:flags.contains("\\FLAGGED"),unread:!flags.contains("\\SEEN"),received:date))
+        }
+        changes += try plan.changes(items,partial:items.count < ids.count)
+        return changes
+    }
+
     func fetch(_ refs: [IMAPReference], namespace: String) async throws -> [IMAPMessage] {
         if refs.isEmpty { return [] }
         guard refs.count <= 50, refs.allSatisfy({ $0.uid > 0 }) else { throw ComponentAdapterError.invalid }
