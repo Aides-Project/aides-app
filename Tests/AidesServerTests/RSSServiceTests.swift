@@ -145,10 +145,10 @@ private struct RSSFixture: Sendable {
         return try #require(result["data"])
     }
 
-    func sync(_ id:UUID, on server:AidesService? = nil) async throws -> AutomationRule {
+    func sync(_ id:UUID, on server:AidesService? = nil, by device:UUID? = nil) async throws -> AutomationRule {
         let app = server ?? service
         _ = try await app.triggerAutomation(.object(["action":.string("runRule"),"requestID":.id(UUID()),
-            "rule":.id(id)]),device:remote.id)
+            "rule":.id(id)]),device:device ?? remote.id)
         let gateway = ModelGateway(host:app.host, store:app.store, chatGPT:app.chatGPT,
                                    localModels:app.localModels,client:ModelClient())
         try await app.automationTick(gateway:gateway,delivery:delivery)
@@ -291,6 +291,30 @@ struct RSSServiceTests {
             _ = try await f.sync(key,on:server)
             #expect(try await f.call(page,"timeline",on:server)["status"] == .string("rateLimited"))
             #expect(f.calls.count == 3)
+        }
+    }
+
+    @Test func foregroundThrottleFollowsSubscriberWhenHostRunsRule() async throws {
+        try await RSSFixture.run { f in
+            let (connector,page) = try await f.bind(f.area)
+            try await f.manage("automate",["binding":.id(connector.id), "name":.string("Read"),
+                "operation":.string("refresh"), "network":.bool(true), "budget":.int(10),
+                "trigger":.string("schedule"), "schedule":.string("14:00"),
+                "input":.object(["resource":.string(f.url)]), "timeZone":.string("UTC")])
+            let state = await f.service.store.snapshot()
+            let key = try #require(state.components.rules.keys.first)
+            try f.mode("limited")
+            #expect(try await f.call(page,"timeline")["status"] == .string("rateLimited"))
+            try f.mode("")
+            let rule = try await f.sync(key,by:f.owner.id)
+            #expect(rule.device == f.remote.id && rule.executor == f.owner.id)
+            #expect(rule.status == .failed && rule.retryAfter != nil)
+            #expect(rule.syncIssue?.label == "throttled")
+            #expect(f.calls == ["/feed "])
+            // The host's own foreground read has a separate grant and cache.
+            #expect(try await f.call(page,"timeline",device:f.owner.id)["status"] == .string("ok"))
+            #expect(try await f.call(page,"cached")["status"] == .string("unavailable"))
+            #expect(f.calls == ["/feed ", "/feed "])
         }
     }
 

@@ -66,7 +66,19 @@ private struct RSSReader: Sendable {
         guard query.utf8.count <= 128, ComponentContentText.safe(query,multiline:false),
               r.input["query"] == nil || r.input["query"]?.stringValue != nil else { throw ComponentAdapterError.invalid }
         source = try RSSSource(resource)
-        key = try TaskBasis.fingerprint([Self.revision,workspace.uuidString,r.device.uuidString,
+        // A refresh executes on the host, but its read window belongs to
+        // the subscriber, even when a different device runs the rule.
+        let subscriber: UUID
+        if session.route.operation == "refresh" {
+            guard let budget = SyncBudget.current,
+                  let rule = try? state.ownedRule(budget.rule,event:r.id),
+                  rule.binding == r.binding.id, rule.executionDevice == r.device
+            else { throw ComponentAdapterError.denied }
+            subscriber = rule.device
+        } else {
+            subscriber = r.device
+        }
+        key = try TaskBasis.fingerprint([Self.revision,workspace.uuidString,subscriber.uuidString,
             generation.uuidString, package.digest ?? "", state.components.areaEpochs?[r.binding.area]?.uuidString ?? "",
             TaskBasis.fingerprint(r.binding), TaskBasis.fingerprint(r.settings), resource])
         self.session = session
