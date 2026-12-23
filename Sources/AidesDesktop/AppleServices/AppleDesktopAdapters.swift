@@ -15,6 +15,9 @@ enum AppleDesktopAdapters {
             AppleKeynoteAdapter(),
             AppleNotesAdapter(),
             AppleShortcutsAdapter(),
+            ApplePhotosAdapter(),
+            AppleMapsAdapter(),
+            AppleMusicAdapter(),
             AppleFilesAdapter()
         ]
     }

@@ -9,7 +9,7 @@ struct AppleDesktopAdaptersTests {
         let services = AppleDesktopAdapters.make()
         let profiles = services.map(\.profile)
         #expect(profiles.count == Set(profiles).count)
-        #expect(Set(profiles).isSubset(of: Set(AppleRoute.all.map(\.profile))))
+        #expect(Set(profiles) == Set(AppleRoute.all.map(\.profile)))
         let expected: [String: any AppleServiceAdapter.Type] = [
             "apple.calendar": AppleCalendarAdapter.self,
             "apple.reminders": AppleRemindersAdapter.self,
@@ -22,8 +22,13 @@ struct AppleDesktopAdaptersTests {
             "apple.keynote": AppleKeynoteAdapter.self,
             "apple.notes": AppleNotesAdapter.self,
             "apple.shortcuts": AppleShortcutsAdapter.self,
+            "apple.photos": ApplePhotosAdapter.self,
+            "apple.maps": AppleMapsAdapter.self,
+            "apple.music": AppleMusicAdapter.self,
             "apple.files": AppleFilesAdapter.self
         ]
+        #expect(Set(expected.keys) == Set(profiles))
+        #expect(Set(reads.keys) == Set(profiles))
         for (profile, adapter) in expected {
             let service = try #require(services.first { $0.profile == profile })
             #expect(type(of: service) == adapter)
@@ -35,7 +40,8 @@ struct AppleDesktopAdaptersTests {
         "apple.dictionary": "lookup", "apple.translation": "availability",
         "apple.weather": "forecast", "apple.files": "browse",
         "apple.pages": "inspect", "apple.numbers": "inspect", "apple.keynote": "inspect",
-        "apple.notes": "list", "apple.shortcuts": "inspect"
+        "apple.notes": "list", "apple.shortcuts": "inspect",
+        "apple.photos": "pick", "apple.maps": "search", "apple.music": "list"
     ]
 
     private func invocation(_ profile: String, _ operation: String, selecting: Bool) -> AppleInvocation {
@@ -91,6 +97,14 @@ struct AppleDesktopAdaptersTests {
                     #expect(status.version?.isEmpty == false)
                     #expect(Set(status.operations) == ["inspect", "run"])
                 }
+            case "apple.photos":
+                #expect(status.access == .limited)
+                #expect(status.operations == ["pick"])
+            case "apple.maps":
+                #expect(status.access == .limited)
+                var available: Set<String> = ["search", "geocode", "route"]
+                if AppleMapKit().canOpen { available.insert("open") }
+                #expect(Set(status.operations) == available)
             case "apple.files":
                 #expect(status.access == .limited)
                 #expect(Set(status.operations).isSuperset(of: ["browse", "details", "download", "read", "create", "open", "preview", "reveal"]))
@@ -116,10 +130,15 @@ struct AppleDesktopAdaptersTests {
     @Test func interactiveSessionStillNeedsEligibleProcessAndSupportedActions() async throws {
         let registry = AppleServiceRegistry(AppleDesktopAdapters.make(), session: { .interactive })
         for profile in ["apple.calendar", "apple.reminders", "apple.contacts", "apple.weather",
-                        "apple.pages", "apple.numbers", "apple.keynote", "apple.notes"] {
+                        "apple.pages", "apple.numbers", "apple.keynote", "apple.notes", "apple.music"] {
             let read = try #require(reads[profile])
             for selecting in [true, false] {
                 await expectRefusal(registry, invocation(profile, read, selecting: selecting), .unavailable)
+            }
+        }
+        for (profile, operation) in [("apple.maps", "locate"), ("apple.photos", "list")] {
+            for selecting in [true, false] {
+                await expectRefusal(registry, invocation(profile, operation, selecting: selecting), .unsupported)
             }
         }
         // A deliberately headless file adapter cannot offer presentation actions.
