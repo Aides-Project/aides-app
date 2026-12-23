@@ -84,7 +84,7 @@ extension ComponentAdapterHost {
         guard let origin = resource["origin"]?.stringValue, origin.count < 256,
               let template = execution["url"]?.stringValue, template.hasPrefix(origin + "/"),
               let base = URLComponents(string: origin), base.scheme == "https", let host = base.host,
-              origin == "https://" + host, host.contains("."), !host.hasSuffix(".local"),
+              !GoogleDriveContract.reserves(origin), origin == "https://" + host, host.contains("."), !host.hasSuffix(".local"),
               !host.hasSuffix(".localhost"), !host.hasSuffix(".internal"),
               host.range(of: #"^[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$"#, options: .regularExpression) != nil else {
             throw ComponentAdapterError.denied

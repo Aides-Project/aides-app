@@ -28,6 +28,11 @@ enum HostContract {
         guard let e = op["execution"], e["adapter"] == .string("host"),
               e["version"]?.intValue == HostCapability.version,
               let capability = HostCapability(rawValue: e["capability"]?.text ?? "") else { return false }
+        if let purpose = GoogleDriveContract.reference(op) {
+            guard e["profile"]?["id"] == .string(purpose.rawValue), op["connection"] == .string(purpose.rawValue),
+                  capability == .service, caller == (purpose == .agent ? "agent" : "view"),
+                  op["availability"] == .array([.string(caller)]) else { return false }
+        }
         if capability == .apple { return AppleRoute.resolve(op, caller: caller) != nil }
         guard e["profile"]?["id"]?.stringValue?.hasPrefix("apple.") != true,
               let expected = effects(capability, e["action"]?.text ?? ""),
