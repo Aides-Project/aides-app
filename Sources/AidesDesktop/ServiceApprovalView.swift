@@ -177,7 +177,7 @@ struct ServiceApprovalSheet: View {
             .padding(16)
         }
         .desktopUIFont(.body)
-        .frame(width: 500, height: 510)
+        .frame(width: 500, height: devices.isEmpty ? 510 : 552)
         .privacySensitive()
         .environment(\.openURL, OpenURLAction { _ in .discarded })
     }
