@@ -34,9 +34,11 @@ final class AutomationSession {
     private var sentMutation = false
     private var finished = false
     private(set) var presenting: AEObject?
+    var presentationCopy: AutomationCopy? { presenting == nil ? nil : stagedCopy }
 
     init(target: AutomationTarget, operation: String, files: [AutomationFile], notes: AutomationNotes?,
-         terms: Set<String>, presenting: AEObject? = nil, preflight: @escaping (Bool) throws -> Void,
+         terms: Set<String>, presenting: AEObject? = nil, presentingCopy: AutomationCopy? = nil,
+         preflight: @escaping (Bool) throws -> Void,
          transport: @escaping Transport) throws {
         if case .selection = notes {
             guard target == .notes, operation == "selection" else { throw AppleFailure.unauthorized }
@@ -51,6 +53,7 @@ final class AutomationSession {
         self.notes = notes
         self.terms = terms
         self.presenting = presenting
+        self.stagedCopy = presentingCopy
         self.preflight = preflight
         self.files = try AutomationFiles(files, target: target)
         self.transport = transport
@@ -514,7 +517,13 @@ extension AutomationSession {
               slide.parent == document, presenting == nil, try !metadata(.playing, .application).bool() else {
             throw AppleFailure.conflict
         }
-        try send(.start, ["----": D.aeReference(document), "kfro": D.aeReference(slide)])
+        try send(.start, ["----": D.aeReference(document), "kfro": D.aeReference(slide)]) { [self] in
+            guard let stagedCopy, try documentCount() == 1,
+                  try !metadata(.playing, .application).bool(),
+                  try !metadata(.autoPlay, document).bool(),
+                  try !metadata(.skipped, slide).bool() else { throw AppleFailure.conflict }
+            try requireClean(document, copy: stagedCopy)
+        }
         guard try metadata(.playing, .application).bool() else { throw AppleFailure.unknown }
         presenting = document
     }
@@ -525,20 +534,25 @@ extension AutomationSession {
               try metadata(.id, presenting).text() == id else { throw AppleFailure.conflict }
         // next/previous are application-global in the Keynote dictionary.
         // Only issue them if there is no other possible presentation target.
-        guard try send(.count, ["----": D.null(), "kocl": D(typeCode: automationCode("docu"))],
-                       evidence: false).int() == 1 else { throw AppleFailure.conflict }
+        guard try documentCount() == 1, let stagedCopy else { throw AppleFailure.conflict }
+        try requireClean(presenting, copy: stagedCopy)
         document = presenting
         return presenting
     }
 
     func control(_ action: AEShow, document: AEObject) throws {
         guard action.rawValue == operation, document == (try presentation()) else { throw AppleFailure.unauthorized }
-        switch action {
-        case .next: try send(.next, [:])
-        case .previous: try send(.previous, [:])
-        case .stop:
-            try send(.stop, ["----": D.aeReference(document)])
-            presenting = nil
+        let command: AutomationCommand = switch action {
+        case .next: .next
+        case .previous: .previous
+        case .stop: .stop
         }
+        let parameters = try action == .stop ? ["----": D.aeReference(document)] : [:]
+        try send(command, parameters) { [self] in
+            // A lease refresh can race a foreground edit, external stop, or
+            // another open window. Recheck after that refresh.
+            guard try presentation() == document else { throw AppleFailure.conflict }
+        }
+        if try !metadata(.playing, .application).bool() { presenting = nil }
     }
 }
