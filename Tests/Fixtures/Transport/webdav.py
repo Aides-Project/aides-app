@@ -109,6 +109,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             else:
                 return self.respond(404)
             return self.respond(207, ('<d:multistatus xmlns:d="DAV:">' + body + '</d:multistatus>').encode())
+        if self.command == "HEAD":
+            assert self.headers["If-Match"].startswith('"aides-')
+            return self.respond(200 if pathlib.Path("ignores-condition").exists() else 412)
         if self.command == "GET":
             assert (path == "no-tag" and "If-Match" not in self.headers) or self.headers.get("If-Match") == tag
             return self.respond(200, files[path], **({} if path == "no-tag" else {"ETag": tag}))
@@ -152,7 +155,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.respond(201)
         return self.respond(405)
 
-    do_GET = do_PUT = do_OPTIONS = do_PROPFIND = do_MKCOL = do_COPY = do_MOVE = request
+    do_HEAD = do_GET = do_PUT = do_OPTIONS = do_PROPFIND = do_MKCOL = do_COPY = do_MOVE = request
 
 
 with http.server.HTTPServer(("127.0.0.1", 0), Handler) as server:

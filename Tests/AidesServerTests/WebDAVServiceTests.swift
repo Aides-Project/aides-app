@@ -223,6 +223,13 @@ struct WebDAVTests {
         let replace = UUID()
         #expect(try await call("replace",replacement,key:replace)["status"] == .string("waiting"))
         #expect(try await call("approve",key:replace)["data"]?["status"] == .string("verified"))
+        let ignores = root.appending(path:"ignores-condition")
+        try Data().write(to:ignores)
+        let unsafe = UUID()
+        #expect(try await call("replace",replacement,key:unsafe)["status"] == .string("waiting"))
+        await #expect(throws:ComponentAdapterError.conflict) { try await call("approve",key:unsafe) }
+        try FileManager.default.removeItem(at:ignores)
+        #expect(try String(contentsOf:calls,encoding:.utf8).components(separatedBy:"PUT remote.bin\n").count == 3)
         let noTag = try await call("download",["path":.string("no-tag"),"etag":.string("")])
         #expect(noTag["data"]?["file"]?["size"] == .int(3))
         var bad = replacement

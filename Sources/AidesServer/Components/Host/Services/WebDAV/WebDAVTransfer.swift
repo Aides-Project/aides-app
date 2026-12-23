@@ -99,6 +99,12 @@ extension WebDAVClient {
         var headers = ["Content-Type":"application/octet-stream"]
         if replacing {
             let current = try await existing(path)
+            // A server may advertise entity tags while ignoring HTTP
+            // preconditions. Probe without changing the file and fail closed
+            // if this endpoint accepts the impossible version or lacks HEAD.
+            let mismatch = "\"aides-\(UUID().uuidString)\""
+            let probe = try await session.send(.head,path:path.parts,headers:["If-Match":mismatch],limit:0)
+            guard probe.status == 412 else { throw ComponentAdapterError.conflict }
             headers["If-Match"] = current.etag
         } else {
             try await vacant(path)
