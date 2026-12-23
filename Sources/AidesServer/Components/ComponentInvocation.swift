@@ -352,9 +352,18 @@ struct ComponentInvocation: Sendable {
                 return result
             }
         }
+        func validatePageOutput(_ result: CJ) throws {
+            // Display validation must not turn an already committed mutation
+            // into a retryable failure. The client rechecks every payload.
+            guard !child, case .page(let page) = source, let definition = record.definition(page),
+                  let effects = op["effects"]?.strings, Set(effects).isSubset(of: ["read","outbound"]) else { return }
+            try PlotPresentation.validateOutput(result, page:definition, operation:name,
+                                                read:payload["readOnly"] == .bool(true))
+        }
         if execution["refresh"] == .bool(true), !child, case .page = source,
            let cached = state.networkCache(for:binding,operation:name,input:args,device:device) {
             try ComponentSchema.check(cached,output,strict:false)
+            try validatePageOutput(cached)
             let latest = await store.snapshot()
             _ = try resolve(latest,name:name)
             guard latest.networkCache(for:binding,operation:name,input:args,device:device) == cached else {
@@ -364,6 +373,7 @@ struct ComponentInvocation: Sendable {
         }
         let result = try await client.execute(operation:op,input:args)
         try ComponentSchema.check(result,output,strict:false)
+        try validatePageOutput(result)
         if adapter == "http", let check = op["verification"] {
             try ComponentDelivery.verify(check, output: result, input: args)
         }

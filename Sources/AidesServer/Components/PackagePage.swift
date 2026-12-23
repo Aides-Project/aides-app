@@ -5,6 +5,9 @@ extension PackageContract {
     func validatePage(_ body: CJ, path:String, entry:CJ, caller:String, definitions:[String:CJ], manifest:CJ) throws {
         try body.fields(NativePresentation.pageFields,path)
         try NativePresentation.validate(body)
+        if !PlotPresentation.nodes(body).isEmpty, try Self.precedes(manifest.field("minAidesVersion"), "0.8.1") {
+            throw StorageError("version: plots require a newer minimum host")
+        }
         try body.packageString("title",path)
         guard let layout = body["layout"]?.arrayValue, !layout.isEmpty else { throw StorageError("layout: \(path)/layout") }
         let sources = try body.entries("dataSources",path)
@@ -97,12 +100,23 @@ private struct PageContract {
             let type = try node.field("type")
             if NativePresentation.inputs.contains(type), let id = node["id"]?.text {
                 switch type {
+                case "slider": state[id] = "number"
                 case "number": state[id] = node["integer"]?.boolValue == true ? "integer" : "number"
                 case "dateRange","file": state[id] = "object"
                 case "toggle": state[id] = "boolean"
                 case "multiselect": state[id] = "array"
                 default: state[id] = "string"
                 }
+            }
+            if type == "plot" || type == "formula" {
+                // A projection consumes a top-level response field. It does
+                // not trigger its action or contribute a row input scope.
+                let output = node["action"].flatMap { actionShapes[$0.text] }
+                    ?? node["source"].flatMap { sourceShapes[$0.text] }
+                guard let output, let key = node["fields"]?.strings.first, let field = property(output,key),
+                      field["type"] == nil || field["type"]?.text == (type == "plot" ? "object" : "string")
+                else { throw error("layout/fields") }
+                return
             }
             if type == "navigation", !targets.contains(node["target"]?.text ?? "") { throw error("layout/target") }
             var scope = parent

@@ -19,6 +19,7 @@ struct PlotPresentationTests {
         try NativePresentation.validate(definition)
         let slider = try #require(PlotSlider(PlotPresentation.nodes(definition)[0]))
         for index in 0...slider.steps { #expect(slider.index(slider.value(index)) == index) }
+        #expect(slider.value(20) == .number(0))
         #expect(slider.index(.number(-2.1)) == nil)
         #expect(slider.index(.number(1.05)) == nil)
         for (from,to) in [("[-2,2,0.1]","[-2,2,0]"), ("[-2,2,0.1]","[0,1,0.000001]"),
@@ -53,6 +54,22 @@ struct PlotPresentationTests {
         let over = ComponentJSON.array(Array(repeating:try json(#"{"x":1,"y":2}"#),count:4097))
         #expect(throws: StorageError.self) {
             try PlotData(.object(["series":.array([.object(["name":.string("A"),"style":.string("line"),"points":over])])]))
+        }
+    }
+
+    @Test func pageBudgetAndMissingSignals() throws {
+        let definition = try json(page)
+        let plot = try #require(PlotPresentation.nodes(definition).first { $0["type"] == .string("plot") })
+        var values = try #require(definition.objectValue)
+        values["layout"] = .array(Array(repeating:plot,count:5))
+        let excess = ComponentJSON.object(values)
+        #expect(throws: StorageError.self) { try NativePresentation.validate(excess) }
+        let bad = try json(#"{"graph":{"series":[]},"latex":"\\input{a}"}"#)
+        try PlotPresentation.validateOutput(.object([:]),page:definition,operation:"draw",read:false)
+        try PlotPresentation.validateOutput(bad,page:definition,operation:"other",read:false)
+        try PlotPresentation.validateOutput(bad,page:definition,operation:"draw",read:true)
+        #expect(throws: StorageError.self) {
+            try PlotPresentation.validateOutput(bad,page:definition,operation:"draw",read:false)
         }
     }
 
