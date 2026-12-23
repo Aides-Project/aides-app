@@ -52,7 +52,10 @@ final class ServiceApprovalMonitor {
             }) { answer in
                 if let answer, answer.id != next.id { throw ServerError.invalidResponse }
                 let result = try await request(next.id, answer)
-                guard result.prompt == nil || result.prompt?.id == next.id else { throw ServerError.invalidResponse }
+                if let detail = result.prompt {
+                    guard detail.id == next.id, detail.operationID == next.operation,
+                          result.promptID == nil || ServiceQuestion(result) == next else { throw ServerError.invalidResponse }
+                }
                 return result
             }
         } catch {

@@ -32,6 +32,7 @@ final class ComponentReceiptInbox {
     private let client: ComponentClient
     private let epoch: UUID
     private var snapshot: [Item] = []
+    private var inspection = UUID()
     private var opened: Review?
     var reviewing: Review? {
         guard let opened, items.contains(opened.item) else { return nil }
@@ -128,6 +129,8 @@ final class ComponentReceiptInbox {
     func inspect(_ item: Item) async {
         guard !busy, item.status == .waiting, items.contains(item) else { return }
         message = nil
+        let start = UUID()
+        inspection = start
         guard item.needsReview else {
             opened = Review(item: item, summary: item.summary, detail: item.detail, digest: nil)
             return
@@ -138,6 +141,7 @@ final class ComponentReceiptInbox {
         do {
             let response = try await client.pageRequest("approve", binding: item.binding,
                 fields: ["approval": .string(item.id.uuidString), "inspect": .bool(true)])
+            guard start == inspection else { return }
             let summary = response.text("summary")
             let digest = response.text("reviewDigest")
             guard items.contains(item), response.text("status") == "waiting",
@@ -154,7 +158,10 @@ final class ComponentReceiptInbox {
         }
     }
 
-    func dismiss() { opened = nil }
+    func dismiss() {
+        inspection = UUID()
+        opened = nil
+    }
 
     private static func failure(_ error: Error) -> String {
         if case ServerError.response(409, _) = error {
@@ -220,6 +227,10 @@ struct ComponentApprovalSheet: View {
                         reviewField("Effects", fields.effects.map(OperationReview.label).joined(separator: " · "))
                         reviewField("Destination", fields.destination)
                         reviewField("Account", fields.account)
+                        if !fields.account.isEmpty && !devices.isEmpty {
+                            Text(L10n.text("Connected account credentials stay on the workspace host."))
+                                .desktopUIFont(.callout).foregroundStyle(.secondary)
+                        }
                         reviewField("Resources", fields.resources.joined(separator: "\n"))
                         reviewField("Content", fields.arguments == "{}" ? L10n.text("No additional parameters") : fields.arguments)
                         DisclosureGroup(L10n.text("Original request summary")) {
@@ -257,7 +268,6 @@ struct ComponentApprovalSheet: View {
 }
 
 struct ComponentReceipts: View {
-    @Environment(\.desktopPalette) private var palette
     let workspace: Workspace
     let inbox: ComponentReceiptInbox?
     let feed: AreaRunFeed
@@ -317,7 +327,7 @@ struct ComponentReceipts: View {
                                 HStack {
                                     Text(chatTitle(row.chat)).lineLimit(2)
                                     Spacer()
-                                    Text(row.title).foregroundStyle(row.needsAttention ? palette.warning : Color.secondary)
+                                    ActivityTaskStatus(workspace: workspace, row: row)
                                     Image(systemName: "chevron.right").foregroundStyle(.tertiary)
                                 }.frame(minHeight: 26).contentShape(.rect)
                             }.buttonStyle(.plain)
@@ -358,5 +368,42 @@ struct ComponentReceipts: View {
             .disabled(inbox?.busy != false)
         }
         .onDisappear { inbox?.dismiss() }
+    }
+}
+
+/// The Area feed can signal a provider question while another chat is open.
+/// Poll only visible running operations and never load the underlying text.
+private struct ActivityTaskStatus: View {
+    @Environment(\.desktopPalette) private var palette
+    let workspace: Workspace
+    let row: AreaRunFeed.Row
+    @ViewState private var pending = false
+
+    private var session: ChatSession? {
+        guard row.summary.status == .running, row.summary.hasOperations == true, !workspace.isPreview else { return nil }
+        return ChatSession(workspace)
+    }
+
+    var body: some View {
+        Text(pending && session != nil ? L10n.text("Pending approval") : row.title)
+            .foregroundStyle(row.needsAttention || pending ? palette.warning : Color.secondary)
+            .task(id: session) {
+                pending = false
+                guard let session, let client = try? workspace.authenticated() else { return }
+                while !Task.isCancelled {
+                    do {
+                        let result: ServiceApprovalState = try await client.get(
+                            ["tasks", row.id.uuidString, "service-approval"],
+                            query: [URLQueryItem(name: "pending", value: "1")])
+                        guard !Task.isCancelled, self.session == session else { return }
+                        pending = ServiceQuestion(result) != nil
+                    } catch {
+                        guard !Task.isCancelled else { return }
+                        pending = false
+                        if case ServerError.response(404, _) = error { return }
+                    }
+                    do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                }
+            }
     }
 }

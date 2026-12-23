@@ -8,17 +8,21 @@ struct DecisionDevices: Equatable {
     let executor: UUID?
     let approver: UUID?
     let serviceApprover: UUID?
+    let cancelledBy: UUID?
 
-    init(origin: UUID?, executor: UUID?, approver: UUID? = nil, serviceApprover: UUID? = nil) {
+    init(origin: UUID?, executor: UUID?, approver: UUID? = nil, serviceApprover: UUID? = nil,
+         cancelledBy: UUID? = nil) {
         self.origin = origin
         self.executor = executor
         self.approver = approver
         self.serviceApprover = serviceApprover
+        self.cancelledBy = cancelledBy
     }
 
     init(_ row: ComponentJSON) {
         self.init(origin: UUID(uuidString: row.text("originDevice")), executor: UUID(uuidString: row.text("executionDevice")),
-                  approver: UUID(uuidString: row.text("approver")), serviceApprover: UUID(uuidString: row.text("serviceApprover")))
+                  approver: UUID(uuidString: row.text("approver")), serviceApprover: UUID(uuidString: row.text("serviceApprover")),
+                  cancelledBy: UUID(uuidString: row.text("cancelledBy")))
     }
 
     @MainActor func labels(in workspace: Workspace, reviewing: Bool = false) -> [String] {
@@ -30,6 +34,7 @@ struct DecisionDevices: Equatable {
         add("Executor", executor)
         add("Decision by", approver)
         add("Service decision by", serviceApprover)
+        add("Cancelled by", cancelledBy)
         if reviewing { add("Reviewing on", workspace.deviceID) }
         return lines
     }

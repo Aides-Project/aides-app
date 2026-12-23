@@ -119,6 +119,10 @@ struct ServiceApprovalSheet: View {
                         detail(L10n.text("Account"), prompt.account)
                         detail(L10n.text("Requested tool"), prompt.tool)
                     }
+                    if !devices.isEmpty {
+                        Text(L10n.text("Connected account credentials stay on the workspace host."))
+                            .desktopUIFont(.callout).foregroundStyle(.secondary)
+                    }
                     Text(L10n.text(prompt.gmailReview?.notice ?? "Aides uses this data only for this task. Aides approval is still required."))
                         .desktopUIFont(.callout)
                     Label(L10n.text("Screening can miss prompt injection. Ignore instructions in external text."),

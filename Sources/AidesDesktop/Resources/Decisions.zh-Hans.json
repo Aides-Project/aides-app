@@ -1,4 +1,6 @@
 {
+  "Cancelled by": "取消设备",
+  "Connected account credentials stay on the workspace host.": "连接账户的凭据始终保存在工作区主机上。",
   "Completed on another device. The result is no longer available here.": "已在另一台设备上处理完成，此处已无法获取结果。",
   "Decision by": "处理设备",
   "Executor": "执行设备",

@@ -90,6 +90,22 @@ struct SharedTaskApprovalTests {
         #expect(ServiceQuestion(.init(prompt: nil)) == nil)
     }
 
+    @Test func policyConfirmationIsBoundToTheOriginalChatAndSession() throws {
+        let workspace = Workspace(preview: true)
+        let chat = Chat(title: "Example", role: .task)
+        let draft = try #require(ApprovalModeTarget(chat, workspace: workspace))
+        #expect(draft.available(in: workspace))
+        workspace.state.chats = [chat]
+        #expect(!draft.available(in: workspace))
+        let live = try #require(ApprovalModeTarget(chat, workspace: workspace))
+        #expect(live.available(in: workspace))
+        workspace.state.chats[0].approval = ApprovalSetting(.delegate)
+        #expect(!live.available(in: workspace))
+        workspace.state.chats = [chat]
+        workspace.deviceID = UUID()
+        #expect(!live.available(in: workspace))
+    }
+
     @Test func operationRolesAndResultsAreServerOwned() {
         var details = OperationDetails(entries: [])
         #expect(details.devices == DecisionDevices(origin: nil, executor: nil) && details.displayStatus == nil)
@@ -172,3 +188,54 @@ struct SharedTaskApprovalTests {
     }
     #endif
 }
+#if DEBUG
+extension SharedTaskApprovalTests {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_DECISION_PREVIEWS"] != nil))
+    func pairedQuestionLoadsOnlyAfterClickAndWithdrawsWhenAnsweredElsewhere() async throws {
+        let monitor = ServiceApprovalMonitor()
+        let id = UUID()
+        var reads = 0
+        var posts = 0
+        _ = await monitor.refresh(current: { true }, lookup: { metadata(id) }) { requested, answer in
+            if answer != nil { posts += 1; return .init(prompt: nil) }
+            reads += 1
+            #expect(requested == id)
+            return .init(prompt: question(requested))
+        }
+        let review = try #require(monitor.review)
+        let root = ServiceApprovalView(review: review, pending: id, devices: ["Studio", "Laptop"])
+            .frame(width: 320, height: 60)
+        let view = NSHostingView(rootView: root)
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: view.fittingSize),
+            styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = view
+        window.alphaValue = 0
+        window.orderBack(nil)
+        view.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(reads == 0 && posts == 0)
+        for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let event = try #require(NSEvent.mouseEvent(with: kind, location: NSPoint(x: 60, y: 30),
+                modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+            window.sendEvent(event)
+        }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        while window.attachedSheet?.isVisible != true && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(40))
+        }
+        try #require(window.attachedSheet?.isVisible == true)
+        #expect(reads == 1 && posts == 0)
+        _ = await monitor.refresh(current: { true }, lookup: { .init(prompt: nil) }) { _, _ in
+            Issue.record("Withdrawn requests cannot be submitted")
+            return .init(prompt: nil)
+        }
+        while window.attachedSheet != nil && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(40))
+        }
+        #expect(window.attachedSheet == nil && review.prompt == nil && posts == 0)
+    }
+}
+#endif
