@@ -47,6 +47,21 @@ struct ComponentGitPageTests {
         #expect(git.clearSelections(after:first,output:.null,page:page,fields:draft) == draft)
         let staged = git.clearSelections(after:first,output:try json(#"{"status":"staged"}"#),page:page,fields:draft)
         #expect(staged == (try json(#"{"f":[],"g":[],"m":"draft","query":"retain"}"#)))
+        let rows = try json(#"""
+        [{"path":"source","label":"M source","index":"","worktree":"M"},
+         {"path":"draft","label":"A draft","index":"A","worktree":"M"},
+         {"path":"[sensitive]","label":"[sensitive]","index":"","worktree":"?"}]
+        """#)
+        let selection = try json(#"{"type":"multiselect","source":"source","fields":["path","label"],"id":"f"}"#)
+        let updated = try #require(preview(grant,record.updating("items",rows)))
+        #expect(updated.refreshed(from:git,page:page,fields:draft) == staged)
+        #expect(updated.refreshed(from:updated,page:page,fields:draft) == draft)
+        #expect(updated.choices(selection,page:page)?.map(\.0) == ["source"])
+        #expect(updated.choices(selection.updating("id",.string("g")),page:page)?.map(\.0) == ["draft"])
+        let index = PageColumn("index",in:selection,page:page)
+        #expect(index.display(.string("")) == "")
+        #expect(updated.column(index,in:selection).display(.string("")) == "—")
+        #expect(updated.column(index,in:selection).display(.string("M")) == "M")
         let done = git.clearSelections(after:last,output:try json(#"{"status":"committed"}"#),page:page,fields:draft)
         #expect(done == (try json(#"{"f":[],"g":[],"m":"","query":"retain"}"#)))
     }
@@ -92,6 +107,12 @@ extension ComponentGitPageTests {
                     perform:{ _,_ in Issue.record("Unexpected dispatch") },navigate:{ _ in },
                     binding:view,connector:grant,git:git)
                 try await capture(renderer,name:"view",tag:tag,folder:folder)
+                let restricted = data.mapValues { value in
+                    value["reason"] == nil ? value : value.updating("reason",.string("detached"))
+                }
+                let locked = try #require(GitPage(definition:definition,grant:grant,view:view,page:page,data:restricted))
+                #expect(locked.restriction != nil)
+                try await capture(GitStatusLine(git:locked).padding(),name:"detached",tag:tag,folder:folder)
                 let picker = Form {
                     Section {
                         ComponentGitPicker(local:tag=="en",host:page.assets["$workspaceHost"]?.stringValue ?? "",

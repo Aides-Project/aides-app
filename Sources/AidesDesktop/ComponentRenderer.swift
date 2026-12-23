@@ -159,7 +159,10 @@ struct ComponentRenderer: View {
         let fields = node.strings("fields")
         let response = data[node.text("source")]
         let rows = ComponentPage.rows(response)
-        let columns = fields.map { PageColumn($0, in:node, page:page) }
+        let columns = fields.map {
+            let column = PageColumn($0, in:node, page:page)
+            return git?.column(column,in:node) ?? column
+        }
         let raw: String
         if let params = node["arguments"]?.objectValue, page.localized {
             let values = params.mapValues { reference -> ComponentJSON in
@@ -203,7 +206,7 @@ struct ComponentRenderer: View {
         if page.content["presentationVersion"]?.intValue == 4 && NativePresentation.inputs.contains(kind) &&
             kind != "toggle" && !(["input","search"].contains(kind) && !action.isEmpty) {
             return AnyView(PresentationField(node:node,label:title,
-                choices:PageField.options(node,page:page,data:data,documents:allowedDocuments),
+                choices:options(node),
                 documents:allowedDocuments,state:inputState))
         }
         switch kind {
@@ -364,6 +367,10 @@ struct ComponentRenderer: View {
         return documents.filter { $0.text("binding") == connector.fieldID && $0["version"]?.intValue != nil }
     }
 
+    private func options(_ node: ComponentJSON) -> [(String,String)] {
+        git?.choices(node,page:page) ?? PageField.options(node,page:page,data:data,documents:allowedDocuments)
+    }
+
     private func valid(_ action: String) -> Bool {
         guard page.content["presentationVersion"]?.intValue == 4, let entry = page.action(action) else { return true }
         if let editor = page.editor,
@@ -378,7 +385,7 @@ struct ComponentRenderer: View {
         collect(entry["input"] ?? .null)
         func ready(_ node: ComponentJSON) -> Bool {
             if NativePresentation.inputs.contains(node.text("type")), required.contains(node.fieldID) {
-                let options = PageField.options(node,page:page,data:data,documents:allowedDocuments)
+                let options = self.options(node)
                 let current = state[node.fieldID]
                 if node.text("type") == "file", current != .object([:]), !allowedDocuments.contains(where: {
                     $0["id"] == current?["id"] && $0["version"] == current?["version"]
