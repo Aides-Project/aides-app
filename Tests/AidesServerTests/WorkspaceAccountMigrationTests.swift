@@ -80,4 +80,45 @@ struct WorkspaceAccountMigrationTests {
     @Test func invalidLegacyIDCannotBecomeNewGrant() throws {
         #expect(throws:StorageError.self) { _ = try ServerState.migrate(legacy(paired:true,corrupted:true), rows:[:]) }
     }
+
+    @Test func obsoleteGrantCopiesExpireWithRevocationWhileUnrelatedBackupsSurvive() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let seed = try Store(directory:root,defaultState:ServerState())
+        let original = legacy(paired:true)
+        try await seed.auxiliary { _,tx in try tx.write("UPDATE state SET payload=? WHERE id=1",[.blob(original)]) }
+        let store = try Store(directory:root,defaultState:ServerState())
+        let before = await store.snapshot()
+        let binding = try #require(before.bindings?.first)
+        let id = try #require(before.components.settings[binding.id]?["connection"]?.uuid)
+        try await store.update { state in state.accounts.links[id]?.paused = true }
+        let untouched = try await store.inspect { _,tx in try tx.rows("SELECT payload FROM migration_backup") }
+        #expect(untouched == [original])
+        try await store.auxiliary { _,tx in
+            try tx.write("CREATE TRIGGER stop BEFORE UPDATE ON state BEGIN SELECT RAISE(ABORT,'interrupt'); END")
+        }
+        await #expect(throws:StorageError.self) {
+            try await store.update { state in state.retireAccount(id) }
+        }
+        let paused = await store.snapshot()
+        #expect(paused.accountState(id) == .paused)
+        try await store.auxiliary { _,tx in try tx.write("DROP TRIGGER stop") }
+        try await store.update { state in state.retireAccount(id) }
+        let count = try await store.inspect { _,tx in
+            try tx.number("SELECT count(*) FROM sqlite_master WHERE name='migration_backup'")
+        }
+        #expect(count == 0)
+        let after = await store.snapshot()
+        #expect(after.accounts.identities.count == 1 && after.accounts.links[id] == nil)
+        #expect(after.app.metrics.requests == before.app.metrics.requests)
+        let other = try #require(after.components.connections.keys.first)
+        let stale = Data(#"{"schemaVersion":2,"workspaceID":"00000000-0000-4000-8000-000000000001"}"#.utf8)
+        try await store.auxiliary { _,tx in
+            try tx.write("CREATE TABLE migration_backup(id INTEGER, payload BLOB)")
+            try tx.write("INSERT INTO migration_backup VALUES(1,?)",[.blob(stale)])
+        }
+        try await store.update { state in state.retireAccount(other) }
+        let kept = try await store.inspect { _,tx in try tx.rows("SELECT payload FROM migration_backup") }
+        #expect(kept == [stale])
+    }
 }

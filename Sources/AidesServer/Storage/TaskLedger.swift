@@ -228,6 +228,7 @@ extension ServerState: WorkspaceLedger {
             try ledger.start(self, workspace: workspaceID)
             return
         }
+        try expireAccountBackup(after:previous,in:tx)
         if app.revision != previous.app.revision {
             try ledger.business(self, previous: previous, workspace: workspaceID)
         }

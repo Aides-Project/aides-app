@@ -48,9 +48,13 @@ extension ServerState: WorkspaceCommit {
                 name:row["name"]?.stringValue ?? provider)
             accounts.links[id] = WorkspaceConnection(account:account)
         }
-        for (id, link) in accounts.links where components.connections[id] == nil &&
-            link.status != .disconnected && link.status != .reauthorizationRequired && link.cleanup == nil {
-            accounts.links[id] = nil
+        for (id, link) in accounts.links where components.connections[id] == nil {
+            // Removing an installation can also remove a failed credential
+            // with no recovery snapshot. Do not leave an unopenable orphan.
+            let recovering = link.status == .disconnected || link.status == .reauthorizationRequired
+            if !recovering || link.recovery?["row"]?["id"]?.uuid != id {
+                accounts.links[id] = nil
+            }
         }
         let referenced = Set(accounts.links.values.map(\.account))
         for id in accounts.identities.keys where !referenced.contains(id) {
@@ -61,7 +65,7 @@ extension ServerState: WorkspaceCommit {
     /// Only for a newly registered connection after checking the provider's
     /// identity proof. This changes grouping, never scopes or existing bindings.
     mutating func linkAccount(_ connection: UUID, to account: UUID) throws {
-        guard let identity = accounts.identities[account], identity.id == account, !identity.paused,
+        guard let identity = accounts.identities[account], identity.id == account, identity.proof != nil, !identity.paused,
               let row = components.connections[connection], row["id"]?.uuid == connection,
               row["workspace"]?.uuid == workspaceID, row["method"] == .string("oauth"),
               !components.settings.values.contains(where: { $0["connection"]?.uuid == connection })

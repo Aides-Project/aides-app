@@ -91,5 +91,61 @@ struct WorkspaceAccountDirectoryTests {
         #expect(reopened.accountState(second.id) == .active)
         #expect(reopened.containsUserData(ignoringLocalDevice:f.owner.id))
     }
+
+    /// Exercise actual old registration, vault, paired read, and rotation
+    /// routes. The frozen wire tests separately pin the schema-3 structure.
+    @Test(arguments:[false,true])
+    func legacyClientsKeepOriginalCustodyAndOnlyRotateWithinTheirGrant(_ paired: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let f = try await AccountFixture(root)
+        let account = try await f.connect(as:paired ? f.remote.id : f.owner.id)
+        let other = try await f.connect()
+        let (source,page) = try await f.bind(account,in:f.area)
+        var snapshot = await f.service.store.snapshot()
+        let secret = try f.vault.read(account)
+        if !paired {
+            var fields = try #require(snapshot.components.connections[account.id]?.objectValue)
+            fields["authorizedBy"] = nil
+            let original = try HostAccount.decode(.object(fields))
+            try f.vault.remove(account.generation)
+            try f.vault.stage(secret,for:original)
+            snapshot.components.connections[account.id] = .object(fields)
+        }
+        let payload = try snapshot.workspaceSnapshot()
+        var rootFields = try #require(try JSONSerialization.jsonObject(with:payload) as? [String:Any])
+        rootFields["schemaVersion"] = 3
+        rootFields["accounts"] = nil
+        let old = try JSONSerialization.data(withJSONObject:rootFields)
+        try await f.service.store.auxiliary { _,tx in try tx.write("UPDATE state SET payload=? WHERE id=1",[.blob(old)]) }
+        let service = try await AidesService(host:f.service.host)
+        let migrated = await service.store.snapshot()
+        let identity = try #require(migrated.accounts.links[account.id]?.account)
+        #expect(migrated.components.connections == snapshot.components.connections)
+        #expect(migrated.components.settings == snapshot.components.settings)
+        #expect(try CJ.encoding(migrated.bindings) == CJ.encoding(snapshot.bindings))
+        let grant = try HostAccount.decode(#require(migrated.components.connections[account.id]))
+        #expect(try f.vault.read(grant).version == secret.version)
+        #expect(try await f.call(page,on:service)["data"]?["status"] == .string("connected"))
+        let gateway = OperationGateway(registry:ComponentRegistry(workspace:root))
+        let revision = try #require(migrated.contextRevision)
+        func rotate(_ scopes: [String]) async throws -> CJ {
+            try await gateway.manage(.object(["action":.string("rotateAccount"),"connection":.id(account.id),
+                "revision":.int(revision),"hostCapabilities":HostCapability.advertisement,
+                "secret":.string("replacement"),"scopes":.array(scopes.map(CJ.string))]),
+                device:f.remote.id,service:service)
+        }
+        await #expect(throws:(any Error).self) { try await rotate(["list","extra"]) }
+        #expect(try f.vault.read(grant).version == secret.version)
+        #expect(try await rotate(["list"])["connection"] == .id(account.id))
+        let updated = await service.store.snapshot()
+        let current = try HostAccount.decode(#require(updated.components.connections[account.id]))
+        #expect(current.generation != account.generation && current.scopes == ["list"])
+        #expect(updated.accounts.links[account.id]?.account == identity)
+        #expect(updated.components.connections[other.id] == migrated.components.connections[other.id])
+        #expect(updated.bindings?.first { $0.id == source.id }?.enabled == false)
+        #expect(throws:ComponentAdapterError.self) { try f.vault.read(grant) }
+        await #expect(throws:(any Error).self) { try await f.call(page,on:service) }
+    }
 }
 #endif
