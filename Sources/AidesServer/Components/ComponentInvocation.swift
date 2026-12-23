@@ -118,13 +118,9 @@ struct ComponentInvocation: Sendable {
             guard let definition = package.definition(binding) else { throw invalid }
             try state.checkConnection(account,id:connection,operation:op,definition:definition)
             if DriveUse.matches(execution,account:account) {
-                let expected = source.name == "view" ? DriveUse.view : DriveUse.agent
-                guard !child, ["view","agent"].contains(source.name), binding.entry == expected,
-                      execution["profile"]?["id"] == .string(expected),
-                      execution["capability"] == .string("service"), execution["adapter"] == .string("host"),
-                      account["declaration"] == .string(expected), op["connection"] == .string(expected),
-                      payload["readOnly"] != .bool(true) ||
-                        (source.name == "view" && ["browse","details"].contains(name)) else { throw invalid }
+                guard !child, account["declaration"] == .string(binding.entry),
+                      DriveUse.allowsRoute(op,entry:binding.entry,caller:source.name,automatic:payload["readOnly"] == .bool(true))
+                else { throw invalid }
             }
             if account["declaration"] == .string("gmail") || account["origin"] == .string(GmailOAuth.origin) {
                 guard !child, source.name == "view", GmailService.allows(op,account:account,
@@ -392,7 +388,9 @@ struct ComponentInvocation: Sendable {
                 row["evidence"] = bytes.count <= 8192 ? result : .object(["truncated":.bool(true)])
             }
         }
-        if let result { row["resultDigest"] = .string(try TaskBasis.fingerprint(result)) }
+        if let result, ![DriveUse.view,DriveUse.agent].contains(binding.entry) {
+            row["resultDigest"] = .string(try TaskBasis.fingerprint(result))
+        }
         row["hostGrant"] = grant.map(CJ.string)
         row["fileJournal"] = fileJournal
         if status == "waiting" { row["payload"] = payload }
@@ -421,6 +419,7 @@ struct ComponentInvocation: Sendable {
         let effects = Set(op["effects"]?.strings ?? [])
         let sensitive = Self.needsApproval(op,payload:payload)
         let apple = AppleHost.matches(op["execution"])
+        let privateView = source.name == "view" && binding.entry == DriveUse.view
         if !sensitive && approval != nil { throw Abort(.conflict) }
         if sensitive {
             let fileDetails = approval == nil && initial.components.receipts[id] == nil
@@ -439,7 +438,7 @@ struct ComponentInvocation: Sendable {
                         return .object(["status":previous["status"] == .string("dispatching") ? .string("unknown") : previous["status"] ?? .null])
                     }
                     guard let approval, let time = previous["timestamp"]?.intValue, Date().timeIntervalSince1970 < Double(time)+300 else { throw Abort(.conflict) }
-                    if apple {
+                    if apple || privateView {
                         guard state.appleReview(previous,id:id)["payload"] == payload else { throw Abort(.conflict) }
                     }
                     if case .agent = source {
@@ -456,7 +455,7 @@ struct ComponentInvocation: Sendable {
                         fields["decisionTime"] = .int(Int(Date().timeIntervalSince1970 * 1000))
                         state.components.receipts[id] = .object(fields)
                     }
-                    if apple { state.context.appleReviews[id] = nil }
+                    if apple || privateView { state.context.appleReviews[id] = nil }
                     if let pin = previous["modelTask"] {
                         guard state.modelApproval(id,device:device) == payload else { throw Abort(.conflict) }
                         state.context.modelApprovals[id] = nil
@@ -561,11 +560,20 @@ struct ComponentInvocation: Sendable {
                     response["executionDevice"] = .id(service.source.device)
                     response["originDevice"] = .id(device)
                 }
+                if privateView {
+                    pending["driveView"] = .bool(true)
+                    try state.retainAppleReview(&pending,id:id)
+                }
                 state.components.receipts[id] = .object(pending)
                 return .object(response)
             }
             if let decision {
-                if apple, decision["status"] == .string("waiting") { AppleReview.scheduleExpiry(id,store:store) }
+                if decision["status"] == .string("waiting") {
+                    if apple || privateView { AppleReview.scheduleExpiry(id,store:store) }
+                    if binding.entry == DriveUse.agent, case .agent(let request) = source {
+                        DriveTurn.scheduleExpiry(request.taskID,store:store)
+                    }
+                }
                 if ModelHost.supports(op), decision["status"] == .string("waiting") {
                     ModelTaskApproval.scheduleExpiry(id,store:store)
                 }
@@ -736,7 +744,7 @@ extension ServerState {
     mutating func recordOutcome(_ receipt: CJ, id: UUID) {
         var fields = receipt.objectValue ?? [:]
         if let previous = components.receipts[id] {
-            for key in ["approver","executionDevice","decisionTime","serviceApprovals","serviceApprovers","pageGrant","apple","project"] {
+            for key in ["approver","executionDevice","decisionTime","serviceApprovals","serviceApprovers","pageGrant","apple","driveView","project"] {
                 fields[key] = previous[key]
             }
         }
