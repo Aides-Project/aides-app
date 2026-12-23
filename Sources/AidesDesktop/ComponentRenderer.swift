@@ -54,6 +54,7 @@ struct ComponentRenderer: View {
     var mailReplyMenu: MailReplyMenu?
     var driveActions: ComponentDriveActions?
     var stagedMailRow: ComponentJSON?
+    var locationContext: PageLocationContext?
     private struct Replacement {
         let action: String?
         let row, fields: ComponentJSON
@@ -213,6 +214,14 @@ struct ComponentRenderer: View {
             return AnyView(PageSearch(title:title,label:L10n.text("Search"),text:value(key),search:refresh,
                                       inbox:inbox != nil && key == "keyword",
                                       directory:drive?.listing.allowsBlank(key) == true))
+        }
+        if !preview, let context = locationContext, let field = PageLocationContext.field(node,page:page),
+           let source = page.sources.first(where:{ $0.fieldID == node.text("source") }),
+           let grant = context.grant(source) {
+            return AnyView(PageLocationField(context:context,grant:grant,source:source,field:field,
+                title:title,required:node.flag("required"),state:inputState) { item in
+                    AnyView(VStack(alignment:.leading,spacing:10) { controls(children,row:item) })
+                })
         }
         if page.content["presentationVersion"]?.intValue == 4 && NativePresentation.inputs.contains(kind) &&
             kind != "toggle" && !(["input","search"].contains(kind) && !action.isEmpty) {
