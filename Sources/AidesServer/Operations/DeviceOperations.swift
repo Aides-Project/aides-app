@@ -45,9 +45,20 @@ extension AidesService {
         let principal = try gateway.policy.page(device,in:snapshot)
         guard principal.workspace == call.workspace else { throw Abort(.forbidden) }
         let current = snapshot.devices ?? DeviceBoard()
-        if call.action == .poll && !current.tickets.contains(where:{
-            [.pending,.approved,.dispatched].contains($0.status) && $0.basis.expires <= .now
-        }) { return DeviceReply(current) }
+        if call.action == .poll {
+            var board = current
+            if current.tickets.contains(where:{
+                [.pending,.approved,.dispatched].contains($0.status) && $0.basis.expires <= .now
+            }) {
+                board = try await store.update { state in
+                    try gateway.fileAction(call,device:device,local:false,payload:nil,state:&state).board
+                }
+            }
+            var reply = DeviceReply(board)
+            reply.systemProbe = try await SystemSampleRelay.shared.poll(call, from:device, in:store, board:board)
+            return reply
+        }
+        guard call.systemDelivery == nil else { throw Abort(.badRequest) }
         var onHost = false
         if call.action == .register, let proof = call.localProof {
             guard call.profile?.id == device,

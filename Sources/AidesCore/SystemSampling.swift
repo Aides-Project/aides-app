@@ -143,3 +143,23 @@ package actor SystemSampler {
         }
     }
 }
+
+/// Sent only on authenticated device poll replies. One sample can answer
+/// simultaneous readers. No jobs are added to the shared device board.
+package struct SystemProbe: Codable, Equatable, Sendable {
+    package let grant: UUID
+    package let tickets: [UUID]
+    package init(grant: UUID, tickets: [UUID]) {
+        self.grant = grant
+        self.tickets = tickets
+    }
+}
+
+package struct SystemDelivery: Codable, Sendable {
+    package let probe: SystemProbe
+    package let sample: SystemSample
+    package init(probe: SystemProbe, sample: SystemSample) {
+        self.probe = probe
+        self.sample = sample
+    }
+}
