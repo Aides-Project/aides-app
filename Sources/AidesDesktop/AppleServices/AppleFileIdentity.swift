@@ -38,11 +38,26 @@ struct AppleFileIdentity: Equatable, Codable, Sendable {
         }
         // Never read content, follow a link (including ancestor links), activate
         // a FIFO, or implicitly open a cloud-only document to obtain metadata.
-        let fd = open(url.path, O_EVTONLY | O_NOFOLLOW_ANY | O_CLOEXEC | O_NONBLOCK)
-        guard fd >= 0 else { throw AppleFailure.unauthorized }
-        defer { close(fd) }
+        do {
+            try ComponentFilePin.validate(url.lastPathComponent)
+            return try ChatAttachmentFiles.withDirectory(in: url.deletingLastPathComponent()) { fd in
+                try inspect(url, at: fd, parent: parent)
+            }
+        } catch { throw AppleFailure.unauthorized }
+    }
+
+    private static func inspect(_ url: URL, at fd: Int32, parent: AppleFileIdentity?) throws -> Self {
+        if let parent {
+            var info = stat()
+            guard fstat(fd, &info) == 0, info.st_dev == parent.volume, info.st_ino == parent.inode,
+                  info.st_birthtimespec.tv_sec == parent.birthSeconds,
+                  info.st_birthtimespec.tv_nsec == parent.birthNanoseconds else {
+                throw AppleFailure.unauthorized
+            }
+        }
         var item = stat()
-        guard fstat(fd, &item) == 0, parent == nil || item.st_dev == parent?.volume,
+        guard fstatat(fd, url.lastPathComponent, &item, AT_SYMLINK_NOFOLLOW) == 0,
+              parent == nil || item.st_dev == parent?.volume,
               (item.st_mode & S_IFMT == S_IFREG && item.st_nlink == 1) || item.st_mode & S_IFMT == S_IFDIR else {
             throw AppleFailure.unauthorized
         }
@@ -52,7 +67,8 @@ struct AppleFileIdentity: Equatable, Codable, Sendable {
             .isUbiquitousItemKey, .volumeUUIDStringKey, .volumeIsLocalKey, .volumeIsInternalKey, .isReadableKey])
         var after = stat()
         guard values.isAliasFile != true, values.isSymbolicLink != true, values.isReadable != false,
-              lstat(url.path, &after) == 0, after.st_dev == item.st_dev, after.st_ino == item.st_ino,
+              fstatat(fd, url.lastPathComponent, &after, AT_SYMLINK_NOFOLLOW) == 0,
+              after.st_dev == item.st_dev, after.st_ino == item.st_ino,
               after.st_nlink == item.st_nlink else { throw AppleFailure.unauthorized }
         let kind: AppleFileRootKind = item.st_mode & S_IFMT == S_IFREG ? .file :
             (values.isPackage == true ? .package : .folder)
