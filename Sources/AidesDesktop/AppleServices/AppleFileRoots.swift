@@ -103,6 +103,19 @@ final class AppleFileRoots {
         }
     }
 
+    /// A protected-path snapshot never suffices on its own. Recheck the
+    /// desktop session every time a bookmark is opened and before each write.
+    func iWorkAccess(_ call: AppleInvocation) throws -> IWorkAccess {
+        let session = epoch
+        return try IWorkAccess(vault: vault) { [weak self] in
+            guard let self, session == epoch, let device,
+                  device.target == call.target, device.workspace == call.workspace,
+                  call.profile != "apple.files", AppleFileVault.profiles.contains(call.profile),
+                  let paths = protected() else { throw AppleFailure.revoked }
+            return paths
+        }
+    }
+
     private func scope(_ call: AppleInvocation, session: UUID) throws -> [String] {
         guard session == epoch, let device, device.target == call.target, device.workspace == call.workspace,
               call.profile == "apple.files", let paths = protected() else { throw AppleFailure.revoked }
