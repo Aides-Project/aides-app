@@ -248,3 +248,30 @@ extension WorkspaceDeviceAuthorizationTests {
         #expect(await service.store.snapshot().context.resourceChoices[ticket] == nil)
     }
 }
+
+extension WorkspaceDeviceAuthorizationTests {
+    @Test(arguments: ["componentApproval", "componentUnknown"])
+    func generalRetryCannotBypassReviewFromAnotherDevice(_ reason: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let message = NewMessage(text: "Fixture", modelID: f.model.id, approveCloud: nil,
+                                 cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
+                                 toolkitResourceID: nil, toolkitMailAccountID: nil)
+        let submitted = try await f.service.message(in: f.chat.id, input: message, deviceID: f.owner)
+        let task = try #require(submitted.tasks.first?.id)
+        try await f.service.store.update { state in
+            state.transitionRun(at: 0, to: .waiting)
+            state.runs[0].error = reason
+            state.context.replyRevision = state.app.revision + 1
+            state.revise()
+        }
+        do {
+            _ = try await f.service.resumeTask(task, deviceID: f.peer)
+            Issue.record("Retry bypassed the component review.")
+        } catch let error as Abort {
+            #expect(error.status == .conflict)
+            #expect(error.reason == "Review this component action and its status in task details.")
+        }
+        #expect(await f.service.store.snapshot().runs.first?.status == .waiting)
+    }
+}

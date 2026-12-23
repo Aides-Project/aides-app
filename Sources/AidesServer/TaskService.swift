@@ -16,7 +16,7 @@ extension AidesService {
             let ledger = TaskLedger(tx)
             let summary = try ledger.summary(id)
             guard !state.runs.contains(where: { $0.id == id && ["componentApproval","componentUnknown"].contains($0.error) }) else {
-                throw Abort(.conflict, reason: "Review this component action on the requesting device.")
+                throw Abort(.conflict, reason: "Review this component action and its status in task details.")
             }
             if let run = state.runs.first(where: { $0.id == id }), run.operationSeal != nil {
                 let book = try ledger.operations(run, in: state)
