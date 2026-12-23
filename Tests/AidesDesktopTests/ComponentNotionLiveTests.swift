@@ -5,27 +5,10 @@ import Testing
 @testable import AidesDesktop
 
 @MainActor struct ComponentNotionLiveTests {
-    /// An external harness provisions a disposable loopback host with a clean
-    /// Notion ZIP, one Area, a verified host and an independent paired client.
-    private struct Fixture: Decodable {
-        let port: UInt16
-        let area, installation, workspaceID: UUID
-        let host, peer: AccountCredential
-
-        @MainActor func client(_ credentials: AccountCredential) throws -> ComponentClient {
-            guard port > 1024, port != 8317 else { throw ServerError.invalidAddress }
-            let endpoint = try ServerEndpoint("http://127.0.0.1:\(port)")
-            let server = ServerClient(endpoint: endpoint, credential: credentials)
-            return ComponentClient(area: area) { payload in
-                try await server.post(["components","manage"], body: payload)
-            }
-        }
-    }
-
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_NOTION_FIXTURE"] != nil))
     func pairedClientAndHostRespectOneExplicitTarget() async throws {
         let path = try #require(ProcessInfo.processInfo.environment["AIDES_NOTION_FIXTURE"])
-        let f = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: URL(fileURLWithPath: path)))
+        let f = try JSONDecoder().decode(ComponentCredentialFixture.self, from: Data(contentsOf: URL(fileURLWithPath: path)))
         let host = try f.client(f.host), peer = try f.client(f.peer)
         await host.refresh()
         await peer.refresh()
@@ -50,11 +33,18 @@ import Testing
             registration["secret"] = .string("synthetic-internal-" + UUID().uuidString)
             let revision = try #require(host.revision)
             if !source {
-                await #expect(throws: ServerError.self) { try await peer.change("connect", registration, at: revision) }
+                var foreign = registration
+                foreign["workspaceID"] = .string(UUID().uuidString)
+                await #expect(throws: ServerError.self) { try await peer.change("connect", foreign, at: revision) }
+                #expect(peer.connections.isEmpty)
             }
-            let result = try await host.change("connect", registration, at: revision)
+            let creator = source ? host : peer
+            let result = try await creator.change("connect", registration, at: revision)
+            await host.refresh(force: true)
             let account = try #require(host.connections.first { $0["id"] == result["connection"] })
             grants.append(account)
+            let status = try await host.accountReview(account, workspace: f.workspaceID, at: try #require(host.revision))
+            #expect(status.status == .connected && status.allowsReplacement)
             #expect(account["subject"] == nil && account["secret"] == nil)
             var binding = BindingDraft(area: f.area, installation: package.fieldID, kind: "connector", entry: choices[0])
             binding.selectNotionAccount(account.fieldID)
@@ -81,12 +71,18 @@ import Testing
         var replacement = try #require(reduced.fields(installation: package.fieldID, entry: "notion", choices: choices, replacing: grants[0]))
         replacement["workspaceID"] = workspace
         replacement["secret"] = .string("synthetic-internal-" + UUID().uuidString)
-        try await host.change("rotateAccount", replacement, at: try #require(host.revision))
-        await peer.refresh(force: true)
+        let before = try #require(peer.revision)
+        try await peer.change("rotateAccount", replacement, at: before)
+        await #expect(throws: ServerError.self) { try await host.change("rotateAccount", replacement, at: before) }
+        await host.refresh(force: true)
+        #expect(host.connections.first { $0.fieldID == grants[0].fieldID }?.strings("scopes") == ["content.read"])
+        #expect(host.catalog?.prettyJSON.contains("synthetic-internal-") == false)
         #expect(peer.bindings.filter { $0.flag("enabled") }.map { $0.text("connection") } == [grants[1].fieldID])
-        for grant in grants {
-            let live = try #require(host.connections.first { $0.fieldID == grant.fieldID })
-            _ = try await host.disconnectAccount(live, at: try #require(host.revision))
+        for (index, grant) in grants.enumerated() {
+            let manager = index == 0 ? host : peer
+            await manager.refresh(force: true)
+            let live = try #require(manager.connections.first { $0.fieldID == grant.fieldID })
+            _ = try await manager.disconnectAccount(live, at: try #require(manager.revision), workspace: f.workspaceID)
         }
         await peer.refresh(force: true)
         #expect(peer.connections.isEmpty && !peer.bindings.contains { $0.flag("enabled") })
