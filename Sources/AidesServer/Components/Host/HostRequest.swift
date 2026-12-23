@@ -137,7 +137,9 @@ extension ComponentInvocation {
               let action = execution["action"]?.stringValue, let name = op["id"]?.stringValue,
               let record = state.installed?[binding.component],
               let entry = record.manifest.connectors?.first(where: { $0.id == binding.entry }),
-              try JSONEncoder().encode(input).count <= 512 << 10 else { throw ComponentAdapterError.invalid }
+              try AppleInvocation.fitsInputBudget(input,
+                  profile:appleTransfer == nil ? nil : execution["profile"]?["id"]?.stringValue, operation:name)
+        else { throw ComponentAdapterError.invalid }
         _ = try ComponentRead.entry(record,path:"component.json",registry:gateway.registry)
         _ = try ComponentRead.entry(record,path:entry.entry,registry:gateway.registry)
         let check: @Sendable () async throws -> Void = {

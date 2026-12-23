@@ -103,7 +103,8 @@ final class AppleServiceRegistry {
 
     private static func actions(_ call: AppleInvocation) throws -> [String] {
         guard !call.component.isEmpty, call.component.utf8.count <= 256 else { throw AppleFailure.invalid }
-        guard try JSONEncoder().encode(call.input).count <= 512 << 10 else { throw AppleFailure.tooLarge }
+        guard try AppleInvocation.fitsInputBudget(call.input, profile:call.profile, operation:call.operation)
+        else { throw AppleFailure.tooLarge }
         if call.authorization {
             guard call.operation == "selectSource", !call.mutation, call.resource.isEmpty,
                   call.caller == "view", call.input.objectValue?.count == 1,

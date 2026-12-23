@@ -86,7 +86,7 @@ extension AppleCapabilities {
 
 extension AppleInvocation {
     func checkEnvelope() throws {
-        guard try JSONEncoder().encode(input).count <= 512 << 10 else { throw AppleFailure.tooLarge }
+        guard try Self.fitsInputBudget(input, profile:profile, operation:operation) else { throw AppleFailure.tooLarge }
         guard !component.isEmpty, component.utf8.count <= 256 else { throw AppleFailure.invalid }
         if authorization {
             guard operation == "selectSource", caller == "view", !mutation, resource.isEmpty,

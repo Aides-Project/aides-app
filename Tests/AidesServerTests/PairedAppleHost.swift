@@ -57,6 +57,27 @@ final class PairedAppleHost: XCTestCase {
                 }
                 try await group.waitForAll()
             }
+            // Exercise both directions of the production TLS bridge at the
+            // all-slash Base64 boundary without writing to a real user's disk.
+            let bytes = CJ.string(Data(repeating:0xff,count:192 << 10).base64EncodedString())
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                for i in 0..<2 {
+                    let job = AppleInvocation(workspace:workspace,origin:ids[1-i],host:fixture.owner,
+                        approver:fixture.peer,target:ids[i],area:area,project:fixture.project.id,component:"fixture",
+                        installation:UUID(),binding:UUID(),generation:UUID(),resource:"opaque",profile:"apple.files",
+                        operation:i == 0 ? "create" : "read",input:i == 0 ? .object(["bytes":bytes]) : .object([:]),
+                        mutation:i == 0)
+                    group.addTask {
+                        let output = try await AppleBroker.shared.execute(job,in:service.store,timeout:12) { state in
+                            try state.requireArea(area)
+                        }
+                        guard i == 0 ? output["copied"] == .bool(true) : output["bytes"] == bytes else {
+                            throw AppleFailure.invalid
+                        }
+                    }
+                }
+                try await group.waitForAll()
+            }
             try pipe.write(contentsOf: Data("ok\n".utf8))
             _ = pipe.availableData
         } catch {
