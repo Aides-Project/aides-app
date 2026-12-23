@@ -87,10 +87,7 @@ done
 server_version="$("$contents/Helpers/AidesServer" --version)"
 [[ "$server_version" == "${2#v}" ]] || fail "Unexpected App Server version."
 [[ -s "$contents/Resources/mlx.metallib" && -d "$contents/Resources/swift-transformers_Hub.bundle" ]] || fail "Missing MLX resources."
-# Check the actual packaged UI resources against the tagged checkout, including restored CI builds.
-for resource in "$script_dir"/../../Sources/AidesDesktop/Resources/*.json; do
-    cmp "$resource" "$contents/Resources/Aides_AidesDesktop.bundle/$(basename "$resource")"
-done
+bash "$script_dir/verify-desktop-resources.sh" "$contents/Resources/Aides_AidesDesktop.bundle"
 for notice in Aides.txt AidesOffice/OpenXML-LICENSE.txt AidesOffice/LICENSE.TXT quickjs/LICENSE mlx-swift-lm/LICENSE Sparkle/LICENSE; do
     [[ -s "$contents/Resources/Licenses/$notice" ]] || fail "Missing license: $notice."
 done

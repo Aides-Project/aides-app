@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { test } from 'node:test'
@@ -46,9 +46,28 @@ function image(t) {
     'Frameworks/Sparkle.framework/stub','Resources/mlx.metallib','Resources/swift-transformers_Hub.bundle/stub']) {
     write(contents+'/'+file)
   }
-  symlinkSync(resolve(scripts,'../../Sources/AidesDesktop/Resources'),join(dir,contents,'Resources/Aides_AidesDesktop.bundle'))
+  cpSync(resolve(scripts,'../../Sources/AidesDesktop/Resources'),
+    join(dir,contents,'Resources/Aides_AidesDesktop.bundle/Contents/Resources'),{recursive:true})
   return {...scratch,contents}
 }
+
+test('both desktop bundle layouts require every translation in the active resource directory',mac,t=>{
+  const {dir,run} = fixture(t)
+  const source = resolve(scripts,'../../Sources/AidesDesktop/Resources')
+  const name = 'AccountMetadata.zh-Hans.json'
+  for (const nested of [false,true]) {
+    const bundle = join(dir,nested ? 'mac.bundle' : 'flat.bundle')
+    const resources = nested ? join(bundle,'Contents/Resources') : bundle
+    cpSync(source,resources,{recursive:true})
+    if (nested) cpSync(join(source,name),join(bundle,name))
+    const verify = () => run('verify-desktop-resources.sh',[bundle])
+    assert.equal(verify().status,0)
+    writeFileSync(join(resources,name),'{}')
+    assert.equal(verify().status,1)
+    rmSync(join(resources,name))
+    assert.equal(verify().status,1)
+  }
+})
 
 test('release verification stops before recording any mismatched mounted inputs',mac,t=>{
   const {dir,write,stub,run,contents} = image(t)
