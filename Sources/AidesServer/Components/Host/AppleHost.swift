@@ -48,6 +48,12 @@ struct AppleHost: Sendable {
             project = call.payload["project"]?.uuid
             cloud = false
             target = nil
+            if route.profile == "apple.weather" {
+                guard readOnly, page.projects.isEmpty, call.payload["input"] == .object([:]),
+                      package.definition(call.binding)?["operations"]?.arrayValue == [op],
+                      let definition = package.definition(page), AppleRoute.acceptsWeatherPage(definition)
+                else { throw denied }
+            }
             let key = readOnly ? "dataSources" : "actions"
             guard call.payload["workspaceID"] == .id(workspace),
                   call.payload["project"] == nil || project != nil,

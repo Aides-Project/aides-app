@@ -60,9 +60,7 @@ struct WeatherSession: Equatable {
         let item = client.installations.first { $0["id"] == binding["installation"] }
         let page = try ComponentPage(response["page"] ?? .null, tables: item?["locales"]?.objectValue ?? [:],
                                      preferences: client.componentPreferences)
-        guard page.sources.count == 1, let source = page.sources.first,
-              source.fieldID == "forecast", source.text("operation") == "forecast",
-              source["input"] == .object([:]), page.content.items("actions").isEmpty
+        guard AppleRoute.acceptsWeatherPage(page.content), let source = page.sources.first
         else { throw ComponentPage.Invalid.unsupported }
         let result = try await client.pageRequest("invoke", binding: binding, fields: [
             "operation": .string("forecast"), "source": .string(source.fieldID), "input": .object([:]),

@@ -74,6 +74,62 @@ struct AppleContractTests {
         }
     }
 
+    @Test func appleWeatherPageVectorsMatchBothNativeSurfaces() throws {
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: "Fixtures/ComponentContract/apple-weather-pages.json")
+        let pages = try JSONDecoder().decode([CJ].self, from: Data(contentsOf: url))
+        let rows = try cases()
+        let row = try #require(rows.first { $0["name"] == .string("apple.weather.forecast") })
+        let connector = try #require(row["connector"])
+        let entry = CJ.object(["requires":.array([.string("connector:source")])])
+        let manifest = CJ.object(["connectors":.array([.object(["id":.string("source"),"entry":.string("source.json")])])])
+        #expect(pages.count >= 10)
+        for fixture in pages {
+            let page = try #require(fixture["page"])
+            let valid = fixture["valid"] == .bool(true)
+            let name = try fixture.field("name")
+            #expect(AppleRoute.acceptsWeatherPage(page) == valid, "\(name)")
+            for kind in ["view", "widget"] {
+                let accepted = (try? PackageContract(files: [:]).validatePage(page, path: "page.json",
+                    entry: entry, caller: kind, definitions: ["source.json":connector], manifest: manifest)) != nil
+                #expect(accepted == valid, "\(name) \(kind)")
+            }
+        }
+    }
+
+    @Test func forecastCannotBeGrantedToAnAgentEvenOnAnEligibleBinding() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let fixture = try await AppleSourceFixture(f)
+        let rows = try cases()
+        let row = try #require(rows.first { $0["name"] == .string("apple.weather.forecast") })
+        let op = try #require(row["connector"]?["operations"]?.list.first)
+        var state = await f.service.store.snapshot()
+        var raw = fixture.scope
+        raw["projects"] = .array([])
+        raw["operations"] = .array([.string("forecast")])
+        let key = fixture.instance.uuidString
+        let old = try #require(rows.first { $0["name"] == .string("weather legacy agent and native displays") })
+        state.installed?[key]?.definitions?["connector/source.json"] = old["connector"]
+        #expect(throws: (any Error).self) { try fixture.choose(raw, state: &state) }
+        state.installed?[key]?.definitions?["connector/source.json"] = row["connector"]
+        raw["appleCloud"] = .bool(true)
+        #expect(throws: (any Error).self) { try fixture.choose(raw, state: &state) }
+        raw["appleCloud"] = .bool(false)
+        let ticket = try fixture.choose(raw, state: &state)
+        let binding = try fixture.save(raw, ticket: ticket.invocation.id, in: &state)
+        let settings = try #require(state.components.settings[binding.id])
+        for caller in ["view", "widget"] {
+            let grant = try AppleHost.selection(op, caller: caller, binding: binding, settings: settings, state: state)
+            #expect(grant.device == f.owner)
+        }
+        for cloud in [false, true] {
+            #expect(throws: (any Error).self) {
+                try AppleHost.selection(op, caller: "agent", binding: binding, settings: settings, state: state, cloud: cloud)
+            }
+        }
+    }
+
     @Test func descriptorsCannotExpandCallersOrChangeEffects() throws {
         for row in try cases() where row["valid"] == .bool(true) {
             let op = try #require(row["connector"]?["operations"]?.list.first)
