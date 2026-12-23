@@ -23,8 +23,9 @@ struct ServiceResponse: Sendable {
 
 extension ServiceTransport {
     func send(_ endpoint: ServiceEndpoint, url: URL, method: String, headers: [String: String] = [:],
-              body: Data? = nil, limit: Int = 2_097_152, timeout: Int = 30) async throws -> ServiceResponse {
-        let result = try await exchange(endpoint, url, method, headers, body, limit, timeout)
+              body: Data? = nil, limit: Int = 2_097_152, timeout: Int = 30,
+              beforeWrite: (@Sendable () async throws -> Void)? = nil) async throws -> ServiceResponse {
+        let result = try await exchange(endpoint, url, method, headers, body, limit, timeout, beforeWrite)
         guard !result.redirected else { throw ServiceTransportError.redirect }
         return result
     }
@@ -60,7 +61,8 @@ extension ServiceTransport {
     }
 
     private func exchange(_ endpoint: ServiceEndpoint, _ url: URL, _ method: String, _ headers: [String: String],
-                          _ body: Data?, _ limit: Int, _ timeout: Int) async throws -> ServiceResponse {
+                          _ body: Data?, _ limit: Int, _ timeout: Int,
+                          _ beforeWrite: (@Sendable () async throws -> Void)? = nil) async throws -> ServiceResponse {
         guard (0...Self.maximum).contains(limit), (body?.count ?? 0) <= Self.maximum else {
             throw ServiceTransportError.limit
         }
@@ -80,10 +82,15 @@ extension ServiceTransport {
                 try pipeline.addHTTPClientHandlers(decoderLimitConfiguration: limits)
             }) { (input: NIOAsyncChannelInboundStream<HTTPClientResponsePart>,
                   output: NIOAsyncChannelOutboundWriter<HTTPClientRequestPart>) in
+                // DNS lookup and TLS verification may outlive the authorization.
+                // Revalidate before even the HTTP headers leave this host.
+                try await beforeWrite?()
+                try Task.checkCancellation()
                 try await Self.writeRequest(head, body: body) { try await output.write(contentsOf: $0) }
                 return try await Self.receive(input, options: method == "OPTIONS", limit: min(limit, grant?.bytes ?? limit))
             }
-        } catch let error as ServiceTransportError { throw error }
+        } catch let error as ComponentAdapterError { throw error }
+        catch let error as ServiceTransportError { throw error }
         catch is CancellationError { throw CancellationError() }
         catch { throw ServiceTransportError.connection }
         try await budget?.account(response.body.count)
@@ -133,6 +140,11 @@ extension ServiceTransport {
         guard methods.contains(method), size == nil || !["GET", "HEAD"].contains(method),
               headers.values.reduce(0, { $0 + $1.utf8.count }) <= 32_768 else { throw ServiceTransportError.request }
         var fields: HTTPHeaders = ["Host": endpoint.authority, "Accept-Encoding": "identity", "Connection": "close"]
+        // GitHub requires a product name for its authenticated user endpoint.
+        // Do not accept identity headers from the caller.
+        if method == "GET", url.absoluteString == "https://api.github.com/user" {
+            fields.add(name: "User-Agent", value: "Aides")
+        }
         for (name, value) in headers {
             guard name.utf8.allSatisfy({ $0 < 128 }), allowed.contains(name.lowercased()), !fields.contains(name: name),
                   value.utf8.allSatisfy({ (32...126).contains($0) }) else { throw ServiceTransportError.request }

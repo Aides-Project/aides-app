@@ -170,6 +170,7 @@ struct PackageContract {
                     if let config = body["configuration"] { try PackageSchema.validate(config,path:path+"#/configuration") }
                     if group == "connectors" {
                         try body.fields("configuration connections resources datasets operations events automations notices",path+"#")
+                        try OAuthServiceProfile.validateConnector(body, entry: id)
                         for name in ["connections","resources","events","automations"] { _ = try body.entries(name,path+"#") }
                         try PackageSchema.datasets(body,path:path+"#")
                         let modern = try !Self.precedes(manifest.field("minAidesVersion"),"0.8.0")
