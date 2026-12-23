@@ -31,7 +31,7 @@ extension ResolvedFileLocation {
 
     func itemInput(_ request: FileLocationRequest, action:FileLocationAction,
                    target:ResolvedLocationItem?, rootVersion:String?) throws -> CJ {
-        guard [.move,.rename,.mkdir,.preview,.details,.versions,.download,.reveal,.open].contains(action),
+        guard [.move,.rename,.mkdir,.preview,.details,.versions,.download,.reveal,.open,.grapher].contains(action),
               item?.actions.contains(action) == true || action == .mkdir && item == nil else {
             throw ComponentAdapterError.denied
         }

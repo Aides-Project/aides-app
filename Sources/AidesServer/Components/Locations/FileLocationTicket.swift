@@ -71,10 +71,16 @@ struct ResolvedLocationItem: Equatable, Sendable {
             let knownStates = ["local","cloudOnly","downloading","pendingUpload","synced","conflict","error","unknown"]
             status = row["status"]?.stringValue.map { knownStates.contains($0) ? $0 : "unknown" }
             if provider == .apple {
+                var presentation: Set<FileLocationAction> = [.open, .preview, .grapher]
+                if kind == "file", let format = DevicePresentationFormat(name:name), let size,
+                   size <= format.maximumBytes, let status, ["local","synced","pendingUpload"].contains(status) {
+                    presentation.subtract(format.actions)
+                }
+                actions.subtract(presentation)
                 switch status {
-                case "cloudOnly", "downloading": actions.subtract([.read,.preview,.open])
+                case "cloudOnly", "downloading": actions.remove(.read)
                 case "local", "synced", "pendingUpload": actions.remove(.download)
-                default: actions.subtract([.read,.download,.preview,.open])
+                default: actions.subtract([.read,.download])
                 }
             }
         }

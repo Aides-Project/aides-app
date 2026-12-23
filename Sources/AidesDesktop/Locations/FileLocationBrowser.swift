@@ -209,6 +209,9 @@ struct FileLocationBrowser: View {
                 if item.actions.contains(.open) {
                     Button(L10n.text("Open on selected Mac…")) { model.perform(.open) }
                 }
+                if item.actions.contains(.grapher) {
+                    Button(L10n.text("Open in Grapher")) { model.perform(.grapher) }
+                }
                 FileCopyButton(workspace:workspace,source:location,item:item)
                 if item.actions.contains(.details) {
                     Button(L10n.text("Check file details")) { model.perform(.details) }
@@ -238,7 +241,7 @@ struct FileLocationBrowser: View {
                             .desktopUIFont(.callout).foregroundStyle(.secondary)
                     }
                 }
-                if item.actions.isDisjoint(with:[.preview,.open,.download]) && item.kind != "folder" {
+                if item.actions.isDisjoint(with:[.preview,.open,.grapher,.download]) && item.kind != "folder" {
                     Text(L10n.text("Preview is unavailable for this file or access level."))
                         .desktopUIFont(.callout).foregroundStyle(.secondary)
                 }
