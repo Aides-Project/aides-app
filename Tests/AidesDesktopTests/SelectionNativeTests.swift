@@ -1,5 +1,7 @@
 import AidesCore
 import AppKit
+import CoreText
+import PDFKit
 import SwiftUI
 import Testing
 @testable import AidesDesktop
@@ -63,12 +65,26 @@ struct SelectionNativeTests {
         window.isReleasedWhenClosed = false
         defer { window.close() }
         let workspace = Workspace(preview:true)
-        let context = SelectionContext(workspace:workspace,workspaceID:nil,client:nil,ask:nil,active:{ true })
+        let f = SelectionGrantTests.Fixture()
+        workspace.deviceID = UUID()
+        workspace.isConnected = true
+        await f.client.refresh()
+        let context = SelectionContext(workspace:workspace,workspaceID:f.workspace,client:f.client,ask:nil,active:{ true })
+        let bytes = NSMutableData()
+        var box = CGRect(x:0,y:0,width:540,height:320)
+        let consumer = try #require(CGDataConsumer(data:bytes))
+        let canvas = try #require(CGContext(consumer:consumer,mediaBox:&box,nil))
+        canvas.beginPDFPage(nil)
+        canvas.textPosition = CGPoint(x:22,y:190)
+        CTLineDraw(CTLineCreateWithAttributedString(NSAttributedString(string:"Page 1 apple do not send this footer")),canvas)
+        canvas.endPDFPage()
+        canvas.closePDF()
+        let pageText = try #require(PDFDocument(data:bytes as Data)?.page(at:0)?.string)
         let page = ComponentJSON.object(["title":.string("PDF"),"layout":.array([.object(["type":.string("text")])])])
         let node = ComponentJSON.object(["type":.string("result"),"action":.string("checka"),
             "itemsKey":.string("pages"),"fields":.array([.string("text")])])
         let output = ComponentJSON.object(["canCopy":.bool(true),
-            "pages":.array([.object(["text":.string("Page 1 • apple • do not send this footer")])])])
+            "pages":.array([.object(["text":.string(pageText)])])])
         let column = PageColumn("text",in:node,page:try ComponentPage(page))
         let content = VStack {
             PresentationResult(node:node,title:"PDF",result:output,columns:[column],query:"apple",reference:nil)
@@ -92,6 +108,35 @@ struct SelectionNativeTests {
         #expect(SelectionMenu.excerpt(pdf)?.text == "apple")
         let menu = try #require(pdf.actions?.menu(nil,in:pdf))
         #expect(menu.items.contains { $0.identifier?.rawValue == "aides.selection.lookup" })
+        #expect(menu.items.contains { $0.identifier?.rawValue == "aides.selection.card" })
+        let word = try #require(SelectionMenu.excerpt(pdf))
+        let dictionary = ProcessInfo.processInfo.environment["AIDES_SELECTION_DICTIONARY"]
+        if dictionary == "locked" {
+            await #expect(throws:AppleFailure.locked) { try await AppleDictionaryAdapter.lookUpSelection(word.text) }
+        } else if dictionary == "1" {
+            let result = try await AppleDictionaryAdapter.lookUpSelection(word.text)
+            #expect(result.term == "apple")
+            #expect(result.found == !result.definition.isEmpty)
+            print("P09 dictionary service accessible, found:",result.found)
+        }
+        let cardTarget = try #require(f.client.selectionTargets(.flashcards).first)
+        let handoff = SelectionHandoff(client:f.client,source:nil,target:cardTarget,connected:{ true })
+        let review = SelectionCardReview(handoff)
+        var card = SelectionCard(word)
+        #expect(card.question == "apple" && card.answer.isEmpty)
+        card.answer = "My own example"
+        f.reply = { body in
+            if body["action"] == .string("page") {
+                return .object(["page":.object(["actions":.array([.object([
+                    "id":.string("selection-save"),"operation":.string("save")])])])])
+            }
+            return .object(["status":.string("waiting"),"summary":.string("Review"),"approval":body["requestID"]!])
+        }
+        await review.submit(card)
+        #expect(review.pending != nil)
+        #expect(f.requests.last?["input"] == card.input(revision:4))
+        #expect(f.requests.last?["input"]?.prettyJSON.contains("footer") == false)
+        #expect(!f.requests.contains { $0["action"] == .string("approve") })
         let chat = try #require(fields.first { $0.string.hasPrefix("A bold") })
         #expect(chat.string == "A bold word and code.")
         #expect((chat.textStorage?.attribute(.font,at:16,effectiveRange:nil) as? NSFont)?.pointSize == 22)

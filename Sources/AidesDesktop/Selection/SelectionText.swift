@@ -45,11 +45,14 @@ struct SelectionText: View {
         case .content, .message: typography.contentSize
         case .code: typography.codeSize
         }
-        SelectionTextField(text:text,rich:rich,codeSize:typography.codeSize,font:style == .code ? .monospacedSystemFont(ofSize:size,weight:.regular) :
-            .systemFont(ofSize:headingSize ?? size,weight:bold ? .semibold : .regular),spacing:style == .message ? size * 0.30 : 0,
+        let font: NSFont = style == .code ? .monospacedSystemFont(ofSize:size,weight:.regular) :
+            .systemFont(ofSize:headingSize ?? size,weight:bold ? .semibold : .regular)
+        let baseline = ceil(font.ascender)
+        SelectionTextField(text:text,rich:rich,codeSize:typography.codeSize,font:font,spacing:style == .message ? size * 0.30 : 0,
             color:foreground.map { NSColor($0) } ?? .labelColor, emphasis:emphasis,
             highlight:NSColor(palette.selection.background),
             actions:SelectionMenu(context:context,source:source,present:{ request = $0 }))
+            .alignmentGuide(.firstTextBaseline) { _ in baseline }
             .sheet(item:$request) { SelectionSheet(request:$0) }
             .onChange(of:text) { request = nil }
             .onDisappear { request = nil }
