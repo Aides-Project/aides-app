@@ -62,7 +62,7 @@ struct ComponentEntrySettings: View {
             }
             ForEach(bound, id: \.fieldID) { binding in
                 HStack {
-                    let detail = client.bindingSource(binding)
+                    let detail = client.bindingSource(binding, workspace: workspace)
                     let nickname = binding["widgetLayout"]?.text("name").trimmed ?? ""
                     VStack(alignment: .leading, spacing: 4) {
                         Label(nickname.isEmpty ? client.entryTitle(binding) : nickname, systemImage:
@@ -201,6 +201,10 @@ private struct ComponentBindingEditor: View {
     @ViewState private var directory: URL?
     @ViewState private var fileChoices = ComponentFileChoices()
     private var metricOnly: Bool { ComponentCellMetric.resource(in: connector) != nil }
+    private var systemAccess: Bool { kind == "connector" && SystemSelection.operation(in: connector) != nil }
+    private var invalidSystemAccess: Bool {
+        systemAccess && !draft.canSaveSystem(profiles: workspace.files.board.profiles)
+    }
     private var offersFilePicker: Bool {
         connector?.items("operations").contains { op in
             op["execution"]?.text("adapter") == "host" &&
@@ -259,7 +263,7 @@ private struct ComponentBindingEditor: View {
                             set: { put("expires", .number($0.timeIntervalSince1970.rounded())) })).desktopSelectionControl()
                     }
                     if kind == "skill" { Toggle(L10n.text("Manual only"), isOn: flag("manual")).toggleStyle(.switch) }
-                    if kind == "skill" || (kind == "connector" && !metricOnly) {
+                    if kind == "skill" || (kind == "connector" && !metricOnly && !systemAccess) {
                         Toggle(L10n.text("Eligible for cloud approval"), isOn: flag("eligible")).toggleStyle(.switch)
                     }
                     if kind == "widget" && client.widgetRevision == nil {
@@ -298,7 +302,7 @@ private struct ComponentBindingEditor: View {
                 }.keyboardShortcut(.cancelAction).disabled(client.busy)
                 Spacer()
                 Button(L10n.text("Save")) { save() }.buttonStyle(.desktopFlatProminent)
-                    .disabled(client.busy || draft.value.text("name").trimmed.isEmpty || fileChoices.metric?.isValid == false || ((missing || invalidMailSelection) && draft.value.flag("enabled")))
+                    .disabled(client.busy || draft.value.text("name").trimmed.isEmpty || fileChoices.metric?.isValid == false || invalidSystemAccess || ((missing || invalidMailSelection) && draft.value.flag("enabled")))
             }
         }.padding(18).frame(width: 540, height: 500)
         .onAppear { if original == nil { original = draft.value } }
@@ -346,7 +350,9 @@ private struct ComponentBindingEditor: View {
                                     current: draft.value["fileSelections"] ?? .object([:]),
                                     choices: $fileChoices, error: $error, attachmentOperations: permitted)
             }
-            if !offersFilePicker && connector.items("resources").contains(where: { $0.text("type") != "documents" }) {
+            if systemAccess {
+                ComponentSystemPicker(workspace: workspace, draft: $draft)
+            } else if !offersFilePicker && connector.items("resources").contains(where: { $0.text("type") != "documents" }) {
                 TextField("", text: Binding(
                     get: { draft.value.strings("resources").joined(separator: "\n") },
                     set: { put("resources", .array($0.components(separatedBy: "\n").map(ComponentJSON.string))) }
@@ -400,7 +406,7 @@ private struct ComponentBindingEditor: View {
             }
             ForEach(choices, id: \.fieldID) { item in
                 let name = key == "connector" ? client.entryTitle(item) : item.fieldName
-                let source = key == "connector" ? client.bindingSource(item) :
+                let source = key == "connector" ? client.bindingSource(item, workspace: workspace) :
                     (key == "connection" ? (ComponentMailProfile.account(item)?.title ?? item.accountDetail) : "")
                 Text(verbatim: [name, source, String(item.fieldID.prefix(8))].filter { !$0.isEmpty }.joined(separator: " · ")).tag(item.fieldID)
             }
@@ -434,6 +440,9 @@ private struct ComponentBindingEditor: View {
     private func save() {
         Task {
             do {
+                guard !invalidSystemAccess else {
+                    throw ServerError.response(status: 403, message: L10n.text("Device unavailable. Check access and reconnect."))
+                }
                 guard !invalidMailSelection || !draft.value.flag("enabled") else { throw ServerError.invalidResponse }
                 var binding = draft.value
                 var resources = binding.strings("resources").map(\.trimmed).filter { !$0.isEmpty }
@@ -468,7 +477,11 @@ private struct ComponentBindingEditor: View {
 extension ComponentClient {
     /// Use the same frozen dependency check as the page itself. A stale row
     /// must not acquire the name of the newly selected account or data.
-    func bindingSource(_ row: ComponentJSON) -> String {
+    func bindingSource(_ row: ComponentJSON, workspace: Workspace? = nil) -> String {
+        if let workspace, let target = systemTarget(for: row) {
+            let label = workspace.deviceLabel(target.device)
+            return target.available(in: workspace.files.board.profiles) ? label : label + " · " + L10n.text("Unavailable")
+        }
         guard row.text("kind") == "connector" else {
             let page = pagePresentation(row)
             return page.needsReview ? L10n.text("Review required") : page.sourceSummary
