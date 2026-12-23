@@ -261,8 +261,10 @@ extension OperationGateway {
         switch action {
         case "oauthProfiles","oauthBegin","oauthPoll","oauthCancel":
             return try await OAuthCoordinator.current.manage(p,gateway:self,device:device,service:service)
+        case "accounts":
+            return try await accountDirectory(p,state:state,scope:principal,service:service)
         case "revision":
-            return .object(["workspaceAccounts":.bool(true),"remoteNotifications":.bool(true),"backgroundUpdates":.bool(true),
+            return .object(["accountDirectory":.int(1),"workspaceAccounts":.bool(true),"remoteNotifications":.bool(true),"backgroundUpdates":.bool(true),
                             "revision":.int(state.contextRevision ?? 0),"widgetRevision":.int(state.components.widgetRevision ?? 0)])
         case "updates":
             guard p["workspaceID"] == nil || p["workspaceID"]?.uuid == principal.workspace,

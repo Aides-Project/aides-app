@@ -60,10 +60,13 @@ public struct AccountConnectionSummary: Codable, Hashable, Sendable, Identifiabl
     public let paused: Bool
     public let status: AccountConnectionStatus
     public let bindings: [AccountBindingSummary]
+    public let canReauthorize: Bool
+    public let pendingRecovery: Bool
 
     public init(id: UUID, installation: UUID, component: String, entry: String, declaration: String,
                 method: String, name: String, scopes: [String], owner: UUID?, paused: Bool,
-                status: AccountConnectionStatus, bindings: [AccountBindingSummary]) {
+                status: AccountConnectionStatus, bindings: [AccountBindingSummary],
+                canReauthorize: Bool = false, pendingRecovery: Bool = false) {
         self.id = id
         self.installation = installation
         self.component = component
@@ -76,6 +79,8 @@ public struct AccountConnectionSummary: Codable, Hashable, Sendable, Identifiabl
         self.paused = paused
         self.status = status
         self.bindings = bindings
+        self.canReauthorize = canReauthorize
+        self.pendingRecovery = pendingRecovery
     }
 }
 
