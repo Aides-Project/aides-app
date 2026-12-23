@@ -67,8 +67,9 @@ enum ServiceHost {
         NotionService.self, CloudflareService.self, FastmailService.self,
         FastmailComposeService.self, MailAttachmentService.self, OutlookService.self,
         IMAPService.self, MailComposeService.self, GmailAgentService.self,
-        MailStatisticsService.self, OneDriveService.self, WebDAVService.self
+        MailStatisticsService.self, OneDriveService.self, WebDAVService.self, RSSService.self
     ] + (GmailOAuth.installed == nil ? [] : [GmailService.self, GmailAttachmentService.self])
+      + (VercelService.installed == nil ? [] : [VercelService.self])
 
     static func execute(_ request: HostRequest, adapters: [any ServiceAdapter.Type] = adapters,
                         transport: ServiceTransport = .init()) async throws -> CJ {
