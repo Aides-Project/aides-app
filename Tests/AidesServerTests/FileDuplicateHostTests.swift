@@ -54,8 +54,18 @@ struct FileDuplicateHostTests {
         await #expect(throws: ComponentAdapterError.invalid) {
             try await f.call("duplicates", .object(["handles": .array([a,again])]))
         }
+        // The invocation gate must reject transfer requests before a profiled read reaches the file host.
+        let unexpectedTransfer = ComponentDelivery(testHostHandler: { _ in
+            Issue.record("A duplicate check requesting a transfer reached the file host")
+            throw ComponentAdapterError.invalid
+        })
+        await #expect(throws: ComponentAdapterError.denied) {
+            try await f.call("duplicates", .object(["handles": .array([a,b]), "transfer": .bool(true)]),
+                             delivery: unexpectedTransfer)
+        }
+        // Even when no transfer is requested, the duplicates profile rejects undeclared fields.
         await #expect(throws: ComponentAdapterError.invalid) {
-            try await f.call("duplicates", .object(["handles": .array([a,b]), "transfer": .bool(true)]))
+            try await f.call("duplicates", .object(["handles": .array([a,b]), "transfer": .bool(false)]))
         }
         await #expect(throws: ComponentAdapterError.denied) { try await f.call("duplicates", input, device: f.first) }
         try Data("new".utf8).write(to: f.folder.appending(path: "b.txt"), options: .atomic)
