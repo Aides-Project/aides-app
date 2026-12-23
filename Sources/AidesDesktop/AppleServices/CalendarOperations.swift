@@ -226,7 +226,10 @@ actor CalendarOperations {
                 else { throw AppleFailure.unknown }
             }
             try await request.check()
-            guard provider.access == access else { throw AppleFailure.unknown }
+            // The list may have been deleted, renamed or made read-only while
+            // EventKit was enumerating the read-back. Never replay this write.
+            guard provider.access == access, try resolve(call, database: provider.open()) == source
+            else { throw AppleFailure.unknown }
             return .object(["status": .string("verified"), "readBack": .bool(true)])
         } catch {
             // Once EventKit accepted the write, loss of the lease, cancellation
