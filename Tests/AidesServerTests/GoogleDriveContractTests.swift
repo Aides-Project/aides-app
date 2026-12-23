@@ -21,8 +21,8 @@ struct GoogleDriveContractTests {
         return LocalImport(source:try TaskBasis.fingerprint(files),files:files)
     }
 
-    static func install(_ f: AccountFixture, trusted: Bool = true) async throws -> UUID {
-        let archive = try archive()
+    static func install(_ f: AccountFixture, trusted: Bool = true, override: LocalImport? = nil) async throws -> UUID {
+        let archive = try override ?? archive()
         let registry = ComponentRegistry(workspace:f.service.host.directory)
         return try await f.service.store.update { state in
             try registry.install(archive,state:&state)

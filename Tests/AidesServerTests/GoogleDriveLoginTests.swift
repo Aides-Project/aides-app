@@ -11,10 +11,10 @@ struct GoogleDriveLoginTests {
         let installation: UUID
         let workspace: UUID
 
-        init(_ root: URL, official: Bool = true) async throws {
+        init(_ root: URL, official: Bool = true, archive: LocalImport? = nil) async throws {
             f = try await AccountFixture(root.appending(path:"workspace"))
             gateway = OperationGateway(registry:ComponentRegistry(workspace:f.service.host.directory))
-            installation = try await GoogleDriveContractTests.install(f,trusted:official)
+            installation = try await GoogleDriveContractTests.install(f,trusted:official,override:archive)
             workspace = try #require(await f.service.store.snapshot().workspaceID)
         }
 
