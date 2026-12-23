@@ -44,6 +44,7 @@ struct FileLocationBrowser: View {
         }
         .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
         .buttonStyle(.desktopFlat)
+        .accessibilityElement(children:.contain)
         .accessibilityIdentifier("files-browser")
     }
 
@@ -88,10 +89,11 @@ struct FileLocationBrowser: View {
     private var toolbar: some View {
         HStack(spacing:6) {
             HStack {
-                Image(systemName:"magnifyingglass").foregroundStyle(.secondary)
+                Image(systemName:"magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
                 TextField(L10n.text("Search this folder"),text:$model.search)
                     .focused($searching)
                     .onSubmit { model.browse() }
+                    .accessibilityLabel(L10n.text("Search this folder"))
                     .accessibilityIdentifier("location-search")
                 DesktopClearSearch(text:$model.search) { model.browse(); searching = true }
             }.desktopInput(.search)

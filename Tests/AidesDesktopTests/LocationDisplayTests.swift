@@ -22,6 +22,13 @@ import Testing
     #if DEBUG
     @Test(.enabled(if:ProcessInfo.processInfo.environment["AIDES_LOCATIONS_EVIDENCE"] != nil))
     func syntheticFileWindows() async throws {
+        // Swift Testing runs without NSApplication.run(). Finish launching the
+        // test process so SwiftUI exposes its own window accessibility tree.
+        let app = AXUIElementCreateApplication(getpid())
+        var ownWindows: CFTypeRef?
+        if AXUIElementCopyAttributeValue(app,kAXWindowsAttribute as CFString,&ownWindows) != .success {
+            NSApplication.shared.finishLaunching()
+        }
         let url = try #require(ProcessInfo.processInfo.environment["AIDES_LOCATIONS_EVIDENCE"])
         let output = URL(fileURLWithPath:url,isDirectory:true)
         try FileManager.default.createDirectory(at:output,withIntermediateDirectories:true)
@@ -89,6 +96,9 @@ import Testing
                 defer { window.close() }
                 let hosting = NSHostingView(rootView:root)
                 window.contentView = hosting
+                // Query only this process, without requesting system access.
+                try #require(AXUIElementCopyAttributeValue(app,kAXWindowsAttribute as CFString,&ownWindows) == .success)
+                _ = hosting.accessibilityHitTest(window.convertPoint(toScreen:.init(x:20,y:20)))
                 for phase in ["locations","directory","download"] {
                     if phase == "directory" { model.open(cloud); await model.task?.value }
                     if phase == "download" { model.select(items[1]) }
@@ -96,7 +106,23 @@ import Testing
                     try await Task.sleep(for:.milliseconds(350))
                     hosting.layoutSubtreeIfNeeded()
                     #expect(model.locations == rows)
-                    if phase == "directory" { #expect(model.directory?.items == items) }
+                    if phase == "directory" {
+                        #expect(model.directory?.items == items)
+                        // A container identifier can otherwise replace every SwiftUI
+                        // child identifier, including the native search field.
+                        var pending: [AnyObject] = [hosting]
+                        var seen = Set<ObjectIdentifier>()
+                        var fields = [AnyObject]()
+                        while let node = pending.popLast(), seen.count < 500 {
+                            guard seen.insert(ObjectIdentifier(node)).inserted else { continue }
+                            if node.accessibilityIdentifier?() == "location-search" { fields.append(node) }
+                            pending += (node.accessibilityChildren?() ?? []).map { $0 as AnyObject }
+                        }
+                        try #require(fields.count == 1)
+                        let field = fields[0]
+                        #expect(field.accessibilityRole?() == .textField)
+                        #expect(field.accessibilityLabel?() == L10n.text("Search this folder"))
+                    }
                     if phase == "download" { #expect(model.selected == items[1]) }
                     let image = try #require(hosting.bitmapImageRepForCachingDisplay(in:hosting.bounds))
                     hosting.cacheDisplay(in:hosting.bounds,to:image)

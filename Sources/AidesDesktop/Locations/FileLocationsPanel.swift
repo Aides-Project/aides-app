@@ -44,6 +44,7 @@ struct FileLocationsPanel<Organizer: View>: View {
         }
         .desktopUIFont(.body)
         .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
+        .accessibilityElement(children:.contain)
         .accessibilityIdentifier("files-page")
     }
 }
