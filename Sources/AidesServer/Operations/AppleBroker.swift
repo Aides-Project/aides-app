@@ -172,7 +172,25 @@ actor AppleBroker {
             peers[endpoint] = nil
             return AppleBridgeReply()
         }
-        if let capabilities = call.capabilities { peer.capabilities = capabilities }
+        if let capabilities = call.capabilities, capabilities != peer.capabilities {
+            // A transient lock, revoked permission or app replacement must not
+            // be hidden by a quick second update before the next lease check.
+            let previous = peer.capabilities
+            for (id, ticket) in pending where ticket.endpoint == endpoint && ticket.incarnation == peer.incarnation {
+                let profile = ticket.invocation.profile
+                let oldVersion = previous.services.first(where: { $0.profile == profile })?.version
+                let newVersion = capabilities.services.first(where: { $0.profile == profile })?.version
+                do {
+                    guard previous.version == capabilities.version, previous.os == capabilities.os,
+                          oldVersion == newVersion else { throw AppleFailure.revoked }
+                    try capabilities.permit(ticket.invocation)
+                } catch {
+                    let failure = error as? AppleFailure ?? .revoked
+                    pending[id]?.delivery = AppleResult(failure: ticket.interrupted(failure))
+                }
+            }
+            peer.capabilities = capabilities
+        }
         peer.heartbeat = .now
         peers[endpoint] = peer
 
