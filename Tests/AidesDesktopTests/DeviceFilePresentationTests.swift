@@ -140,7 +140,7 @@ extension DeviceFilePresentationTests {
         switch method {
         case "stop": installed.0.disconnect()
         case "revoke": NotificationCenter.default.post(name: AppleFileRoots.didRevoke, object: grant)
-        case "close": presenter.preview.window?.close()
+        case "close": presenter.preview.window?.cancelOperation(nil)
         case "lock": presenter.session = { .locked }
         default: task.cancel()
         }
@@ -210,5 +210,32 @@ extension DeviceFilePresentationTests {
                 try await helper.invoke(sample, installed, "grapher", reference)
             }
         }
+    }
+}
+
+extension DeviceFilePresentationTests {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_FILES_PREVIEW_NATIVE"] == "1"))
+    func cancelledLeaseClosesQuickLookEvenDuringBlockedValidation() async throws {
+        _ = NSApplication.shared
+        let panel = DevicePreviewPanel()
+        panel.display = { _ in true }
+        let source = try DevicePresentationFile(format: .text, data: Data("Synthetic".utf8))
+        var pending: CheckedContinuation<Void, Never>?
+        let task = Task {
+            try await panel.show(source, name: "Test.txt", grant: UUID(), expires: .now.addingTimeInterval(30)) {
+                if panel.window != nil { await withCheckedContinuation { pending = $0 } }
+            }
+        }
+        defer { task.cancel(); pending?.resume(); panel.dismiss() }
+        for _ in 0..<200 where pending == nil { try await Task.sleep(for: .milliseconds(10)) }
+        let check = try #require(pending)
+        let url = try #require((panel.window?.contentView as? QLPreviewView)?.previewItem.previewItemURL)
+        task.cancel()
+        for _ in 0..<100 where panel.window != nil { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(panel.window == nil)
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+        pending = nil
+        check.resume()
+        await #expect(throws: AppleFailure.partial) { try await task.value }
     }
 }
