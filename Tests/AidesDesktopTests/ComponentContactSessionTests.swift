@@ -14,6 +14,7 @@ struct ComponentContactSessionTests {
         let device = JSON.string(UUID().uuidString)
         var enabled = ["search", "get", "duplicates", "create", "update"]
         var connected = true
+        var pageReads = 0
         var requests = [ComponentClient.Payload]()
         var next: JSON = .null
         var version = 1
@@ -60,7 +61,10 @@ struct ComponentContactSessionTests {
                     "locales": .object(page.copy.tables), "presentations": .object(["view.people": .number(4)])])
                 return .object(["revision": .number(1), "installations": .array([item]), "bindings": .array([binding, grant])])
             }
-            if body["action"] == .string("page") { return .object(["page": page.content]) }
+            if body["action"] == .string("page") {
+                pageReads += 1
+                return .object(["page": page.content])
+            }
             requests.append(body)
             if let op = body["operation"], ["update", "create"].contains(op.stringValue) {
                 return .object(["status": .string("waiting"), "summary": .string("Review"),

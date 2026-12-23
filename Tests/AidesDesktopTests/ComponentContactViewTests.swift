@@ -21,7 +21,9 @@ extension ComponentContactSessionTests {
             let fixture = try Fixture()
             fixture.connector = try read("connector/contacts.json")
             fixture.page = try ComponentPage(page, tables: tables, preferences: [language])
+            fixture.client.componentPreferences = [language]
             let session = try await fixture.open()
+            try await checkPanel(fixture, workspace: workspace)
             #expect(session.page.localized)
             #expect(Action.allCases.allSatisfy { session.permits($0) })
             #expect(fixture.requests.isEmpty)
@@ -54,6 +56,35 @@ extension ComponentContactSessionTests {
             #expect(!unsafe.permits(.get))
             unsafe.close()
         }
+    }
+
+    private func checkPanel(_ fixture: Fixture, workspace: Workspace) async throws {
+        workspace.isConnected = true
+        workspace.deviceID = UUID()
+        let panel = ComponentContactsPanel(workspace: workspace, client: fixture.client,
+                                           binding: fixture.binding, alias: fixture.page.title)
+        let view = NSHostingView(rootView: ScrollView { panel }.frame(width: 540, height: 460))
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: view.fittingSize),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = view
+        view.layoutSubtreeIfNeeded()
+        func hasInput(_ node: NSView) -> Bool {
+            node is NSTextField || node.subviews.contains(where: hasInput)
+        }
+        for _ in 0..<60 where !hasInput(view) {
+            try await Task.sleep(for: .milliseconds(20))
+            view.layoutSubtreeIfNeeded()
+        }
+        #expect(fixture.pageReads == 1 && fixture.requests.isEmpty)
+        #expect(hasInput(view))
+        workspace.isConnected = false
+        for _ in 0..<60 where hasInput(view) {
+            try await Task.sleep(for: .milliseconds(20))
+            view.layoutSubtreeIfNeeded()
+        }
+        #expect(!hasInput(view) && fixture.requests.isEmpty)
     }
 
     private func capture(_ session: ComponentContactSession, workspace: Workspace,

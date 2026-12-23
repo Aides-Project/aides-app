@@ -301,7 +301,7 @@ struct ComponentContactsForm: View {
                     NSPasteboard.general.setString(entry.text("value"), forType: .string)
                 } label: {
                     Label(L10n.text("Copy"), systemImage: "doc.on.doc")
-                }
+                }.labelStyle(.iconOnly).help(L10n.text("Copy"))
             }
         }
     }
