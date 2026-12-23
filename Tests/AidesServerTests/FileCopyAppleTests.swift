@@ -88,6 +88,8 @@ struct FileCopyAppleTests {
         defer { try? FileManager.default.removeItem(at:root) }
         let f = try await FileSaveFixture.make(root,grants:["read","list","transfer"])
         let peer = try await CopyPeer.attach(to:f)
+        let sample = Data(repeating:0xff,count:FileCopyPlan.maximumBytes)
+        try sample.write(to:f.folder.appending(path:"a.txt"),options:.atomic)
         let listing = try await f.service.fileLocation(.init(workspace:peer.workspace,area:f.page.area),device:f.second)
         let target = try #require(listing.locations.first { $0.provider == .apple }?.reference)
         let source = try #require(listing.locations.first { $0.provider == .host }?.reference)
@@ -115,18 +117,18 @@ struct FileCopyAppleTests {
             let write = try #require(dispatched.invocation)
             #expect(write.operation == "create" && write.approver == f.first && write.origin == f.second)
             #expect(write.target == peer.target && write.input["version"] == .string("v1"))
-            #expect(write.input["bytes"] == .string(Data("abd".utf8).base64EncodedString()))
+            #expect(write.input["bytes"] == .string(sample.base64EncodedString()))
             let digest = try #require(write.input["digest"])
             if attempt == 2 {
                 try await peer.send(.disconnect)
             } else {
                 let result = CJ.object(["kind":.string("file"),"version":.string("v2"),"name":.string(name),
-                    "size":.int(3),"digest":attempt == 0 ? digest : .string("incorrect")])
+                    "size":.int(sample.count),"digest":attempt == 0 ? digest : .string("incorrect")])
                 try await peer.send(.complete,lease:dispatched,value:result)
             }
             #expect(try await f.copyStatus(id).status == (attempt == 0 ? .verified : .unknown))
             await #expect(throws:(any Error).self) { try await f.service.fileCopy(vote,device:f.first) }
-            #expect(try Data(contentsOf:f.folder.appending(path:"a.txt")) == Data("abd".utf8))
+            #expect(try Data(contentsOf:f.folder.appending(path:"a.txt")) == sample)
         }
     }
 

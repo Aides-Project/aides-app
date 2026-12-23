@@ -18,6 +18,20 @@ struct AppleBridgeTests {
         #expect(response.invocation == invocation)
     }
 
+    @Test func fileCopyBoundsDoNotDependOnOptionalSlashEscaping() throws {
+        let data = Data(repeating:0xff,count:192 << 10)
+        let input = ComponentJSON.object(["bytes":.string(data.base64EncodedString())])
+        let extra = ComponentJSON.object(["bytes":.string((data + Data([0])).base64EncodedString())])
+        let huge = ComponentJSON.object(["name":.string(String(repeating:"a",count:512 << 10))])
+        #expect(try AppleInvocation.fitsInputBudget(input,profile:"apple.files",operation:"create"))
+        #expect(try !AppleInvocation.fitsInputBudget(extra,profile:"apple.files",operation:"create"))
+        #expect(try !AppleInvocation.fitsInputBudget(huge,profile:"apple.files",operation:"create"))
+        for profile in ["apple.calendar",nil] {
+            #expect(try AppleInvocation.fitsInputBudget(input,profile:profile,operation:"create") ==
+                    (JSONEncoder().encode(input).count <= 512 << 10))
+        }
+    }
+
     @Test func discoveryCannotSpecifyPeerIdentity() throws {
         let status = AppleServiceStatus(profile: "apple.contacts", access: .limited, operations: ["search"])
         let caps = AppleCapabilities(os: "15", version: "0.8.1", session: .locked, services: [status])

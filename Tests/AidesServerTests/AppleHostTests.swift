@@ -30,7 +30,7 @@ private struct AppleHostFixture: Sendable {
             {"id":"\#(operation)","name":"Example","resources":["apple"],"availability":["view"\#(files ? "" : ",\"agent\"")],
              "execution":{"adapter":"host","capability":"apple","version":1,"profile":{"id":"\#(profile)"},"action":"\#(action)"},
              "effects":[\#(effects)],"input":{"type":"object","additionalProperties":false,
-                "properties":{"name":{"type":"string"},"resource":{"type":"string"}}},
+                "properties":{"name":{"type":"string"},"bytes":{"type":"string"},"resource":{"type":"string"}}},
              "output":{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"]}}
             """#
         }
@@ -297,19 +297,27 @@ extension AppleHostTests {
         try await f.register()
         await #expect(throws:(any Error).self) { try await f.send("read") }
         await #expect(throws:(any Error).self) { try await f.send("create") }
-        @Sendable func transfer(_ name:String, allowed: Bool) async throws -> CJ {
+        let data = Data(repeating:0xff,count:192 << 10)
+        let payload = CJ.object(["bytes":.string(data.base64EncodedString())])
+        let oversized = CJ.object(["bytes":.string((data + Data([0xff])).base64EncodedString())])
+        @Sendable func transfer(_ name:String, allowed: Bool, input: CJ = .object([:])) async throws -> CJ {
             try await f.service.transferAppleFile(id:UUID(), page:f.page, binding:f.binding, device:f.origin.id,
-                approver:f.host.id, project:nil, operation:name, input:.object([:])) { state in
+                approver:f.host.id, project:nil, operation:name, input:input) { state in
                 guard allowed, state.workspaceID == f.workspace else { throw ComponentAdapterError.denied }
             }
         }
         await #expect(throws:(any Error).self) { try await transfer("create",allowed:false) }
+        await #expect(throws:ComponentAdapterError.invalid) {
+            try await transfer("create",allowed:true,input:oversized)
+        }
         for name in ["read","create"] {
-            let work = Task { try await transfer(name,allowed:true) }
+            let input = name == "create" ? payload : CJ.object([:])
+            let work = Task { try await transfer(name,allowed:true,input:input) }
             defer { work.cancel() }
             let lease = try await f.claim()
             #expect(lease.invocation?.approver == f.host.id)
             #expect(lease.invocation?.operation == name)
+            #expect(lease.invocation?.input == input)
             _ = try await f.receive(.complete,ticket:lease,result:AppleResult(value:.object(["ok":.bool(true)])))
             #expect(try await work.value["ok"] == .bool(true))
         }

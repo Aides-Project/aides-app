@@ -29,5 +29,6 @@
   "The file request timed out before writing.": "文件请求超时，尚未开始写入。",
   "The file could not be read. Refresh the selection.": "无法读取文件，请刷新后重新选择。",
   "Copy partially completed. Check the destination before continuing.": "仅完成了部分复制。请核对目标位置后再继续。",
-  "Copy outcome unknown. Check the destination before trying again.": "复制结果未知。再次尝试前请先核对目标位置。"
+  "Copy outcome unknown. Check the destination before trying again.": "复制结果未知。再次尝试前请先核对目标位置。",
+  "Use a visible file name without paths or surrounding spaces.": "请使用非隐藏文件名，不能含路径或首尾空格。"
 }
