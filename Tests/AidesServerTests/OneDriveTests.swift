@@ -118,7 +118,7 @@ struct OneDriveTests {
         let gateway = OperationGateway(registry:registry)
         let initial = await service.store.snapshot()
         let workspace = try #require(initial.workspaceID)
-        let names = routes.map(\.operation) + ["filelist"]
+        let names = routes.map(\.operation) + ["list","read"]
         let permissions = OneDriveOAuth.permissions
         let start = try await gateway.manage(.object(["action":.string("oauthBegin"),
             "workspaceID":.id(workspace), "revision":.int(initial.contextRevision ?? 0),
@@ -135,7 +135,8 @@ struct OneDriveTests {
         let linked = try await gateway.manage(.object(["action":.string("oauthPoll"),
             "workspaceID":.id(workspace), "flow":try #require(start["flow"])]),device:owner.id,service:service)
         let id = try linked.identifier("connection")
-        let (source,page) = try await service.store.update { state in
+        let packaged = ProcessInfo.processInfo.environment["AIDES_TEST_ONEDRIVE_ARCHIVE"] != nil
+        let (source,filesPage,transferPage,widget): (ComponentBinding, ComponentBinding, ComponentBinding, ComponentBinding?) = try await service.store.update { state in
             var options: [String:CJ] = ["installation":.id(installation),"area":.id(area.id),"kind":.string("connector"),
                 "entry":.string("onedrive"), "connection":.id(id), "operations":.array(names.map(CJ.string))]
             options["resources"] = .array([.string("D/F")])
@@ -145,19 +146,38 @@ struct OneDriveTests {
                 resource:"D/F",installation:installation.uuidString,area:area.id,entry:"onedrive",binding:nil)
             let token = UUID()
             try JSONEncoder().encode(grant).write(to:registry.data.appending(path:token.uuidString + ".file-grant"))
-            options["fileTokens"] = .object(["output":.id(token)])
+            let uploads = peer.root.appending(path:"uploads")
+            try FileManager.default.createDirectory(at:uploads,withIntermediateDirectories:false)
+            for name in ["report.docx","second.docx"] {
+                try FileManager.default.copyItem(at:peer.root.appending(path:"report.docx"),to:uploads.appending(path:name))
+            }
+            let input = try ComponentFileGrant(pin:ComponentFilePin.choose(uploads,directory:true),actions:["list","read"],
+                resource:"D/F",installation:installation.uuidString,area:area.id,entry:"onedrive",binding:nil)
+            let selected = UUID()
+            try JSONEncoder().encode(input).write(to:registry.data.appending(path:selected.uuidString + ".file-grant"))
+            options["fileTokens"] = .object(["output":.id(token),"source":.id(selected)])
             try state.saveBinding(.object(options),registry:registry)
             let source = try #require(state.bindings?.last)
-            try state.saveBinding(.object(["installation":.id(installation),"area":.id(area.id),"kind":.string("view"),
-                "entry":.string("onedrive"),"connector":.id(source.id)]),registry:registry)
-            return (source, try #require(state.bindings?.last))
+            func page(_ entry: String, _ kind: String = "view") throws -> ComponentBinding {
+                try state.saveBinding(.object(["installation":.id(installation),"area":.id(area.id),"kind":.string(kind),
+                    "entry":.string(entry),"connector":.id(source.id)]),registry:registry)
+                return try #require(state.bindings?.last)
+            }
+            let files = try page(packaged ? "files" : "onedrive")
+            return try (source,files,packaged ? page("transfer") : files,packaged ? page("recent","widget") : nil)
         }
         let account = try HostAccount.decode(#require(await service.store.snapshot().components.connections[id]))
         func call(_ op: String, _ input: [String:CJ] = [:], key: UUID = UUID(), allow: Bool = true) async throws -> CJ {
+            var target = op
+            if op == "approve" {
+                target = await service.store.snapshot().components.receipts[key]?["operation"]?.text ?? ""
+            }
+            let page = ["preview","download","list","read","upload"].contains(target) ? transferPage :
+                (target == "recent" ? widget ?? filesPage : filesPage)
             let reply = try await service.invokePage(.object(["action":.string(op == "approve" ? "approve" : "invoke"),
                 "hostCapabilities":HostCapability.advertisement,"binding":.id(page.id),"version":.int(page.version),
                 "area":.id(area.id),"operation":.string(op),"approval":.id(key),"allow":.bool(allow),
-                "requestID":.id(key),"presentationVersion":.int(4),"readOnly":.bool(["browse","recent","filelist"].contains(op)),
+                "requestID":.id(key),"presentationVersion":.int(4),"readOnly":.bool(["browse","recent","list"].contains(op)),
                 "input":.object(input)]),device:remote.id,delivery:delivery)
             if reply["status"] == .string("waiting"), ["details","versions","preview"].contains(op) {
                 return try await call("approve",key:key)
@@ -167,6 +187,12 @@ struct OneDriveTests {
         let listing = try #require(try await call("browse")["data"])
         #expect(listing["status"] == .string("ok"))
         #expect(listing["items"]?.list.count == 2)
+        if let widget {
+            #expect(widget.kind == .widget)
+            let recent = try #require(try await call("recent")["data"])
+            #expect(recent["summary"]?.list.first?["resource"] == .string("D/F"))
+            #expect(recent["items"]?.list.count == 2)
+        }
         let row = try #require(listing["items"]?.list.first)
         let target = ["id":try #require(row["id"]), "version":try #require(row["version"])]
         #expect(try await call("details",target)["data"]?["items"]?.list.first == row)
@@ -202,7 +228,7 @@ struct OneDriveTests {
         let preview = try #require(try await call("preview",target)["data"])
         #expect(preview["size"] == .int(4))
         #expect(!String(decoding:try JSONEncoder().encode(preview),as:UTF8.self).contains("synthetic"))
-        let files = try #require(try await call("filelist")["data"])
+        let files = try #require(try await call("list")["data"])
         var save = target
         save["directory"] = files["directory"]
         save["name"] = .string("note.txt")
@@ -233,13 +259,85 @@ struct OneDriveTests {
         move["destinationVersion"] = made["version"]
         let moved = try await approve("move",move)
         #expect(moved["items"]?.list.first?["path"] == .string("C/T"))
-        #expect(source.id != page.id)
+        func uploadInput(_ name: String) async throws -> [String:CJ] {
+            let chosen = try #require(files["items"]?.list.first(where:{ $0["name"] == .string(name) }))
+            let handle = try #require(chosen["handle"])
+            let read = try #require(try await call("read",["handle":handle])["data"])
+            return ["resource":.string("D/F"),"name":.string(name),"folderVersion":try #require(listing["version"]),
+                    "handle":handle,"digest":try #require(read["digest"])]
+        }
+        let upload = try await uploadInput("report.docx")
+        var mismatch = upload
+        mismatch["digest"] = .string(String(repeating:"0",count:64))
+        await #expect(throws:ComponentAdapterError.conflict) { try await approve("upload",mismatch) }
+        let cancelled = UUID()
+        #expect(try await call("upload",upload,key:cancelled)["status"] == .string("waiting"))
+        _ = try await call("approve",key:cancelled,allow:false)
+        let frames = peer.root.appending(path:"frames")
+        #expect(!FileManager.default.fileExists(atPath:frames.path))
+        try peer.scenario("late")
+        await #expect(throws:ComponentAdapterError.conflict) { try await approve("upload",upload) }
+        try peer.scenario("resume")
+        let uploaded = try await approve("upload",upload)
+        #expect(uploaded["status"] == .string("verified"))
+        #expect(uploaded["digest"] == upload["digest"])
+        #expect(try String(contentsOf:frames,encoding:.utf8) == "PUT\nPUT\nPUT\nGET\nPUT\n")
+        var roundtrip = ["resource":CJ.string("D/F"),"id":.string("R"),"version":try #require(uploaded["version"])]
+        #expect(try await call("details",roundtrip)["data"]?["items"] == uploaded["items"])
+        roundtrip["directory"] = files["directory"]
+        roundtrip["name"] = .string("report.docx")
+        _ = try await approve("download",roundtrip)
+        let report = try Data(contentsOf:peer.root.appending(path:"report.docx"))
+        #expect(try Data(contentsOf:peer.root.appending(path:"downloads/report.docx")) == report)
+        try peer.scenario("uncertain")
+        let another = try await uploadInput("second.docx"), last = UUID()
+        await #expect(throws:ComponentAdapterError.unknown) { try await approve("upload",another,key:last) }
+        let history = try Data(contentsOf:frames)
+        await #expect(throws:(any Error).self) { try await call("approve",key:last) }
+        #expect(try await call("upload",another,key:last)["status"] == .string("unknown"))
+        #expect(try Data(contentsOf:frames) == history)
+        #expect(try await call("browse",["query":.string("second")])["data"]?["items"]?.list.count == 1)
+        try peer.scenario("normal")
+        _ = try await gateway.manage(.object([
+            "action":.string("automate"), "revision":.int(await service.store.snapshot().contextRevision ?? 0),
+            "hostCapabilities":HostCapability.advertisement,"binding":.id(source.id),"name":.string("Updates"),
+            "operation":.string("refresh"),"network":.bool(true),"budget":.int(10),
+            "trigger":.string("schedule"),"schedule":.string("14:00"),
+            "input":.object(["resource":.string("D/F")]),"timeZone":.string("UTC")]),device:remote.id,service:service)
+        let rule = try #require(await service.store.snapshot().components.rules.keys.first)
+        let model = ModelGateway(host:host,store:service.store,chatGPT:service.chatGPT,
+                                 localModels:service.localModels,client:ModelClient())
+        func refresh() async throws -> AutomationRule {
+            _ = try await service.triggerAutomation(.object(["action":.string("runRule"),
+                "requestID":.id(UUID()),"rule":.id(rule)]),device:remote.id)
+            try await service.automationTick(gateway:model,now:.now,delivery:delivery)
+            let state = await service.store.snapshot()
+            return try state.automation(#require(state.components.rules[rule]))
+        }
+        let first = try await refresh()
+        #expect(first.status == .completed)
+        #expect(first.result?["items"]?.list.count == 4)
+        #expect(try await refresh().result?["items"] == first.result?["items"])
+        let committed = try await service.store.snapshot().components.checkpoint(rule)?.committed
+        #expect(committed?.token == "\"c1\"")
+        try peer.scenario("badnext")
+        let failed = try await refresh()
+        #expect(failed.syncIssue == .conflict)
+        let retry = try #require(failed.retryAfter)
+        #expect(try await service.store.snapshot().components.checkpoint(rule)?.committed?.rows == committed?.rows)
+        try peer.scenario("removed")
+        try await service.automationTick(gateway:model,now:Date(timeIntervalSince1970:Double(retry+1)),delivery:delivery)
+        let afterRetry = await service.store.snapshot()
+        let refreshed = try afterRetry.automation(#require(afterRetry.components.rules[rule]))
+        #expect(refreshed.status == .completed && refreshed.result?["items"]?.list.count == 3)
+        #expect(try await service.store.snapshot().components.checkpoint(rule)?.committed?.token == "\"c2\"")
         let revoked = try await gateway.manage(.object(["action":.string("disconnect"), "connection":.id(id),
             "revision":.int(await service.store.snapshot().contextRevision ?? 0)]),device:owner.id,service:service)
         #expect(revoked["local"] == .string("disconnected"))
         #expect(revoked["provider"] == .string("unsupported"))
         let final = await service.store.snapshot()
         #expect(final.components.connections[id] == nil)
+        #expect(final.components.sync?[rule] == nil)
         #expect(throws: ComponentAdapterError.unavailable) { try HostAccountVault(host:host).read(account) }
         await #expect(throws:(any Error).self) { try await call("browse") }
     }
@@ -262,7 +360,7 @@ struct OneDriveTests {
             "execution":{"adapter":"host","capability":"\#(capability)","action":"\#(route.action)","version":1,"profile":{"id":"onedrive"}}}
             """#
         }
-        for (id, action) in [("filelist","list")] {
+        for (id, action) in [("list","list"),("read","read")] {
             operations.append(#"""
             {"id":"\#(id)","name":"File","resources":["drive"],"effects":["read"],"availability":["view"],
              "input":{"type":"object","additionalProperties":true},"output":{"type":"object","additionalProperties":true},
@@ -273,10 +371,11 @@ struct OneDriveTests {
         let body = #"""
         {\#(resources)"connections":[{"id":"onedrive","origin":"https://graph.microsoft.com"}],"operations":[\#(operations.joined(separator:","))]}
         """#
-        let reads = ["browse","recent","filelist"]
+        let reads = ["browse","recent","list"]
         let sources = reads.map { #"{"id":"\#($0)","operation":"\#($0)"}"# }
-        let actions = routes.filter { $0.callers.contains("view") && !reads.contains($0.operation) }
+        var actions = routes.filter { $0.callers.contains("view") && !reads.contains($0.operation) }
             .map { #"{"id":"\#($0.operation)","operation":"\#($0.operation)"}"# }
+        actions.append(#"{"id":"read","operation":"read"}"#)
         let view = #"""
         {"title":"Panel","dataSources":[\#(sources.joined(separator:","))],"actions":[\#(actions.joined(separator:","))],
          "layout":[{"type":"text","text":"Drive"}]}

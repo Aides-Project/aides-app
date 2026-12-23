@@ -45,6 +45,13 @@ extension OneDrive {
         let target = drive.resource + (drive.folder.isEmpty ? "" : "/" + drive.folder)
         let args = drive.input
         let policy = "OneDrive · keep existing items"
+        if drive.operation == "upload" {
+            let source = try await drive.source()
+            let digest = try args.field("digest")
+            let version = try args.field("folderVersion")
+            let local = source.name.debugDescription + " (\(source.size) B, SHA-256 " + digest + ")"
+            return policy + "\n" + local + " → " + target.debugDescription + " · " + version.debugDescription
+        }
         if drive.operation == "download" {
             let local = try await drive.output()
             return try policy + "\n" + target.debugDescription + "/" + args.field("id").debugDescription +
@@ -108,6 +115,13 @@ extension OneDrive {
     }
 
     func download() async throws -> CJ {
+        if operation == "preview" {
+            let request = session.request
+            let receipt = await request.store.snapshot().components.receipts[request.id]
+            guard receipt?["status"] == .string("dispatching"), receipt?["binding"] == .id(request.binding.id),
+                  receipt?["operation"] == .string("preview"), receipt?["device"] == .id(request.device)
+            else { throw ComponentAdapterError.denied }
+        }
         let row = try await selected()
         guard !row.directory else { throw ComponentAdapterError.denied }
         if operation == "download" {

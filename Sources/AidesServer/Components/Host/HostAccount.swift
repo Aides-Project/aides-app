@@ -101,6 +101,11 @@ struct HostAccount: Codable, Equatable, Sendable {
         // Bind only the intended protocol at registration and rotation.
         // Repeat this check on dispatch for pre-existing registrations.
         switch declaration {
+        case "onedrive":
+            guard oauth, origin == OutlookOAuth.origin, endpoint == nil, !privateNetwork else {
+                throw ComponentAdapterError.denied
+            }
+            _ = try OneDriveOAuth.requested(scopes)
         case "imap", "icloud": _ = try IMAPClient.endpoint(self)
         case "smtp", "icloudsmtp": _ = try SMTPClient.endpoint(self)
         default: break

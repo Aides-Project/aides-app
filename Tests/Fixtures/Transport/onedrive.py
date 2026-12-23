@@ -4,6 +4,16 @@ import urllib.parse
 import json
 import pathlib
 import ssl
+import io
+import zipfile
+
+# Minimal uncompressed OOXML spans multiple 320 KiB frames.
+with zipfile.ZipFile("report.docx", "w", compression=zipfile.ZIP_STORED) as doc:
+    doc.writestr("[Content_Types].xml", '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>')
+    doc.writestr("_rels/.rels", '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>')
+    doc.writestr("word/document.xml", '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
+                 '<w:p><w:r><w:t>Report</w:t></w:r></w:p>' * 9000 + '</w:body></w:document>')
+
 import subprocess
 
 pathlib.Path("config").write_text("""
@@ -114,7 +124,47 @@ class Peer(http.server.BaseHTTPRequestHandler):
     files = {}
     data = {"T": b"test"}
 
+    uploads = {}
+    expires = "2099-01-01T01:00:00Z"
+
     def transfer(self, raw, scenario):
+        if self.headers["Host"] == "storage.up.1drv.com":
+            assert self.path == "/up/selected?sig=temporary"
+            with open("frames", "a") as log:
+                log.write(self.command + "\n")
+            if self.command == "GET":
+                if "bytes" not in self.uploads:
+                    return self.reply({},404)
+                return self.reply(dict(expirationDateTime=self.expires,
+                    nextExpectedRanges=[str(len(self.uploads["bytes"])) + "-"]))
+            assert self.command == "PUT"
+            start = len(self.uploads["bytes"])
+            total = len(pathlib.Path("report.docx").read_bytes())
+            end = start + len(raw)
+            assert self.headers["Content-Range"] == f"bytes {start}-{end - 1}/{total}"
+            self.uploads["bytes"] += raw
+            if end < total:
+                assert len(raw) == 327680
+                if scenario == "resume" and start == 0:
+                    self.close_connection = True
+                    return
+                return self.reply(dict(expirationDateTime=self.expires,nextExpectedRanges=[str(end) + "-"]),202)
+            value = self.uploads.pop("bytes")
+            assert value == pathlib.Path("report.docx").read_bytes()
+            with zipfile.ZipFile(io.BytesIO(value)) as office:
+                assert office.read("word/document.xml").count(b"Report") == 9000
+            if scenario == "late":
+                return self.reply({},409)
+            name = self.uploads.pop("name")
+            self.data[name] = value
+            key = "R" if name == "report.docx" else "U"
+            self.data[key] = value
+            self.files[key] = self.entry(key,"F",name,size=len(value))
+            if scenario == "uncertain":
+                self.close_connection = True
+                return
+            return self.reply(self.files[key],201)
+
         assert self.command == "GET"
         key = self.path.split("?")[0].split("/")[-1]
         if scenario == "expired" and not pathlib.Path("used").exists():
@@ -136,6 +186,15 @@ class Peer(http.server.BaseHTTPRequestHandler):
         with open("calls", "a") as log:
             log.write(self.command + " " + "/".join(path[5:]) + "\n")
         key = path[5]
+        if path[-1] == "createUploadSession":
+            args = json.loads(raw)
+            name = args["item"]["name"]
+            assert args["item"]["@microsoft.graph.conflictBehavior"] == "fail"
+            assert path[5:7] == ["F:", name + ":"]
+            assert self.command == "POST"
+            self.uploads.update(name=name,bytes=b"")
+            return self.reply(dict(uploadUrl="https://storage.up.1drv.com/up/selected?sig=temporary",
+                                   expirationDateTime=self.expires))
         assert key in self.files
         current = self.files[key]
         if scenario == "limited":
@@ -149,6 +208,8 @@ class Peer(http.server.BaseHTTPRequestHandler):
                 host = "spoof.invalid" if scenario == "spoof" else "storage.files.1drv.com"
                 ticket = "https://" + host + "/download/" + key + "?secret=synthetic"
                 return self.reply({**current, "@microsoft.graph.downloadUrl": ticket})
+            if key == "F":
+                return self.reply(dict(current,cTag='"c2"' if scenario in ["removed","badnext"] else '"c1"'))
             return self.reply(current)
         if path[-1] == "children" and self.command == "POST":
             args = json.loads(raw)
@@ -165,9 +226,15 @@ class Peer(http.server.BaseHTTPRequestHandler):
             else:
                 current["parentReference"]["id"] = args["parentReference"]["id"]
             current["eTag"] = '"v2"' if current["eTag"] == '"v1"' else '"v3"'
+            if key == "F":
+                return self.reply(dict(current,cTag='"c2"' if scenario in ["removed","badnext"] else '"c1"'))
             return self.reply(current)
         if path[-1] == "children" and self.command == "GET":
             values = [dict(row) for row in self.files.values() if row["parentReference"]["id"] == key]
+            if self.headers.get("If-None-Match") == '"c1"':
+                return self.reply(None,304)
+            if scenario == "removed":
+                values = [row for row in values if row["id"] != "S"]
             if scenario == "outside":
                 values += [dict(self.entry("X","F","private.txt"), remoteItem={"id":"private"}),
                            dict(self.entry("Y","F","secret.txt"), parentReference={"id":"F","driveId":"E"})]

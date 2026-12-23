@@ -2,7 +2,7 @@ import AidesCore
 import Foundation
 
 extension OneDrive {
-    static let fields = "id,name,eTag,size,lastModifiedDateTime,folder,file,parentReference,remoteItem,deleted,root,package"
+    static let fields = "id,name,eTag,cTag,size,lastModifiedDateTime,folder,file,parentReference,remoteItem,deleted,root,package"
     static let metadata = [URLQueryItem(name:"$select",value:fields)]
 
     struct Item: Sendable {
@@ -11,6 +11,7 @@ extension OneDrive {
         let name: String
         let size: Int
         let etag: String
+        let contentTag: String?
         let modified: Date
         let directory: Bool
         let version: String
@@ -49,9 +50,13 @@ extension OneDrive {
               row["deleted"] == nil, row["root"] == nil, row["package"] == nil,
               folder != (row["file"]?.objectValue != nil), let size = row["size"]?.intValue, size >= 0,
               tag.wholeMatch(of:/"[!#-~]{1,256}"/) != nil else { throw ComponentAdapterError.denied }
+        let contentTag = row["cTag"]?.stringValue
+        if let contentTag, contentTag.wholeMatch(of:/"[!#-~]{1,256}"/) == nil {
+            throw ComponentAdapterError.invalid
+        }
         let name = try Self.leaf(row.field("name"))
         let version = try TaskBasis.fingerprint([scope,owner,id,tag,name,String(size)])
-        return try Item(id:id,parent:owner,name:name,size:size,etag:tag,modified:Self.validDate(row),
+        return try Item(id:id,parent:owner,name:name,size:size,etag:tag,contentTag:contentTag,modified:Self.validDate(row),
                         directory:folder,version:version)
     }
 
@@ -98,7 +103,8 @@ extension OneDrive {
                 OutlookMail.validPage($0,query)
             }
         }
-        guard try await item(directory.id,parent:directory.parent).version == directory.version else {
+        let after = try await item(directory.id,parent:directory.parent)
+        guard after.version == directory.version, after.contentTag == directory.contentTag else {
             throw ComponentAdapterError.conflict
         }
         return result
