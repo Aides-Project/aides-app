@@ -52,6 +52,10 @@ import Testing
         #expect(file.problem(binding.updating("operations",.array([.string("browse"),.string("upload")])),files:files) != nil)
         files.removed = ["source"]
         #expect(!canUse(["browse","list","read","upload"]))
+        files.removed = ["source","output"]
+        #expect(canUse(["browse","upload","download"]))
+        #expect(!canUse(["browse","upload","read","list"]))
+        #expect(!canUse(["browse","export","list"]))
         draft.selectStorage(.googledrive,account:connection,folder:"realitemid",files:&files)
         #expect(!folder.matches(scope,binding:draft.value) && files.removed == ["source","output"])
         draft.selectStorage(.googledrive,account:UUID().uuidString,files:&files)

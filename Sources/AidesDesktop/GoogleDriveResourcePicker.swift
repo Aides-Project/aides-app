@@ -30,13 +30,16 @@ struct GoogleDriveSelection: Equatable {
         if !item.folder && (!source.isEmpty || !operations.isDisjoint(with:["upload","read"])) {
             return L10n.text("Choose a Google Drive folder to upload files.")
         }
-        if operations.contains("upload") || operations.contains("read") {
+        // Files can copy between approved locations without gaining a
+        // permanent source or output directory on the workspace host.
+        if operations.contains("read") || (operations.contains("upload") && !source.isEmpty) {
             guard operations.isSuperset(of:["list","read"]), source == ["list","read"] else {
                 return L10n.text("Choose a host source and allow listing and reading in both the source and operations.")
             }
         }
-        if !operations.isDisjoint(with:["download","export"]) {
-            guard operations.contains("list"), grant("output") == ["create"] else {
+        let output = grant("output")
+        if operations.contains("export") || (operations.contains("download") && !output.isEmpty) {
+            guard operations.contains("list"), output == ["create"] else {
                 return L10n.text("Choose a host output folder and allow the list operation to save a new copy.")
             }
         }
@@ -76,6 +79,9 @@ struct GoogleDriveResourcePicker: View {
                 itemLabel(selection.item)
                 if let problem = selection.problem(draft.value,files:files) {
                     Text(problem).desktopUIFont(.caption).foregroundStyle(DesktopWarning())
+                } else if !Set(draft.value.strings("operations")).isDisjoint(with:["download","upload"]) {
+                    Text(L10n.text("Files can copy between authorized locations. Copies to or from the workspace host require separate output or source access."))
+                        .desktopUIFont(.caption).foregroundStyle(.secondary)
                 }
             }
             if request != nil {
