@@ -30,9 +30,16 @@ enum OutlookOAuth {
     }
 
     static func profile(_ client: UUID?) throws -> OAuthProvider {
+        try delegated(client, service:"outlook", permissions:permissions, requested:requested)
+    }
+
+    /// Shared Entra identity checks. The registration, redirect path, scope
+    /// mapping and vault declaration remain separate for each service.
+    static func delegated(_ client: UUID?, service: String, permissions: Set<String>,
+                          requested: @escaping @Sendable (Set<String>) throws -> Set<String>) throws -> OAuthProvider {
         guard let client else { throw ComponentAdapterError.unavailable }
         let id = client.uuidString.lowercased()
-        return try OAuthProvider(id:"outlook", origin:origin, declaration:"outlook",
+        return try OAuthProvider(id:service, origin:origin, declaration:service,
             authorize:login + "/common/oauth2/v2.0/authorize", token:login + "/common/oauth2/v2.0/token",
             client:.registered(id), scopes:permissions, parameters:["prompt":"select_account"],
             requested:requested, granted:{ body, expected in
