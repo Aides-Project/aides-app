@@ -219,6 +219,16 @@ struct ComponentRenderer: View {
                 documents:allowedDocuments,state:inputState))
         }
         switch kind {
+        case "map":
+            // Offline preview must not fetch tiles, disclose fixture coordinates
+            // or resolve a real service. Live maps require ComponentMapPanel.
+            guard preview else { return AnyView(Text(L10n.text("Review required"))) }
+            return AnyView(VStack(alignment:.leading,spacing:8) {
+                Label(title,systemImage:"map").desktopUIFont(.headline)
+                Text(L10n.text("Apple Maps requires a connected workspace."))
+                Text(verbatim:page.content.items("actions").map(\.fieldID).joined(separator:" · "))
+                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+            })
         case "badge","tag":
             return AnyView(Text(text).desktopUIFont(.callout,weight:.medium)
                 .padding(.horizontal,8).padding(.vertical,4).background(.quaternary,in:Capsule()))
