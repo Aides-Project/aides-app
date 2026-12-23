@@ -38,6 +38,7 @@ struct ComponentRenderer: View {
     var preview = false
     var offers: [String:[ComponentJSON]] = [:]
     var refresh: (() -> Void)?
+    var drive: ComponentDriveControls?
     var inbox: InboxAccount?
     var received: InboxAttachments?
     var saveReceipt: ComponentJSON?
@@ -104,6 +105,7 @@ struct ComponentRenderer: View {
             }
             Button(L10n.text("Cancel"),role:.cancel) {}
         }
+        .onChange(of:drive?.paging.generation) { submittedRow = nil }
         .onChange(of: result) {
             if let editor = page.editor, let resultAction, editor.fill.contains(resultAction), result != nil {
                 scroll?.scrollTo("component-editor-" + (binding?.fieldID ?? ""),anchor:.top)
@@ -206,7 +208,8 @@ struct ComponentRenderer: View {
         }
         if kind == "search" && action.isEmpty, let refresh {
             return AnyView(PageSearch(title:title,label:L10n.text("Search"),text:value(key),search:refresh,
-                                      inbox:inbox != nil && key == "keyword"))
+                                      inbox:inbox != nil && key == "keyword",
+                                      directory:drive?.listing.allowsBlank(key) == true))
         }
         if page.content["presentationVersion"]?.intValue == 4 && NativePresentation.inputs.contains(kind) &&
             kind != "toggle" && !(["input","search"].contains(kind) && !action.isEmpty) {
@@ -284,7 +287,9 @@ struct ComponentRenderer: View {
         case "input","search":
             if let entry = page.action(action) {
                 return AnyView(PageSearch(title:title, label:page.localize(entry.fieldName), text:value(key)) {
-                    if valid(action) { perform(action,row) }
+                    guard valid(action) else { return }
+                    if drive != nil { submit(action,row:row) }
+                    else { perform(action,row) }
                 })
             }
             if editing != nil {
@@ -341,11 +346,13 @@ struct ComponentRenderer: View {
                 reference:useReference(node), highlightedRecord:highlightedRecord?.source == node.text("source") ? highlightedRecord?.record : nil,
                 openRow:openDay, scroll:scroll, reset:{ item in
                     if node.text("source") == "inbox" { resetReceived?() }
+                    if drive != nil { clearReceipt?() }
                     if page.editor == nil || submittedRow != .null { submittedRow = nil }
                     state = ComponentPage.reset(children, in:state, defaults:page.content["state"],row:item)
                 }, editor:{ item in
                     AnyView(VStack(alignment:.leading,spacing:10) { controls(children,row:item) })
-                }))
+                },drivePager:drive?.pager(node.text("source"),fields:state,data:data))
+                    .id(drive?.paging.generation))
         case "calendar":
             let create = node.text("createAction")
             return AnyView(PresentationCalendar(rows:rows, writable:page.action(action) != nil,
@@ -464,11 +471,12 @@ private struct PageSearch: View {
     @Binding var text: String
     let search: () -> Void
     var inbox = false
+    var directory = false
     @FocusState private var focused: Bool
     @Environment(\.isEnabled) private var enabled
     @ViewState private var initial = InitialPageFocus()
 
-    private var blank: Bool { !inbox && text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty }
+    private var blank: Bool { !inbox && !directory && text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty }
     var body: some View {
         HStack {
             HStack(spacing: 6) {

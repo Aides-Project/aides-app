@@ -254,6 +254,7 @@ struct PageReadBatch {
     @MainActor
     static func load(_ page: ComponentPage, fields: ComponentJSON,
                      files: PageFileSources? = nil, only: Set<String>? = nil,
+                     drive: ComponentDriveListing? = nil,
                      invoke: (ComponentJSON) async throws -> ComponentJSON,
                      accept: (ComponentJSON) throws -> Bool,
                      purge: (String) -> Void) async throws -> Self {
@@ -264,7 +265,7 @@ struct PageReadBatch {
             try Task.checkCancellation()
             let id = source.fieldID
             guard only?.contains(id) != false, files?.shouldRead(id,fields:fields) != false else { continue }
-            if let path = source["input"]?["query"]?.stringValue, path.hasPrefix("$state."),
+            if drive?.browse != source, let path = source["input"]?["query"]?.stringValue, path.hasPrefix("$state."),
                fields.text(String(path.dropFirst(7))).trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
                 batch.data[id] = .object(["items":.array([])])
                 continue
@@ -333,6 +334,7 @@ struct ComponentPanel: View {
     var continuedMail: MailReplyDraft? = nil
     @ViewState private var page: ComponentPage?
     @ViewState private var form = ComponentActionForm()
+    @ViewState private var drivePaging = ComponentDrivePaging()
     @ViewState private var data = [String: ComponentJSON]()
     @ViewState private var offers = [String: [ComponentJSON]]()
     @ViewState private var message: String?
@@ -468,7 +470,7 @@ struct ComponentPanel: View {
                               client.storageFolders(storage,page:page,binding:binding,fields:form.fields,data:data) == folders,
                               let next = folders.moving(to:path,fields:form.fields) else { return }
                         stopReading()
-                        form.fields = next
+                        updateFields(next)
                         data[folders.source] = nil
                         offers[folders.source] = nil
                         fileReceipt = nil
@@ -484,10 +486,11 @@ struct ComponentPanel: View {
                                   },
                                   documents: client.documents,offers:offers,
                                   refresh: { launch { form.result = nil; await refresh() } },
+                                  drive:driveControls(page),
                                   inbox:inbox ?? standaloneWriter, received:received, saveReceipt:saveReceipt,
                                   resetReceived:{ clearReceived() }, selectMessages:selectMessages, highlightedRecord:highlight,
                                   openDay:dayAction,
-                                  clearReceipt:{ form.result = nil; fileReceipt = nil }, scroll:scroll, git:gitPage(page,data:data),
+                                  clearReceipt:clearReceipt, scroll:scroll, git:gitPage(page,data:data),
                                   completedAppleWrite:completedAppleWrite, mailReplyMenu:mailReplyMenu,
                                   stagedMailRow:ComponentMailProfile(rawValue:binding.text("entry"))?.sending == true
                                     ? form.stagedMailRow(page) : nil)
@@ -554,6 +557,9 @@ struct ComponentPanel: View {
             }
         }
         .onChange(of:visibleMailSources) { updateMailReads() }
+        .onChange(of:driveListing) { previous, current in
+            if page != nil && previous != nil && current != previous { clearDriveAccess() }
+        }
         .onChange(of:uncertain) {
             if uncertain && page?.editor != nil { scroll?.scrollTo("component-status-" + binding.fieldID,anchor:.top) }
         }
@@ -566,6 +572,7 @@ struct ComponentPanel: View {
         .onChange(of:workspace.isConnected && workspace.connectionError == nil && !workspace.hasPendingTransition) {
             clearReceived(revoke:true)
             fileCopy = nil
+            if !online && driveListing != nil { clearDriveAccess() }
         }
         .onChange(of:workspace.files.board.host) {
             clearReceived(revoke:true)
@@ -756,6 +763,69 @@ struct ComponentPanel: View {
         form.fields = form.fields.updating("incoming",.string(""))
     }
 
+    private var driveListing: ComponentDriveListing? {
+        page.flatMap { client.driveListing($0,binding:binding) }
+    }
+
+    private func clearReceipt() {
+        fileReceipt = nil
+        form.result = nil
+        if driveListing != nil {
+            form.clearSubmission()
+            filePreview = nil
+            fileCopy = nil
+            contentPreview = nil
+        }
+    }
+
+    private func clearDriveAccess() {
+        drivePaging = ComponentDrivePaging()
+        stopReading()
+        work?.cancel()
+        waiting = nil
+        data = [:]
+        offers = [:]
+        fileReceipt = nil
+        filePreview = nil
+        fileCopy = nil
+        contentPreview = nil
+        form = ComponentActionForm()
+        page = nil
+        message = L10n.text("Access expired. Reload the page.")
+    }
+
+    private func driveControls(_ page: ComponentPage) -> ComponentDriveControls? {
+        guard let listing = driveListing else { return nil }
+        return ComponentDriveControls(listing:listing,paging:drivePaging) { offered,direction in
+            guard !busy, waiting == nil, !uncertain, work == nil, online, listing == driveListing,
+                  let next = drivePaging.move(direction,on:offered,listing:listing,fields:form.fields,data:data)
+            else { return }
+            changeListing(listing,page:page,fields:next)
+            launch { await refresh() }
+        }
+    }
+
+    private func changeListing(_ listing: ComponentDriveListing, page: ComponentPage, fields: ComponentJSON) {
+        stopReading()
+        clearReceipt()
+        // Discard row-scoped inputs even if the new listing happens to have
+        // the same titles at the same indices. Keep independent page fields.
+        var next = fields
+        for node in page.controls where ["list","table"].contains(node.text("type")) {
+            let id = node.text("source")
+            if id == listing.remote || id == listing.local {
+                next = ComponentPage.reset(node.items("children"),in:next,defaults:page.content["state"])
+            }
+        }
+        data[listing.remote] = nil
+        offers[listing.remote] = nil
+        if let local = listing.local {
+            data[local] = nil
+            offers[local] = nil
+        }
+        form.fields = next
+    }
+
     private func updateFields(_ proposed: ComponentJSON) {
         let previous = form.fields
         var fields = inbox == nil ? proposed : InboxAccount.fields(proposed, after:previous)
@@ -764,6 +834,15 @@ struct ComponentPanel: View {
             contentPreview = nil
             clearReceived()
             if fields["incoming"] != nil { fields = fields.updating("incoming",.string("")) }
+        }
+        if let page, let listing = driveListing, listing.changed(from:previous,to:fields) {
+            let reset = drivePaging.reset(listing,fields:fields)
+            changeListing(listing,page:page,fields:reset)
+            if let key = listing.query, fields.text(key).isEmpty, !previous.text(key).isEmpty,
+               online, waiting == nil, !uncertain {
+                launch { await refresh() }
+            }
+            return
         }
         if let page, let storage = client.storageContext(binding),
            let folders = client.storageFolders(storage,page:page,binding:binding,fields:previous,data:data),
@@ -888,8 +967,11 @@ struct ComponentPanel: View {
             let sources = account.map { InboxSources(page:loaded,account:$0) }
             // The primary grant is resolved first. A denial may close the
             // editor before any dependent reads are scheduled.
+            let listing = driveListing
+            let generation = drivePaging.generation
             let batch = try await PageReadBatch.load(loaded, fields: form.fields, files:files,
-                only:sources?.initial(on:loaded,fields:form.fields,continuing:opening != nil) ?? client.storageSources(loaded,binding:binding), invoke: { source in
+                only:sources?.initial(on:loaded,fields:form.fields,continuing:opening != nil) ?? client.storageSources(loaded,binding:binding),
+                drive:listing, invoke: { source in
                 let first = try await invoke(source,row:.null,readOnly:true)
                 if account != nil, source.fieldID == "inbox", first["data"]?.text("status") == "restricted" {
                     form.purge(source.fieldID,on:loaded,inbox:true)
@@ -906,10 +988,21 @@ struct ComponentPanel: View {
                 data[id] = nil
                 offers[id] = nil
                 form.purge(id,on:loaded,inbox:account != nil)
+                if let listing, id == listing.remote || id == listing.local { clearReceipt() }
                 if inbox != nil && ["inbox","filelist"].contains(id) { clearReceived(revoke:true) }
                 if inbox != nil && id == "inbox" { contentPreview = nil }
             })
             try Task.checkCancellation()
+            if let listing {
+                guard online, driveListing == listing, drivePaging.generation == generation else { return }
+                if !drivePaging.current(listing,fields:form.fields,data:batch.data) {
+                    let first = drivePaging.reset(listing,fields:form.fields)
+                    changeListing(listing,page:loaded,fields:first)
+                    message = L10n.text("This record is no longer available. Reload to see the latest items.")
+                    return
+                }
+                if listing.folders(form.fields,data:batch.data) == nil { clearReceipt() }
+            }
             if isMetric {
                 guard canRead else { return }
                 if !batch.data.isEmpty { metricLease = UUID() }
@@ -966,6 +1059,7 @@ struct ComponentPanel: View {
             if case let ServerError.response(status,_) = error, [401,403,404].contains(status) { await revoke(); return }
             if error is CancellationError { return }
             if isRSS { rss = nil; contentPreview = nil }
+            if driveListing != nil { data = [:]; offers = [:]; clearReceipt() }
             if inbox != nil {
                 data = [:]
                 form.result = nil
@@ -977,6 +1071,7 @@ struct ComponentPanel: View {
     }
 
     private func revoke() async {
+        drivePaging = ComponentDrivePaging()
         review = nil
         clearReceived(revoke:true)
         stopReading()
