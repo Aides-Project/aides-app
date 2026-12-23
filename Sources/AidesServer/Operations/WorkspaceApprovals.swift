@@ -5,6 +5,10 @@ extension ServerState {
     /// Pairing removal is a single transaction. Never reschedule a dispatched
     /// effect whose delivery may already be in progress.
     mutating func revokePendingDecisions(by device: UUID) {
+        for (key, item) in context.pageResults where item.device == device ||
+            components.receipts[key]?["approver"]?.uuid == device || components.receipts[key]?["executionDevice"]?.uuid == device {
+            context.pageResults[key] = nil
+        }
         for (key, receipt) in components.receipts {
             guard let status = receipt["status"]?.text, ["waiting", "dispatching"].contains(status),
                   receipt["device"]?.uuid == device || receipt["approver"]?.uuid == device ||
