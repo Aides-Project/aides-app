@@ -171,6 +171,7 @@ struct PackageContract {
                     if group == "connectors" {
                         try body.fields("configuration connections resources datasets operations events automations notices",path+"#")
                         try OAuthServiceProfile.validateConnector(body, entry: id)
+                        try GoogleDriveContract.validate(body,entry:id,minimum:manifest.field("minAidesVersion"))
                         for name in ["connections","resources","events","automations"] { _ = try body.entries(name,path+"#") }
                         try PackageSchema.datasets(body,path:path+"#",minimum:manifest.field("minAidesVersion"))
                         let modern = try !Self.precedes(manifest.field("minAidesVersion"),"0.8.0")

@@ -39,6 +39,9 @@ extension OAuthProvider {
 
     func requireCurrent(for account: HostAccount, in state: ServerState) throws {
         try account.validateOwner(in:state)
+        if GoogleDrivePurpose(rawValue:id) != nil {
+            try account.validateAuthorization(in:state)
+        }
         if standard != nil {
             guard let current = Self.standardProfile(installation:account.installation,entry:account.entry,in:state),
                   sameAuthorization(as:current) else { throw ComponentAdapterError.unavailable }
