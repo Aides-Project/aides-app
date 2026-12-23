@@ -7,7 +7,7 @@ import os
 /// One browser handoff on the initiating Mac. No verifier or tokens live here.
 /// The workspace must recheck the callback before exchanging the code.
 final class OAuthLoopbackReceiver: Sendable {
-    enum Kind { case component, chatGPT }
+    enum Kind { case component, chatGPT, googleDrivePicker }
     enum Failure: Error { case unavailable, invalidRequest, timedOut }
 
     struct Response: Sendable {
@@ -200,6 +200,20 @@ private extension OAuthLoopbackReceiver {
                 else { throw Failure.invalidRequest }
                 self.path = "/auth/callback"
                 self.issuer = "https://auth.openai.com"
+            case .googleDrivePicker:
+                let fixed = ["scope":"https://www.googleapis.com/auth/drive.file",
+                             "prompt":"consent","trigger_onepick":"true","allow_folder_selection":"true"]
+                let optional = ["access_type":"online","include_granted_scopes":"false","allow_multiple":"false"]
+                let keys: Set<String> = ["response_type","client_id","state","code_challenge","code_challenge_method","redirect_uri"]
+                guard path == nil, issuer == nil,
+                      url.absoluteString.hasPrefix("https://accounts.google.com/o/oauth2/v2/auth?"),
+                      fields["client_id"]?.wholeMatch(of:/[1-9][0-9]*-[a-z0-9]+\.apps\.googleusercontent\.com/) != nil,
+                      fixed.allSatisfy({ fields[$0.key] == $0.value }),
+                      optional.allSatisfy({ fields[$0.key] == nil || fields[$0.key] == $0.value }),
+                      Set(fields.keys).isSubset(of:keys.union(fixed.keys).union(optional.keys))
+                else { throw Failure.invalidRequest }
+                self.path = "/oauth/googledrive-picker"
+                self.issuer = "https://accounts.google.com"
             case .component:
                 guard let path, path.hasPrefix("/oauth/"),
                       path.dropFirst(7).wholeMatch(of: /[a-z][a-z0-9-]{0,62}/) != nil,
@@ -229,12 +243,23 @@ private extension OAuthLoopbackReceiver {
                   let parts = URLComponents(string: head.uri.replacingOccurrences(of: "+", with: "%20"),
                                             encodingInvalidCharacters: false),
                   let fields = Self.fields(parts), fields["state"] == state,
-                  fields["iss"] == issuer || (kind == .chatGPT && fields["iss"] == nil),
+                  fields["iss"] == issuer || ((kind == .chatGPT || kind == .googleDrivePicker) && fields["iss"] == nil),
                   fields["access_token"] == nil, fields["id_token"] == nil, fields["refresh_token"] == nil,
                   fields["client_secret"] == nil, fields["code_verifier"] == nil
             else { return nil }
             func valid(_ value: String, limit: Int) -> Bool {
                 (1...limit).contains(value.utf8.count) && value.utf8.allSatisfy { (33...126).contains($0) }
+            }
+            if kind == .googleDrivePicker {
+                if fields["error"] != nil {
+                    guard fields["error"] == "access_denied",
+                          Set(fields.keys).isSubset(of:["state","iss","error","error_description","error_uri"]) else { return nil }
+                } else {
+                    guard Set(fields.keys).isSubset(of:["state","iss","code","scope","picked_file_ids","authuser","prompt","hd"]),
+                          fields["scope"] == "https://www.googleapis.com/auth/drive.file",
+                          let id = fields["picked_file_ids"], id.lowercased() != "root",
+                          id.wholeMatch(of:/[A-Za-z0-9_-]{1,200}/) != nil else { return nil }
+                }
             }
             if let client = fields["client_id"], !valid(client, limit: 256) { return nil }
             if let error = fields["error"] {
