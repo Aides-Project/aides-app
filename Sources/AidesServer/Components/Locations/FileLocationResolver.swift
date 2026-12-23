@@ -1,0 +1,206 @@
+import AidesCore
+import Foundation
+
+struct LocationOperation: Sendable {
+    let page: ComponentBinding
+    let presentation: CJ
+    let definition: CJ
+    let source: String
+    let automatic: Bool
+}
+
+/// Kept inside the trusted host. This also supplies the two independent
+/// endpoints of an explicit copy; a ticket alone is never a transfer permit.
+struct ResolvedFileLocation: Sendable {
+    let location: FileLocation
+    let binding: ComponentBinding
+    let page: ComponentBinding
+    let settings: CJ
+    let resource: String
+    let operations: [FileLocationAction:LocationOperation]
+    var item: ResolvedLocationItem?
+    var provider: FileLocationProvider { location.provider }
+}
+
+extension ServerState {
+    func fileLocations(workspace: UUID, area: UUID, project: UUID?, device: UUID,
+                       desktops: [AppleDeviceStatus]) throws -> [ResolvedFileLocation] {
+        try requirePairedDevice(device)
+        try requireArea(area)
+        guard workspace == workspaceID,
+              project == nil || app.projects.contains(where: { $0.id == project && $0.areaID == area })
+        else { throw ComponentAdapterError.denied }
+        guard componentsEnabled(area) else { return [] }
+        func eligible(_ binding: ComponentBinding) -> Bool {
+            binding.area == area && binding.enabled && binding.generation != nil && componentsAllowed(binding) &&
+                (binding.projects.isEmpty || project.map(binding.projects.contains) == true)
+        }
+        let visible = (bindings ?? []).filter(eligible)
+        let views = visible.filter { $0.kind == .view && bindingInTime($0.id) }
+            .sorted { $0.id.uuidString < $1.id.uuidString }
+        var results = [ResolvedFileLocation]()
+        for binding in visible where binding.kind == .connector {
+            try Task.checkCancellation()
+            guard let package = installed?[binding.component], package.storageKey == binding.component,
+                  package.generation != nil, let definition = package.definition(binding),
+                  let settings = components.settings[binding.id], let resources = settings["resources"]?.strings else { continue }
+            let pages = views.filter {
+                $0.component == binding.component && components.settings[$0.id]?["connector"]?.uuid == binding.id &&
+                    components.settings[$0.id]?["connectorVersion"]?.intValue == binding.version
+            }
+            guard !pages.isEmpty else { continue }
+            let scope = LocationScope(state: self, workspace: workspace, project: project, package: package,
+                                      binding: binding, settings: settings, definition: definition, pages: pages)
+            if let grants = try? HostFileSelection.grants(settings), let grant = grants["source"], grant.metric == nil,
+               grant.installation == binding.component, grant.entry == binding.entry, grant.area == area,
+               grant.binding == binding.id, grant.target == devices?.host, grant.target != nil, resources.contains(grant.resource),
+               grant.pin.name != nil || grant.actions.contains("list") {
+                let root = grant.pin.name ?? grant.pin.root.lastPathComponent
+                var actions: Set<FileLocationAction> = [.browse]
+                if grant.actions.contains("read") {
+                    actions.formUnion([.select, .preview])
+                    if grant.actions.contains("transfer") { actions.insert(.read) }
+                }
+                if let target = grants["output"], target.resource == grant.resource, target.actions == ["create"],
+                   target.target == grant.target, target.binding == binding.id { actions.insert(.create) }
+                if let location = try? scope.resolve(.host, root:root, resource:grant.resource, device:grant.target,
+                                                     allowed:actions) { results.append(location) }
+            }
+            if let apple = settings["apple"], apple["profile"] == .string("apple.files"),
+               resources.contains("apple"), let target = apple["device"]?.uuid, apple["grant"]?.uuid != nil,
+               apple["revision"]?.intValue == binding.version, apple["resource"]?.stringValue?.isEmpty == false,
+               let root = apple["label"]?.stringValue, (try? requirePairedDevice(target)) != nil {
+                let device = desktops.first { $0.device == target }?.capabilities
+                let service = device?.services.first { $0.profile == "apple.files" }
+                let status: FileLocationStatus
+                if device == nil { status = .offline }
+                else if device?.session == .locked { status = .locked }
+                else if device?.session != .interactive || service == nil || service?.access == .unavailable { status = .unavailable }
+                else if service?.access == .denied || service?.access == .restricted { status = .denied }
+                else { status = .available }
+                var enabled = Set(apple["actions"]?.strings ?? [])
+                if status == .available { enabled.formIntersection(service?.operations ?? []) }
+                let actions = Set(enabled.compactMap(FileLocationAction.init(rawValue:)))
+                if let location = try? scope.resolve(.apple, root:root, resource:"apple", device:target,
+                                                     allowed:actions, status:status) { results.append(location) }
+            }
+            guard resources.count == 1, let resource = resources.first, let key = settings["connection"]?.uuid,
+                  let row = components.connections[key], let account = try? HostAccount.decode(row),
+                  account.id == key, account.workspace == workspace, account.installation == package.installation,
+                  account.entry == binding.entry, let provider = FileLocationProvider(rawValue: account.declaration),
+                  [.onedrive,.webdav,.googledrive].contains(provider) else { continue }
+            if provider == .onedrive {
+                let parts = resource.components(separatedBy:"/")
+                guard parts.count == 2, parts.allSatisfy(OneDrive.validID), parts[1].lowercased() != "root" else { continue }
+            }
+            if provider == .webdav && resource != "dav" { continue }
+            let status: FileLocationStatus = account.expired ? .expired : .available
+            let root = String(binding.id.uuidString.prefix(8))
+            if let location = try? scope.resolve(provider, root: root, resource: resource, account: account, status:status) {
+                results.append(location)
+            }
+        }
+        return results
+    }
+}
+
+private struct LocationScope {
+    let state: ServerState
+    let workspace: UUID
+    let project: UUID?
+    let package: InstalledComponent
+    let binding: ComponentBinding
+    let settings: CJ
+    let definition: CJ
+    let pages: [ComponentBinding]
+
+    static func label(_ value: String, fallback: String) -> String {
+        guard (1...256).contains(value.utf8.count), value.rangeOfCharacter(from: .controlCharacters) == nil,
+              !value.contains("/"), !value.contains("\\"), !value.contains("://"),
+              !value.unicodeScalars.contains(where: { $0.properties.isBidiControl }) else { return fallback }
+        if value.contains("@") { return String(value.prefix(1)) + "•••" }
+        return value
+    }
+
+    /// Page authorization and connector capabilities are intersected per action.
+    /// Some services declare browse and transfer on separate pages.
+    func resolve(_ provider: FileLocationProvider, root: String, resource: String, device: UUID? = nil,
+                 account: HostAccount? = nil, allowed: Set<FileLocationAction> = Set(FileLocationAction.allCases),
+                 status initial: FileLocationStatus = .available) throws -> ResolvedFileLocation {
+        let status: FileLocationStatus = state.bindingInTime(binding.id) ? initial : .expired
+        let live = status == .available
+        var operations = [FileLocationAction:LocationOperation]()
+        let permitted = Set(settings["operations"]?.strings ?? [])
+        for page in pages {
+            guard let body = package.definition(page),
+                  !live || (try? state.pageConnector(state.activeBinding(page.id)))?.id == binding.id else { continue }
+            for op in definition["operations"]?.list ?? [] {
+                guard let name = op["id"]?.stringValue, permitted.contains(name), OperationEligibility.permits(op, "view"),
+                      let execution = op["execution"], execution["adapter"] == .string("host"),
+                      let action = try action(for:op, execution:execution, name:name, provider:provider, account:account, live:live),
+                      allowed.contains(action), operations[action] == nil else { continue }
+                let source = body["dataSources"]?.list.first { $0["operation"] == .string(name) }
+                let manual = body["actions"]?.list.first { $0["operation"] == .string(name) }
+                let automatic = action == .browse && source != nil
+                guard let id = (automatic ? source : manual)?["id"]?.stringValue else { continue }
+                operations[action] = LocationOperation(page:page, presentation:body["presentationVersion"] ?? .int(NativePresentation.version),
+                                                       definition:op, source:id, automatic:automatic)
+            }
+        }
+        guard let page = operations[.browse]?.page else { throw ComponentAdapterError.denied }
+        let grants = try Set(operations.values.map(\.page.id)).sorted { $0.uuidString < $1.uuidString }.map { id in
+            guard let page = pages.first(where:{ $0.id == id }) else { throw ComponentAdapterError.denied }
+            return try state.pageGrant(page, binding)
+        }
+        let revision = try TaskBasis.fingerprint(grants + [provider.rawValue, resource, project?.uuidString ?? ""])
+        let reference = FileLocationReference(workspace:workspace, area:binding.area, project:project, page:page.id,
+                                              binding:binding.id, revision:revision)
+        var actions = Set(operations.keys)
+        if provider == .host && allowed.contains(.select) { actions.insert(.select) }
+        if provider == .webdav && actions.contains(.move) { actions.insert(.rename) }
+        let label = account.map { Self.label($0.name, fallback:"•••") + " · " + $0.id.uuidString.prefix(8) }
+        let location = FileLocation(reference:reference, provider:provider, name:Self.label(package.manifest.name, fallback:provider.rawValue),
+                                    account:label, device:device, root:Self.label(root, fallback:String(binding.id.uuidString.prefix(8))),
+                                    status:status, actions:live ? actions : [])
+        return ResolvedFileLocation(location:location, binding:binding, page:page, settings:settings,
+                                    resource:resource, operations:live ? operations : [:])
+    }
+
+    private func action(for op:CJ, execution:CJ, name:String, provider:FileLocationProvider,
+                        account:HostAccount?, live:Bool) throws -> FileLocationAction? {
+        let capability = execution["capability"]?.stringValue
+        let profile = execution["profile"]?["id"]?.stringValue
+        switch provider {
+        case .host:
+            guard capability == "file", profile == nil || profile == execution["action"]?.stringValue else { return nil }
+            switch execution["action"]?.stringValue {
+            case "list": return .browse
+            case "preview": return .preview
+            case "read" where op["input"]?["properties"]?["transfer"] != nil: return .read
+            case "create": return .create
+            default: return nil
+            }
+        case .apple:
+            guard capability == "apple", profile == "apple.files" else { return nil }
+            return FileLocationAction(rawValue:name)
+        case .onedrive, .webdav, .googledrive:
+            guard let account, capability == "service", profile == provider.rawValue,
+                  op["connection"] == .string(account.declaration),
+                  let route = ServiceHost.adapters.lazy.flatMap({ $0.routes }).first(where:{
+                      $0.profile == provider.rawValue && $0.operation == name && $0.callers.contains("view")
+                  }), route.origin == account.origin, route.methods.contains(account.method),
+                  route.scopes.isSubset(of:account.scopes) else { return nil }
+            if live, let row = state.components.connections[account.id] {
+                try state.checkConnection(row,id:account.id,operation:op,definition:definition)
+            }
+            switch name {
+            case "download": return .read
+            case "upload": return .create
+            case "inspect": return .details
+            case "browse","details","versions","mkdir","rename","move","preview","read","create":
+                return FileLocationAction(rawValue:name)
+            default: return nil
+            }
+        }
+    }
+}
