@@ -87,6 +87,12 @@ struct HostAccount: Codable, Equatable, Sendable {
         try Self.validate(subject,limit:512)
         try Self.validateAddress(origin,origin:true)
         if let endpoint { try Self.validateAddress(endpoint,origin:false) }
+        // Vercel API terms do not permit collection of end-user credentials.
+        // Also applies on rotation and when a connector aliases the API host.
+        if VercelService.matches(declaration, origin: origin, endpoint: endpoint) {
+            guard oauth, VercelService.installed != nil, declaration == "vercel",
+                  origin == VercelService.origin, endpoint == nil else { throw ComponentAdapterError.denied }
+        }
         guard oauth ? method == "oauth" : ["token","appPassword"].contains(method),
               p["privateNetwork"] == nil || p["privateNetwork"]?.boolValue != nil,
               !privateNetwork || endpoint != nil,
