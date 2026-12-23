@@ -85,8 +85,12 @@ struct AccountPauseRuntimeTests {
             _ = try await request.accountSecret(principal, requiring: ["list"])
             let original = try #require(request.accountLease)
             for paused in [true, false] {
-                _ = try await f.manage("pauseAccount", ["account":.id(account), "workspaceID":.id(grant.workspace),
-                    "paused":.bool(paused), "connection":.id(grant.id)], as: f.remote.id)
+                // Management is an independent device request, not a child
+                // operation of the in-flight read being cancelled.
+                _ = try await Task {
+                    try await f.manage("pauseAccount", ["account":.id(account), "workspaceID":.id(grant.workspace),
+                        "paused":.bool(paused), "connection":.id(grant.id)], as: f.remote.id)
+                }.value
                 let current = await request.store.snapshot()
                 #expect(current.accounts.links[grant.id]?.generation != original)
                 #expect(throws: ComponentAdapterError.denied) { try request.checkConnectionLease(in: current) }
