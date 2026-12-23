@@ -112,6 +112,7 @@ struct OperationReview {
 
     static func label(_ effect: String) -> String {
         switch effect {
+        case "update": L10n.text("Update")
         case "execute": L10n.text("Run a program")
         case "read": L10n.text("Read data")
         case "write": L10n.text("Write data")
