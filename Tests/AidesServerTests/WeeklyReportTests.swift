@@ -281,6 +281,71 @@ private struct WeeklyWorkspace {
     }
 }
 
+private extension WeeklyWorkspace {
+    func grant(_ file: URL, to id: UUID, entry: String, resource: String, output: Bool = false) throws -> [String:CJ] {
+        let grant = ComponentFileGrant(pin:try ComponentFilePin.choose(file,directory:output),
+            actions:output ? ["create"] : ["read"],resource:resource,
+            installation:id.uuidString,area:area,entry:entry,binding:nil)
+        let token = UUID()
+        try JSONEncoder().encode(grant).write(to:registry.data.appending(path:token.uuidString + ".file-grant"))
+        return [output ? "output" : "source":.id(token)]
+    }
+
+    func document(_ summary: String) async throws -> URL {
+        let folder = f.root.appending(path:"Selected")
+        let file = folder.appending(path:"report.docx")
+        try LocalImport.makeDirectory(folder)
+        let id = try await install("documents")
+        let files = try grant(folder,to:id,entry:"documents",resource:"source",output:true)
+        let source = try await bind(id,"documents",["files","draft","save"],"source",files:files)
+        let delivery = ComponentDelivery(transport:{ _ in throw ComponentAdapterError.denied })
+        let claim = try await start("On the workspace host save the following approved summary as report.docx in the selected output folder.\n" + summary,selecting:[source])
+        var turn = try await session(claim,delivery:delivery)
+        func prompt(_ turn: inout TurnSession) throws -> String {
+            try turn.plan(.lookup,model:model).input.blocks.map(\.text).joined(separator:"\n")
+        }
+        func result(_ command: String, _ prompt: String) throws -> CJ {
+            let token = try #require(JSONDecoder().decode(CJ.self,from:Data(command.utf8))["requests"]?.list.first?["handle"]?.text)
+            let prefix = token + " result "
+            let line = try #require(prompt.split(separator:"\n").first { $0.hasPrefix(prefix) })
+            return try JSONDecoder().decode(CJ.self,from:Data(line.dropFirst(prefix.count).utf8))
+        }
+        let list = try command("List selected files",[:],in:prompt(&turn))
+        _ = try await turn.evaluate(list,latest:latest)
+        let next = try prompt(&turn)
+        let directory = try #require(result(list,next)["directory"])
+        let lines = summary.components(separatedBy:"\n")
+        let blocks: [CJ] = lines.enumerated().map { i,text in
+            .object(["type":.string("paragraph"),"text":.string(text),"style":.string(i == 0 ? "Heading1" : "Normal")])
+        }
+        let draft = try command("Stage a styled DOCX",["name":.string("report.docx"),
+            "params":.object(["blocks":.array(blocks)])],in:next)
+        _ = try await turn.evaluate(draft,latest:latest)
+        let ready = try prompt(&turn)
+        let staged = try #require(result(draft,ready)["file"])
+        let save = try command("Save a reviewed DOCX",["directory":directory,"name":.string("report.docx"),"handle":staged],in:ready)
+        await #expect(throws:ApprovalWait.self) { try await turn.evaluate(save,latest:latest) }
+        #expect(!FileManager.default.fileExists(atPath:file.path))
+        let resumed = try await approve("save",task:claim.run.id)
+        var final = try await session(resumed,delivery:delivery,resume:true)
+        let data = try Data(contentsOf:file)
+        let digest = LocalImport.digest(data)
+        try #require(staged["digest"] == .string(digest))
+        _ = try await finish(resumed,turn:&final) { messages in
+            let receipts = messages.compactMap { try? JSONDecoder().decode(CJ.self,from:Data($0.utf8)) }
+            try #require(receipts.contains { $0["items"]?.list.first?["digest"] == .string(digest) })
+            return "Saved report.docx"
+        }
+        let inspect = try FormatInvocation(profile:"docx",action:"inspect",input:.object([
+            "handle":.string(String(repeating:"a",count:64)),"params":.object(["structure":.bool(true)])]))
+        let reopened = try await inspect.run([data],directory:executables,check:{})
+        try #require(reopened.result["paragraphs"]?.list.compactMap { $0["text"]?.text } == lines)
+        #expect(try FileManager.default.contentsOfDirectory(atPath:folder.path) == ["report.docx"])
+        print("DOCX reopened with \(lines.count) paragraphs, \(data.count) bytes, sha256 \(digest)")
+        return file
+    }
+}
+
 struct WeeklyReportTests {
     @Test(.enabled(if: archives != nil)) func report() async throws {
         let f = try await OperationFixture()
@@ -291,6 +356,7 @@ struct WeeklyReportTests {
             #expect(report.contains(expected))
         }
         #expect(!report.contains("/pull/82"))
+        _ = try await workspace.document(report)
         print("WEEKLY SYNTHETIC\n" + report)
     }
 }
