@@ -16,8 +16,12 @@ struct ComponentRules: View {
                     Text(rule.fieldName).desktopUIFont(.headline)
                     Text([L10n.lookup(rule.text("trigger").capitalized), rule.text("schedule"), rule.text("timeZone"),
                           L10n.lookup(rule.text("status").capitalized), (rule["spent"]?.printable ?? "0") + "/" + (rule["budget"]?.printable ?? "")].filter { !$0.isEmpty }.joined(separator: " · ")).foregroundStyle(.secondary)
+                    let detail = details(rule)
+                    if !detail.isEmpty {
+                        Text(verbatim: detail).desktopUIFont(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                    }
                     if let status = rule["delivery"]?.stringValue {
-                        Text(L10n.lookup(status.capitalized) + " · " + String(rule.text("target").prefix(8)))
+                        Text(L10n.lookup(status.capitalized))
                             .desktopUIFont(.caption).foregroundStyle(.secondary)
                     }
                     if let guidance = RecordRuleGuidance.message(rule) {
@@ -39,7 +43,7 @@ struct ComponentRules: View {
                             set: { enabled in
                                 manage(rule, "pauseRule", enabled ? L10n.text("Resume") : L10n.text("Pause"))
                             }
-                        )).toggleStyle(.switch).disabled(!client.areaEnabled)
+                        )).toggleStyle(.switch).disabled(!client.areaEnabled || rule.text("status") == "revoked")
                         Spacer()
                         Button(L10n.text("Remove"), role: .destructive) { manage(rule, "removeRule", L10n.text("Remove")) }
                     }
@@ -54,14 +58,73 @@ struct ComponentRules: View {
         }
     }
 
+    private func operationLabel(_ rule: ComponentJSON) -> String {
+        let id = rule.text("operation")
+        guard let binding = client.bindings.first(where: { $0.fieldID == rule.text("binding") }),
+              binding["version"] == rule["bindingVersion"],
+              let package = client.installations.first(where: { $0.fieldID == binding.text("installation") }),
+              let connector = package["connectors"]?[binding.text("entry")],
+              let operation = connector.items("operations").first(where: { $0.fieldID == id }) else { return id }
+        return operation.permissionLabel
+    }
+
+    private func details(_ rule: ComponentJSON) -> String {
+        var lines = RuleDisclosure.devices(rule) { workspace.deviceLabel($0) }
+        if let binding = client.bindings.first(where: { $0.fieldID == rule.text("binding") }),
+           rule["bindingVersion"] == binding["version"] {
+            var scope = [binding.fieldName, operationLabel(rule)]
+            if let account = client.connections.first(where: { $0.fieldID == binding.text("connection") }) {
+                scope += [account.fieldName, account.text("origin")]
+            }
+            if let dataset = client.datasets.first(where: { $0.fieldID == binding.text("dataset") }) {
+                scope.append(dataset.fieldName)
+            }
+            if let model = workspace.state.models.first(where: { $0.id.uuidString == rule.text("model") }) {
+                scope.append(model.name)
+            }
+            scope += binding.strings("resources")
+            lines.append(scope.filter { !$0.isEmpty }.joined(separator:" · "))
+        }
+        return lines.joined(separator:"\n")
+    }
+
     private func manage(_ rule: ComponentJSON, _ action: String, _ label: String) {
-        confirmation = ComponentConfirmation(title: L10n.text("Automations"), summary: rule.fieldName + " · " + rule.text("operation"),
+        let detail = details(rule)
+        let summary = rule.fieldName + "\n" + (detail.isEmpty ? operationLabel(rule) : detail)
+        confirmation = ComponentConfirmation(title: L10n.text("Automations"), summary: summary,
             button: label, destructive: action == "removeRule") {
             var payload: ComponentClient.Payload = ["rule": .string(rule.fieldID)]
+            payload["ruleVersion"] = rule["version"]
+            payload["workspaceID"] = client.catalog?["workspaceID"]
             if action == "runRule" { payload["requestID"] = .string(UUID().uuidString) }
-            if action == "pauseRule" { payload["enabled"] = .bool(!rule.flag("enabled")) }
+            if action == "pauseRule" { payload["enabled"] = .bool(!(rule["configuredEnabled"]?.boolValue ?? rule.flag("enabled"))) }
             try await client.change(action, payload, at: revision)
         }
+    }
+}
+
+enum RuleDisclosure {
+    static func devices(_ rule: ComponentJSON, language: AppLanguage = DesktopLocalization.shared.language,
+                        label: (UUID) -> String) -> [String] {
+        func text(_ key: String) -> String { L10n.lookup(key, language:language) }
+        var lines = [String]()
+        for (field, title) in [("creator","Initiator"), ("approvedBy","Approved by"),
+                               ("executor","Run on"), ("target","Notify on")] {
+            guard let id = UUID(uuidString:rule.text(field)) else { continue }
+            if field == "approvedBy", rule[field] == rule["creator"] { continue }
+            lines.append(text(title) + " · " + label(id))
+        }
+        if rule.text("trigger") == "record" {
+            if rule.flag("preview") { lines.append(text("Include record title in notifications")) }
+            guard rule.flag("enabled") else { return lines }
+            switch rule.text("permission") {
+            case "authorized": break
+            case "unavailable": lines.append(text("Open the packaged Aides app to configure desktop notifications."))
+            case "denied": lines.append(text("On the receiving Mac, allow Aides under System Settings → Notifications."))
+            default: lines.append(text("Open Aides on the receiving Mac and allow notifications when prompted."))
+            }
+        }
+        return lines
     }
 }
 
@@ -171,8 +234,17 @@ private struct ComponentRuleEditor: View {
     @ViewState private var budget = 1
     @ViewState private var notice = ""
     @ViewState private var showPreview = false
+    @ViewState private var receiver: UUID?
+    @ViewState private var supportsRemoteNotices: Bool?
     @ViewState private var network = false
     @ViewState private var error: String?
+
+    private var receivingDevice: UUID? {
+        let id = receiver ?? workspace.deviceID
+        guard workspace.state.devices.contains(where: { $0.id == id }),
+              supportsRemoteNotices == true || id == workspace.deviceID else { return nil }
+        return id
+    }
 
     private var choices: [ComponentJSON] {
         client.bindings.filter { $0.text("kind") == "connector" && $0.flag("enabled") && $0.items("projects").isEmpty }
@@ -254,7 +326,24 @@ private struct ComponentRuleEditor: View {
                         Picker(L10n.text("Record"),selection:$notice) {
                             ForEach(notices,id: \.fieldID) { Text($0.fieldID).tag($0.fieldID) }
                         }.desktopSelectionControl()
-                        Text(L10n.text("Notify only on this device") + " · " + (workspace.deviceID.map {String($0.uuidString.prefix(8))} ?? ""))
+                        if supportsRemoteNotices == true {
+                            Picker(L10n.text("Notify on"), selection:Binding(
+                                get:{ receivingDevice }, set:{ if let id = $0 { receiver = id; showPreview = false } }
+                            )) {
+                                if receivingDevice == nil { Text(L10n.text("Choose device")).tag(UUID?.none) }
+                                ForEach(workspace.state.devices) { device in
+                                    Text(verbatim:workspace.deviceLabel(device.id)).tag(Optional(device.id))
+                                }
+                            }.desktopSelectionControl()
+                            Text(L10n.text("Open Aides on the receiving Mac and allow notifications when prompted."))
+                                .desktopUIFont(.caption).foregroundStyle(.secondary)
+                        } else {
+                            Text(L10n.text("Notify only on this device") + " · " + workspace.deviceLabel(workspace.deviceID))
+                            if supportsRemoteNotices == false {
+                                Text(L10n.text("Update the App Server to send notifications to another device."))
+                                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+                            }
+                        }
                         Toggle(L10n.text("Include record title in notifications"),isOn:$showPreview).toggleStyle(.switch)
                         if let selected = notices.first(where: { $0.fieldID == notice }),
                            selected["timeField"] != nil || selected["zoneField"] != nil {
@@ -281,6 +370,10 @@ private struct ComponentRuleEditor: View {
                     }.desktopSelectionControl() }
                 }
                 if trigger != "record", let schema = selected?["input"] { ComponentConfiguration(schema: schema, value: $input).id(operation) }
+                Text(verbatim:L10n.text("Initiator") + " · " + workspace.deviceLabel(workspace.deviceID))
+                    .desktopUIFont(.caption)
+                Text(verbatim:L10n.text("Run on") + " · " + (workspace.files.board.host.map { workspace.deviceLabel($0) }
+                    ?? L10n.text("Workspace host"))).desktopUIFont(.caption)
                 Text(L10n.text("This permission applies to background runs, independently of your chats."))
                     .desktopUIFont(.caption).foregroundStyle(.secondary)
             }.formStyle(.grouped)
@@ -288,9 +381,14 @@ private struct ComponentRuleEditor: View {
                 Button(L10n.text("Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
                 Spacer()
                 Button(L10n.text("Authorize and enable")) { save() }
-                    .disabled(name.trimmed.isEmpty || selected == nil || client.busy || (refresh && !network) || (trigger == "record" && notice.isEmpty))
+                    .disabled(name.trimmed.isEmpty || selected == nil || client.busy || (refresh && !network) || (trigger == "record" && (notice.isEmpty || receivingDevice == nil)))
             }
         }.padding().frame(width: 480, height: 500)
+        .task {
+            do { supportsRemoteNotices = try await client.request("revision").flag("remoteNotifications") }
+            catch is CancellationError { return }
+            catch { self.error = L10n.error(error.localizedDescription) }
+        }
     }
 
     private func use(_ item: ComponentJSON) {
@@ -314,6 +412,8 @@ private struct ComponentRuleEditor: View {
         var body: ComponentClient.Payload = ["binding": .string(bindingID), "name": .string(name.trimmed),
             "trigger": .string(trigger), "operation": .string(operation), "input": input, "budget": .number(Double(budget)),
             "timeZone": .string(TimeZone.current.identifier)]
+        body["workspaceID"] = client.catalog?["workspaceID"]
+        if let host = workspace.files.board.host { body["expectedHost"] = .string(host.uuidString) }
         if trigger == "schedule" {
             let formatter = DateFormatter()
             formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -322,7 +422,8 @@ private struct ComponentRuleEditor: View {
             if weekday > 0 { body["weekday"] = .number(Double(weekday)) }
         }
         if refresh { body["network"] = .bool(network) }
-        else if trigger == "record", let target = workspace.deviceID {
+        else if trigger == "record" {
+            guard let target = receivingDevice else { return }
             let parts = Calendar.current.dateComponents([.hour,.minute],from:time)
             body["input"] = .object([:])
             body["notice"] = .string(notice)
@@ -332,7 +433,7 @@ private struct ComponentRuleEditor: View {
         } else if !model.isEmpty { body["model"] = .string(model) }
         Task {
             do {
-                if trigger == "record" { await RecordNotifications.shared.authorize() }
+                if trigger == "record", receivingDevice == workspace.deviceID { await RecordNotifications.shared.authorize() }
                 try await client.change("automate", body, at: revision)
                 if trigger == "record" { NotificationCenter.default.post(name:RecordNotifications.enabled,object:nil) }
                 dismiss()
