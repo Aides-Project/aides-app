@@ -13,8 +13,12 @@ struct PagesExport: Sendable {
     init(format: AEExport, pages: Int, text: String?) {
         self.format = format
         self.pages = pages
-        let normalized = Self.normalized(text ?? "")
-        samples = normalized.isEmpty ? [] : [String(normalized.prefix(16)), String(normalized.suffix(16))]
+        // Never require a single sample to cross a paragraph, page or
+        // chapter boundary. Pagination can split adjacent short headings.
+        let paragraphs = (text ?? "").split(whereSeparator: \.isNewline)
+        let first = paragraphs.lazy.map { Self.normalized(String($0)) }.first { !$0.isEmpty }
+        let last = paragraphs.reversed().lazy.map { Self.normalized(String($0)) }.first { !$0.isEmpty }
+        samples = [first.map { String($0.prefix(16)) }, last.map { String($0.suffix(16)) }].compactMap { $0 }
     }
 
     private static func normalized(_ text: String) -> String {

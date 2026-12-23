@@ -23,7 +23,11 @@ struct PagesExportTests {
             context.endPDFPage()
         }
         context.closePDF()
-        try PagesExport(format: .pdf, pages: 2, text: "August 2026").verify(bytes as Data)
+        try IWorkFormat.exported(bytes as Data, suffix: "pdf")
+        try PagesExport(format: .pdf, pages: 2, text: "August 2026\nPage 2").verify(bytes as Data)
+        #expect(throws: AppleFailure.conflict) {
+            try PagesExport(format: .pdf, pages: 2, text: "August 2026\nPage 3").verify(bytes as Data)
+        }
         #expect(throws: AppleFailure.conflict) {
             try PagesExport(format: .pdf, pages: 1, text: "August 2026").verify(bytes as Data)
         }
@@ -34,7 +38,11 @@ struct PagesExportTests {
 
     @Test func wordTextMustMatchVisibleRuns() throws {
         let xml = #"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>August</w:t></w:r><w:r><w:t>月报</w:t></w:r></w:p></w:body></w:document>"#
-        let data = try IWorkArchive.store([("word/document.xml", Data(xml.utf8))])
+        let data = try IWorkArchive.store([
+            ("word/document.xml", Data(xml.utf8)),
+            ("[Content_Types].xml", Data("<Types/>".utf8)),
+            ("_rels/.rels", Data("<Relationships/>".utf8))])
+        try IWorkFormat.exported(data, suffix: "docx")
         try PagesExport(format: .word, pages: 1, text: sample).verify(data)
         #expect(throws: AppleFailure.conflict) {
             try PagesExport(format: .word, pages: 1, text: "December").verify(data)
@@ -43,7 +51,12 @@ struct PagesExportTests {
 
     @Test func epubExcludesMetadataAndExternalEntities() throws {
         let body = "<!DOCTYPE html><html><head><title>private</title></head><body><p>August 月报</p></body></html>"
-        let data = try IWorkArchive.store([("chapter.xhtml", Data(body.utf8))])
+        let data = try IWorkArchive.store([
+            ("mimetype", Data("application/epub+zip".utf8)),
+            ("META-INF/container.xml", Data("<container/>".utf8)),
+            ("book.opf", Data("<package/>".utf8)),
+            ("chapter.xhtml", Data(body.utf8))])
+        try IWorkFormat.exported(data, suffix: "epub")
         try PagesExport(format: .epub, pages: 1, text: sample).verify(data)
         #expect(throws: AppleFailure.conflict) {
             try PagesExport(format: .epub, pages: 1, text: "private").verify(data)
