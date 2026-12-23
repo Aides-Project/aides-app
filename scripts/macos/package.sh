@@ -111,6 +111,7 @@ xcrun swift-stdlib-tool --copy --platform macosx --destination "$contents/Framew
 
 framework=""
 if [[ "${AIDES_ENABLE_SPARKLE:-0}" == 1 ]]; then
+    bash "$script_dir/verify-sparkle-link.sh" "$contents/MacOS/AidesDesktop"
     framework_source="$(find "$swiftpm_dir/artifacts/sparkle" -type d -name Sparkle.framework -print -quit)"
     [[ -n "$framework_source" ]] || { printf 'Unable to find the built Sparkle framework.\n' >&2; exit 1; }
     framework="$contents/Frameworks/Sparkle.framework"

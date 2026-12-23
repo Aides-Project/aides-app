@@ -40,6 +40,7 @@ plist() { plutil -extract "$1" raw "$contents/Info.plist"; }
 [[ "$(plist CFBundleShortVersionString)" == "${2#v}" && "$(plist CFBundleVersion)" == "$3" ]]
 [[ "$(plist LSMinimumSystemVersion)" == 15.0 && "$(plist CFBundleURLTypes.0.CFBundleURLSchemes.0)" == aides ]]
 [[ "$(plist SUFeedURL)" == "$feed" ]]
+bash "$script_dir/verify-sparkle-link.sh" "$contents/MacOS/AidesDesktop"
 [[ "$(plist SUPublicEDKey)" == coNeb5xea8czBpJQH8QKpH24RrR60wJlcLfPEjySKss= ]]
 for flag in SUVerifyUpdateBeforeExtraction SURequireSignedFeed SUEnableAutomaticChecks; do
     [[ "$(plist "$flag")" == true ]]

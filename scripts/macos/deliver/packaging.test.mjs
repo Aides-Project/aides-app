@@ -13,7 +13,7 @@ const run=(file,args,env,cwd)=>spawnSync('bash',[join(scripts,file),...args],{
 })
 
 test('a missing signing identity, changed key or disabled notarization cannot start a production build',()=>{
-  const args=['Aides-Project/aides-app','0.6.0','10','/no-test-products']
+  const args=['Aides-Project/aides-app','0.8.1','18','/no-test-products']
   const fake={
     AIDES_UPDATE_PUBLIC_KEY:'coNeb5xea8czBpJQH8QKpH24RrR60wJlcLfPEjySKss=',
     AIDES_CODESIGN_IDENTITY:'Developer ID Application: Test',
@@ -27,6 +27,11 @@ test('a missing signing identity, changed key or disabled notarization cannot st
     assert.equal(result.status,1)
     assert.match(result.stderr,/Production requires|configuration is missing/)
     assert.doesNotMatch(result.stdout+result.stderr,/test-secret/)
+  }
+  for (const tag of ['0.8.1','v0.8.1']) {
+    const stale=run('release.sh',[args[0],tag,'17',args[3]],fake)
+    assert.equal(stale.status,64)
+    assert.match(stale.stderr,/newer than 0\.8\.0/)
   }
   const accepted=run('release.sh',args,fake)
   assert.equal(accepted.status,1)
@@ -79,9 +84,26 @@ test('GitHub signing requires the existing Sparkle pair and only accepts 0.8.0 a
     AIDES_SPARKLE_PRIVATE_KEY:'test-secret'}
   const check=(tag,build,patch={})=>run('release.sh',['Aides-Project/aides-app',tag,build,'/no-test-products'],{...env,...patch})
   for (const tag of ['0.8.0','v0.8.0']) assert.match(check(tag,'17').stderr,/Missing tested release products/)
-  for (const result of [check('0.8.0','16'),check('0.8.1','17'),check('0.8.0','17',{AIDES_UPDATE_PUBLIC_KEY:'changed'}),
+  for (const result of [check('0.8.0','16'),check('0.8.1','17'),check('0.8.1','18'),check('0.8.0','17',{AIDES_UPDATE_PUBLIC_KEY:'changed'}),
     check('0.8.0','17',{AIDES_SPARKLE_PRIVATE_KEY:''})]) {
     assert.equal(result.status,1)
     assert.doesNotMatch(result.stderr,/Missing tested release products|test-secret/)
   }
+})
+
+test('the updater must be linked even when CI contains a Sparkle framework', {
+  skip: process.platform !== 'darwin'
+}, t=>{
+  const scratch=mkdtempSync(join(tmpdir(),'aides-link-'))
+  t.after(()=>rmSync(scratch,{recursive:true,force:true}))
+  const env={PATH:path}
+  const compile=(args,code)=>execFileSync('xcrun',['clang','-x','c',...args,'-'],{env,cwd:scratch,input:code})
+  const installName='@rpath/Sparkle.framework/Versions/B/Sparkle'
+  compile(['-dynamiclib','-install_name',installName,'-o','libStub.dylib'],'void test(void){}')
+  compile(['-o','linked','-L.','-lStub'],'void test(void); int main(){test();return 0;}')
+  compile(['-o','unlinked'],'int main(){return 0;}')
+  const check=name=>run('verify-sparkle-link.sh',[join(scratch,name)],env,scratch)
+  assert.equal(check('linked').status,0)
+  assert.match(check('unlinked').stderr,/must link Sparkle/)
+  assert.notEqual(check('absent').status,0)
 })

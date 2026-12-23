@@ -43,6 +43,7 @@ app="$mount/Aides.app"
 codesign --verify --deep --strict "$app"
 contents="$app/Contents"
 [[ -d "$contents/Frameworks/Sparkle.framework" && -s "$contents/Resources/mlx.metallib" ]]
+bash "$(dirname "$0")/verify-sparkle-link.sh" "$contents/MacOS/AidesDesktop"
 # Repackage only the SwiftPM outputs. Signing tools and frameworks come from the lockfile.
 mkdir "$stage/products"
 for executable in "$contents/MacOS/AidesDesktop" "$contents/Helpers/AidesServer" "$contents/Helpers/AidesComponentRunner" "$contents/Helpers/AidesFormatRunner"; do
