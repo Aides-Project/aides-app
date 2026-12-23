@@ -1,27 +1,41 @@
-#if DEBUG
 import AidesCore
 import Foundation
 
 /// The selected account and project IDs are the authorization boundary. Names,
 /// default teams and deployment URLs never participate in routing.
-/// No production adapter until an approved authorization flow is available.
-/// Only the test target supplies the adapter and its private TLS fixture.
-enum VercelService {
+enum VercelService: ServiceAdapter {
+    // No approved client or distribution grant. Never enable a manual token
+    // route via a package, workspace switch or environment variable.
+    static let installed: OAuthProvider? = nil
+    static let routes: [ServiceRoute] = installed == nil ? [] : readRoutes
+
+    static func matches(_ declaration: String, origin: String, endpoint: String?) -> Bool {
+        declaration.lowercased() == "vercel" || [origin, endpoint].compactMap { $0 }.contains {
+            URLComponents(string: $0)?.host?.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".")) == "api.vercel.com"
+        }
+    }
     static let origin = "https://api.vercel.com"
 
     static func route(_ name: String, _ scopes: Set<String> = [], inputs: Set<String> = [],
                       callers: Set<String> = ["view", "agent"]) -> ServiceRoute {
         ServiceRoute(profile: "vercel", operation: name, action: name == "refresh" ? "refresh" : "read",
-                     origin: origin, endpoint: .official(origin), methods: ["token"],
+                     origin: origin, endpoint: .official(origin), methods: ["oauth"],
                      scopes: scopes.union(["project.read"]), callers: callers, inputs: inputs.union(["resource"]))
     }
 
-    static let routes = [
+    static let readRoutes = [
         route("project"),
         route("domains", ["domains.read"], inputs: ["cursor"])
     ]
 
     static func execute(_ session: ServiceSession) async throws -> CJ {
+        guard installed != nil, try session.principal().method == "oauth" else {
+            throw ComponentAdapterError.unavailable
+        }
+        return try await read(session)
+    }
+
+    static func read(_ session: ServiceSession) async throws -> CJ {
         let api = try VercelAPI(session)
         do {
             let project = try await api.project()
@@ -155,4 +169,3 @@ struct VercelAPI: Sendable {
         return result(rows, project: project, fields: try pagination(body, count: entries.count, until: end))
     }
 }
-#endif

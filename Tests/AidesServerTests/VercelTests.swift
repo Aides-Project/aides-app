@@ -6,15 +6,25 @@ import Testing
 @testable import AidesServer
 
 private enum VercelTestAdapter: ServiceAdapter {
-    static let routes = VercelService.routes
+    // Fixture-only token, installed directly into a disposable host vault.
+    static let routes = VercelService.readRoutes.map { route in
+        ServiceRoute(profile: route.profile, operation: route.operation, action: route.action,
+                     origin: route.origin, endpoint: route.endpoint, methods: ["token"],
+                     scopes: route.scopes, callers: route.callers, inputs: route.inputs)
+    }
 
     static func execute(_ session: ServiceSession) async throws -> CJ {
-        try await VercelService.execute(session)
+        try await VercelService.read(session)
     }
 }
 
 struct VercelTests {
     @Test func unavailableByDefault() {
+        #expect(VercelService.installed == nil)
+        #expect(VercelService.routes.isEmpty)
+        #expect(VercelService.matches("alias", origin: "https://API.VERCEL.COM.", endpoint: nil))
+        #expect(VercelService.matches("alias", origin: "https://local.invalid", endpoint: "https://api.vercel.com:443/v9"))
+        #expect(!VercelService.matches("other", origin: "https://api.vercel.com.invalid", endpoint: nil))
         #expect(ServiceHost.adapters.flatMap { $0.routes }.allSatisfy { $0.profile != "vercel" })
     }
 
@@ -113,7 +123,7 @@ private struct VercelFixture {
     let area: Area
     let host: AidesServer.Host
     var registry: ComponentRegistry { ComponentRegistry(workspace: host.directory) }
-    var routes: [ServiceRoute] { VercelService.routes }
+    var routes: [ServiceRoute] { VercelTestAdapter.routes }
 
     func mode(_ value: String) throws {
         try value.write(to: root.appending(path: "mode"), atomically: true, encoding: .utf8)
@@ -194,12 +204,25 @@ private struct VercelFixture {
     func bind(_ installation: UUID, subject: String, secret: String, scopes: Set<String>? = nil) async throws -> VercelPage {
         let permissions = scopes ?? Set(routes.flatMap(\.scopes))
         let resource = subject + "/prj_Example"
-        let connected = try await manage("connect", [
+        let registration: [String: CJ] = [
             "installation": .id(installation), "entry": .string("source"), "origin": .string(VercelService.origin),
             "declaration": .string("vercel"), "name": .string(subject), "method": .string("token"),
-            "subject": .string(subject), "scopes": .array(permissions.map(CJ.string)), "secret": .string(secret)])
-        let id = try connected.identifier("connection")
+            "subject": .string(subject), "scopes": .array(permissions.map(CJ.string)), "secret": .string(secret)]
+        await #expect(throws: ComponentAdapterError.denied) { try await manage("connect", registration) }
+        let id = UUID()
         let page = try await service.store.update { state in
+            let workspace = try #require(state.workspaceID)
+            let account = try HostAccount.decode(.object([
+                "id": .id(id), "installation": .id(installation), "workspace": .id(workspace),
+                "owner": .id(owner.id), "generation": .id(UUID()), "name": .string(subject),
+                "entry": .string("source"), "origin": .string(VercelService.origin),
+                "declaration": .string("vercel"), "method": .string("token"),
+                "subject": .string(subject), "privateNetwork": .bool(false),
+                "permissions": .array(permissions.sorted().map(CJ.string))
+            ]))
+            try account.validateOwner(in: state)
+            try HostAccountVault(host: host).stage(HostAccountSecret(access: secret), for: account)
+            state.components.connections[id] = try .encoding(account)
             try state.saveBinding(.object(["installation": .id(installation), "area": .id(area.id), "kind": .string("connector"),
                 "entry": .string("source"), "resources": .array([.string(resource)]), "connection": .id(id),
                 "operations": .array(routes.map { .string($0.operation) })]), registry: registry)
@@ -207,6 +230,10 @@ private struct VercelFixture {
             try state.saveBinding(.object(["installation": .id(installation), "area": .id(area.id), "kind": .string("view"),
                 "entry": .string("panel"), "connector": .id(source.id)]), registry: registry)
             return try #require(state.bindings?.last)
+        }
+        await #expect(throws: ComponentAdapterError.denied) {
+            try await manage("rotateAccount", ["connection": .id(id), "secret": .string("unused"),
+                                                "scopes": .array(permissions.map(CJ.string))])
         }
         return VercelPage(fixture: self, installation: installation, account: id, resource: resource, page: page)
     }
