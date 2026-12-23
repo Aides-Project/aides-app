@@ -518,7 +518,8 @@ private struct ComponentBindingEditor: View {
             }
             if offersFilePicker {
                 ComponentFilePicker(workspace:workspace, binding:fileBinding, metricOnly:metricOnly,
-                                    current: draft.value["fileSelections"] ?? .object([:]),
+                                    current: storage == .googledrive && checkedDriveItem == nil ? .object([:]) :
+                                        draft.value["fileSelections"] ?? .object([:]),
                                     choices: $fileChoices, error: $error, attachmentOperations: mail == nil ? nil : permitted,
                                     storageRoles:storageRoles,
                                     logs: logs)
@@ -681,10 +682,11 @@ private struct ComponentBindingEditor: View {
                     throw ServerError.response(status: 403, message: L10n.text("Device unavailable. Check access and reconnect."))
                 }
                 guard !blockedSelection else { throw ServerError.invalidResponse }
-                if storage == .googledrive && draft.value.flag("enabled") {
-                    guard !verifyingDrive, let selection = checkedDriveItem else { return }
-                    verifyingDrive = true
-                    defer { verifyingDrive = false }
+                guard !verifyingDrive else { return }
+                verifyingDrive = storage == .googledrive && draft.value.flag("enabled")
+                defer { verifyingDrive = false }
+                if verifyingDrive {
+                    guard let selection = checkedDriveItem else { return }
                     do {
                         try await selection.verify(client)
                         guard selection == checkedDriveItem, !blockedSelection else { throw CancellationError() }

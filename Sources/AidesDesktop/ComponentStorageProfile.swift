@@ -19,7 +19,7 @@ enum ComponentStorageProfile: String, CaseIterable {
         switch self {
         case .onedrive: "https://graph.microsoft.com"
         case .webdav: "https://webdav.invalid"
-        case .googledrive: "https://www.googleapis.com"
+        case .googledrive: GoogleDrivePurpose.view.origin
         }
     }
 
@@ -48,7 +48,7 @@ enum ComponentStorageProfile: String, CaseIterable {
 
     var permissions: [String] {
         switch self {
-        case .googledrive: ["drive.list","drive.read","drive.export","drive.write"]
+        case .googledrive: GoogleDrivePurpose.view.required.sorted() + GoogleDrivePurpose.view.options
         case .onedrive: ["drive.read","drive.download","drive.write","drive.upload","drive.sync","drive.agent"]
         case .webdav: ["dav.list","dav.read","dav.create","dav.replace","dav.move","dav.sync","dav.agent","dav.local","dav.cloud"]
         }
@@ -66,6 +66,7 @@ enum ComponentStorageProfile: String, CaseIterable {
 
     func allows(_ scopes: [String]) -> Bool {
         let selected = Set(scopes)
+        if self == .googledrive { return selected.count == scopes.count && GoogleDrivePurpose.view.permits(selected) }
         return selected.count == scopes.count && selected.contains(required) &&
             selected.isSubset(of: permissions) && selected.allSatisfy { prerequisites($0).isSubset(of: selected) }
     }
