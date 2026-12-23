@@ -80,7 +80,10 @@ enum DriveMCPCommand: Sendable {
             guard let current = try DriveMCPFile(value), current == expected else { throw ComponentAdapterError.conflict }
             return .metadata
         case .read(let file):
-            guard file.readable, value["title"] == .string(file.title),
+            guard file.readable, DriveMCPFile.permitted(value), value["title"] == .string(file.title),
+                  value["id"] == nil || value["id"] == .string(file.id),
+                  value["etag"] == nil || value["etag"] == .string(file.etag),
+                  value["mimeType"] == nil || value["mimeType"] == .string(file.mime),
                   value["sharedDriveId"] == file.sharedDrive.map(CJ.string),
                   value["fileId"] == nil || value["fileId"] == .string(file.id),
                   value["commentThreads"] == nil || value["commentThreads"] == .array([]),
@@ -108,7 +111,9 @@ struct DriveMCPFile: Equatable, Sendable {
 
     var folder: Bool { mime == "application/vnd.google-apps.folder" }
     var readable: Bool {
-        mime.hasPrefix("text/") || mime.hasPrefix("video/") || [
+        // A Drive for desktop pointer is metadata, even when labelled as plain text.
+        guard !GoogleDriveItem.desktopReference(title) else { return false }
+        return mime.hasPrefix("text/") || mime.hasPrefix("video/") || [
             "application/vnd.google-apps.document", "application/vnd.google-apps.presentation",
             "application/vnd.google-apps.spreadsheet", "application/pdf", "application/msword",
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -130,17 +135,23 @@ struct DriveMCPFile: Equatable, Sendable {
             guard let sharedDrive, sharedDrive.wholeMatch(of:/[A-Za-z0-9_-]{1,256}/) != nil
             else { throw ComponentAdapterError.invalid }
         }
-        guard row["trashed"] == nil || row["trashed"] == .bool(false),
-              row["shortcutDetails"] == nil, mime != "application/vnd.google-apps.shortcut",
-              row["downloadRestriction"]?.objectValue?.values.allSatisfy({ $0 == .bool(false) })
-                ?? (row["downloadRestriction"] == nil),
-              row["capabilities"] == nil || row["capabilities"]?.objectValue != nil,
-              row["capabilities"]?["canDownload"] == nil || row["capabilities"]?["canDownload"] == .bool(true)
-        else { return nil }
+        guard Self.permitted(row) else { return nil }
         self.id = id
         self.title = try GmailMCPScreen.text(title, limit:512)
         self.etag = etag
         self.mime = mime
         self.sharedDrive = sharedDrive
+    }
+
+    /// A read response may narrow visibility after metadata was checked.
+    static func permitted(_ row: CJ) -> Bool {
+        guard row["trashed"] == nil || row["trashed"] == .bool(false),
+              row["shortcutDetails"] == nil, row["mimeType"] != .string("application/vnd.google-apps.shortcut"),
+              row["downloadRestriction"]?.objectValue?.values.allSatisfy({ $0 == .bool(false) })
+                ?? (row["downloadRestriction"] == nil),
+              row["capabilities"] == nil || row["capabilities"]?.objectValue != nil,
+              row["capabilities"]?["canDownload"] == nil || row["capabilities"]?["canDownload"] == .bool(true)
+        else { return false }
+        return true
     }
 }
