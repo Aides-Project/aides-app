@@ -1,0 +1,170 @@
+import AidesCore
+import Foundation
+
+/// A matching operation name or a provider string in a result is not authority.
+/// Even a malformed weather binding must stay out of the general page renderer.
+extension ComponentClient {
+    func usesAppleWeather(_ page: ComponentJSON) -> Bool {
+        guard let connector = bindings.first(where: { $0["id"] == page["connector"] }) else { return false }
+        if connector["apple"]?.text("profile") == WeatherSession.profile { return true }
+        let package = installations.first { $0["id"] == page["installation"] }
+        return package?["connectors"]?[connector.text("entry")]?.items("operations").contains {
+            $0["execution"]?["profile"]?.text("id") == WeatherSession.profile
+        } == true
+    }
+}
+
+struct WeatherSession: Equatable {
+    static let profile = "apple.weather"
+    let epoch: UUID
+    let binding: ComponentJSON
+    let connector: ComponentJSON
+    let target: UUID
+    let restart: UUID
+
+    @MainActor
+    init?(client: ComponentClient, binding: ComponentJSON, restart: UUID) {
+        let kind = binding.text("kind")
+        guard ["view","widget"].contains(kind), client.areaEnabled, client.bindings.contains(binding),
+              binding.flag("enabled"), binding.items("projects").isEmpty,
+              binding["widgetLayout"]?.flag("hidden") != true, !client.pagePresentation(binding).needsReview,
+              let connector = client.bindings.first(where: { $0["id"] == binding["connector"] }),
+              let source = connector["apple"], source.text("profile") == Self.profile,
+              source["revision"] == connector["version"], !source.text("label").trimmed.isEmpty,
+              source.strings("actions").contains("forecast"), connector.strings("operations").contains("forecast"),
+              connector.strings("resources").contains("apple"), let target = UUID(uuidString: source.text("device")),
+              let package = client.installations.first(where: { $0["id"] == binding["installation"] }),
+              package.canJoinArea, package.isOfficial, client.isMember(package),
+              let operations = package["connectors"]?[connector.text("entry")]?.items("operations"),
+              operations.count == 1, let operation = operations.first,
+              AppleRoute.resolve(operation, caller: kind)?.profile == Self.profile,
+              Set(operation.strings("availability")).isSubset(of: ["view","widget"])
+        else { return nil }
+        self.epoch = client.epoch
+        self.binding = binding
+        self.connector = connector
+        self.target = target
+        self.restart = restart
+    }
+
+    @MainActor
+    func read(client: ComponentClient, current: () -> Bool, now: () -> Date = { .now }) async throws
+        -> (ComponentPage, WeatherDisplay) {
+        func check() throws {
+            try Task.checkCancellation()
+            guard client.epoch == epoch, current() else { throw CancellationError() }
+        }
+        try check()
+        let response = try await client.pageRequest("page", binding: binding)
+        try check()
+        let item = client.installations.first { $0["id"] == binding["installation"] }
+        let page = try ComponentPage(response["page"] ?? .null, tables: item?["locales"]?.objectValue ?? [:],
+                                     preferences: client.componentPreferences)
+        guard page.sources.count == 1, let source = page.sources.first,
+              source.fieldID == "forecast", source.text("operation") == "forecast",
+              source["input"] == .object([:]), page.content.items("actions").isEmpty
+        else { throw ComponentPage.Invalid.unsupported }
+        let result = try await client.pageRequest("invoke", binding: binding, fields: [
+            "operation": .string("forecast"), "source": .string(source.fieldID), "input": .object([:]),
+            "readOnly": .bool(true), "requestID": .string(UUID().uuidString)
+        ])
+        try check()
+        if let message = result.appleGatewayNotice {
+            throw ServerError.response(status: 400, message: message)
+        }
+        guard result.text("status") == "ok", let data = result["data"] else {
+            throw ServerError.response(status: 403, message: L10n.text("Check access on the selected Mac and select the source again."))
+        }
+        return (page, try WeatherDisplay(data, now: now()))
+    }
+}
+
+/// Validate the projection again on the *displaying* Mac. Its clock may differ
+/// from that of the executing Mac. No partial, expired or uncredited rendering.
+struct WeatherDisplay {
+    struct Alert {
+        let summary, source, severity: String
+        let region: String?
+        let details: URL
+    }
+
+    enum Failure: LocalizedError {
+        case invalid, expired, attribution
+        var errorDescription: String? {
+            switch self {
+            case .invalid: L10n.text("The forecast is incomplete. Reload to try again.")
+            case .expired: L10n.text("The forecast has expired. Reload for current conditions.")
+            case .attribution: L10n.text("Could not load Apple Weather attribution. Check the connection and reload.")
+            }
+        }
+    }
+
+    let values: ComponentJSON
+    let name: String
+    let legal, dark, light: URL
+    let alerts: [Alert]
+    let fetched, expiry: Date
+
+    func current(at date: Date) -> Bool {
+        date >= fetched && date < expiry
+    }
+
+    init(_ data: ComponentJSON, now: Date) throws {
+        let format = ISO8601DateFormatter()
+        guard data.text("provider") == WeatherSession.profile,
+              ["°C","°F"].contains(data.text("unit")), ["fresh","cached"].contains(data.text("cacheState")),
+              let zone = TimeZone(identifier: data.text("timeZone")),
+              let fetched = format.date(from: data.text("fetchedAt")),
+              let expiry = format.date(from: data.text("expiresAt")),
+              (0...300).contains(expiry.timeIntervalSince(fetched)),
+              let hourly = data["hourly"]?.arrayValue, hourly.count <= 24,
+              let daily = data["daily"]?.arrayValue, daily.count <= 10,
+              let rows = data["alerts"]?.arrayValue, rows.count <= 64,
+              ["available","unsupported","temporarilyUnavailable","unknown"].contains(data.text("alertAvailability")),
+              let credit = data["attribution"] else { throw Failure.invalid }
+        self.fetched = fetched
+        self.expiry = expiry
+        guard fetched <= now, now < expiry else { throw Failure.expired }
+        format.timeZone = zone
+        func timestamp(_ value: String) -> Bool {
+            guard let date = format.date(from: value) else { return false }
+            return format.string(from: date) == value
+        }
+        func measures(_ row: ComponentJSON, _ keys: [String]) -> Bool {
+            guard !row.text("condition").trimmed.isEmpty else { return false }
+            for key in keys + ["uv","wind","direction"] {
+                guard case let .number(number) = row[key], number.isFinite, abs(number) < 1e9 else { return false }
+                if ["chance","humidity"].contains(key), !(0...100).contains(number) { return false }
+            }
+            return true
+        }
+        let observation = ["temp","feels","humidity","visibility"]
+        guard timestamp(data.text("time")), timestamp(data.text("updatedAt")),
+              measures(data, observation + ["rainRate"]),
+              hourly.allSatisfy({ timestamp($0.text("time")) && measures($0, observation + ["chance"]) }),
+              daily.allSatisfy({ day in
+                  day.text("day").wholeMatch(of: /[0-9]{4}-[0-9]{2}-[0-9]{2}/) != nil &&
+                  measures(day, ["low","high","chance"]) &&
+                  ["sunrise","sunset"].allSatisfy { day[$0] == nil || timestamp(day.text($0)) }
+              }) else { throw Failure.invalid }
+        func original(_ row: ComponentJSON, _ key: String) throws -> String {
+            guard let value = row[key]?.stringValue, !value.trimmed.isEmpty else { throw Failure.invalid }
+            return value
+        }
+        func link(_ row: ComponentJSON, _ key: String, mark: Bool = false) throws -> URL {
+            guard let url = URL(string: row.text(key), encodingInvalidCharacters: false),
+                  AppleWeatherForecast.validURL(url, mark: mark) else { throw Failure.attribution }
+            return url
+        }
+        name = try original(credit, "serviceName")
+        legal = try link(credit, "legalPageURL")
+        dark = try link(credit, "combinedMarkDarkURL", mark: true)
+        light = try link(credit, "combinedMarkLightURL", mark: true)
+        alerts = try rows.map {
+            try Alert(summary: original($0, "summary"), source: original($0, "source"),
+                      severity: original($0, "severity"), region: $0["region"]?.stringValue,
+                      details: link($0, "detailsURL"))
+        }
+        values = data
+    }
+}
