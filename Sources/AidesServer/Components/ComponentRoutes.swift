@@ -252,7 +252,7 @@ extension OperationGateway {
         switch action {
         case "oauthProfiles","oauthBegin","oauthPoll","oauthCancel":
             return try await OAuthCoordinator.current.manage(p,gateway:self,device:device,service:service)
-        case "revision": return .object(["remoteNotifications":.bool(true),"backgroundUpdates":.bool(true),"revision":.int(state.contextRevision ?? 0),
+        case "revision": return .object(["workspaceAccounts":.bool(true),"remoteNotifications":.bool(true),"backgroundUpdates":.bool(true),"revision":.int(state.contextRevision ?? 0),
                                          "widgetRevision":.int(state.components.widgetRevision ?? 0)])
         case "updates":
             guard p["workspaceID"] == nil || p["workspaceID"]?.uuid == principal.workspace,
@@ -320,12 +320,23 @@ extension OperationGateway {
             guard account.id == id else { throw ComponentAdapterError.denied }
             return try await OAuthCoordinator.current.disconnect(account,device:device,service:service,revision:revision)
         }
-        if action == "rotateAccount" || (action == "connect" && (p["declaration"] != nil || p["method"] != nil)) {
+        if action == "accountStatus" {
+            try p.fields("action revision workspaceID connection hostCapabilities","accountStatus")
+            guard p["workspaceID"]?.uuid == principal.workspace else { throw Abort(.conflict) }
+            return try await service.store.inspect { current,_ in
+                guard try policy.page(device,in:current) == principal, current.contextRevision == revision
+                else { throw Abort(.conflict) }
+                return try current.accountStatus(p.identifier("connection"),host:service.host,device:device)
+            }
+        }
+        if action == "rotateAccount" || action == "connect" {
+            let legacy = action == "connect" ? p["declaration"] == nil && p["method"] == nil :
+                p["connection"]?.uuid.flatMap { state.components.connections[$0] }?["generation"] == nil
+            if legacy { return try await registerHTTPAccount(p,device:device,service:service,scope:principal,revision:revision) }
             return try await registerHostAccount(p,device:device,service:service)
         }
         let source = action == "install" ? try await prepareInstallation(p, service: service, scope: principal,
             state: state, distribution: distribution) : nil
-        let newKey = UUID()
         let result = try await service.store.checkedUpdate(check: { current, tx in
             try source?.checkCommit(p, state: current, tx: tx)
         }) { current -> CJ in
@@ -374,23 +385,6 @@ extension OperationGateway {
                 let id = try p.identifier("binding")
                 current.detach([id])
                 current.bindings?.removeAll { $0.id == id }
-            case "connect":
-                try p.fields("action revision hostCapabilities installation entry name origin secret","connect")
-                guard current.devices?.host == device else { throw Abort(.forbidden) }
-                let key = try p.identifier("installation"), entry = try p.field("entry"), secret = try p.field("secret")
-                let origin = try p.field("origin")
-                guard !ComponentOAuthService.required(entry:entry,declaration:"",origin:origin)
-                else { throw ComponentAdapterError.denied }
-                guard secret.utf8.count <= 8192, !secret.contains(where: { $0.isNewline }),
-                      let package = current.installed?[key.uuidString],
-                      let connector = package.manifest.connectors?.first(where:{ $0.id == entry }),
-                      package.definitions?[connector.entry]?["operations"]?.list.contains(where:{
-                          $0["connection"] != nil && $0["execution"]?["url"]?.text.hasPrefix(origin+"/") == true
-                      }) == true, let url = URL(string:origin), let domain = url.host, origin == "https://"+domain else { throw Abort(.badRequest) }
-                current.components.connections[newKey] = .object(["installation":.id(key),"entry":.string(entry),"id":.id(newKey),
-                    "origin":.string(origin),"name":.string(try p.field("name"))])
-                try service.host.saveAPIKey(secret,for:newKey)
-                return .object(["connection":.id(newKey)])
             case "disconnect":
                 let key = try p.identifier("connection")
                 guard let row = current.components.connections[key] else { throw Abort(.notFound) }
@@ -464,6 +458,57 @@ extension OperationGateway {
 }
 
 extension OperationGateway {
+    /// Preserve the old HTTP protocol but never overwrite a key in place.
+    /// Rotation retires dependent grants and publishes a fresh identifier.
+    private func registerHTTPAccount(_ p: CJ, device: UUID, service: AidesService,
+                                     scope: OperationScope, revision: Int) async throws -> CJ {
+        let rotating = p["action"] == .string("rotateAccount")
+        try p.fields("action revision workspaceID hostCapabilities secret " +
+                     (rotating ? "connection" : "installation entry name origin"),"connect")
+        let old = rotating ? try p.identifier("connection") : nil
+        let secret = try p.field("secret")
+        try HostAccount.validate(secret,limit:8192)
+        let id = UUID(), generation = UUID()
+        let vault = HostAccountVault(host:service.host)
+        let retired: [UUID:CJ]
+        do {
+            retired = try await service.store.update { current in
+                guard try policy.page(device,in:current) == scope, registry.workspace == service.host.directory
+                else { throw ComponentAdapterError.denied }
+                try current.editContext(revision,device:device)
+                let owner = try HostAccount.custodian(in:current)
+                let source: CJ
+                if let old {
+                    guard let prior = current.components.connections[old], prior["generation"] == nil,
+                          prior["method"] == nil, prior["id"]?.uuid == old else { throw Abort(.conflict) }
+                    try current.checkHTTPAccount(prior)
+                    source = prior
+                } else { source = p }
+                let key = try source.identifier("installation")
+                let name = try source.field("name")
+                try HostAccount.validate(name,limit:160)
+                let row = CJ.object(["installation":.id(key),"entry":.string(try source.field("entry")),
+                    "id":.id(id),"origin":.string(try source.field("origin")),"name":.string(name),
+                    "workspace":.id(scope.workspace),"owner":.id(owner),"authorizedBy":.id(device),
+                    "httpGeneration":.id(generation)])
+                try current.checkHTTPAccount(row)
+                guard let package = current.installed?[key.uuidString] else { throw ComponentAdapterError.denied }
+                try package.requireClient(p)
+                try registry.verifyContents(package)
+                if let old { current.retireAccount(old) }
+                current.components.connections[id] = row
+                try vault.stageHTTP(secret,row:row)
+                return old.map { [$0:source] } ?? [:]
+            }
+        } catch {
+            try? vault.remove(generation)
+            throw error
+        }
+        try service.host.deleteComponentSecrets(retired)
+        guard try policy.page(device,in:await service.store.snapshot()) == scope else { throw Abort(.forbidden) }
+        return .object(["connection":.id(id)])
+    }
+
     /// OAuth registration is only reachable from the verified callback. The
     /// public manage route always calls this method without an OAuth secret.
     func registerHostAccount(_ p: CJ, device: UUID, service: AidesService,
