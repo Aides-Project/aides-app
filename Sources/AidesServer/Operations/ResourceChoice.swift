@@ -91,12 +91,16 @@ struct ResourceChoice: Sendable {
             guard let binding = state.bindings?.first(where: { $0.id == id }), binding.kind == .connector,
                   binding.component == installation, binding.entry == entry, binding.area == area,
                   binding.version == input["version"]?.intValue else { throw Abort(.conflict) }
+            if let original = state.components.settings[id]?["connection"]?.uuid {
+                proof.append(try state.connectionLease(original).uuidString)
+            }
             proof.append(try TaskBasis.fingerprint(binding))
         }
         if input["connection"] != nil {
             let key = try input.identifier("connection")
             guard let row = state.components.connections[key], row["installation"]?.uuid == package.installation,
                   row["entry"]?.text == entry else { throw Abort(.forbidden) }
+            proof.append(try state.connectionLease(key).uuidString)
             proof.append(try TaskBasis.fingerprint(row))
         }
         if let projects = input["projects"] {
