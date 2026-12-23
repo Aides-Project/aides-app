@@ -11,7 +11,7 @@ enum OneDriveService: ServiceAdapter {
 
     static let selection: Set<String> = ["folder","id","version"]
     static let routes: [ServiceRoute] = [
-        route("browse",["folder","query"]),
+        route("browse",["folder","query","offset"]),
         route("recent",[],callers:["view","agent","widget"]),
         route("details",selection),
         route("versions",selection),
@@ -112,7 +112,7 @@ struct OneDrive: Sendable {
     }
 
     func result(_ rows: [CJ], version: String = "", status: String? = nil, retry: Int? = nil,
-                directory: String? = nil, digest: String? = nil) -> CJ {
+                directory: String? = nil, digest: String? = nil, next: Int? = nil) -> CJ {
         var fields: [String:CJ] = [
             "status":.string(status ?? (rows.isEmpty ? "empty":"ok")),
             "resource":.string(resource), "asOf":.string(Date.now.ISO8601Format()),
@@ -121,6 +121,7 @@ struct OneDrive: Sendable {
         if let retry { fields["retryAfter"] = .int(retry) }
         if let digest { fields["digest"] = .string(digest) }
         if ["view","widget"].contains(session.request.caller) { fields["summary"] = .array([.object(fields)]) }
+        if let next { fields["next"] = .int(next) }
         fields["items"] = .array(rows)
         return .object(fields)
     }

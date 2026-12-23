@@ -57,7 +57,8 @@ extension OneDrive {
         }
         let name = try Self.leaf(row.field("name"))
         let tenantHost = try Self.tenant(row["webUrl"]?.stringValue)
-        let version = try TaskBasis.fingerprint([scope,owner,id,tag,name,String(size),tenantHost ?? ""])
+        let version = try TaskBasis.fingerprint([scope,owner,id,tag,name,String(size),tenantHost ?? "",
+                                                 folder ? "folder" : "file", contentTag ?? ""])
         return try Item(id:id,parent:owner,name:name,size:size,etag:tag,contentTag:contentTag,
                         tenantHost:tenantHost,modified:Self.validDate(row),
                         directory:folder,version:version)
@@ -90,12 +91,9 @@ extension OneDrive {
             let body = try checked(response)
             guard let rows = body["value"]?.arrayValue, rows.count <= 200 else { throw ComponentAdapterError.limit }
             for row in rows {
-                guard row["remoteItem"] == nil, row["deleted"] == nil, row["package"] == nil,
-                      row["parentReference"]?["driveId"] == .string(drive),
-                      row["parentReference"]?["id"] == .string(directory.id)
-                else { result.partial = true; continue }
-                let entry = try parse(row,parent:directory.id)
-                guard entry.tenantHost == directory.tenantHost else { result.partial = true; continue }
+                try Task.checkCancellation()
+                guard let entry = try? parse(row,parent:directory.id), entry.id != root,
+                      entry.tenantHost == directory.tenantHost else { result.partial = true; continue }
                 if let previous = found[entry.id] {
                     guard previous == entry.version else { throw ComponentAdapterError.conflict }
                     continue
@@ -157,18 +155,27 @@ extension OneDrive {
     }
 
     func browse() async throws -> CJ {
+        let recent = operation == "recent", query = input["query"]?.stringValue ?? ""
+        // Signed older packages have closed schemas. Only issue a continuation
+        // when the operation can both receive and return the page position.
+        let schema = session.request.operation
+        let paged = !recent && schema["input"]?["properties"]?["offset"]?["type"] == .string("integer")
+            && schema["output"]?["properties"]?["next"]?["type"] == .string("integer")
+        guard query.utf8.count <= 256, input["query"] == nil || input["query"]?.stringValue != nil,
+              let offset = (input["offset"] ?? .int(0)).intValue, (0...10000).contains(offset),
+              paged || offset == 0 else { throw ComponentAdapterError.invalid }
         let directory = try await resolve(folder)
         let list = try await list(directory)
-        let query = input["query"]?.stringValue ?? ""
-        guard query.utf8.count <= 256, input["query"] == nil || input["query"]?.stringValue != nil else {
-            throw ComponentAdapterError.invalid
+        let matches = list.rows.filter {
+            query.isEmpty || $0.name.range(of:query, options:[.caseInsensitive,.diacriticInsensitive]) != nil
         }
-        let matches = list.rows.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }
-        let recent = operation == "recent"
         let rows = recent ? matches.sorted { $0.modified > $1.modified } : matches
-        let limit = recent ? 10 : 100
-        return result(rows.prefix(limit).map { $0.row(folder) },version:directory.version,
-                      status:list.partial || (!recent && rows.count > limit) ? "partial" : nil)
+        guard offset <= rows.count else { throw ComponentAdapterError.conflict }
+        let page = rows.dropFirst(offset).prefix(recent ? 10 : 100)
+        let more = !recent && offset + page.count < rows.count
+        return result(page.map { $0.row(folder) }, version:directory.version,
+                      status:list.partial || (more && !paged) ? "partial" : nil,
+                      next:more && paged ? offset + page.count : nil)
     }
 
     func details() async throws -> CJ {

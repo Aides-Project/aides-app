@@ -257,6 +257,11 @@ class Peer(http.server.BaseHTTPRequestHandler):
                            dict(self.entry("Y","F","secret.txt"), parentReference={"id":"F","driveId":"E"})]
             if scenario == "changed":
                 values[0]["eTag"] = '"v2"'
+            if scenario == "paged":
+                if "$skipToken" in self.path:
+                    return self.reply(dict(value=[self.entry("Last","F","résumé.txt")]))
+                values.extend(self.entry(f"K{n}","F",f"{n}.txt") for n in range(98))
+                return self.reply({"value":values, "@odata.nextLink":"https://graph.microsoft.com" + self.path + "&$skipToken=last"})
             result = dict(value=values)
             if scenario == "alternate" and "$skipToken" not in self.path:
                 result["@odata.nextLink"] = "https://graph.microsoft.com" + self.path.replace("/drives/D/items/F/", "/drives('D')/items('F')/") + "&$skipToken=next"
