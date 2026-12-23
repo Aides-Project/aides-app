@@ -53,7 +53,7 @@ extension ComponentClient {
                 operations.subtract(["attach","filelist","fileinspect"])
             }
         }
-        return InboxAccount(binding:binding, account:account.fieldID, label:account.fieldName, operations:operations)
+        return InboxAccount(binding:binding, account:account.fieldID, label:accountLabel(account), operations:operations)
     }
 
     func inboxAccounts(for current: ComponentJSON) -> [InboxAccount] {
@@ -104,7 +104,7 @@ extension ComponentClient {
                     continue
                 }
             }
-            let label = account.fieldName + " · " + String(connector.fieldID.prefix(8))
+            let label = accountLabel(account) + " · " + String(connector.fieldID.prefix(8))
             return InboxAccount(binding:view, account:account.fieldID, label:label,
                                 operations:allowed)
         }

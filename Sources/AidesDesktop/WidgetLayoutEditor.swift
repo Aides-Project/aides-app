@@ -32,7 +32,7 @@ struct WidgetLayoutDraft: Identifiable {
         self.area = area
         self.revision = revision
         self.widgetRevision = layout
-        rows = client.pages("widget").compactMap { widget in
+        rows = client.displayPages("widget").compactMap { widget in
             guard let version = widget["version"]?.intValue else { return nil }
             let settings = widget["widgetLayout"]
             return Row(id: widget.fieldID, version: version, installation: widget.text("installation"),

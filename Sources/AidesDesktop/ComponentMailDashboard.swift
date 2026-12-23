@@ -34,7 +34,7 @@ struct MailWidget {
     @MainActor func account(for connector: ComponentJSON, client: ComponentClient) -> ComponentJSON? {
         guard client.areaEnabled, client.project == nil, connector.text("entry") == provider,
               connector.flag("enabled"), connector.items("projects").isEmpty,
-              let account = client.connections.first(where: {
+              let account = client.availableAccounts.first(where: {
                   $0["id"] == connector["connection"] && $0["entry"] == connector["entry"] &&
                   $0["installation"] == connector["installation"]
               }), ComponentMailProfile.account(account)?.sending == false ||

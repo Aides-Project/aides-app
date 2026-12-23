@@ -70,7 +70,9 @@ final class ComponentClient {
     /// The server independently checks its own clock at each use.
     private func watchExpiry() {
         expiryTask?.cancel()
-        let earliest = bindings.filter { $0.flag("enabled") }.compactMap { $0["expires"]?.intValue }.min()
+        let earliest = bindings.filter { $0.flag("enabled") }.flatMap {
+            [$0["expires"]?.intValue, accountExpiry(for:$0)].compactMap { $0 }
+        }.min()
         guard let earliest else { return }
         let start = epoch
         let delay = min(86_400, Double(earliest) - Date.now.timeIntervalSince1970)
@@ -371,6 +373,7 @@ final class ComponentClient {
             activityChanged()
         }
         if widgetRead { _ = try visibleWidget(matching: original) }
+        else if !bindings.contains(binding) || pagePresentation(binding).needsReview { throw CancellationError() }
         if let mail, action == "page", !mail.accepts(result["page"] ?? .null) {
             throw ComponentPage.Invalid.unsupported
         }
@@ -400,6 +403,7 @@ extension ComponentClient {
             return ComponentPagePresentation(label: names.joined(separator: " · "), needsReview: review,
                 sourceSummary: details.joined(separator: " · "))
         }
+        if let issue = accountIssue(for:page) { return display([issue.label,issue.reason], review:true) }
         guard let id = page["connector"]?.stringValue else {
             return display(review: entry?.strings("requires").contains { $0.hasPrefix("connector:") } == true)
         }
@@ -420,7 +424,8 @@ extension ComponentClient {
             guard let connection = connections.first(where: {
                 $0.fieldID == account && $0["installation"] == connector["installation"] && $0["entry"] == connector["entry"]
             }) else { return display(review: true) }
-            details.append(connection.fieldName)
+            guard accountStatus(account) == .active else { return display(review:true) }
+            details.append(accountLabel(connection))
         }
         if let resource = page["configuration"]?["resource"]?.stringValue {
             guard connector.strings("resources").contains(resource) else { return display(review: true) }
@@ -447,9 +452,23 @@ extension ComponentClient {
     /// Only Area-wide grants are candidates. A page bound to a Project never
     /// appears in an Area menu, even if its connector has wider authority.
     func pages(_ kind: String) -> [ComponentJSON] {
+        pageList(kind, includePlaceholders:false)
+    }
+
+    /// Only the dashboard, layout editor and human navigation may include a
+    /// placeholder. Widget actions, inbox groups and destinations use pages().
+    func displayPages(_ kind: String) -> [ComponentJSON] {
+        pageList(kind, includePlaceholders:true)
+    }
+
+    private func pageList(_ kind: String, includePlaceholders: Bool) -> [ComponentJSON] {
         bindings.filter { item in
-            item.flag("enabled") && item.text("kind") == kind && item.items("projects").isEmpty
-                && !pagePresentation(item).needsReview
+            guard item.text("kind") == kind, item.items("projects").isEmpty else { return false }
+            if item.flag("enabled"), !pagePresentation(item).needsReview { return true }
+            guard includePlaceholders, areaEnabled, item.flag("configuredEnabled"),
+                  let package = installations.first(where: { $0["id"] == item["installation"] }),
+                  package.canJoinArea, isMember(package) else { return false }
+            return accountIssue(for:item) != nil
         }.sorted { a, b in
             let left = a["widgetLayout"]?["order"]?.intValue ?? a["order"]?.intValue ?? Int.max
             let right = b["widgetLayout"]?["order"]?.intValue ?? b["order"]?.intValue ?? Int.max
@@ -484,7 +503,7 @@ extension ComponentClient {
     }
 
     func destinations(_ kind: String = "view") -> [AreaDestination] {
-        let items = pages(kind)
+        let items = displayPages(kind)
         let titles = items.map { item in
             let nickname = item["widgetLayout"]?.text("name").trimmed ?? ""
             return nickname.isEmpty ? entryTitle(item) : nickname
@@ -496,7 +515,7 @@ extension ComponentClient {
             let account = connections.first { $0.fieldID == connector?.text("connection") }
             let data = datasets.first { $0.fieldID == connector?.text("dataset") }
             let source = installations.first { $0.fieldID == item.text("installation") }
-            let suffix = [account?.fieldName, data?.fieldName, item["configuration"]?["resource"]?.stringValue,
+            let suffix = [accountIssue(for:item)?.label ?? account.map(accountLabel), data?.fieldName, item["configuration"]?["resource"]?.stringValue,
                           connector?.fieldName, source?.text("repository")].compactMap { $0 }
                 .first { !$0.isEmpty && $0 != title }
             return suffix.map { title + " · " + $0 } ?? title
