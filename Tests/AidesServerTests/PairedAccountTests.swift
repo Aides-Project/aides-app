@@ -71,6 +71,44 @@ struct PairedAccountTests {
         #expect(files.isEmpty)
     }
 
+    @Test func verifiedOAuthStatusAndCommitCheck() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let f = try await AccountFixture(root)
+        let provider = try OAuthProvider(id:"demo",origin:"https://example.org",declaration:"main",
+            authorize:"https://origin.test/authorize",token:"https://origin.test/token",
+            client:.registered("sample"),scopes:["list","details"]) { _ in throw ComponentAdapterError.denied }
+        let callback = try await OAuthCallback(provider:provider,expiry:.now + .seconds(30))
+        defer { callback.close() }
+        let state = await f.service.store.snapshot()
+        var fields = f.registration
+        fields["method"] = .string("oauth")
+        fields["action"] = .string("connect")
+        fields["revision"] = .int(state.contextRevision ?? 0)
+        let account = try HostAccount(registration:.object(fields),id:UUID(),generation:UUID(),owner:f.owner.id,state:state,oauth:true)
+        let (_,pin) = try await provider.begin(account,callback:callback,transport:ServiceTransport())
+        let secret = try HostAccountSecret(access:"synthetic",oauth:pin)
+        let gateway = OperationGateway(registry:ComponentRegistry(workspace:f.service.host.directory))
+        let payload = CJ.object(fields)
+        try await OAuthCoordinator.$current.withValue(OAuthCoordinator(providers:[provider])) {
+            await #expect(throws:ComponentAdapterError.denied) {
+                try await gateway.registerHostAccount(payload,device:f.remote.id,service:f.service,oauth:secret) { _ in
+                    throw ComponentAdapterError.denied
+                }
+            }
+            #expect(await f.service.store.snapshot().components.connections.isEmpty)
+            let reply = try await gateway.registerHostAccount(payload,device:f.remote.id,service:f.service,oauth:secret)
+            let id = try reply.identifier("connection")
+            let query: [String:CJ] = ["connection":.id(id),"workspaceID":.id(account.workspace)]
+            let status = try await f.manage("accountStatus",query)
+            #expect(status == .object(["status":.string("connected"),"canRotate":.bool(false)]))
+            try await OAuthCoordinator.$current.withValue(OAuthCoordinator(providers:[])) {
+                let disabled = try await f.manage("accountStatus",query)
+                #expect(disabled["status"] == .string("unavailable"))
+            }
+        }
+    }
+
     @Test func hostMustStillBeVerifiedEvenWhenCallerIsPaired() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }

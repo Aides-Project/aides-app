@@ -252,8 +252,9 @@ extension OperationGateway {
         switch action {
         case "oauthProfiles","oauthBegin","oauthPoll","oauthCancel":
             return try await OAuthCoordinator.current.manage(p,gateway:self,device:device,service:service)
-        case "revision": return .object(["workspaceAccounts":.bool(true),"remoteNotifications":.bool(true),"backgroundUpdates":.bool(true),"revision":.int(state.contextRevision ?? 0),
-                                         "widgetRevision":.int(state.components.widgetRevision ?? 0)])
+        case "revision":
+            return .object(["workspaceAccounts":.bool(true),"remoteNotifications":.bool(true),"backgroundUpdates":.bool(true),
+                            "revision":.int(state.contextRevision ?? 0),"widgetRevision":.int(state.components.widgetRevision ?? 0)])
         case "updates":
             guard p["workspaceID"] == nil || p["workspaceID"]?.uuid == principal.workspace,
                   !(p["fresh"] == .bool(true) && p["cachedOnly"] == .bool(true)) else { throw Abort(.conflict) }
@@ -314,6 +315,9 @@ extension OperationGateway {
         guard let revision = p["revision"]?.intValue, revision == state.contextRevision else { throw Abort(.conflict) }
         if ["connect","rotateAccount","disconnect"].contains(action),
            let workspace = p["workspaceID"], workspace.uuid != principal.workspace { throw Abort(.conflict) }
+        if action == "disconnect" {
+            try p.fields("action revision workspaceID connection hostCapabilities","disconnect")
+        }
         if action == "disconnect", let id = p["connection"]?.uuid,
            let row = state.components.connections[id], row["method"] == .string("oauth") {
             let account = try HostAccount.decode(row)
@@ -323,10 +327,17 @@ extension OperationGateway {
         if action == "accountStatus" {
             try p.fields("action revision workspaceID connection hostCapabilities","accountStatus")
             guard p["workspaceID"]?.uuid == principal.workspace else { throw Abort(.conflict) }
+            let id = try p.identifier("connection")
+            let provider: OAuthProvider?
+            if let row = state.components.connections[id], row["method"] == .string("oauth") {
+                let account = try HostAccount.decode(row)
+                provider = await OAuthCoordinator.current.profile(origin:account.origin,declaration:account.declaration)
+            } else { provider = nil }
             return try await service.store.inspect { current,_ in
-                guard try policy.page(device,in:current) == principal, current.contextRevision == revision
+                guard try policy.page(device,in:current) == principal, current.contextRevision == revision,
+                      current.components.connections[id] == state.components.connections[id]
                 else { throw Abort(.conflict) }
-                return try current.accountStatus(p.identifier("connection"),host:service.host,device:device)
+                return try current.accountStatus(id,host:service.host,device:device,provider:provider)
             }
         }
         if action == "rotateAccount" || action == "connect" {
