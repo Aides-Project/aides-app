@@ -187,6 +187,10 @@ struct AreaDashboard: View {
                 Text(verbatim:title).desktopUIFont(.title3,weight:.semibold)
                 AccountAccessNotice(workspace:workspace,issue:issue)
             }
+        } else if client.noteSource(for: item) != nil {
+            ComponentNotesPanel(workspace: workspace, client: client, binding: item, alias: title)
+                .environment(\.selectionSource, item)
+                .id(client.epoch.uuidString + item.fieldID)
         } else if client.contactSource(for: item) != nil {
             ComponentContactsPanel(workspace: workspace, client: client, binding: item, alias: title)
         } else if client.usesAppleWeather(item) {

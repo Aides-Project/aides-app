@@ -42,6 +42,7 @@ struct SelectionHandoff {
     var current: Bool {
         connected() && epoch == client.epoch &&
             (source == nil || source.flatMap { client.selectionConnector(for:$0) } != nil)
+            && (target.destination != .notes || source.map { client.selectionCanSaveNote(from: $0) } ?? true)
             && client.selectionTargets(target.destination).contains(target)
     }
 
@@ -56,6 +57,11 @@ struct SelectionHandoff {
         let action: String
         let operation: String
         switch target.destination {
+        case .notes:
+            guard page.items("actions").contains(where: {
+                $0.fieldID == "create" && $0.text("operation") == "create" && $0["input"] == ComponentNoteAction.create.template
+            }) else { throw ComponentPage.Invalid.upgrade }
+            return
         case .dictionary: (action,operation) = ("lookup","lookup")
         case .flashcards: (action,operation) = ("selection-save","save")
         case .translator: return // ComponentTranslationPanel validates the complete page and available engines.

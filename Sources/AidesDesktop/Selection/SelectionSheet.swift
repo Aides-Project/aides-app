@@ -16,6 +16,7 @@ struct SelectionSheet: View {
         if let destination { return destination }
         switch request.command {
         case .card: return .flashcards
+        case .note: return .notes
         case .translate: return .translator
         case .lookup,.ask: return nil
         }
@@ -42,6 +43,10 @@ struct SelectionSheet: View {
                                 connected:{ request.allowed })
                             Text(verbatim:label(selected)).desktopUIFont(.callout).foregroundStyle(.secondary)
                             switch selected.destination {
+                            case .notes:
+                                ComponentNotesPanel(workspace: context.workspace, client: client, binding: selected.page,
+                                    alias: client.entryTitle(selected.page), copy: (handoff, request.excerpt))
+                                    .environment(\.selectionContext, nil)
                             case .translator:
                                 ComponentTranslationPanel(workspace:context.workspace,client:client,binding:selected.page,
                                     alias:client.entryTitle(selected.page),selectedText:request.excerpt.text,selectionSource:request.source)
