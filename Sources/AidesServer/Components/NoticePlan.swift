@@ -15,6 +15,8 @@ struct NoticePlan: Codable, Sendable {
     let time:String
     let preview:Bool
     var since:Int
+    // This is only the receiver's most recent OS status, never an authority.
+    var permission:String?
     var revision:Int?
     var next:Int?
     var items:[Item] = []
@@ -43,6 +45,7 @@ struct NoticePlan: Codable, Sendable {
 
     mutating func reset(at now:Date) {
         since = Int(now.timeIntervalSince1970)
+        permission = nil
         revision = nil
         next = nil
         items.removeAll()
@@ -161,15 +164,40 @@ extension ServerState {
         try requirePairedDevice(device)
         guard p["workspace"]?.uuid == workspaceID else { throw Abort(.conflict) }
         let action = try p.field("action")
+        let permission = p["permission"]?.stringValue
+        if action == "noticePermission" || p["permission"] != nil {
+            guard let permission, ["authorized","denied","notDetermined","unavailable"].contains(permission)
+            else { throw Abort(.badRequest) }
+        }
+        var subscribed = false
+        var permissionChanged = false
         var items = [CJ]()
         var active = [CJ]()
-        for (id,raw) in components.rules where raw["device"]?.uuid == device && raw["notification"] != nil {
-            guard var rule = try? automation(raw), var plan = rule.notification, rule.enabled, componentsEnabled(rule.area) else { continue }
+        for (id,raw) in components.rules where (raw["recipient"]?.uuid ?? raw["device"]?.uuid) == device && raw["notification"] != nil {
+            guard var rule = try? automation(raw), var plan = rule.notification, rule.notificationDevice == device,
+                  (try? rule.validate(self)) != nil else { continue }
+            subscribed = true
+            // Only the receiving device may report its own OS state. Never
+            // claim a pending notice while permission is still unavailable.
+            if permission != nil && plan.permission != permission {
+                if action == "noticePermission" {
+                    plan.permission = permission
+                    rule.notification = plan
+                    components.rules[id] = try .encoding(rule)
+                    automationChanged()
+                } else { permissionChanged = true }
+            }
+            if action == "noticePermission" { continue }
+            let canClaim = permission == "authorized" || (permission == nil && device == rule.device)
             var changed = false
             for i in plan.items.indices {
                 let item = plan.items[i]
                 guard ["offline","claimed","delivered","denied","failed"].contains(item.status),
                       let row = try? plan.current(item,state:self,rule:rule,now:now) else { continue }
+                if action == "notices", p["confirm"]?.uuid == item.id, canClaim,
+                   item.status == "claimed", now - item.due < 3600 {
+                    return .object(["confirmed":.bool(true)])
+                }
                 active.append(.id(item.id))
                 if action == "openNotice" && p["event"]?.uuid == item.id {
                     guard item.status == "delivered" || item.status == "claimed" else { throw Abort(.gone) }
@@ -190,7 +218,8 @@ extension ServerState {
                     plan.items[i].status = status
                     changed = true
                 }
-                if action == "notices", item.status == "offline", now-item.due < 3600, items.count < 16 {
+                if action == "notices", canClaim, p["confirm"] == nil,
+                   item.status == "offline", now-item.due < 3600, items.count < 16 {
                     let title = plan.preview ? String((row[plan.descriptor["titleField"]?.text ?? ""]?.text ?? "").prefix(140)) : ""
                     items.append(.object(["event":.id(item.id),"title":.string(title)]))
                     plan.items[i].status = "claimed"
@@ -204,7 +233,7 @@ extension ServerState {
             }
         }
         if action == "openNotice" { throw Abort(.gone) }
-        let subscribed = components.rules.values.contains { $0["device"]?.uuid == device && $0["notification"] != nil }
-        return .object(["items":.array(items),"active":.array(active),"subscribed":.bool(subscribed)])
+        return .object(["items":.array(items),"active":.array(active),"subscribed":.bool(subscribed),
+                        "permissionChanged":.bool(permissionChanged)])
     }
 }

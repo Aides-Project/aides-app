@@ -91,7 +91,14 @@ struct ScheduledComponentTests {
         p["target"] = .id(f.device.id)
         p["time"] = .string("09:00")
         p["notice"] = .string("due")
-        #expect(throws:(any Error).self) { try state.editAutomation(.object(p),device:f.peer.id) }
+        var invalid = p
+        invalid["target"] = .id(UUID())
+        #expect(throws:(any Error).self) { try state.editAutomation(.object(invalid),device:f.peer.id) }
+        var remote = state
+        try remote.editAutomation(.object(p),device:f.peer.id)
+        let remoteID = try #require(remote.components.rules.keys.first)
+        let remoteRule = try remote.automation(#require(remote.components.rules[remoteID]))
+        #expect(remoteRule.device == f.peer.id && remoteRule.notificationDevice == f.device.id)
         try state.editAutomation(.object(p),device:f.device.id)
         #expect(throws:(any Error).self) { try state.editAutomation(.object(p),device:f.device.id) }
         let id = try #require(state.components.rules.keys.first)
