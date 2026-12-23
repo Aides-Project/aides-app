@@ -3,8 +3,16 @@ import { base, compare, feed, metadata, requireValid, verifyPair, version } from
 import { github } from './bridge.mjs'
 import { read } from './downloads.mjs'
 
+// A valid but stale GitHub latest must not reset the first production build.
+// Check again in the delivery job, after packaging and notarization.
+export function checkPredecessor(v,old) {
+  if (v==='0.8.1') requireValid(!old.bridge && old.version==='0.8.0' && old.build===17,
+    'Expected the signed 0.8.0 (17) GitHub predecessor')
+}
+
 export async function nextBuild(tag,run,old,request=fetch,key) {
   const v=version(tag)
+  checkPredecessor(v,old)
   requireValid(Number.isSafeInteger(run) && run>0 && compare(v,'0.5.0')>0
     && compare(v,old.version)>0 && old.build>=9,'Use a higher stable version and trusted build number')
   let highest=old.build

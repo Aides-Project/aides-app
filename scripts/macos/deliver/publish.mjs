@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { bundle, metadata, feed, verifyPair, publicKey, compare, requireValid, repository, sha } from './artifacts.mjs'
 import { downloads } from './downloads.mjs'
 import { github } from './bridge.mjs'
+import { checkPredecessor } from './plan.mjs'
 
 function checkAdvance(m,prior) {
   requireValid(compare(m.version,prior.version)>0 && m.build>prior.build,'Both version and Sparkle build must increase')
@@ -24,7 +25,10 @@ function checkLegacy(legacy,input) {
   if (legacy.version===input.m.version) {
     requireValid(legacy.bridge && legacy.tag===input.tag && legacy.digest===input.m.sha256
       && legacy.xml.equals(input.xml),'An incompatible GitHub release already exists')
-  } else checkAdvance(input.m,legacy)
+  } else {
+    checkPredecessor(input.m.version,legacy)
+    checkAdvance(input.m,legacy)
+  }
 }
 
 // The workflow verifies the tag and Developer ID, notarization, stapling, and

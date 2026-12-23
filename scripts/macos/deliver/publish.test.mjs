@@ -45,8 +45,7 @@ const account='0'.repeat(32)
 const origin='https://'+account+'.r2.cloudflarestorage.com/aides-downloads/macos/'
 const json=(x,status=200)=>Response.json(x,{status})
 
-function environment(t,githubOnly=false) {
-  const old=githubOnly?fixture(t,'0.7.4',16,true):fixture(t,'0.5.0',9,true)
+function environment(t,githubOnly=false,old=githubOnly?fixture(t,'0.7.4',16,true):fixture(t,'0.5.0',9,true)) {
   const assets=new Map()
   function asset(name,bytes) {
     const id=assets.size+1
@@ -316,5 +315,37 @@ test('0.7.4 (16) updates from GitHub alone, retries preserve signed assets',asyn
     assert.deepEqual(state.writes,['GitHub latest'])
     assert.ok(state.requests.every(url=>['github.com','api.github.com','uploads.github.com',
       'release-assets.githubusercontent.com'].includes(new URL(url).hostname)))
+  }
+})
+
+test('0.8.1 requires the signed 0.8.0 (17) predecessor in planning and at promotion',async t=>{
+  const {nextBuild}=await import('./plan.mjs')
+  const prior={version:'0.8.0',build:17,bridge:false}
+  for (const tag of ['0.8.1','v0.8.1']) {
+    assert.equal(await nextBuild(tag,1,prior),18)
+    assert.equal(await nextBuild(tag,27,prior),27)
+    const {input}=fixture(t,tag,18)
+    for (const [version,build] of [['0.7.4',16],['0.8.0',16],['0.8.0',18]]) {
+      await assert.rejects(nextBuild(tag,18,{version,build,bridge:false}),/0.8.0/)
+      const env=environment(t,false,fixture(t,version,build,true))
+      await assert.rejects(env.run(input),/0.8.0/)
+      assert.deepEqual(env.writes,[])
+      assert.equal(env.draft,null)
+    }
+    await assert.rejects(nextBuild(tag,18,{...prior,bridge:true},async()=>assert.fail('wrong channel')),/0.8.0/)
+    const env=environment(t,false,fixture(t,'0.8.0',17,true))
+    await assert.rejects(env.run(fixture(t,tag,17).input),/increase/)
+    assert.equal((await env.run(input)).bridge,tag)
+    assert.equal((await env.run(input)).changed,false)
+    const legacy=structuredClone(env.live)
+    assert.equal(legacy.tag_name,tag)
+    assert.deepEqual(legacy.assets.map(a=>a.name),['Aides-0.8.1-arm64.dmg','appcast.xml','SHA256SUMS.txt'])
+    assert.equal(legacy.assets[0].digest,'sha256:'+input.m.sha256)
+    const next=fixture(t,'0.8.2',19).input
+    assert.equal((await env.run(next)).bridge,tag)
+    assert.deepEqual(env.live,legacy)
+    assert.deepEqual(env.saved.at(-1).map(x=>x.bytes),[input.xml,input.record])
+    assert.equal(env.writes.filter(x=>x==='GitHub latest').length,1)
+    await assert.rejects(env.run(input),/increase/)
   }
 })
