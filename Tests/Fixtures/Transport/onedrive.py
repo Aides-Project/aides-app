@@ -237,6 +237,13 @@ class Peer(http.server.BaseHTTPRequestHandler):
                                    expirationDateTime=self.expires))
         assert key in self.files
         current = dict(self.files[key]) if scenario.startswith("copy") else self.files[key]
+        def preview_fixture(row):
+            if row["id"] == "T" and scenario == "previewOversize":
+                return dict(row, size=131073)
+            if row["id"] == "T" and scenario == "previewUnsupported":
+                return dict(row, name="opaque.bin")
+            return row
+        current = preview_fixture(current)
         if self.business():
             current["webUrl"] = "https://school-my.sharepoint.com/selected"
             if scenario == "copyFolderChanged" and key == "S":
@@ -249,6 +256,8 @@ class Peer(http.server.BaseHTTPRequestHandler):
             if scenario == "root":
                 return self.reply(dict(current, root={}))
             if "downloadUrl" in urllib.parse.unquote(url.query):
+                if scenario.startswith("preview"):
+                    pathlib.Path("unexpected-ticket").touch()
                 host = "spoof.invalid" if scenario == "spoof" else "storage.files.1drv.com"
                 if self.business():
                     host = "school-my.sharepoint.com"
@@ -276,7 +285,7 @@ class Peer(http.server.BaseHTTPRequestHandler):
                 return self.reply(dict(current,cTag='"c2"' if scenario in ["removed","badnext"] else '"c1"'))
             return self.reply(current)
         if path[-1] == "children" and self.command == "GET":
-            values = [dict(row) for row in self.files.values() if row["parentReference"]["id"] == key]
+            values = [preview_fixture(dict(row)) for row in self.files.values() if row["parentReference"]["id"] == key]
             if self.headers.get("If-None-Match") == '"c1"':
                 return self.reply(None,304)
             if scenario == "removed":

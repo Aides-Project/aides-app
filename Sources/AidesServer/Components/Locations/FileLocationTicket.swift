@@ -59,6 +59,12 @@ struct ResolvedLocationItem: Equatable, Sendable {
                       row["path"]?.stringValue?.utf8.elementsEqual((folder.isEmpty ? token : folder + "/" + token).utf8) == true
                 else { throw ComponentAdapterError.invalid }
             }
+            if provider == .onedrive {
+                guard type != "package" else { throw ComponentAdapterError.invalid }
+                if !(0...FileCopyPlan.maximumBytes).contains(size ?? -1) { actions.remove(.read) }
+                let limit = min(FilePreviewSupport.maximumBytes(for:name) ?? -1, OneDrive.byteLimit)
+                if size == nil || (size ?? 0) > limit { actions.remove(.preview) }
+            }
             if provider == .googledrive {
                 guard type != "package" else { throw ComponentAdapterError.invalid }
                 if row["downloadable"] != .bool(true) || size == nil {
