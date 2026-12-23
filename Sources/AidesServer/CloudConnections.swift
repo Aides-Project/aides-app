@@ -7,6 +7,44 @@ import Vapor
 struct CloudKeyRequest: Decodable {
     let apiKey: String
     let replace: Bool?
+    var expectedID: UUID? = nil
+    var expectedRevision: Int? = nil
+}
+
+/// A change to an unrelated preference must not invalidate a credential form.
+/// Existing clients do not send the pair, and still get commit-time validation.
+struct CloudExpectation: Sendable {
+    let id: UUID?
+    let revision: Int?
+
+    init(id: UUID? = nil, revision: Int? = nil) throws {
+        guard (id == nil && revision == nil) || (id != nil && (revision ?? -1) >= 0) else {
+            throw Abort(.badRequest)
+        }
+        self.id = id
+        self.revision = revision
+    }
+
+    init(_ request: Request) throws {
+        let items = URLComponents(string: request.url.string)?.queryItems ?? []
+        let ids = items.filter { $0.name == "expectedID" }
+        let revisions = items.filter { $0.name == "expectedRevision" }
+        if ids.isEmpty && revisions.isEmpty {
+            try self.init()
+        } else {
+            guard ids.count == 1, revisions.count == 1,
+                  let id = ids[0].value.flatMap(UUID.init(uuidString:)),
+                  let revision = revisions[0].value.flatMap(Int.init) else { throw Abort(.badRequest) }
+            try self.init(id: id, revision: revision)
+        }
+    }
+
+    func validate(_ connection: CloudConnection?) throws {
+        guard let id else { return }
+        guard let connection, connection.id == id, (connection.credentialRevision ?? 0) == revision else {
+            throw Abort(.conflict, reason: "The connection changed. Refresh the list and try again.")
+        }
+    }
 }
 
 extension AidesService {
@@ -21,14 +59,15 @@ extension AidesService {
         let before = await store.snapshot()
         try before.requirePairedDevice(deviceID)
         let existing = before.app.cloudConnections?.first { $0.method == method }
+        try CloudExpectation(id: input.expectedID, revision: input.expectedRevision).validate(existing)
         guard (existing != nil) == (input.replace == true) else {
             throw Abort(.conflict, reason: "The connection changed. Refresh the list and try again.")
         }
         let catalog = try await discover(method, key: key)
         let id = existing?.id ?? UUID()
         let credentialID = UUID()
-        try host.saveAPIKey(key, for: credentialID)
         do {
+            try host.saveAPIKey(key, for: credentialID)
             let (app, retired) = try await store.update { state in
                 try state.requirePairedDevice(deviceID)
                 var connections = state.app.cloudConnections ?? []
@@ -57,10 +96,11 @@ extension AidesService {
         }
     }
 
-    func enableCloudConnection(_ id: UUID, deviceID: UUID) async throws -> AppState {
+    func enableCloudConnection(_ id: UUID, deviceID: UUID, expected: CloudExpectation? = nil) async throws -> AppState {
         let before = await store.snapshot()
         try before.requirePairedDevice(deviceID)
         guard let connection = before.app.cloudConnections?.first(where: { $0.id == id }) else { throw Abort(.notFound) }
+        try expected?.validate(connection)
         let method = connection.method
         let keys = before.keyFiles(for: connection)
         let refreshed: [CloudModel]?
@@ -99,13 +139,19 @@ extension AidesService {
         }
     }
 
-    func removeCloudConnection(_ id: UUID, deviceID: UUID) async throws -> AppState {
-        if await store.snapshot().app.cloudConnections?.contains(where: { $0.id == id && $0.method == .chatGPTSubscription }) == true {
-            return try await chatGPT.disconnect(expectedID: id, deviceID: deviceID).state
+    func removeCloudConnection(_ id: UUID, deviceID: UUID, expected: CloudExpectation? = nil) async throws -> AppState {
+        let before = await store.snapshot()
+        try before.requirePairedDevice(deviceID)
+        guard let existing = before.app.cloudConnections?.first(where: { $0.id == id }) else { throw Abort(.notFound) }
+        try expected?.validate(existing)
+        if existing.method == .chatGPTSubscription {
+            let version = try CloudExpectation(id: id, revision: existing.credentialRevision ?? 0)
+            return try await chatGPT.disconnect(expectedID: id, deviceID: deviceID, expected: version).state
         }
         let (app, retired) = try await store.update { state in
             try state.requirePairedDevice(deviceID)
             guard let connection = state.app.cloudConnections?.first(where: { $0.id == id }) else { throw Abort(.notFound) }
+            guard existing.credentialRevision == connection.credentialRevision else { throw Abort(.conflict) }
             let retired = state.keyFiles(for: connection).all
             state.app.cloudConnections?.removeAll { $0.id == id }
             state.app.models.removeAll { $0.connectionID == id }
@@ -176,11 +222,11 @@ func registerCloudConnectionRoutes(_ api: any RoutesBuilder, service: AidesServi
     connection.post("enable") { request in
         let device = try await service.authenticatedDevice(request)
         guard let id = request.parameters.get("connection", as: UUID.self) else { throw Abort(.badRequest) }
-        return try await json(service.enableCloudConnection(id, deviceID: device))
+        return try await json(service.enableCloudConnection(id, deviceID: device, expected: CloudExpectation(request)))
     }
     connection.delete { request in
         let device = try await service.authenticatedDevice(request)
         guard let id = request.parameters.get("connection", as: UUID.self) else { throw Abort(.badRequest) }
-        return try await json(service.removeCloudConnection(id, deviceID: device))
+        return try await json(service.removeCloudConnection(id, deviceID: device, expected: CloudExpectation(request)))
     }
 }

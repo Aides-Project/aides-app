@@ -135,7 +135,7 @@ struct Host: Sendable {
     func apiKey(for id: UUID) throws -> String {
         let file = directory.appending(path: "credentials/\(id.uuidString)")
         guard let key = try? String(contentsOf: file, encoding: .utf8), !key.isEmpty else {
-            throw StorageError("Model credential is unavailable. Configure the provider on the host.")
+            throw StorageError("Add cloud connections in Cloud Models.")
         }
         return key
     }
