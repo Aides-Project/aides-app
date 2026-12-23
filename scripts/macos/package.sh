@@ -6,7 +6,7 @@ repo="$(cd "$script_dir/../.." && pwd -P)"
 cd "$repo"
 
 version="${1:-}"
-build_number="${2:-1}"
+build_number="${2:-18}"
 output_dir="${AIDES_DIST_DIR:-$repo/dist}"
 swiftpm_dir="${AIDES_PACKAGE_SWIFTPM_DIR:-$repo/.build}"
 identity="${AIDES_CODESIGN_IDENTITY:--}"
@@ -18,6 +18,13 @@ if [[ -n "$version" && ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || ! "$build_num
     printf 'Usage: package.sh [major.minor.patch] [positive build number]\n' >&2
     exit 64
 fi
+check_build() {
+    if [[ "$1" == 0.8.1 && "$build_number" -le 17 ]]; then
+        printf 'Aides 0.8.1 requires a build newer than 0.8.0 (17).\n' >&2
+        exit 64
+    fi
+}
+check_build "$version"
 case "$notarize" in
     0) ;;
     1)
@@ -70,6 +77,7 @@ if [[ ! "$compiled_version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*
     exit 1
 fi
 version="$compiled_version"
+check_build "$version"
 app="$stage/image/Aides.app"
 contents="$app/Contents"
 mkdir -p "$contents/MacOS" "$contents/Helpers" "$contents/Resources" "$contents/Frameworks"
