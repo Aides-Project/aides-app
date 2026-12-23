@@ -358,6 +358,21 @@ struct ComponentPanel: View {
                     data.values.allSatisfy({ ComponentPage.rows($0).isEmpty }) {
                     Text(page.emptyMessage ?? L10n.text("No results")).foregroundStyle(.secondary)
                 }
+                if let storage = client.storageContext(binding) {
+                    let folders = client.storageFolders(storage,page:page,binding:binding,fields:form.fields,data:data)
+                    ComponentStorageToolbar(storage:storage,folders:folders) { path in
+                        guard let folders, !busy, waiting == nil, !uncertain, work == nil,
+                              client.storageContext(binding) == storage,
+                              client.storageFolders(storage,page:page,binding:binding,fields:form.fields,data:data) == folders,
+                              let next = folders.moving(to:path,fields:form.fields) else { return }
+                        stopReading()
+                        form.fields = next
+                        data[folders.source] = nil
+                        offers[folders.source] = nil
+                        fileReceipt = nil
+                        launch { await refresh() }
+                    }.disabled(busy || waiting != nil || uncertain)
+                }
                 ComponentRenderer(page: page, data: displayData, state: Binding(get:{form.fields},set:updateFields),
                                   result: form.actionID == "thread" ? inbox?.labeled(form.result) ?? form.result : form.result,
                                   resultAction: form.actionID, fileReceipt:fileReceipt, perform: perform, navigate: open, binding: binding,
@@ -534,6 +549,18 @@ struct ComponentPanel: View {
             contentPreview = nil
             clearReceived()
             if fields["incoming"] != nil { fields = fields.updating("incoming",.string("")) }
+        }
+        if let page, let storage = client.storageContext(binding),
+           let folders = client.storageFolders(storage,page:page,binding:binding,fields:previous,data:data),
+           fields[folders.field] != previous[folders.field] || folders.offset.map({ fields[$0] != previous[$0] }) == true {
+            // A typed directory change must not leave the previous directory's
+            // rows available to actions while waiting for Return or reload.
+            data[folders.source] = nil
+            offers[folders.source] = nil
+            fileReceipt = nil
+            if fields[folders.field] != previous[folders.field] {
+                fields = folders.resetSelection(in:fields)
+            }
         }
         form.fields = fields
         guard let page, let fileSources else { return }
