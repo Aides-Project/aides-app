@@ -59,7 +59,7 @@ struct ComponentSignInPresentationTests {
             "manifest":.object(["id":.string("demo"),
             "name":.string("Workspace"),"version":.string("1.0.0")]),"connectors":.object(["atlas":connector])])
         let profile = ComponentJSON.object(["id":entry["id"]!,"origin":entry["origin"]!,"declaration":entry["id"]!,
-            "standard":.bool(true),"profileEpoch":.number(1),"semanticDigest":.string("fixture"),
+            "standard":.bool(true),"externalScopes":.array([.string("items.read")]),"profileEpoch":.number(1),"semanticDigest":.string("fixture"),
             "issuer":.string("https://login.example"),"authorizationURL":.string("https://login.example/authorize"),
             "callbackPath":.string("/oauth/atlas"),"scopes":.array([.string("read")]),
             "name":.string("Atlas"),"nameZh":.string("图册")])

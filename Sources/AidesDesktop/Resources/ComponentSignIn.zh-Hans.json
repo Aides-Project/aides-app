@@ -27,5 +27,6 @@
   "This sign-in service was withdrawn. Check for component updates.": "此登录服务已撤回。请检查组件更新。",
   "Update Aides on the workspace host to use this sign-in service.": "请先更新工作区主机上的 Aides，再使用此登录服务。",
   "The host could not refresh the service list. The last verified list is still valid.": "主机未能刷新服务列表。上次验证的列表仍然有效。",
-  "The host rejected a service update. The last verified list is still valid.": "主机已拒绝本次服务配置更新。上次验证的列表仍然有效。"
+  "The host rejected a service update. The last verified list is still valid.": "主机已拒绝本次服务配置更新。上次验证的列表仍然有效。",
+  "Service permission": "服务请求的权限"
 }

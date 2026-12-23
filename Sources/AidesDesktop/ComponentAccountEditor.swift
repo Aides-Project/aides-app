@@ -421,6 +421,11 @@ struct ComponentAccountEditor: View {
                     Text(verbatim:ComponentAccountAccess.title(profile,language:DesktopLocalization.shared.language))
                         .desktopUIFont(.headline)
                 }
+                if standard, let external = ComponentAccountAccess.externalScope(profile) {
+                    LabeledContent(L10n.text("Service permission")) {
+                        Text(verbatim:external).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
+                    }.desktopUIFont(.callout)
+                }
                 if standard, let notice = access?.refreshNotice {
                     Text(notice).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
                         .fixedSize(horizontal:false,vertical:true)
