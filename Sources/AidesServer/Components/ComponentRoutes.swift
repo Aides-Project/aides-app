@@ -259,6 +259,8 @@ extension OperationGateway {
         let state = await service.store.snapshot()
         let principal = try policy.page(device,in:state)
         switch action {
+        case "appleSelect", "applePoll", "appleCancel", "appleGrants":
+            return try await appleSelection(p, device: device, service: service)
         case "oauthProfiles","oauthBegin","oauthPoll","oauthCancel":
             return try await OAuthCoordinator.current.manage(p,gateway:self,device:device,service:service)
         case "accounts":
@@ -360,6 +362,16 @@ extension OperationGateway {
                 p["connection"]?.uuid.flatMap { state.components.connections[$0] }?["generation"] == nil
             if legacy { return try await registerHTTPAccount(p,device:device,service:service,scope:principal,revision:revision) }
             return try await registerHostAccount(p,device:device,service:service)
+        }
+        if action == "bind", let ticket = p["binding"]?["appleTicket"]?.uuid {
+            guard let choice = state.context.appleChoices[ticket], choice.invocation.origin == device,
+                  choice.result?.value != nil else { throw Abort(.forbidden) }
+            try choice.check(state)
+            let devices = await AppleBroker.shared.devices(in: service.store)
+            guard let target = devices.first(where: { $0.device == choice.invocation.target }),
+                  (try? target.capabilities.permit(choice.invocation)) != nil else {
+                throw Abort(.conflict, reason: "Device unavailable. Check access and reconnect.")
+            }
         }
         let source = action == "install" ? try await prepareInstallation(p, service: service, scope: principal,
             state: state, distribution: distribution) : nil
