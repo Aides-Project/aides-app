@@ -35,7 +35,7 @@ struct GoogleDriveChoicePage {
         guard let status = Status(rawValue:page.text("status")),
               let rows = page["items"]?.arrayValue, rows.count <= 100,
               (0...10_000).contains(offset),
-              (status == .partial || (rows.isEmpty == (status != .ok)))
+              status == .partial || (status == .ok ? !rows.isEmpty : rows.isEmpty)
         else { throw ServerError.invalidResponse }
         let choices = try rows.map(GoogleDriveChoice.init)
         guard Set(choices.map(\.id)).count == rows.count else { throw ServerError.invalidResponse }
@@ -86,7 +86,7 @@ struct GoogleDriveChoiceScope: Equatable {
     func current(_ client: ComponentClient) -> Bool {
         guard client.epoch == epoch, client.revision == revision, client.catalog?["workspaceID"] == workspace,
               client.area == area, client.areaEnabled, client.project == nil,
-              let item = client.members.first(where:{ $0.fieldID == installation }),
+              let item = client.members.first(where:{ $0.fieldID == installation }), !item.flag("invalid"),
               ComponentStorageProfile.binding(entry:"googledrive",choices:ComponentAccountDraft.declarations(
                   item["connectors"]?["googledrive"])) == .googledrive,
               let account = client.availableAccounts.first(where:{ $0.fieldID == connection }),
@@ -99,10 +99,7 @@ struct GoogleDriveChoiceScope: Equatable {
 
     static func availability(_ access: ComponentAccountAccess) -> Availability {
         let choice = ComponentJSON.object(["id":.string("googledrive"),"origin":.string(ComponentStorageProfile.googledrive.origin)])
-        guard access.pairedCallbacks, access.availability == "available",
-              let profile = access.profile(entry:"googledrive",choice:choice,standard:false),
-              profile.fieldID == "googledrive", profile.text("drivePurpose") == "googledrive",
-              profile.strings("scopes").contains("drive.list") else { return .unavailable }
+        guard let profile = access.profile(entry:"googledrive",choice:choice,standard:false) else { return .unavailable }
         return profile.flag("pickerEnabled") ? .picker : .authorizedOnly
     }
 
@@ -136,6 +133,7 @@ struct GoogleDriveChoiceScope: Equatable {
         defer { listener.close() }
         var input = fields
         input["port"] = .number(Double(listener.port))
+        try check()
         let start = try await Task {
             try session.check()
             return try await session.begin(input)
