@@ -57,13 +57,34 @@ struct AccountRecovery: Codable, Sendable {
         guard let source = state.components.connections[connection],
               source["id"]?.uuid == connection,
               let installation = source["installation"]?.uuid else { throw ComponentAdapterError.denied }
-        row = source
+        if [DriveUse.view,DriveUse.agent].contains(source["declaration"]?.stringValue),
+           var fields = source.objectValue {
+            // The retained workspace identity already has a non-reversible
+            // proof. A disconnected Drive grant must not keep a raw subject.
+            fields["subject"] = .string(Self.detached)
+            row = try .encoding(HostAccount.decode(.object(fields)))
+        } else {
+            row = source
+        }
         installationGeneration = state.installed?[installation.uuidString]?.generation
         choices = try (state.bindings ?? []).compactMap { binding in
             guard binding.kind == .connector, binding.component == installation.uuidString,
                   state.components.settings[binding.id]?["connection"]?.uuid == connection else { return nil }
             return try Choice(binding,state:state)
         }
+    }
+
+    private static let detached = "[detached]"
+
+    static func sameSubject(_ prior: HostAccount, _ account: HostAccount, proof: CJ?) -> Bool {
+        guard [DriveUse.view,DriveUse.agent].contains(prior.declaration), prior.subject == detached else {
+            return account.subject.utf8.elementsEqual(prior.subject.utf8)
+        }
+        let namespace = OAuthIdentityNamespace(provider:"Google",domain:"google")
+        guard let proof, namespace.contains(proof), account.workspace == prior.workspace,
+              let fresh = try? namespace.proof(subject:account.subject,workspace:account.workspace)
+        else { return false }
+        return fresh == proof
     }
 
     init(from value: CJ) throws {

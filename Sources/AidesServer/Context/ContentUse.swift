@@ -15,10 +15,14 @@ enum ContentUse {
             || googleMail(execution["url"]?.stringValue)
     }
 
+    static func isolated(_ execution: CJ, account: CJ? = nil) -> Bool {
+        DriveUse.matches(execution,account:account) || mail(execution,account:account)
+    }
+
     /// These adapters expose a one-turn, non-persistent result only after
     /// human review. Their source-specific authorization stays separate.
     static func privateTurn(_ execution: CJ) -> Bool {
-        mail(execution) || LogHost.extract(execution)
+        isolated(execution) || LogHost.extract(execution)
     }
 
     private static func googleMail(_ value: String?) -> Bool {
@@ -31,6 +35,9 @@ enum ContentUse {
 
     static func permits(_ op: CJ, account row: CJ?, basis: TaskBasis?, explicit: Bool) -> Bool {
         guard let execution = op["execution"] else { return false }
+        if DriveUse.matches(execution,account:row) {
+            return DriveUse.permits(op,account:row,basis:basis,explicit:explicit)
+        }
         if LogHost.handles(execution) {
             guard explicit, row == nil, LogHost.extract(execution), op["id"] == .string("extract"),
                   op["effects"] == .array([.string("read")]) else { return false }
@@ -68,6 +75,9 @@ enum ContentUse {
 
     static func authorize(_ request: HostRequest, account: HostAccount) throws {
         let row = try CJ.encoding(account)
+        if DriveUse.matches(request.execution,account:row) {
+            return try DriveUse.authorize(request,account:account,row:row)
+        }
         guard mail(request.execution, account: row) else { return }
         if request.caller != "agent" {
             guard account.declaration != "gmailagent",

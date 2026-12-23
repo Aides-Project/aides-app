@@ -32,6 +32,14 @@ struct AppleSourceGrant: Sendable, Equatable {
         label = title
     }
 
+    /// A mixed connector can keep its original file, dataset or service
+    /// grants. The reserved Apple selector is never an option for those
+    /// operations. Older packages may still have a normal resource called apple.
+    static func ordinaryResources(_ settings: CJ) -> [String] {
+        let names = settings["resources"]?.strings ?? []
+        return settings["apple"] == nil ? names : names.filter { $0 != "apple" }
+    }
+
     private static func safe(_ value: String, bytes: Int) -> Bool {
         value.utf8.count <= bytes && !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
             value.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil

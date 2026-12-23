@@ -41,7 +41,14 @@ enum FileSaveHost {
                   row["status"] == .string("dispatching"), row["device"]?.uuid == request.device,
                   row["binding"]?.uuid == request.binding.id, row["generation"]?.uuid == request.binding.generation,
                   row["version"]?.intValue == request.binding.version else { throw ComponentAdapterError.denied }
-            row["fileJournal"] = .object(["scope":.string(scope), "items":.array(items), "proof":proof ?? .null])
+            if request.binding.entry == DriveUse.view {
+                // No Drive operation can reopen a local write. A per-step
+                // status suffices for interruption handling. Never journal a
+                // provider-derived filename, digest or filesystem stamp.
+                row["fileJournal"] = DriveUse.saveJournal(items)
+            } else {
+                row["fileJournal"] = .object(["scope":.string(scope), "items":.array(items), "proof":proof ?? .null])
+            }
             state.components.receipts[request.id] = .object(row)
         }
     }

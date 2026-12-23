@@ -8,10 +8,12 @@ struct MailTurn: Sendable {
     // This flag is set only by the gateway, never decoded from payloads.
     let log: Bool
     let binding: UUID
+    var driveUse: DriveTurn?
     private let gmailAgent: Bool
     var gmailSubmission: UUID?
     let stamp: String
     let expires: Date
+    let deadline = ContinuousClock.now + .seconds(900)
     let installationGeneration: UUID?
     var pending = [UUID:[String:CJ]]()
     var evidence = [UUID:CJ]()
@@ -21,13 +23,14 @@ struct MailTurn: Sendable {
         self.log = log
         self.binding = binding.id
         gmailAgent = binding.entry == "gmailagent"
+        if binding.entry == DriveUse.agent { driveUse = DriveTurn() }
         installationGeneration = state.installed?[binding.component]?.generation
         stamp = try state.actionStamp(request)
         expires = Date.now.addingTimeInterval(900)
     }
 
     func active(_ task: UUID, in state: ServerState) -> Bool {
-        guard expires > Date.now, let pin = state.context.requests[task], let basis = pin.basis,
+        guard expires > Date.now, deadline > .now, let pin = state.context.requests[task], let basis = pin.basis,
               let binding = try? state.activeBinding(binding), let package = state.installed?[binding.component],
               let settings = state.components.settings[binding.id],
               let run = state.runs.first(where: { $0.id == task }),
@@ -55,6 +58,7 @@ struct MailTurn: Sendable {
 
     func permits(_ binding: UUID, operation: String, input: CJ) -> Bool {
         guard !log, self.binding == binding else { return false }
+        if let driveUse { return pending.isEmpty && driveUse.permits(operation,input:input,evidence:evidence) }
         // A model that saw mail may only refer to exact versions from this
         // approved result. No arbitrary strings to another service or dataset.
         if gmailAgent {
@@ -98,6 +102,11 @@ extension ServerState {
         let task = request.taskID
         var turn = try context.mail[task] ?? MailTurn(binding,request:request,state:self,log:log)
         guard turn.log == log, turn.active(task,in:self), turn.binding == binding.id else { throw ComponentAdapterError.denied }
+        if turn.driveUse != nil {
+            guard let payload = pending["payload"], let operation = payload["operation"]?.stringValue,
+                  let input = payload["input"], turn.permits(binding.id,operation:operation,input:input)
+            else { throw ComponentAdapterError.denied }
+        }
         var privateFields = [String:CJ]()
         for field in ["payload","summary","review"] { privateFields[field] = pending.removeValue(forKey:field) }
         turn.pending[id] = privateFields

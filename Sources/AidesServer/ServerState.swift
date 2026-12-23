@@ -90,7 +90,7 @@ struct ServerState: Codable, Sendable {
         let interrupted = interruptedMailApprovals
         for index in runs.indices where interrupted.contains(runs[index].id) {
             transitionRun(at:index,to:.cancelled)
-            runs[index].error = "Private mail review expired. Start a new request."
+            runs[index].error = "Private review expired. Start a new request."
             runs[index].updatedAt = .now
             discardChatAttachments(for:runs[index].id)
         }
