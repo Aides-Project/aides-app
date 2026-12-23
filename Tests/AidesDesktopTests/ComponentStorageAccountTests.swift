@@ -140,4 +140,38 @@ import Testing
             }
         }
     }
+
+    @Test func storageSummariesMatchConsentAndKeepUnknownGrants() throws {
+        let suite = "aides.storage-summary." + UUID().uuidString
+        let prefs = try #require(UserDefaults(suiteName:suite))
+        defer { prefs.removePersistentDomain(forName:suite) }
+        let local = DesktopLocalization(preferences:prefs)
+        DesktopLocalization.$shared.withValue(local) {
+            let agent = GoogleDrivePurpose.agent
+            for entry in Profile.allCases.map(\.rawValue) + [agent.rawValue] {
+                let profile = Profile(rawValue:entry)
+                let method = profile?.method ?? "oauth"
+                let origin = profile?.origin ?? agent.origin
+                let scopes = (profile?.permissions ?? agent.scopes.sorted()) + ["unknown.grant"]
+                let row = ComponentJSON.object(["entry":.string(entry), "method":.string(method),
+                    "declaration":.string(entry), "origin":.string(origin), "scopes":.array(scopes.map(ComponentJSON.string))])
+                let connection = AccountConnectionSummary(id:UUID(), installation:UUID(), component:"Example",
+                    entry:entry, declaration:entry, method:method, name:"Example", scopes:scopes, owner:nil,
+                    paused:false, status:.active, bindings:[])
+                for language in [AppLanguage.english, .simplifiedChinese, .english] {
+                    local.language = language
+                    let labels = scopes.map { profile?.label($0) ?? agent.permissionLabel($0) }
+                    let expected = labels.joined(separator:" · ")
+                    #expect(row.accountDetail.hasSuffix(expected))
+                    #expect(connection.scopeSummary(connection.scopes) == expected)
+                    #expect(connection.scopeSummary([scopes[0]]) == labels[0])
+                    #expect(expected.hasSuffix("unknown.grant"))
+                    let raw = scopes.joined(separator:", ")
+                    for key in ["entry", "declaration", "method", "origin"] {
+                        #expect(row.updating(key, .string("other")).accountDetail.hasSuffix(raw))
+                    }
+                }
+            }
+        }
+    }
 }
