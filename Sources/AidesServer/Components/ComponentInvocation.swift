@@ -477,7 +477,9 @@ struct ComponentInvocation: Sendable {
                 guard bytes.count <= 524288 else { throw ComponentAdapterError.limit }
                 let fields: String
                 if let fileDetails {
-                    guard fileDetails.utf8.count <= 32768 else { throw ComponentAdapterError.limit }
+                    let note = apple && op["execution"]?["profile"]?["id"] == .string("apple.notes")
+                    let limit = note ? AppleHost.noteReviewLimit + 80 : 32768 // newline and SHA-256
+                    guard fileDetails.utf8.count <= limit else { throw ComponentAdapterError.limit }
                     fields = fileDetails
                 } else if bytes.count > 8192, op["execution"]?["adapter"] == .string("storage"),
                    let batch = input["records"]?.arrayValue {

@@ -114,6 +114,10 @@ struct OperationReview {
             // the validated summary. Never translate user-supplied text.
             let localized = notice.components(separatedBy:"\n").map { line -> String in
                 switch line {
+                case "Notes will open on the selected Mac.":
+                    L10n.text("Notes will open on the selected Mac.")
+                case "Changes to Apple Notes may sync to other devices.":
+                    L10n.text("Changes to Apple Notes may sync to other devices.")
                 case "This occurrence only": L10n.text("This occurrence only")
                 case "This occurrence and all following occurrences": L10n.text("This occurrence and all following occurrences")
                 case "Changes may sync to other devices and notify people who share the calendar.":

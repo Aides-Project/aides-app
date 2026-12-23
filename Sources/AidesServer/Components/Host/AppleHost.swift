@@ -179,6 +179,10 @@ struct AppleHost: Sendable {
 
     static func impact(_ route: AppleRoute, input: CJ) -> String? {
         guard route.requiresApproval else { return nil }
+        if route.profile == "apple.notes" {
+            return route.operation == "open" ? "Notes will open on the selected Mac." :
+                "Changes to Apple Notes may sync to other devices."
+        }
         if route.profile == "apple.reminders" {
             let warning = "Apple Reminders handles alerts. Changes may sync to other devices and be visible to anyone sharing the list."
             switch route.operation {
@@ -197,13 +201,23 @@ struct AppleHost: Sendable {
         }
     }
 
+    static let noteReviewLimit = 2 * AppleNoteText.limit + 8192
+
     func review() throws -> String {
         // Show exactly the fields that cross the bridge. A truncated or
         // reformatted value is not a substitute for reviewing the change.
         var fields = invocation.input.objectValue ?? [:]
         fields["resource"] = nil
         let bytes = try JSONEncoder.sortedComponent(.object(fields))
-        guard bytes.count <= 32_000 else { throw ComponentAdapterError.limit }
+        // Include even the most heavily escaped 64 KiB note, plus the
+        // opaque identity, title and revision. Never truncate the review.
+        let limit: Int
+        if route.profile == "apple.notes", ["create", "update", "append"].contains(route.operation) {
+            guard let text = invocation.input["text"]?.stringValue, AppleNoteText.accepts(text)
+            else { throw ComponentAdapterError.invalid }
+            limit = Self.noteReviewLimit
+        } else { limit = 32_000 }
+        guard bytes.count <= limit else { throw ComponentAdapterError.limit }
         return String(decoding:bytes, as:UTF8.self) + "\nSHA-256 " + ComponentAdapterHost.digest(bytes)
     }
 }
