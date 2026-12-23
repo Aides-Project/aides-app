@@ -10,6 +10,8 @@ protocol AppleServiceAdapter: Sendable {
     func status() async -> AppleServiceStatus
     func selectSource(_ request: AppleSourceRequest) async throws -> AppleSourceSelection
     func execute(_ request: AppleServiceRequest) async throws -> ComponentJSON
+    /// Discard transient UI and handles on lock, disconnect or workspace
+    /// switch. A connection may resume with this adapter instance.
     func disconnect()
 }
 
