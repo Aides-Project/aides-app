@@ -15,7 +15,7 @@ private struct AppleHostFixture: Sendable {
     let session = UUID()
     let grant = UUID()
 
-    init(_ root: URL, files: Bool = false, translation: Bool = false) async throws {
+    init(_ root: URL, files: Bool = false, translation: Bool = false, pages: Bool = false) async throws {
         let server = try Host(environment:["AIDES_DATA_DIR":root.path])
         service = try await AidesService(host:server)
         let manifest = #"""
@@ -23,20 +23,21 @@ private struct AppleHostFixture: Sendable {
          "connectors":[{"id":"source","name":"Source","entry":"connector/source.json"}],
          "views":[{"id":"panel","name":"Panel","entry":"views/panel.json","requires":["connector:source"]}]}
         """#
-        let profile = translation ? "apple.translation" : files ? "apple.files" : "apple.calendar"
-        let read = translation ? "translate" : files ? "read" : "list"
+        let profile = pages ? "apple.pages" : translation ? "apple.translation" : files ? "apple.files" : "apple.calendar"
+        let read = pages ? "templates" : translation ? "translate" : files ? "read" : "list"
         let write = translation ? "download" : "create"
         func descriptor(_ operation:String, _ action:String, _ effects:String) -> String {
             #"""
             {"id":"\#(operation)","name":"Example","resources":["apple"],"availability":["view"\#(files || translation ? "" : ",\"agent\"")],
              "execution":{"adapter":"host","capability":"apple","version":1,"profile":{"id":"\#(profile)"},"action":"\#(action)"},
              "effects":[\#(effects)],"input":{"type":"object","additionalProperties":false,
-                "properties":{"name":{"type":"string"},"bytes":{"type":"string"},"resource":{"type":"string"}}},
+                "properties":{"name":{"type":"string"},"text":{"type":"string"},"bytes":{"type":"string"},"resource":{"type":"string"}}},
              "output":{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"]}}
             """#
         }
-        let r = descriptor(read,"read",#""read""#)
-        let w = translation ? descriptor(write,"execute",#""execute","outbound""#) :
+        let r = descriptor(read,"read",pages ? #""read","execute""# : #""read""#)
+        let w = pages ? descriptor(write,"create",#""create","execute""#) :
+            translation ? descriptor(write,"execute",#""execute","outbound""#) :
             descriptor(write,"create",files ? #""create""# : #""create","outbound""#)
         let legacy = translation ? #"""
         ,{"id":"oldfile","name":"File","resources":["source"],"availability":["view"],
@@ -48,8 +49,9 @@ private struct AppleHostFixture: Sendable {
         let connector = #"""
         {"resources":[{"id":"apple","type":"resource"},{"id":"source","type":"directory"}],"operations":[\#(r),\#(w)\#(legacy)]}
         """#
+        let sources = pages ? "" : #""dataSources":[{"id":"rows","operation":"\#(read)"}\#(legacySource)],"#
         let view = #"""
-        {"title":"Panel","dataSources":[{"id":"rows","operation":"\#(read)"}\#(legacySource)],
+        {"title":"Panel",\#(sources)
          "actions":[{"id":"load","operation":"\#(read)"},{"id":"save","operation":"\#(write)"}],
          "layout":[{"type":"button","action":"save"}]}
         """#
@@ -114,7 +116,8 @@ private struct AppleHostFixture: Sendable {
     func register(_ mode: AppleSession = .interactive) async throws {
         let profiles = [AppleServiceStatus(profile:"apple.calendar",access:.authorized,operations:["list","create"]),
                         AppleServiceStatus(profile:"apple.translation",access:.authorized,operations:["translate","download"]),
-                        AppleServiceStatus(profile:"apple.files",access:.authorized,operations:["read","create"])]
+                        AppleServiceStatus(profile:"apple.files",access:.authorized,operations:["read","create"]),
+                        AppleServiceStatus(profile:"apple.pages",access:.authorized,operations:["templates","create"])]
         _ = try await receive(.register,capabilities:AppleCapabilities(os:"fixture",version:"0.8.1",session:mode,services:profiles))
     }
 
@@ -145,6 +148,40 @@ struct AppleHostTests {
         #expect(try warning("apple.reminders","delete")?.contains("future occurrences") == true)
         #expect(try warning("apple.reminders","reopen")?.contains("sharing the list") == true)
         #expect(try warning("apple.reminders","list") == nil)
+    }
+
+    @Test func pagesReviewMatchesRemoteExecutionAtTheTextLimit() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let f = try await AppleHostFixture(root, pages:true)
+        try await f.register()
+        let text = "Synthetic" + String(repeating:"\"", count:65_536 - 9)
+        func fields(_ text: String) -> [String:CJ] {
+            ["input":.object(["resource":.string("apple"), "name":.string("New.pages"), "text":.string(text)])]
+        }
+        await #expect(throws:(any Error).self) { try await f.send("create", fields:fields(text + "A")) }
+        let id = UUID()
+        let prompt = try await f.send("create", id:id, fields:fields(text))
+        let inspect = try await f.send("approve", id:id, fields:["inspect":.bool(true)], device:f.host.id)
+        #expect(prompt["summary"] == inspect["summary"])
+        #expect(prompt["review"] == inspect["review"])
+        #expect(try await f.receive(.poll).ticket == nil)
+        let digest = try #require(inspect["reviewDigest"])
+        let approval = Task { try await f.send("approve", id:id, fields:[
+            "allow":.bool(true), "reviewDigest":digest], device:f.host.id) }
+        defer { approval.cancel() }
+        let lease = try await f.claim()
+        let call = try #require(lease.invocation)
+        #expect(call.input == .object(["name":.string("New.pages"), "text":.string(text)]))
+        let bytes = try JSONEncoder.sortedComponent(call.input)
+        let expected = String(decoding:bytes, as:UTF8.self) + "\nSHA-256 " + ComponentAdapterHost.digest(bytes)
+        #expect(prompt["review"]?["arguments"] == .string(expected))
+        #expect(prompt["summary"]?.text.hasSuffix(expected) == true)
+        #expect(call.approver == f.host.id && call.target == f.executor.id)
+        _ = try await f.receive(.complete, ticket:lease, result:AppleResult(value:.object(["ok":.bool(true)])))
+        #expect(try await approval.value["status"] == .string("ok"))
+        let stored = try await f.service.store.snapshot().workspaceSnapshot()
+        #expect(!String(decoding:stored, as:UTF8.self).contains("New.pages"))
     }
 
     @Test func pageApprovalWithThreeDevicesAndNoDurableContent() async throws {
