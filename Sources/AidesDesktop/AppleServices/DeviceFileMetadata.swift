@@ -108,13 +108,18 @@ struct DeviceFileSnapshot: Sendable {
     }
 
     static func inspect(_ url: URL, iCloud: Bool) throws -> Self {
-        try withoutHydration { try inspectLocal(url, iCloud: iCloud) }
+        try withoutHydration { try inspectLocal(url, iCloud: iCloud, keynote: false) }
     }
 
-    private static func inspectLocal(_ url: URL, iCloud: Bool) throws -> Self {
+    static func inspectKeynote(_ url: URL, iCloud: Bool) throws -> Self {
+        try withoutHydration { try inspectLocal(url, iCloud: iCloud, keynote: true) }
+    }
+
+    private static func inspectLocal(_ url: URL, iCloud: Bool, keynote: Bool) throws -> Self {
         guard url.isFileURL, url.host(percentEncoded: false)?.isEmpty != false, url.baseURL == nil,
               !url.pathComponents.contains(".."), !url.pathComponents.contains("."),
-              !url.path.contains("\0"), (try? ComponentFilePin.validate(url.lastPathComponent)) != nil
+              !url.path.contains("\0"), keynote ? (try? KeynoteDestination(url.lastPathComponent)) != nil :
+                (try? ComponentFilePin.validate(url.lastPathComponent)) != nil
         else { throw AppleFailure.invalid }
         do {
             return try ChatAttachmentFiles.withDirectory(in: url.deletingLastPathComponent()) { parent in
