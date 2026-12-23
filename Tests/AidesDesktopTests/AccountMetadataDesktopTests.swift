@@ -21,12 +21,13 @@ struct AccountMetadataDesktopTests {
         let receiver = Receiver(workspace)
         let client = ComponentClient(area: nil) { fields in
             if fields["action"] == .string("catalog") {
-                return .object(["workspaceID": .string(receiver.workspace.uuidString), "revision": .number(3)])
+                return .object(["workspaceID": .string(receiver.workspace.uuidString), "revision": .number(3), "installations": .array([])])
             }
             commands.append(fields)
             return .object(["revision": .number(4)])
         }
         await client.refresh()
+        #expect(client.revision == 3)
         var draft = AccountMetadataDraft(summary, workspace: workspace, revision: 3)
         draft.name = " University of Sydney "
         draft.category = nil
@@ -120,18 +121,22 @@ extension AccountMetadataDesktopTests {
             category: .education, expectedExpiry: "2027-07-01", reminderEnabled: true, connections: [])
         let client = ComponentClient(area: nil) { fields in
             guard fields["action"] == .string("catalog") else { throw ServerError.invalidResponse }
-            return .object(["workspaceID": .string(self.workspace.uuidString), "revision": .number(3)])
+            return .object(["workspaceID": .string(self.workspace.uuidString), "revision": .number(3), "installations": .array([])])
         }
         await client.refresh()
+        #expect(client.revision == 3)
         let draft = AccountMetadataDraft(summary, workspace: workspace, revision: 3)
         try await DesktopLocalization.$shared.withValue(local) {
             for dark in [false, true] {
                 local.language = dark ? .simplifiedChinese : .english
                 let type = DesktopTypography(ui: dark ? 19 : 15)
-                let rect = NSRect(x: 0, y: 0, width: dark ? 380 : 480, height: 480)
+                let rect = NSRect(x: 0, y: 0, width: dark ? 380 : 480, height: 540)
                 let root = AccountMetadataEditor(client: client, initial: draft,
                     currentWorkspace: { self.workspace }, completion: {})
                     .frame(width: rect.width, height: rect.height)
+                    .background(DesktopSurface.content(in: dark ? .dark : .light))
+                    .buttonStyle(.desktopFlat)
+                    .environment(\.locale, L10n.locale)
                     .environment(\.desktopTypography, type)
                     .environment(\.colorScheme, dark ? .dark : .light)
                     .font(type.uiFont(.body))
