@@ -2,6 +2,7 @@
 import Foundation
 import Synchronization
 import Testing
+import Vapor
 import AidesCore
 @testable import AidesExecution
 @testable import AidesServer
@@ -165,14 +166,25 @@ struct FileAgentTests {
         let previews = paused.agentReceipts(claim.run.id).compactMap { $0.1["preview"]?.stringValue }
         #expect(previews.count == 3)
         #expect(previews.allSatisfy { !$0.contains("\"handle\"") && !$0.contains("\"proposals\"") && !$0.contains("\"directory\"") })
-        await #expect(throws:(any Error).self) { try await f.service.decide(claim.run.id,input:decision,device:f.peer) }
+        try #require(detail.originDevice == f.owner && detail.executionDevice == f.owner)
+        let retired = try await f.service.pair(code:f.service.host.createInvite(),name:"Retired").deviceID
+        let prior = try await f.service.operationDetails(claim.run.id,device:retired)
+        try #require(prior.componentReview == row)
+        _ = try await f.service.revoke(retired,deviceID:f.owner)
+        await #expect {
+            _ = try await f.service.operationDetails(claim.run.id,device:retired)
+        } throws: { ($0 as? Abort)?.status == .unauthorized }
+        await #expect {
+            _ = try await f.service.decide(claim.run.id,input:decision,device:retired)
+        } throws: { ($0 as? Abort)?.status == .unauthorized }
         if scenario == .revoke {
             try await store.update { $0.detach([connector.id]) }
             await #expect(throws:(any Error).self) { try await f.service.decide(claim.run.id,input:decision,device:f.owner) }
             #expect(try FileManager.default.contentsOfDirectory(atPath:output.path).isEmpty)
             return
         }
-        _ = try await f.service.decide(claim.run.id,input:decision,device:f.owner)
+        try await decideFromPeer(f.service,task:claim.run.id,proposal:detail,decision:decision,origin:f.owner,peer:f.peer)
+        #expect(try FileManager.default.contentsOfDirectory(atPath:output.path).isEmpty)
         if scenario == .reject {
             #expect(await store.snapshot().runs.first?.status == .cancelled)
             #expect(try FileManager.default.contentsOfDirectory(atPath:output.path).isEmpty)
@@ -182,6 +194,7 @@ struct FileAgentTests {
             try Data("new".utf8).write(to:folder.appending(path:names[0]),options:.atomic)
         }
         let resumed = try #require(try await store.claimQueuedReply())
+        try #require(resumed.run.id == claim.run.id)
         let done = await run(resumed)
         let final = await store.snapshot()
         if scenario == .replaced {
@@ -193,6 +206,13 @@ struct FileAgentTests {
         }
         try #require(done == .completed,"\(final.runs.first?.error ?? "unknown")")
         #expect(calls.withLock { $0 } == 4)
+        #expect(try await store.claimQueuedReply() == nil)
+        let moves = final.agentReceipts(claim.run.id).filter { $0.1["approver"] != nil }
+        try #require(moves.count == 1 && moves.first?.0 == decision.id)
+        let receipt = moves[0].1
+        #expect(receipt["status"] == .string("ok") && receipt["approver"]?.uuid == f.peer)
+        #expect(receipt["device"]?.uuid == f.owner && receipt["executionDevice"]?.uuid == f.owner)
+        #expect(try FileManager.default.contentsOfDirectory(atPath:output.path).sorted() == renamed)
         #expect(final.agentReceipts(claim.run.id).allSatisfy { $0.1["preview"] == nil && $0.1["evidence"] == nil })
         #expect(try FileManager.default.contentsOfDirectory(atPath:folder.path).isEmpty)
         for name in renamed { #expect(try Data(contentsOf:output.appending(path:name)) == Data("same".utf8)) }
