@@ -32,14 +32,15 @@ struct WeatherReadings: View {
         return number.formatted(.number.locale(locale).precision(.fractionLength(0...2))) + unit
     }
 
-    private func summary(_ row: ComponentJSON) -> String {
+    func summary(_ row: ComponentJSON) -> String {
         let condition = row.text("condition")
         let title = AppleRoute.weatherConditionLabel(condition).flatMap { copy.message($0) } ?? condition
         if row["day"] != nil {
             return [title, label("low") + " " + measure(row,"low"), label("high") + " " + measure(row,"high")]
                 .joined(separator: " · ")
         }
-        return title + " · " + measure(row, "temp")
+        let temperature = [copy.message("ui.weather.temp"), measure(row, "temp")].compactMap { $0 }.joined(separator: " ")
+        return title + " · " + temperature
     }
 
     private func values(_ row: ComponentJSON, _ keys: [String]) -> some View {
