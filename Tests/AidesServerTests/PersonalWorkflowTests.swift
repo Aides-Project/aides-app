@@ -379,4 +379,79 @@ extension PersonalWorkflowTests {
         }
     }
 }
+
+extension PersonalWorkflowTests {
+    @Test func disabledAreaStopsScheduledRefreshAndDatedReminders() async throws {
+        try await PersonalWorkspace.run { f, root, _ in
+            let habits = try await f.binding(.connector, "habits")
+            let rss = try await f.binding(.connector, "rss")
+            try await f.manage("automate", ["binding": .id(habits.id), "name": .string("Private reminder"),
+                "operation": .string("records"), "trigger": .string("record"), "notice": .string("due"),
+                "target": .id(f.user), "timeZone": .string("UTC"), "time": .string("12:00"), "preview": .bool(false),
+                "budget": .int(10), "input": .object([:])])
+            _ = try await f.dailyHabit(reminders: true)
+            try await f.manage("automate", ["binding": .id(rss.id), "name": .string("Read"),
+                "operation": .string("refresh"), "trigger": .string("schedule"), "network": .bool(true),
+                "timeZone": .string("UTC"), "schedule": .string("12:00"), "budget": .int(10),
+                "input": .object(["resource": .string(feedURL)])])
+            let state = await f.latest()
+            let workspace = try #require(state.workspaceID)
+            let rules = try state.components.rules.values.map(state.automation)
+            let refresh = try #require(rules.first { $0.binding == rss.id })
+            let notice = try #require(rules.first { $0.binding == habits.id })
+            let calls = root.appending(path: "calls")
+            func tick(_ seconds: Int) async throws {
+                try await f.service.automationTick(gateway: f.models, now: Date(timeIntervalSince1970: Double(seconds)),
+                                                   delivery: f.delivery)
+            }
+            func poll(_ seconds: Int) async throws -> CJ {
+                try await f.service.store.update { state in
+                    try state.notices(.object(["action": .string("notices"), "workspace": .id(workspace)]),
+                                      device: f.user, now: seconds)
+                }
+            }
+            // Simulate scheduled dispatch at the next two due instants, without
+            // changing wall time or contacting the OS notification service.
+            try await tick(Int(Date.now.timeIntervalSince1970))
+            let initial = await f.latest()
+            let reminders = try initial.automation(#require(initial.components.rules[notice.id]))
+            let first = try #require(reminders.notification?.next)
+            let morning = try #require(refresh.next)
+            for point in Set([first, morning]).sorted() {
+                try await tick(point)
+                if point == first {
+                    let delivered = try await poll(point)
+                    #expect(delivered["items"]?.list.count == 1)
+                    #expect(delivered["items"]?.list.first?["title"] == .string(""))
+                    #expect(try await poll(point)["items"]?.list.isEmpty == true)
+                }
+            }
+            let before = await f.latest()
+            let updated = try before.automation(#require(before.components.rules[refresh.id]))
+            try #require(updated.status == .completed)
+            try #require(updated.result?["items"]?.list.count == 2)
+            let readings = try String(contentsOf: calls, encoding: .utf8)
+            #expect(readings == "/feed \n")
+            try await f.manage("areaEnabled", ["area": .id(f.area), "workspaceID": .id(workspace), "enabled": .bool(false)])
+            let next = max(first, morning) + 86400
+            try await tick(next)
+            let stopped = try await poll(next)
+            #expect(stopped["items"]?.list.isEmpty == true && stopped["active"]?.list.isEmpty == true)
+            await #expect(throws: (any Error).self) {
+                try await f.service.triggerAutomation(.object(["action": .string("runRule"), "requestID": .id(UUID()),
+                    "rule": .id(refresh.id)]), device: f.user)
+            }
+            let after = await f.latest()
+            #expect(try String(contentsOf: calls, encoding: .utf8) == readings)
+            #expect(after.components.sync?[refresh.id] == nil)
+            for id in [notice.id, refresh.id] {
+                let old = try before.automation(#require(before.components.rules[id]))
+                let current = try after.automation(#require(after.components.rules[id]))
+                #expect(current.enabled && current.spent == old.spent && current.pending.isEmpty)
+                #expect(current.result == nil && current.notification?.items.isEmpty != false)
+            }
+            #expect(before.components.datasets.mapValues(\.revision) == after.components.datasets.mapValues(\.revision))
+        }
+    }
+}
 #endif
