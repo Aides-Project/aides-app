@@ -33,6 +33,7 @@ struct ComponentRenderer: View {
     let navigate: (String) -> Void
     var binding: ComponentJSON? = nil
     var connector: ComponentJSON? = nil
+    var appleDevice: (@MainActor (UUID) -> String?)? = nil
     var documents: [ComponentJSON] = []
     var preview = false
     var offers: [String:[ComponentJSON]] = [:]
@@ -250,6 +251,13 @@ struct ComponentRenderer: View {
                 }.buttonStyle(.desktopFlat)
             })
         case "binding":
+            if key.isEmpty, let summary = AppleBindingSummary.label(connector, page: binding, deviceName: appleDevice) {
+                return AnyView(VStack(alignment: .leading, spacing: 4) {
+                    if !title.isEmpty { Text(title).desktopUIFont(.callout).foregroundStyle(.secondary) }
+                    Text(verbatim: summary).desktopUIFont(.body, weight: .medium)
+                        .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                }.accessibilityElement(children: .combine))
+            }
             let context = key.isEmpty ? page.assets["$directoryName"]?.stringValue ?? connector?["name"]?.stringValue :
                 binding?["configuration"]?[key]?.stringValue
             return AnyView(HStack(alignment:.firstTextBaseline) {

@@ -451,6 +451,9 @@ struct ComponentPanel: View {
                                   result: form.actionID == "thread" ? inbox?.labeled(form.result) ?? form.result : form.result,
                                   resultAction: form.actionID, fileReceipt:fileReceipt, perform: perform, navigate: open, binding: binding,
                                   connector: client.bindings.first { $0.fieldID == binding.text("connector") },
+                                  appleDevice: { id in
+                                      workspace.state.devices.contains(where: { $0.id == id }) ? workspace.deviceLabel(id) : nil
+                                  },
                                   documents: client.documents,offers:offers,
                                   refresh: { launch { form.result = nil; await refresh() } },
                                   inbox:inbox ?? standaloneWriter, received:received, saveReceipt:saveReceipt,
