@@ -33,6 +33,7 @@ struct WebDAVTests {
         let service = try await AidesService(host:host)
         let owner = PairedDevice(name:"Host"), remote = PairedDevice(name:"Remote")
         let area = Area(name:"Area",icon:.book,sortOrder:0)
+        let second = Area(name:"Second",icon:.book,sortOrder:1)
         let manifest = #"""
         {"id":"demo","name":"Demo","schemaVersion":1,"minAidesVersion":"0.8.0","version":"1.0.0",
          "connectors":[{"id":"source","name":"Source","entry":"connector/source.json"}],
@@ -52,7 +53,7 @@ struct WebDAVTests {
                 """#
             }
             return #"""
-            {"id":"\#(route.operation)","name":"Test","effects":["\#(action)","outbound"],"availability":["view"],
+            {"id":"\#(route.operation)","name":"Test","effects":["\#(action)","outbound"],"availability":[\#(route.callers.contains("agent") ? "\"view\",\"agent\"" : "\"view\"")],
              "connection":"webdav","resources":["item"],"input":{"type":"object","additionalProperties":true},
              "output":{"type":"object","additionalProperties":true},
              "execution":{"adapter":"host","capability":"service","action":"\#(action)","version":1,"profile":{"id":"webdav"}}}
@@ -93,10 +94,10 @@ struct WebDAVTests {
             state.devices = DeviceBoard()
             state.devices?.host = owner.id
             state.devices?.profiles = [profile]
-            state.app.areas.append(area)
+            state.app.areas += [area, second]
             try registry.install(archive,state:&state)
             let id = try #require(state.installed?.values.first?.installation)
-            state.components.areaMembers = [area.id:[id.uuidString]]
+            state.components.areaMembers = [area.id:[id.uuidString],second.id:[id.uuidString]]
             return id
         }
         func manage(_ action: String, _ values: [String:CJ], as actorID:UUID? = nil) async throws -> CJ {
@@ -107,11 +108,11 @@ struct WebDAVTests {
             return try await OperationGateway(registry:registry).manage(.object(fields),device:actorID ?? owner.id,service:service)
         }
         let endpoint = "https://origin.test:8443/remote.php/dav/files/test/Work%20Space/"
-        func connect(_ url: String, scopes: [String] = ["dav.list"]) async throws -> UUID {
+        func connect(_ url: String, scopes: [String] = ["dav.list"], subject:String = "test", secret:String = "fixture") async throws -> UUID {
             let connected = try await manage("connect", [
                 "installation":.id(installation),"entry":.string(entry),"origin":.string(WebDAVService.origin),
                 "declaration":.string("webdav"),"name":.string("Fixture"),"method":.string("appPassword"),
-                "subject":.string("test"),"scopes":.array(scopes.map(CJ.string)),"secret":.string("fixture"),
+                "subject":.string(subject),"scopes":.array(scopes.map(CJ.string)),"secret":.string(secret),
                 "endpoint":.string(url)])
             return try connected.identifier("connection")
         }
@@ -119,7 +120,7 @@ struct WebDAVTests {
                     "https://webdav.invalid",endpoint + "%2e%2e"] {
             await #expect(throws: (any Error).self) { try await connect(bad) }
         }
-        let id = try await connect(endpoint, scopes:Array(Set(routes.flatMap(\.scopes))))
+        let id = try await connect(endpoint, scopes:Array(Set(routes.flatMap(\.scopes))) + ["dav.agent","dav.local","dav.cloud"])
         let inputDir = root.appending(path:"input")
         let outputDir = root.appending(path:"output")
         for directory in [inputDir,outputDir] { try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:false) }
@@ -146,8 +147,11 @@ struct WebDAVTests {
                 return try #require(state.bindings?.last)
             }
         }
-        func call(_ name: String, _ input: [String:CJ] = [:], key: UUID = UUID(), allow: Bool = true) async throws -> CJ {
-            let state = await service.store.snapshot()
+        func call(_ name: String, _ input: [String:CJ] = [:], key: UUID = UUID(), allow: Bool = true,
+                  on server: AidesService? = nil, group:[ComponentBinding]? = nil) async throws -> CJ {
+            let instance = server ?? service
+            let pages = group ?? pages
+            let state = await instance.store.snapshot()
             let page: ComponentBinding
             if name == "approve" {
                 let pageID = state.components.receipts[key]?["page"]?.uuid
@@ -163,13 +167,13 @@ struct WebDAVTests {
             let auto = state.installed?[page.component]?.definition(page)?["dataSources"]?.list.contains {
                 $0["operation"] == .string(name)
             } == true
-            let reply = try await service.invokePage(.object(["action":.string(name == "approve" ? "approve" : "invoke"),
+            let reply = try await instance.invokePage(.object(["action":.string(name == "approve" ? "approve" : "invoke"),
                 "hostCapabilities":HostCapability.advertisement,"binding":.id(page.id),"version":.int(page.version),
-                "area":.id(area.id),"operation":.string(name),"approval":.id(key),"allow":.bool(allow),
+                "area":.id(page.area),"operation":.string(name),"approval":.id(key),"allow":.bool(allow),
                 "requestID":.id(key),"presentationVersion":.int(4),"readOnly":.bool(auto),
                 "input":.object(input)]),device:remote.id,delivery:delivery)
             if reply["status"] == .string("waiting"), routes.contains(where: { $0.operation == name && $0.action == "read" }) {
-                return try await call("approve",key:key)
+                return try await call("approve",key:key,on:server,group:group)
             }
             return reply
         }
@@ -182,6 +186,7 @@ struct WebDAVTests {
         #expect(methods["data"]?["methods"] == .string("PROPFIND, GET, PUT, MKCOL, MOVE, COPY"))
         let listing = try await call("browse", ["path":.string("")])
         #expect(listing["data"]?["items"]?.list.count == 2)
+        #expect(try await call("browse", ["path":.string("missing")])["data"]?["status"] == .string("unavailable"))
         let nested = try await call("browse", ["path":.string("子目录")])
         #expect(nested["data"]?["status"] == .string("partial"))
         #expect(nested["data"]?["items"]?.list.contains { $0["code"] == .int(403) } == true)
@@ -219,6 +224,13 @@ struct WebDAVTests {
         let replace = UUID()
         #expect(try await call("replace",replacement,key:replace)["status"] == .string("waiting"))
         #expect(try await call("approve",key:replace)["data"]?["status"] == .string("verified"))
+        let ignores = root.appending(path:"ignores-condition")
+        try Data().write(to:ignores)
+        let unsafe = UUID()
+        #expect(try await call("replace",replacement,key:unsafe)["status"] == .string("waiting"))
+        await #expect(throws:ComponentAdapterError.conflict) { try await call("approve",key:unsafe) }
+        try FileManager.default.removeItem(at:ignores)
+        #expect(try String(contentsOf:calls,encoding:.utf8).components(separatedBy:"PUT remote.bin\n").count == 3)
         let noTag = try await call("download",["path":.string("no-tag"),"etag":.string("")])
         #expect(noTag["data"]?["file"]?["size"] == .int(3))
         var bad = replacement
@@ -287,11 +299,77 @@ struct WebDAVTests {
         let stale = try await call("snapshot")
         #expect(stale["data"]?["stale"] == .bool(true))
         #expect(stale["data"]?["items"] == cached["data"]?["items"])
+        // This supplies synthetic model routing metadata at the adapter boundary.
+        // No model is contacted and no account is passed to a model.
+        func agent(_ binding:ComponentBinding, cloud:Bool, selected:Bool = true, approved:Bool = true) async throws -> CJ {
+            let current = await service.store.snapshot()
+            let op = try #require(current.installed?[binding.component]?.definition(binding)?["operations"]?.list.first {
+                $0["id"] == .string("browse")
+            })
+            let profile = ModelProfile(name:"Synthetic",kind:cloud ? .openAI : .mock,endpoint:"",
+                                       model:"fixture",connectionID:cloud ? UUID() : nil)
+            let basis = TaskBasis(target:.init(profile),method:cloud ? .openAIKey : nil,reviewer:nil,refiner:nil,
+                refinementEpoch:nil,automaticEpochs:[],approvedCloud:approved && cloud,cloudPreferenceRevision:nil,
+                selectionDigest:"",originDigest:"",attachmentDigest:nil,reference:nil,notes:[:],bindings:[:],packages:[:],
+                documents:[:],operationGrants:nil,agentVersion:1,selectedConnectors:selected ? [binding.id] : [])
+            let request = HostRequest(input:.object([:]),operation:op,execution:try #require(op["execution"]),
+                settings:try #require(current.components.settings[binding.id]),action:"read",capability:"service",
+                caller:"agent",profile:"webdav",binding:binding,device:remote.id,id:UUID(),target:owner.id,
+                directory:nil,host:host,store:service.store,selector:"dav",localModel:!cloud,conditional:nil,
+                check:{ try Task.checkCancellation() },credential:{ throw ComponentAdapterError.denied },mailBasis:basis)
+            return try await ServiceHost.execute(request,transport:transport)
+        }
+        try FileManager.default.removeItem(at:root.appending(path:"partial"))
+        for cloud in [false,true] {
+            let metadata = try await agent(source,cloud:cloud)
+            #expect(metadata["source"] == .string("WebDAV"))
+            let text = String(decoding:try JSONEncoder().encode(metadata),as:UTF8.self)
+            for forbidden in ["origin.test","Fixture","Work%20Space","fixture","Basic","local.bin"] {
+                #expect(!text.contains(forbidden))
+            }
+            await #expect(throws:ComponentAdapterError.denied) { try await agent(source,cloud:cloud,selected:false) }
+        }
+        await #expect(throws:ComponentAdapterError.denied) { try await agent(source,cloud:true,approved:false) }
+        let other = try await connect("https://origin.test:8443/remote.php/dav/files/second/only/",
+                                      scopes:["dav.list","dav.sync"],subject:"second",secret:"other")
+        func bindSecond() async throws -> [ComponentBinding] {
+            try await service.store.update { state in
+                try state.saveBinding(.object(["installation":.id(installation),"area":.id(second.id),
+                    "kind":.string("connector"),"entry":.string(entry),"resources":.array([.string("dav")]),
+                    "connection":.id(other),"operations":.array(names.map(CJ.string))]),registry:registry)
+                let source = try #require(state.bindings?.last)
+                let views = try #require(state.installed?[installation.uuidString]?.manifest.views)
+                return try views.map { panel in
+                    try state.saveBinding(.object(["installation":.id(installation),"area":.id(second.id),
+                        "kind":.string("view"),"entry":.string(panel.id),"connector":.id(source.id)]),registry:registry)
+                    return try #require(state.bindings?.last)
+                }
+            }
+        }
+        let secondPages = try await bindSecond()
+        #expect(try await call("browse",group:secondPages)["data"]?["status"] == .string("empty"))
+        #expect(try await call("snapshot",group:secondPages)["data"]?["status"] == .string("unavailable"))
+        await #expect(throws:ComponentAdapterError.denied) { try await call("upload",upload,group:secondPages) }
+        await #expect(throws:ComponentAdapterError.denied) { try await call("preview",["handle":textFile],group:secondPages) }
+        let secondState = await service.store.snapshot()
+        let secondSource = try secondState.pageConnector(#require(secondPages.first))
+        await #expect(throws:ComponentAdapterError.denied) { try await agent(secondSource,cloud:false) }
+        let rotation: [String:CJ] = ["connection":.id(other),"secret":.string("rotated"),"scopes":.array([.string("dav.list")])]
+        await #expect(throws:(any Error).self) { try await manage("rotateAccount",rotation,as:remote.id) }
+        _ = try await manage("rotateAccount",rotation)
+        try Data().write(to:root.appending(path:"rotated"))
+        await #expect(throws:(any Error).self) { try await call("browse",group:secondPages) }
+        let rotated = try await bindSecond()
+        #expect(try await call("browse",group:rotated)["data"]?["status"] == .string("empty"))
+        await #expect(throws:ComponentAdapterError.denied) { try await call("snapshot",group:rotated) }
         let pending = UUID()
         #expect(try await call("mkdir",["path":.string("later")],key:pending)["status"] == .string("waiting"))
         _ = try await manage("disconnect",["connection":.id(id)])
         await #expect(throws:(any Error).self) { try await call("approve",key:pending) }
         await #expect(throws:(any Error).self) { try await call("snapshot") }
+        let restarted = try await AidesService(host:host)
+        #expect(try await call("browse",on:restarted,group:rotated)["data"]?["status"] == .string("empty"))
+        await #expect(throws:(any Error).self) { try await call("snapshot",on:restarted) }
         #expect(try !String(contentsOf:calls,encoding:.utf8).contains("MKCOL later"))
         #expect(!FileManager.default.fileExists(atPath:root.appending(path:"leak").path))
     }
