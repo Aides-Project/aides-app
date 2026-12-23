@@ -135,6 +135,11 @@ actor OAuthCoordinator {
         row["issuer"] = provider.issuer.map(CJ.string)
         row["authorizationURL"] = .string(provider.authorizationURL)
         row["verifiesIdentity"] = .bool(provider.verifiesIdentity)
+        if let purpose = GoogleDrivePurpose(rawValue:provider.id) {
+            row["drivePurpose"] = .string(purpose.rawValue)
+            row["externalScopes"] = .array(GoogleDrivePurpose.providerScopes.map(CJ.string))
+            if purpose == .view { row["pickerEnabled"] = .bool(GoogleDriveOAuth.reviewed?.pickerEnabled == true) }
+        }
         if let service = provider.standard {
             // The UI reviews the exact provider scope, not only the local
             // permission name. The signed v1 contract has one read mapping.
@@ -147,7 +152,9 @@ actor OAuthCoordinator {
         try p.fields("action workspaceID installation entry","oauthProfiles")
         var availability: String?
         var identitiesFor: (entry: String, origins: [CJ])?
-        var available = providers.filter { profile(origin:$0.origin,declaration:$0.declaration) != nil }
+        var available = providers.filter {
+            GoogleDrivePurpose(rawValue:$0.id) == nil && profile(origin:$0.origin,declaration:$0.declaration) != nil
+        }
         if p["installation"] != nil || p["entry"] != nil {
             let id = try p.identifier("installation")
             let entry = try p.field("entry")
@@ -165,7 +172,18 @@ actor OAuthCoordinator {
                 identitiesFor = (entry,origins)
             }
             availability = state.oauthAvailability(installation:id,entry:entry)
-            if let standard = OAuthProvider.standardProfile(installation:id,entry:entry,in:state) {
+            if let purpose = GoogleDrivePurpose(rawValue:entry) {
+                if !GoogleDriveContract.trusted(package,installation:id) {
+                    availability = "untrustedComponent"
+                } else if let provider = profile(origin:purpose.origin,declaration:entry),
+                          provider.id == entry, identitiesFor?.origins == [.string(purpose.origin)],
+                          provider.driveReviewValid(purpose) {
+                    available.append(provider)
+                    availability = "available"
+                } else {
+                    availability = "missingReview"
+                }
+            } else if let standard = OAuthProvider.standardProfile(installation:id,entry:entry,in:state) {
                 available.append(standard)
             }
         }
@@ -244,7 +262,7 @@ actor OAuthCoordinator {
 
     private func begin(_ p: CJ, gateway: OperationGateway, device: UUID, service: AidesService,
                        state: ServerState) async throws -> CJ {
-        try p.fields("action revision workspaceID hostCapabilities installation entry name origin declaration method subject scopes port profileEpoch semanticDigest identity reauthorizeConnection","oauthBegin")
+        try p.fields("action revision workspaceID hostCapabilities installation entry name origin declaration method subject scopes port profileEpoch semanticDigest identity reauthorizeConnection drivePurpose","oauthBegin")
         let owner = try HostAccount.custodian(in:state)
         guard let revision = p["revision"]?.intValue, revision == state.contextRevision,
               p["port"] == nil ? device == owner : p["port"]?.intValue != nil
@@ -252,6 +270,7 @@ actor OAuthCoordinator {
         var fields = p.objectValue ?? [:]
         fields["port"] = nil
         fields["identity"] = nil
+        fields["drivePurpose"] = nil
         fields["reauthorizeConnection"] = nil
         fields["profileEpoch"] = nil
         fields["semanticDigest"] = nil
@@ -261,6 +280,11 @@ actor OAuthCoordinator {
         guard let provider = profile(for:account,in:state),
               let package = state.installed?[account.installation.uuidString], let generation = package.generation
         else { throw ComponentAdapterError.denied }
+        if let purpose = GoogleDrivePurpose(rawValue:account.entry) {
+            guard p["drivePurpose"] == .string(purpose.rawValue), p["port"] != nil,
+                  account.subject == "oauth", provider.driveReviewValid(purpose)
+            else { throw ComponentAdapterError.denied }
+        } else if p["drivePurpose"] != nil { throw ComponentAdapterError.denied }
         if let standard = provider.standard {
             guard account.subject == "oauth", let epoch = provider.profileEpoch,
                   p["profileEpoch"]?.intValue == epoch,

@@ -94,6 +94,12 @@ struct OAuthProvider: Sendable {
         self.verify = verify
     }
 
+    func driveReviewValid(_ purpose: GoogleDrivePurpose) -> Bool {
+        guard id == purpose.rawValue, declaration == id, origin == purpose.origin,
+              standard == nil, scopes == purpose.scopes, verifiesIdentity else { return false }
+        return (try? requested(purpose.required)) == Set(GoogleDrivePurpose.providerScopes)
+    }
+
     func sameAuthorization(as other: Self) -> Bool {
         guard id == other.id, origin == other.origin, declaration == other.declaration,
               authorizationURL == other.authorizationURL, issuer == other.issuer, scopes == other.scopes
