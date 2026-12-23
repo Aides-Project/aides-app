@@ -117,7 +117,7 @@ import Testing
             local.language = .simplifiedChinese
             #expect(client.bindingSource(binding(source).value).contains("数据源"))
             for op in operations {
-                #expect(NotionTarget.permissionLabel(op).contains(where: { !$0.isASCII }))
+                #expect(NotionTarget.permissionLabel(op).first?.isASCII == false)
             }
         }
     }
