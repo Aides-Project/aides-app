@@ -56,7 +56,10 @@ enum WebDAVService: ServiceAdapter {
             default: throw ComponentAdapterError.denied
             }
         } catch let failure as WebDAVFailure where !session.possibleMutation && session.route.action == "read" {
-            var fields = client.result(failure.status)
+            // A missing item is useful reconciliation evidence. A missing
+            // collection must not masquerade as an empty successful listing.
+            var fields = client.result(failure.status == "unavailable" && session.route.operation == "inspect"
+                ? "empty" : failure.status)
             fields["retryAfter"] = failure.retryAfter.map(CJ.int)
             return .object(fields)
         }
@@ -70,7 +73,7 @@ struct WebDAVFailure: Error {
     init(_ response: ServiceResponse) throws {
         switch response.status {
         case 401, 403: status = "restricted"
-        case 404: status = "empty"
+        case 404: status = "unavailable"
         case 405, 501: status = "unsupported"
         case 429, 503:
             status = "rateLimited"
@@ -96,7 +99,8 @@ struct WebDAVClient: Sendable {
             throw ComponentAdapterError.denied
         }
         if request.caller == "agent" {
-            guard let basis = request.mailBasis, basis.selectedConnectors?.contains(request.binding.id) == true,
+            guard let basis = request.mailBasis, basis.agentVersion == 1,
+                  basis.selectedConnectors?.contains(request.binding.id) == true,
                   let local = request.localModel, local == basis.target.provider.isLocal,
                   account.scopes.isSuperset(of: ["dav.agent", local ? "dav.local" : "dav.cloud"]),
                   local || (basis.approvedCloud && basis.target.connection != nil && basis.method != nil &&
