@@ -28,6 +28,7 @@ final class ComponentPhotoSession {
     private(set) var busy = false
     private(set) var waiting: ComponentJSON?
     private var pendingAction: Action?
+    private var expectedName: String?
     private(set) var message: String?
     private(set) var uncertain = false
     private(set) var receipt: String?
@@ -110,6 +111,7 @@ final class ComponentPhotoSession {
         expiry?.cancel()
         expiry = nil
         expires = nil
+        expectedName = nil
         rows = []
         selection = nil
         thumbnail = nil
@@ -173,7 +175,8 @@ final class ComponentPhotoSession {
               let input = try? ComponentPage.parameters(definition, state: state, row: .null) else { return }
         if [.pick, .file, .list, .createalbum].contains(action) { clear() }
         let id = ComponentJSON.string(UUID().uuidString)
-        launch(action, start: start, requestID: id) {
+        expectedName = input["name"]?.stringValue
+        launch(action, start: start, requestID: id, input: input) {
             try await self.client.pageRequest("invoke", binding: self.binding, fields: [
                 "operation": .string(action.operation), "source": .string(action.rawValue),
                 "readOnly": .bool(false), "input": input, "requestID": id
@@ -203,7 +206,7 @@ final class ComponentPhotoSession {
     }
 
     private func launch(_ action: Action, start: Int = 0, requestID: ComponentJSON? = nil,
-                        request: @escaping @MainActor () async throws -> ComponentJSON) {
+                        input: ComponentJSON? = nil, request: @escaping @MainActor () async throws -> ComponentJSON) {
         busy = true
         message = nil
         receipt = nil
@@ -217,7 +220,11 @@ final class ComponentPhotoSession {
                 if result.text("status") == "waiting" {
                     guard action.requiresApproval, let requestID, result["approval"] == requestID,
                           result["executionDevice"] == connector["apple"]?["device"],
-                          result["review"]?.text("operation") == action.operation, !result.text("summary").isEmpty
+                          let review = OperationReview(summary: result.text("summary"), detail: result["review"]),
+                          review.operation == action.operation,
+                          review.resources == [connector["apple"]?.text("label") ?? ""],
+                          let arguments = review.arguments.split(separator: "\n").first, let input,
+                          try JSONDecoder().decode(ComponentJSON.self, from: Data(arguments.utf8)) == input
                     else { throw ServerError.invalidResponse }
                     pendingAction = action
                     waiting = result
@@ -289,7 +296,8 @@ final class ComponentPhotoSession {
             }
         default:
             let status = data.text("status")
-            guard status == "verified" || (status == "submitted" && action == .import) else { throw invalid }
+            guard status == (action == .import ? "submitted" : "verified"),
+                  data["name"] == expectedName.map(ComponentJSON.string) else { throw invalid }
             clear()
             receipt = status
         }

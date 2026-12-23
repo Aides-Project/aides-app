@@ -19,6 +19,7 @@ struct ComponentPhotoSessionTests {
         var next: JSON = .null
         var revision = 1
         var wrongTarget = false
+        var wrongArguments = false
         var page: ComponentPage
         var connector: JSON
         var binding: JSON {
@@ -67,8 +68,12 @@ struct ComponentPhotoSessionTests {
             }
             requests.append(body)
             if let op = body["operation"], !["get", "list"].contains(op.stringValue) {
-                return .object(["status": .string("waiting"), "summary": .string("Review"),
-                    "review": .object(["operation": op]), "executionDevice": wrongTarget ? .string(UUID().uuidString) : device,
+                let arguments = String(decoding: try JSONEncoder().encode(wrongArguments ? .null : body["input"]!), as: UTF8.self)
+                let summary = [op.stringValue!, "execute", "Mac", "", "Test", arguments].joined(separator: "\n")
+                let review = JSON.object(["operation": op, "arguments": .string(arguments),
+                    "effects": .array([.string("execute")]), "target": .string("Mac"), "resources": .array([.string("Test")])])
+                return .object(["status": .string("waiting"), "summary": .string(summary),
+                    "review": review, "executionDevice": wrongTarget ? .string(UUID().uuidString) : device,
                     "approval": body["requestID"]!, "pickup": .bool(true)])
             }
             if body["allow"] == .bool(false) { return .object(["status": .string("denied")]) }
@@ -226,6 +231,29 @@ struct ComponentPhotoSessionTests {
         #expect(!s.current)
         f.revision = 2
         await #expect(throws: ComponentPagePresentation.ReviewRequired.self) { try await f.open() }
+    }
+
+    @Test func albumChangesRequireFreshSelectionAndMatchingReview() async throws {
+        let f = try Fixture()
+        let s = try await f.open()
+        for action in [Action.addtoalbum, .removefromalbum] {
+            let item = f.item()
+            f.list([item])
+            s.perform(.list)
+            try await f.idle(s)
+            s.choose(try ComponentPhoto(item))
+            f.reply(.object(["status": .string("verified")]))
+            try await f.approve(s, action)
+            #expect(s.receipt == "verified" && s.rows.isEmpty && s.selection == nil)
+        }
+        s.edit(.createalbum, name: "Sample")
+        f.reply(.object(["status": .string("verified"), "name": .string("Sample")]))
+        try await f.approve(s, .createalbum)
+        #expect(s.receipt == "verified")
+        f.wrongArguments = true
+        s.perform(.file)
+        try await f.idle(s)
+        #expect(s.waiting == nil && s.message != nil)
     }
 
     @Test func noUnapprovedActionOrTargetSwap() async throws {
