@@ -35,3 +35,35 @@ struct DriveNegotiationTests {
         }
     }
 }
+
+extension DriveNegotiationTests {
+    @Test func onlyThePagedOneDriveViewRequiresNewClients() throws {
+        let template = #"""
+        {"schemaVersion":1,"minAidesVersion":"0.8.0","id":"demo","name":"Demo","version":"1.0.0",
+         "connectors":[{"id":"onedrive","name":"Source","entry":"connector/onedrive.json"}]}
+        """#
+        let manifest = try JSONDecoder().decode(ComponentManifest.self,from:Data(template.utf8))
+        let old = CJ.object(["hostCapabilities":HostCapability.capabilities(for:"0.8.0")])
+        let current = CJ.object(["hostCapabilities":HostCapability.capabilities(for:"0.8.1")])
+        let integer = CJ.object(["type":.string("integer")])
+        for (id,view,input,output) in [("browse",true,true,true),("browse",true,false,false),
+                                      ("browse",true,true,false),("browse",true,false,true),
+                                      ("browse",false,true,true),("recent",true,true,true)] {
+            let op = CJ.object(["id":.string(id),"availability":.array([.string(view ? "view":"agent")]),
+                "execution":.object(["adapter":.string("host"),"capability":.string("service"),"version":.int(1),
+                                     "profile":.object(["id":.string("onedrive")])]),
+                "input":.object(["properties":.object(input ? ["offset":integer]:[:])]),
+                "output":.object(["properties":.object(output ? ["next":integer]:[:])])])
+            let item = InstalledComponent(manifest:manifest,source:"test",hashes:[:],
+                definitions:["connector/onedrive.json":.object(["operations":.array([op])])])
+            if id == "browse" && view && input && output {
+                #expect(item.hostRequirements["driveView"] == .int(1))
+                #expect(throws:StorageError.self) { try item.requireClient(old) }
+            } else {
+                #expect(item.hostRequirements["driveView"] == nil)
+                try item.requireClient(old)
+            }
+            try item.requireClient(current)
+        }
+    }
+}
