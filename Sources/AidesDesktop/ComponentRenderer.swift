@@ -47,6 +47,7 @@ struct ComponentRenderer: View {
     var clearReceipt: (() -> Void)?
     var scroll: ScrollViewProxy?
     var git: GitPage?
+    var completedAppleWrite: String?
     var mailReplyMenu: MailReplyMenu?
     var stagedMailRow: ComponentJSON?
     private struct Replacement {
@@ -317,7 +318,9 @@ struct ComponentRenderer: View {
             let previousRow = submittedRow ?? (action == "send" ? stagedMailRow : nil)
             return AnyView(Button(title) { submit(action,row:row) }
                 .buttonStyle(.desktopFlat)
-                .disabled(!ready || !valid(action) || (review && previousRow != row) || (incoming == nil && row != .null && result != nil && resultAction == action && submittedRow == row))
+                .disabled(!ready || !valid(action) || (review && previousRow != row) ||
+                          (row == .null && action == completedAppleWrite) ||
+                          (incoming == nil && row != .null && result != nil && resultAction == action && submittedRow == row))
                 .accessibilityIdentifier("component-action-"+action))
         case "navigation":
             return AnyView(Button { navigate(node.text("target")) } label: {

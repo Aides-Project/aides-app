@@ -12,5 +12,7 @@
   "Changes may sync to other devices and notify people who share the calendar.": "更改可能同步到其他设备，并通知共享此日历的成员。",
   "Apple Reminders handles alerts. Changes may sync to other devices and be visible to anyone sharing the list.": "由 Apple 提醒事项发送通知。更改可能同步到其他设备，共享列表的成员可能看到更改。",
   "Completing a repeating reminder may create the next occurrence.": "完成重复提醒后，系统可能生成下一项。",
-  "Deleting a repeating reminder may affect future occurrences.": "删除重复提醒可能影响后续重复项。"
+  "Deleting a repeating reminder may affect future occurrences.": "删除重复提醒可能影响后续重复项。",
+  "Submitted. The change was not read back.": "已提交，未回读更改。",
+  "Verified on the selected Mac.": "已在所选 Mac 上回读确认。"
 }
