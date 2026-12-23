@@ -41,7 +41,7 @@ struct AppleBrokerContractTests {
     @Test func closedDispatchAndPickerShapes() throws {
         func validate(_ operation: String, _ input: CJ, caller: String = "view",
                       picker: Bool = false, mutation: Bool = false) throws {
-            try AppleInvocation(workspace: UUID(), origin: UUID(), host: nil, approver: nil, target: UUID(),
+            try AppleInvocation(workspace: UUID(), origin: UUID(), host: nil, approver: mutation ? UUID() : nil, target: UUID(),
                 area: UUID(), project: nil, component: "fixture", installation: UUID(), binding: UUID(),
                 generation: UUID(), resource: picker ? "" : "opaque", profile: "apple.calendar", operation: operation,
                 input: input, mutation: mutation, authorization: picker, caller: caller).checkEnvelope()

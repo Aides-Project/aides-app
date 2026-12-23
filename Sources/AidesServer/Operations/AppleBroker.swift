@@ -1,5 +1,6 @@
 import AidesCore
 import Foundation
+import Synchronization
 import Vapor
 
 /// Only a gateway invocation (or an interactive source selection) can enqueue
@@ -32,6 +33,7 @@ actor AppleBroker {
         let deadline: Instant
         let expires: Date
         var lease: UUID?
+        var checkedUntil: Instant?
         var started = false
         var delivery: AppleResult?
 
@@ -57,7 +59,6 @@ actor AppleBroker {
     private func prune() {
         let now = Instant.now
         peers = peers.filter { $0.value.heartbeat.advanced(by: lifetime) > now }
-        dispatched = dispatched.filter { $0.value > now }
     }
 
     func devices(in store: StateStore<ServerState>) async -> [AppleDeviceStatus] {
@@ -86,6 +87,7 @@ actor AppleBroker {
     private func verify(_ ticket: Ticket, in state: ServerState) throws {
         let call = ticket.invocation
         guard ticket.deadline > .now else { throw AppleFailure.timeout }
+        if let checked = ticket.checkedUntil, checked <= .now { throw AppleFailure.offline }
         guard state.workspaceID == call.workspace, state.devices?.host == call.host,
               state.context.resourceHandoffFloor == ticket.handoff else { throw AppleFailure.revoked }
         do {
@@ -93,7 +95,8 @@ actor AppleBroker {
                 try state.requireDeviceParticipant(device)
             }
             try ticket.validate(state)
-        } catch { throw AppleFailure.revoked }
+        } catch AppleFailure.cancelled { throw AppleFailure.cancelled }
+        catch { throw AppleFailure.revoked }
         guard let peer = peers[ticket.endpoint], peer.incarnation == ticket.incarnation,
               peer.heartbeat.advanced(by: lifetime) > .now else { throw AppleFailure.offline }
         try peer.capabilities.permit(call)
@@ -108,18 +111,32 @@ actor AppleBroker {
         let key = Dispatch(store: endpoint.store, workspace: invocation.workspace, operation: invocation.id)
         prune()
         guard !Task.isCancelled else { throw AppleFailure.cancelled }
+        dispatched = dispatched.filter { $0.value > .now }
         guard dispatched[key] == nil else { throw AppleFailure.conflict }
         guard pending.count < 64, pending.values.filter({ $0.endpoint == endpoint }).count < 8,
               dispatched.count < 4096 else { throw AppleFailure.busy }
         guard let peer = peers[endpoint] else { throw AppleFailure.offline }
+        let cancelled = Mutex(false)
         let ticket = Ticket(invocation: invocation, endpoint: endpoint, incarnation: peer.incarnation,
-                            handoff: state.context.resourceHandoffFloor, validate: validate,
+                            handoff: state.context.resourceHandoffFloor, validate: { state in
+                                try validate(state)
+                                guard !cancelled.withLock({ $0 }) else { throw AppleFailure.cancelled }
+                            },
                             deadline: Instant.now.advanced(by: .seconds(timeout)), expires: .now.addingTimeInterval(timeout))
         try verify(ticket, in: state)
         let id = UUID()
         dispatched[key] = ticket.deadline.advanced(by: .seconds(60))
         pending[id] = ticket
         defer { pending[id] = nil }
+        return try await withTaskCancellationHandler {
+            try await wait(id, in: store)
+        } onCancel: {
+            // Reject an arriving check even while this actor is servicing another client.
+            cancelled.withLock { $0 = true }
+        }
+    }
+
+    private func wait(_ id: UUID, in store: StateStore<ServerState>) async throws -> ComponentJSON {
         while true {
             // A cancelled wait must also retire the ticket. A started write may
             // already have changed the target, even if no result made it back.
@@ -184,15 +201,22 @@ actor AppleBroker {
         case .claim:
             let lease = UUID()
             ticket.lease = lease
+            ticket.checkedUntil = .now.advanced(by: lifetime)
             pending[id] = ticket
             return AppleBridgeReply(ticket: id, lease: lease, invocation: ticket.invocation, expires: ticket.expires)
         case .check:
             ticket.started = true
+            ticket.checkedUntil = .now.advanced(by: lifetime)
             pending[id] = ticket
             return AppleBridgeReply(ticket: id, lease: ticket.lease, expires: ticket.expires)
         case .complete:
             guard let result = call.result, ticket.started || result.failure != nil else { throw Abort(.conflict) }
-            pending[id]?.delivery = result
+            if ticket.started, ticket.invocation.mutation, let failure = result.failure,
+               [.timeout, .revoked, .offline].contains(failure) {
+                pending[id]?.delivery = AppleResult(failure: .unknown)
+            } else {
+                pending[id]?.delivery = result
+            }
             return AppleBridgeReply()
         default:
             throw Abort(.badRequest)
