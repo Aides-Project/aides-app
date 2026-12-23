@@ -233,6 +233,11 @@ private struct ComponentBindingEditor: View {
         guard kind == "connector" else { return nil }
         return ComponentMailProfile.connector(entry:entry.fieldID,choices:ComponentAccountDraft.declarations(connector))
     }
+    private var gmailAgent: Bool { kind == "connector" && entry.fieldID == GmailAgentPermissions.entry }
+    private var allowsCloud: Bool {
+        if gmailAgent { return selectedAccount?.strings("scopes").contains("mail.cloud") == true }
+        return storage?.allowsCloud(selectedAccount) != false
+    }
     private var oauthMail: MailOAuthProvider? {
         guard kind == "connector" else { return nil }
         return MailOAuthProvider.connector(entry:entry.fieldID, choices:ComponentAccountDraft.declarations(connector))
@@ -248,6 +253,9 @@ private struct ComponentBindingEditor: View {
         if notion {
             return client.connections.filter { $0["installation"] == item["id"] && NotionConnection.matches($0) }
         }
+        if gmailAgent {
+            return client.connections.filter { GmailAgentPermissions.matches($0, installation:item.fieldID) }
+        }
         if let storage { return storage.accounts(in:client.connections,installation:item.fieldID) }
         if let mail { return mail.accounts(in:client.connections,installation:item.fieldID) }
         return client.connections.filter { $0.text("installation") == item.fieldID && $0.text("entry") == entry.fieldID && (oauthMail?.matches($0) ?? true) }
@@ -256,6 +264,9 @@ private struct ComponentBindingEditor: View {
         accounts.first { $0.fieldID == draft.value.text("connection") }
     }
     private var permitted: Set<String>? {
+        if gmailAgent {
+            return GmailAgentPermissions.permitted(connector, account:selectedAccount, installation:item.fieldID)
+        }
         let operations = connector?.items("operations") ?? []
         if notion { return draft.notionOperations(operations, account: selectedAccount) }
         if let oauthMail {
@@ -265,6 +276,7 @@ private struct ComponentBindingEditor: View {
         return storage?.permitted(operations,account:selectedAccount) ?? mail?.permitted(operations,account:selectedAccount)
     }
     private var invalidAccountSelection: Bool {
+        if gmailAgent && draft.value.flag("eligible") && !allowsCloud { return true }
         if let storage, !draft.validStorage(storage,account:selectedAccount,files:fileChoices) { return true }
         guard let permitted else { return false }
         let operations = Set(draft.value.strings("operations"))
@@ -319,7 +331,7 @@ private struct ComponentBindingEditor: View {
                     if kind == "skill" { Toggle(L10n.text("Manual only"), isOn: flag("manual")).toggleStyle(.switch) }
                     if !gitOnly && !logs && (kind == "skill" || (kind == "connector" && !metricOnly && !systemAccess)) {
                         Toggle(L10n.text("Eligible for cloud approval"), isOn: flag("eligible")).toggleStyle(.switch)
-                            .disabled(storage?.allowsCloud(selectedAccount) == false && !draft.value.flag("eligible"))
+                            .disabled(!allowsCloud && !draft.value.flag("eligible"))
                     }
                     if kind == "widget" && client.widgetRevision == nil {
                         Picker(L10n.text("Size"), selection: string("size", fallback: "medium")) {
@@ -383,7 +395,7 @@ private struct ComponentBindingEditor: View {
                 if let storage {
                     ComponentStorageResources(profile:storage,account:selectedAccount,draft:$draft,files:$fileChoices)
                 }
-                if mail != nil || oauthMail != nil {
+                if mail != nil || oauthMail != nil || gmailAgent {
                     if let mail { Text(mail.title).desktopUIFont(.headline) }
                     Text(L10n.text("Changing accounts clears operation, file and cloud approval choices for this binding."))
                         .desktopUIFont(.caption).foregroundStyle(.secondary)
@@ -460,12 +472,17 @@ private struct ComponentBindingEditor: View {
         }
         Section {
             let allowed = permitted
+            if gmailAgent {
+                Text(L10n.text("Enable each Gmail action separately. Sending uses a draft from this task. Replies and forwards also require the original message from this task."))
+                    .desktopUIFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            }
             if allowed != nil && !MailWidgetCounter.offered(by:connector,provider:entry.fieldID).isEmpty {
                 Text(L10n.text("Select background refresh and each count separately. Add a schedule in Automations, then bind each widget to this connector."))
                     .desktopUIFont(.callout).foregroundStyle(.secondary)
             }
             ForEach(connector.items("operations"), id: \.fieldID) { operation in
-                let label = notion ? NotionTarget.permissionLabel(operation) : operation.permissionLabel
+                let label = notion ? NotionTarget.permissionLabel(operation) :
+                    gmailAgent ? GmailAgentPermissions.permissionLabel(operation) : operation.permissionLabel
                 Toggle(label, isOn: includes("operations", operation.fieldID)).toggleStyle(.switch)
                     .disabled((gitAccess && (draft.value.flag("revokeDirectory") ||
                               (directory == nil && draft.value.text("directoryName").isEmpty))) ||
@@ -512,7 +529,7 @@ private struct ComponentBindingEditor: View {
                 draft.selectStorage(storage,account:value,files:&fileChoices)
                 return
             }
-            if key == "connection", mail != nil || oauthMail != nil {
+            if key == "connection", mail != nil || oauthMail != nil || gmailAgent {
                 draft.selectMailAccount(value,files:&fileChoices)
                 return
             }

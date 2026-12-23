@@ -114,3 +114,69 @@ struct MailDisconnectReceipt {
         }
     }
 }
+
+extension GmailAgentPermissions {
+    enum Operation: String, CaseIterable {
+        case find, extract, change, trash, draft, send, reply, forward
+
+        var title: LocalizedText {
+            switch self {
+            case .find: "Find matching Gmail messages"
+            case .extract: "Read an approved excerpt"
+            case .change: "Organize Gmail messages"
+            case .trash: "Move Gmail messages to Trash"
+            case .draft: "Create a Gmail draft for review"
+            case .send: "Send a reviewed Gmail draft"
+            case .reply: "Reply to the selected Gmail message"
+            case .forward: "Forward the selected Gmail message"
+            }
+        }
+
+        var required: Set<String> {
+            switch self {
+            case .find: []
+            case .extract: ["mail.body"]
+            case .change: ["mail.organize"]
+            case .trash: ["mail.trash"]
+            case .draft: ["mail.draft"]
+            case .send: ["mail.draft", "mail.send"]
+            case .reply: ["mail.draft", "mail.send", "mail.body"]
+            case .forward: ["mail.draft", "mail.send", "mail.body", "mail.forward", "mail.attachment"]
+            }
+        }
+
+        func accepts(_ operation: ComponentJSON) -> Bool {
+            let action: String
+            switch self {
+            case .find, .extract: action = "read"
+            case .change, .trash: action = "update"
+            case .draft: action = "create"
+            case .send, .reply, .forward: action = "send"
+            }
+            return MailWidgetCounter.isService(operation, provider: entry, action: action, caller: "agent") &&
+                Set(operation.strings("effects")) == [action == "send" ? "create" : action, "outbound"]
+        }
+    }
+
+    /// Check the actual route as well as its ID. Provider labels and matching
+    /// account names never identify the approved service or installation.
+    static func permitted(_ connector: ComponentJSON?, account: ComponentJSON?, installation: String) -> Set<String> {
+        guard let account, matches(account, installation: installation),
+              matches(ComponentAccountDraft.declarations(connector)),
+              validSelection(account.strings("scopes")) else { return [] }
+        let grants = Set(account.strings("scopes"))
+        return Set((connector?.items("operations") ?? []).compactMap { row in
+            guard let operation = Operation(rawValue: row.fieldID), operation.accepts(row),
+                  operation.required.isSubset(of: grants) else { return nil }
+            return row.fieldID
+        })
+    }
+
+    static func permissionLabel(_ row: ComponentJSON) -> String {
+        guard let operation = Operation(rawValue: row.fieldID), operation.accepts(row) else {
+            return L10n.text("Unavailable")
+        }
+        let impact = ComponentImpact.labels(row.strings("effects"))
+        return ([L10n.text(operation.title)] + impact).joined(separator: " · ")
+    }
+}

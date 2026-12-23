@@ -16,6 +16,7 @@ extension ComponentMailProfile {
         case "mail.trash": L10n.text("Move messages to Trash")
         case "mail.draft": sending ? L10n.text("Stage drafts on this host") : L10n.text("Save and reopen drafts")
         case "mail.send": L10n.text("Send after review")
+        case "mail.forward": L10n.text("Forward messages after review")
         case "mail.sync": L10n.text("Refresh selected counts in the background")
         case "mail.folderRename": L10n.text("Rename mail folders")
         case "mail.folderDelete": L10n.text("Delete mail folders")
