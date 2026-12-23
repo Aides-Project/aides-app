@@ -324,6 +324,7 @@ extension OperationGateway {
             guard account.id == id else { throw ComponentAdapterError.denied }
             return try await OAuthCoordinator.current.disconnect(account,device:device,service:service,revision:revision)
         }
+        if action == "probeAccount" { return try await probeAccount(p,device:device,service:service) }
         if action == "accountStatus" {
             try p.fields("action revision workspaceID connection hostCapabilities","accountStatus")
             guard p["workspaceID"]?.uuid == principal.workspace else { throw Abort(.conflict) }
