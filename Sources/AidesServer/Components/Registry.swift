@@ -158,6 +158,7 @@ extension ServerState {
 
 extension ComponentRegistry {
     func bootstrap(_ store: StateStore<ServerState>) async throws {
+        await store.restoreOAuthSnapshot()
         try await OperationGateway(registry: self).bootstrap(store)
     }
 }
