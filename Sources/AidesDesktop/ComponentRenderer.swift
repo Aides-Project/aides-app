@@ -291,13 +291,17 @@ struct ComponentRenderer: View {
             }
             let incoming = inbox != nil ? InboxAttachmentAction(rawValue:action) : nil
             let ready = page.action(action).map { entry in
-                guard ComponentActionForm.ready(entry,result:result,data:data) else { return false }
+                guard incoming == .save || ComponentActionForm.ready(entry,result:result,data:data) else { return false }
                 guard let incoming else { return true }
                 guard incoming.matches(entry) else { return false }
                 if incoming == .list { return true }
                 guard received?.selected(state,row:row) != nil else { return false }
                 if incoming == .preview { return (state["attachmentPage"]?.intValue ?? 0) >= 1 }
-                return data["filelist"]?.text("directory").utf8.count == 64
+                guard let inbox else { return false }
+                let sources = InboxSources(page:page,account:inbox)
+                guard sources.directory != nil else { return false }
+                if let listing = data["filelist"] { return listing.text("directory").utf8.count == 64 }
+                return !sources.visible(on:page,fields:state).contains("filelist")
             } ?? false
             let review = page.action(action).map { !ComponentActionForm.ready($0,result:nil) } ?? false
             return AnyView(Button(title) { submit(action,row:row) }

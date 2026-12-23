@@ -4,6 +4,7 @@ import SwiftUI
 /// A selection freezes one page of one account. Even a verified response
 /// merely enables the next review. It never starts a second request.
 struct InboxReview {
+    private let session = UUID()
     let epoch: UUID
     let binding: ComponentJSON
     let rows: [ComponentJSON]
@@ -55,6 +56,19 @@ struct InboxReview {
             return action["input"] == .object(input) ? [action] : []
         }
         guard !self.actions.isEmpty else { return nil }
+    }
+
+    /// SwiftUI can ask a disappearing menu for its value after Back or
+    /// revocation. Never force-unwrap the cleared review or write through
+    /// to a new selection, even on the same account and catalog version.
+    func binding(in active: Binding<InboxReview?>) -> Binding<InboxReview> {
+        Binding(get:{
+            guard let current = active.wrappedValue, current.session == session else { return self }
+            return current
+        },set:{ next in
+            guard active.wrappedValue?.session == session, next.session == session else { return }
+            active.wrappedValue = next
+        })
     }
 
     mutating func prepare(_ chosen:ComponentJSON, folders:[ComponentJSON]) {

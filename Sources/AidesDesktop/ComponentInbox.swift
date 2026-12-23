@@ -38,11 +38,13 @@ extension ComponentClient {
     /// Draft-only accounts need not grant listing. Keep such a page separate
     /// from grouped inboxes and do not attempt reads outside its own scopes.
     func standaloneWriter(_ page: ComponentPage, binding: ComponentJSON) -> InboxAccount? {
-        guard page.editor != nil, InboxAccount.accepts(page),
+        guard page.editor != nil,
               !pagePresentation(binding).needsReview,
               let connector = bindings.first(where: { $0["id"] == binding["connector"] }),
               let account = connections.first(where: { $0["id"] == connector["connection"] }),
-              connector["entry"] == binding["entry"], account["entry"] == connector["entry"] else { return nil }
+              connector["entry"] == binding["entry"], account["entry"] == connector["entry"],
+              InboxAccount.accepts(page) || (account["declaration"] == account["entry"] &&
+                ComponentMailProfile(rawValue:account.text("declaration"))?.sending == true) else { return nil }
         let operations = InboxAccount.authorized(Set(connector.strings("operations")),scopes:account.strings("scopes"))
         return InboxAccount(binding:binding, account:account.fieldID, label:account.fieldName, operations:operations)
     }
@@ -181,10 +183,6 @@ extension InboxAccount {
         if !MailWidgetCounter.prerequisites.isSubset(of:grants) { allowed.remove("refresh") }
         for item in MailWidgetCounter.allCases where !item.allowed(by:grants) { allowed.remove(item.rawValue) }
         return allowed
-    }
-
-    func allowedSources(_ page: ComponentPage) -> Set<String> {
-        Set(page.sources.filter { operations.contains($0.text("operation")) }.map(\.fieldID))
     }
 
     /// These controls were written for older renderers that expose opaque
