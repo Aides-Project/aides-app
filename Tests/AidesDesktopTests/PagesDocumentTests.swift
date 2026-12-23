@@ -23,8 +23,10 @@ final class PagesFixture {
     var suffix = "pages"
     let generation = UUID()
     let folder = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
-    var copy: URL { folder.appendingPathComponent("source.pages") }
-    var output: URL { folder.appendingPathComponent("saved." + suffix) }
+    var stage: IWorkStage?
+    var nativeBytes = Data([0x50, 0x4b, 3, 4, 2])
+    var copy: URL { stage?.document ?? folder.appendingPathComponent("source.pages") }
+    var output: URL { stage?.output ?? folder.appendingPathComponent("saved." + suffix) }
     var image: URL { folder.appendingPathComponent("illustration.png") }
 
     init() throws {
@@ -39,7 +41,7 @@ final class PagesFixture {
         let terms: Set<String> = ["cpar", "NmTb", "NMRw", "NmCl", "cpla", "cPag", "cSec", "shtx", "sshp",
                                   "imag", "tmpl", "ctxt", "Ppdf", "Pwrd", "Pepu", "PxRC", "PxRA"]
         return try AutomationSession(target: .pages, operation: operation,
-                                     files: [.document(copy), .output(output), .image(image),
+                                     files: stage?.files ?? [.document(copy), .output(output), .image(image),
                                              .verification(output, AutomationVerification { data in
                                                  guard data == Data([0x50, 0x4b, 3, 4, 2]) else { throw AppleFailure.invalid }
                                              })], notes: nil,
@@ -98,7 +100,7 @@ final class PagesFixture {
                 return try D.aeReference(doc)
             case .save:
                 saved = true
-                try Data([0x50, 0x4b, 3, 4, 2]).write(to: output, options: .withoutOverwriting)
+                try nativeBytes.write(to: output, options: .withoutOverwriting)
                 return .null()
             case .close:
                 #expect(ref?.forKeyword(automationCode("seld"))?.stringValue == docID)
