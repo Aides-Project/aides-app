@@ -1,4 +1,5 @@
 import AidesCore
+import AppKit
 import Foundation
 import Testing
 @testable import AidesDesktop
@@ -201,6 +202,11 @@ struct WeatherSessionTests {
             try JSONDecoder().decode(ComponentJSON.self, from: Data(contentsOf: URL(filePath: root).appending(path:path)))
         }
         let catalog = Catalog()
+        let location = try #require(try file("component/connector/forecast.json")["configuration"]?["properties"])
+        let pixels = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1, pixelsHigh: 1,
+            bitsPerSample: 8, samplesPerPixel: 3, hasAlpha: false, isPlanar: false, colorSpaceName: .deviceRGB,
+            bytesPerRow: 0, bitsPerPixel: 0))
+        let pixel = try #require(pixels.cgImage)
         catalog.operation = try #require(try file("component/connector/apple.json").items("operations").first)
         catalog.locales = try .object(["en":file("component/locales/en.json"), "zh-Hans":file("component/locales/zh-Hans.json")])
         let sample = try #require(try file("test/fixtures/apple.json")["forecast"])
@@ -217,6 +223,17 @@ struct WeatherSessionTests {
                 #expect(data.values == sample)
                 #expect(page.copy.message("ui.weather.now") == catalog.locales[language == "zh-Hans" ? language : "en"]?["ui.weather.now"]?.stringValue)
                 #expect(page.copy.message("ui.weather.legal") != nil)
+                let readings = WeatherReadings(report:data, copy:page.copy, widget:kind == "widget", image:pixel)
+                let temperature = language == "zh-Hans" ? "气温" : "Temperature"
+                #expect(readings.summary(sample).contains(temperature + " 12.5°C"))
+                let hour = try #require(sample.items("hourly").first)
+                #expect(readings.summary(hour).contains(temperature + " 12.1°C"))
+                // The coordinate labels belong to the original Open-Meteo setup form.
+                for (field, key) in [("latitude","weather.lat"),("longitude","weather.lon")] {
+                    let title = try #require(location[field]?["title"]?.stringValue)
+                    #expect(title == "@l10n:" + key)
+                    #expect(page.copy.resolve(title) == catalog.locales[language == "zh-Hans" ? language : "en"]?[key]?.stringValue)
+                }
             }
         }
     }
