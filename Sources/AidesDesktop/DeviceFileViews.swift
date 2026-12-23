@@ -194,13 +194,22 @@ struct TargetPicker: View {
     let chat: Chat
     let close: () -> Void
     var body: some View {
-        Menu {
-            Button(L10n.text("Automatic")) { workspace.files.targets[chat.id] = nil; close() }
-            ForEach(workspace.state.devices) { device in
-                Button(workspace.deviceLabel(device.id)) { workspace.files.targets[chat.id] = device.id; close() }
+        VStack(alignment: .leading, spacing: 6) {
+            if let target = workspace.files.targets[chat.id] {
+                DecisionLabels(lines: [workspace.workspaceHostLabel,
+                    L10n.text("Target device") + " · " + workspace.deviceLabel(target, includeHost: false)])
+            } else {
+                DecisionLabels(lines: [workspace.workspaceHostLabel])
             }
-        } label: { Label(L10n.text("Target device"),systemImage:"desktopcomputer") }
-        .menuStyle(.borderlessButton).accessibilityLabel(L10n.text("Target device"))
+            Menu {
+                Button(L10n.text("Automatic")) { workspace.files.targets[chat.id] = nil; close() }
+                ForEach(workspace.state.devices) { device in
+                    Button(workspace.deviceLabel(device.id)) { workspace.files.targets[chat.id] = device.id; close() }
+                }
+            } label: { Label(L10n.text("Target device"),systemImage:"desktopcomputer") }
+            .menuStyle(.borderlessButton)
+            .accessibilityLabel(L10n.text("Target device"))
+        }
     }
 }
 
@@ -233,8 +242,8 @@ struct FileReview: View {
     var body: some View {
         VStack(alignment:.leading,spacing:8) {
             Text(verbatim:b.action.title + " · " + Self.status(ticket.status.rawValue)).desktopUIFont(.headline)
-            Text(verbatim:L10n.text("Initiator") + " · " + workspace.deviceLabel(b.origin))
-            Text(verbatim:L10n.text("Target device") + " · " + workspace.deviceLabel(b.target))
+            DecisionLabels(lines: DecisionDevices(origin: b.origin, executor: b.target, approver: ticket.approver)
+                .labels(in: workspace, reviewing: ticket.status == .pending))
             if let grant = files.board.profiles.first(where:{ $0.id == b.target })?.grant, grant.version == b.generation {
                 Text(verbatim:grant.label + " · " + String(b.steps.count) + " · " + ticket.basis.expires.formatted())
             }
@@ -249,7 +258,6 @@ struct FileReview: View {
             } else if b.action == .read {
                 Text(L10n.text("Send up to 64 KiB to the host for a private preview. No model access."))
             }
-            if let approver = ticket.approver, ticket.status != .denied { Text(verbatim:L10n.text("Approved by") + " · " + workspace.deviceLabel(approver)) }
             ForEach(Array(b.steps.enumerated()),id:\.element.id) { index,step in
                 let prefix = step.source.map { $0.name + " → " } ?? ""
                 let path = (step.folder.map { $0 + "/" } ?? "") + step.name
@@ -305,6 +313,7 @@ struct DeviceFilePanel: View {
             }
             ScrollView {
                 VStack(alignment:.leading,spacing:12) {
+                    DecisionLabels(lines: [workspace.workspaceHostLabel])
                     targetSelection
                     if let selected = profile, selected.id != workspace.deviceID {
                         remoteFolder(selected)
@@ -341,10 +350,17 @@ struct DeviceFilePanel: View {
     }
 
     private var targetSelection: some View {
-        Picker(L10n.text("Target device"),selection:Binding(get:{ resolved },set:{ target = $0; source = "" })) {
-            Text(L10n.text("Choose device")).tag(UUID?.none)
-            ForEach(workspace.state.devices) { entry in Text(verbatim:workspace.deviceLabel(entry.id)).tag(Optional(entry.id)) }
-        }.desktopSelectionControl()
+        SettingsField(L10n.text("Target device")) {
+            Picker("", selection: Binding(get: { resolved }, set: { target = $0; source = "" })) {
+                Text(L10n.text("Choose device")).tag(UUID?.none)
+                ForEach(workspace.state.devices) { entry in
+                    Text(verbatim: workspace.deviceLabel(entry.id)).tag(Optional(entry.id))
+                }
+            }
+            .labelsHidden()
+            .desktopSelectionControl()
+            .help(resolved.map { workspace.deviceLabel($0) } ?? L10n.text("Choose device"))
+        }
     }
 
     @ViewBuilder private func remoteFolder(_ target: DeviceProfile) -> some View {

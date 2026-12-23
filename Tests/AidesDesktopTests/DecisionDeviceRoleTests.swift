@@ -1,6 +1,7 @@
 #if DEBUG
 import AidesCore
-import Foundation
+import AppKit
+import SwiftUI
 import Testing
 @testable import AidesDesktop
 
@@ -45,6 +46,41 @@ import Testing
             #expect(pending.labels(in: workspace, reviewing: true) == [origin, host, target, reviewing])
             workspace.state.devices.reverse()
             #expect(details.devices.labels(in: workspace) == lines)
+        }
+    }
+
+    @Test(arguments: [AppLanguage.english, .simplifiedChinese])
+    func largeDeviceLabelsWrapInNarrowReviewAndChat(_ language: AppLanguage) throws {
+        let suite = "test.device.layout." + UUID().uuidString
+        let prefs = try #require(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let localization = DesktopLocalization(preferences: prefs)
+        localization.language = language
+        DesktopLocalization.$shared.withValue(localization) {
+            let workspace = Workspace(preview: true)
+            let a = PairedDevice(name: "Laptop"), b = PairedDevice(name: "Studio")
+            let c = PairedDevice(name: "Reviewer"), d = PairedDevice(name: "Studio")
+            workspace.state.devices = [a, b, c, d]
+            workspace.deviceID = c.id
+            workspace.files.board.host = d.id
+            workspace.previewConnection(.init(mode: .remote("https://fixture.example.test")))
+            let labels = DecisionDevices(origin: a.id, executor: b.id).labels(in: workspace, reviewing: true)
+            let chat = Chat(title: "Example", role: .task)
+            workspace.files.targets[chat.id] = b.id
+            @MainActor func size(_ content: some View, width: CGFloat) -> CGSize {
+                let root = content.frame(width: width).lineLimit(1)
+                    .environment(\.desktopTypography, DesktopTypography(ui: 20))
+                return NSHostingView(rootView: root).fittingSize
+            }
+            let review = DecisionLabels(lines: labels)
+            let narrow = size(review, width: 300)
+            let wide = size(review, width: 720)
+            #expect(narrow.width == 300 && narrow.height > wide.height)
+            let picker = TargetPicker(workspace: workspace, chat: chat) { Issue.record("Unexpected selection") }
+            let compact = size(picker, width: 210)
+            let expanded = size(picker, width: 720)
+            #expect(compact.width == 210 && compact.height > expanded.height)
+            #expect(workspace.files.targets[chat.id] == b.id)
         }
     }
 
