@@ -182,11 +182,13 @@ struct ComponentNoteForm: View {
         }
     }
 
-    private func identity(_ row: ComponentNoteSummary, position: Int? = nil) -> some View {
+    private func identity(_ row: ComponentNoteSummary, position: Int? = nil, text: String? = nil) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            HStack(alignment: .firstTextBaseline) {
-                if let position { Text(verbatim: "#\(position)").desktopUIFont(.callout).foregroundStyle(.secondary) }
-                Text(verbatim: row.title).desktopUIFont(.headline).fixedSize(horizontal: false, vertical: true)
+            if text != row.title && text?.hasPrefix(row.title + "\n") != true {
+                HStack(alignment: .firstTextBaseline) {
+                    if let position { Text(verbatim: "#\(position)").desktopUIFont(.callout).foregroundStyle(.secondary) }
+                    Text(verbatim: row.title).desktopUIFont(.headline).fixedSize(horizontal: false, vertical: true)
+                }
             }
             Text(verbatim: label("modified") + " · " + row.modified.formatted(
                 .dateTime.year().month().day().hour().minute().second().locale(Locale(identifier: session.page.copy.languages.first ?? "en"))))
@@ -210,7 +212,7 @@ struct ComponentNoteForm: View {
             if session.note != nil { Text(label("current")).desktopUIFont(.headline) }
         }
         if let note = session.note {
-            identity(note.summary)
+            identity(note.summary, text: note.text)
             if note.truncated { Text(label("truncated")).foregroundStyle(.secondary) }
             if !note.writable { Label(label("readonly"), systemImage: "lock").foregroundStyle(.secondary) }
             if note.writable, session.comparison == nil {

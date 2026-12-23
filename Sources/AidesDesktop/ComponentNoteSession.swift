@@ -11,6 +11,8 @@ final class ComponentNoteSession {
     let page: ComponentPage
     let handoff: SelectionHandoff?
     private let epoch: UUID
+    private let workspace: ComponentJSON
+    private let generation: ComponentJSON
     private let connected: () -> Bool
     private let actions: Set<Action>
     private(set) var query = ""
@@ -33,7 +35,10 @@ final class ComponentNoteSession {
 
     init(client: ComponentClient, binding: ComponentJSON, page: ComponentPage,
          copy: (SelectionHandoff, SelectionExcerpt)? = nil, connected: @escaping () -> Bool) throws {
-        guard let source = client.noteSource(for: binding), page.sources.isEmpty, page.editor == nil else {
+        guard let source = client.noteSource(for: binding), page.sources.isEmpty, page.editor == nil,
+              let workspace = client.catalog?["workspaceID"],
+              let item = client.installations.first(where: { $0["id"] == binding["installation"] }),
+              let generation = item["generation"] else {
             throw ComponentPage.Invalid.unsupported
         }
         self.client = client
@@ -42,6 +47,8 @@ final class ComponentNoteSession {
         self.page = page
         self.connected = connected
         self.epoch = client.epoch
+        self.workspace = workspace
+        self.generation = generation
         handoff = copy?.0
         if let (handoff, excerpt) = copy {
             guard handoff.target.destination == .notes, handoff.client === client, handoff.target.page == binding, handoff.current,
@@ -59,10 +66,9 @@ final class ComponentNoteSession {
     }
 
     var current: Bool {
-        !closed && connected() && client.epoch == epoch && client.areaEnabled &&
-        client.bindings.contains(binding) && binding.flag("enabled") && client.noteSource(for: binding) == source &&
-        client.catalog?.strings("unavailablePages").contains(binding.fieldID) != true &&
-        !client.pagePresentation(binding).needsReview && (handoff?.current ?? true)
+        !closed && connected() && client.epoch == epoch && client.catalog?["workspaceID"] == workspace &&
+        client.installations.contains { $0["id"] == binding["installation"] && $0["generation"] == generation } &&
+        client.selectionConnector(for: binding) == source && (handoff?.current ?? true)
     }
     var locked: Bool { !current || busy || waiting != nil }
     func permits(_ action: Action) -> Bool { actions.contains(action) && !(uncertain && action.review) }

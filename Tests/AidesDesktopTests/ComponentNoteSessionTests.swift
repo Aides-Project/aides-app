@@ -11,7 +11,8 @@ struct ComponentNoteSessionTests {
 
     @MainActor
     final class Fixture {
-        let area = UUID(), workspaceID = UUID(), installation = UUID(), generation = UUID()
+        let area = UUID(), workspaceID = UUID(), installation = UUID()
+        var generation = UUID()
         let device = JSON.string(UUID().uuidString)
         var enabled = Action.allCases.map(\.rawValue)
         var selectedDevice: JSON?
@@ -83,8 +84,9 @@ struct ComponentNoteSessionTests {
             let bytes = try encoder.encode(body["input"])
             let hash = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
             let arguments = String(decoding: bytes, as: UTF8.self) + "\nSHA-256 " + hash
-            let summary = [action.rawValue, "create", "Mac", "", "Test · Inbox", arguments].joined(separator: "\n")
-            let detail = JSON.object(["operation": .string(action.rawValue), "effects": .array([.string("create")]),
+            let effects = try #require(AppleRoute.resolve(profile: "apple.notes", operation: action.rawValue)).effects.sorted()
+            let summary = [action.rawValue, effects.joined(separator: ", "), "Mac", "", "Test · Inbox", arguments].joined(separator: "\n")
+            let detail = JSON.object(["operation": .string(action.rawValue), "effects": .array(effects.map(JSON.string)),
                 "resources": .array([.string("Test · Inbox")]), "arguments": .string(arguments), "target": .string("Mac")])
             return .object(["status": .string("waiting"), "summary": .string(summary), "review": detail,
                 "executionDevice": spoof ? .string(UUID().uuidString) : device,
@@ -219,6 +221,21 @@ struct ComponentNoteSessionTests {
         #expect(!s.current && f.requests.count == count)
         s.close()
         #expect(s.waiting == nil && s.rows.isEmpty)
+    }
+
+    @Test func changedInstallationInvalidatesEvenWhenBindingIDIsReused() async throws {
+        let f = try Fixture()
+        let s = try await f.open()
+        try await f.list(s)
+        try await f.get(s)
+        s.edit(.update)
+        s.type("Replacement")
+        f.generation = UUID()
+        await f.client.refresh(force: true)
+        s.save()
+        #expect(!s.current && f.requests.count == 2)
+        s.close()
+        #expect(s.note == nil && s.draft.isEmpty)
     }
 
     @Test func createOnlyAndAmbiguousDeliveryNeverReplays() async throws {

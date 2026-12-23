@@ -90,8 +90,8 @@ enum SelectionSourceGrant {
                     if let system = settings["apple"] {
                         try state.requireDeviceParticipant(system.identifier("device"))
                         if system["profile"] == .string("apple.notes") {
-                            guard system["actions"]?.strings.contains("get") == true,
-                                  settings["operations"]?.strings.contains("get") == true else { throw denied }
+                            _ = try AppleSourceGrant(settings: settings, binding: binding, profile: "apple.notes",
+                                operation: "get", cloud: false, target: nil, state: state)
                         }
                     }
                     _ = try AppleSourceGrant(settings: grant, binding: receiver, profile: "apple.notes",
