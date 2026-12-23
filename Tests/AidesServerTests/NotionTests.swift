@@ -99,7 +99,7 @@ struct NotionTests {
         let pages = try await service.store.update { state -> [String:ComponentBinding] in
             try state.saveBinding(.object(["installation":.id(installation),"area":.id(area.id),"kind":.string("connector"),
                 "entry":.string(entry),"resources":.array(resources.map(CJ.string)), "connection":.id(id),
-                "operations":.array(names.map(CJ.string))]),registry:registry)
+                "operations":.array(names.map(CJ.string)),"eligible":.bool(path != nil)]),registry:registry)
             let source = try #require(state.bindings?.last)
             var pages = [String:ComponentBinding]()
             let views = try #require(state.installed?[installation.uuidString]?.manifest.views)
@@ -263,8 +263,118 @@ struct NotionTests {
         #expect(activity.filter { $0.hasPrefix("PATCH") }.count == 5)
         #expect(activity.filter { $0.hasPrefix("POST /v1/pages") }.count == 2)
         #expect(!activity.contains(where: { $0.contains(uid(99)) || $0.contains(uid(12)) }))
+        let secondArea = Area(name:"Second",icon:.book,sortOrder:1)
+        let secondAccount = try await manage("connect", [
+            "installation":.id(installation),"entry":.string(entry),"origin":.string(NotionService.origin),
+            "declaration":.string("notion"),"name":.string("Read only"),"method":.string("token"),
+            "subject":.string(uid(4)),"scopes":.array([.string("content.read")]),"secret":.string("second")])
+        let secondID = try secondAccount.identifier("connection")
+        let otherPage = try await service.store.update { state in
+            state.app.areas.append(secondArea)
+            state.components.areaMembers?[secondArea.id] = [installation.uuidString]
+            try state.saveBinding(.object(["installation":.id(installation),"area":.id(secondArea.id),
+                "kind":.string("connector"),"entry":.string(entry),"resources":.array([.string(other)]),
+                "connection":.id(secondID),"operations":.array([.string("page"),.string("append")])]),registry:registry)
+            let grant = try #require(state.bindings?.last)
+            try state.saveBinding(.object(["installation":.id(installation),"area":.id(secondArea.id),
+                "kind":.string("view"),"entry":.string(path == nil ? "panel" : "pages"),"connector":.id(grant.id)]),registry:registry)
+            return try #require(state.bindings?.last)
+        }
+        func readOnly(_ op: String, key: UUID = UUID(), on host: AidesService) async throws -> CJ {
+            let args = op == "append" ? append.merging(["resource":.string(other)]) { $1 } : [:]
+            return try await host.invokePage(.object(["action":.string(op == "approve" ? "approve" : "invoke"),
+                "binding":.id(otherPage.id),"area":.id(secondArea.id),"version":.int(otherPage.version),
+                "operation":.string(op),"approval":.id(key),"allow":.bool(true),"requestID":.id(key),
+                "input":.object(args),"hostCapabilities":HostCapability.advertisement,"presentationVersion":.int(4),
+                "readOnly":.bool(op == "page")]),device:remote.id,delivery:delivery)
+        }
+        #expect(try await readOnly("page", on:service)["data"]?["resource"] == .string(other))
+        let unauthorized = UUID()
+        #expect(try await readOnly("append",key:unauthorized,on:service)["status"] == .string("waiting"))
+        await #expect(throws:ComponentAdapterError.denied) { try await readOnly("approve",key:unauthorized,on:service) }
+        if path != nil {
+            let connector = try await service.store.snapshot().pageConnector(#require(pages["records"]))
+            let widget = try await service.store.update { state in
+                try state.saveBinding(.object(["installation":.id(installation),"area":.id(area.id),
+                    "kind":.string("widget"),"entry":.string("recent"),"connector":.id(connector.id)]),registry:registry)
+                return try #require(state.bindings?.last)
+            }
+            let recent = try await service.invokePage(.object(["action":.string("invoke"),"area":.id(area.id),
+                "binding":.id(widget.id),"version":.int(widget.version),"operation":.string("query"),"requestID":.id(UUID()),
+                "hostCapabilities":HostCapability.advertisement,"presentationVersion":.int(4),"readOnly":.bool(true),
+                "input":.object(records)]),device:remote.id,delivery:delivery)
+            #expect(recent["data"]?["summary"]?.list.first?["resource"] == .string(source))
+            let agentInput = paragraph.merging(["text":.string("Agent change")]) { $1 }
+            try await agent(service, registry:registry, source:connector, remote:remote, delivery:delivery,
+                            calls:calls, input:.object(agentInput))
+            let refreshed = try #require(try await call("blocks",selected)["data"]?["items"]?.list)
+            #expect(refreshed.filter { $0["value"] == .string("Agent change") }.count == 1)
+        }
+        let pending = try await propose("append", append)
+        _ = try await manage("rotateAccount",["connection":.id(id),"secret":.string("rotated"),
+                                               "scopes":.array([.string("content.read")])])
+        #expect(await service.store.snapshot().components.receipts[pending]?["status"] == .string("denied"))
+        await #expect(throws:(any Error).self) { try await call("approve", key:pending) }
         _ = try await manage("disconnect", ["connection":.id(id)])
+        let reopened = try await AidesService(host:host)
+        #expect(try await readOnly("page", on:reopened)["data"]?["resource"] == .string(other))
         await #expect(throws: (any Error).self) { try await call("page", selected) }
+    }
+    private func agent(_ service: AidesService, registry: ComponentRegistry, source: ComponentBinding,
+                       remote: PairedDevice, delivery: ComponentDelivery, calls: URL, input: CJ) async throws {
+        let store = service.store
+        let gateway = OperationGateway(registry:registry)
+        let connection = CloudConnection(method:.openAIKey,isEnabled:true)
+        let model = ModelProfile(name:"Cloud",kind:.openAI,endpoint:"",model:"fixture",
+                                 hasCredential:true,connectionID:connection.id)
+        let chat = Chat(title:"Synthetic",role:.area,areaID:source.area)
+        try await store.update { state in
+            state.app.cloudConnections = [connection]
+            state.app.models = [model]
+            state.app.chats = [chat]
+            state.contextRevision = state.contextRevision ?? 0
+            state.revise()
+        }
+        let state = await store.snapshot()
+        try service.host.saveAPIKey("synthetic-model-token",for:state.keyFiles(for:connection).id(for:model))
+        var selected = TurnSelection(revision:state.contextRevision ?? 0)
+        selected.lookup = true
+        selected.approved = [source.id]
+        selected.modelID = model.id
+        selected.connectionID = connection.id
+        selected.credentialRevision = connection.credentialRevision
+        let message = NewMessage(text:"Append a paragraph to the selected Notion page",modelID:model.id,approveCloud:true,
+            cloudPreferenceRevision:nil,computerObservation:nil,attachments:nil,toolkitResourceID:nil,
+            toolkitMailAccountID:nil,selection:selected)
+        _ = try await service.message(in:chat.id,input:message,deviceID:remote.id)
+        let task = try #require(try await store.claimQueuedReply()).run.id
+        let latest: @Sendable () async -> ServerState = { await store.snapshot() }
+        func approve(_ name: String, _ args: CJ) async throws {
+            let pin = try #require(await latest().context.requests[task])
+            let count = try Data(contentsOf:calls).count
+            await #expect(throws:ApprovalWait.self) {
+                try await gateway.invokeAgent(store:store,request:pin,binding:source,operation:name,input:args,
+                    host:service.host,delivery:delivery,requestKey:name)
+            }
+            let details = try await service.operationDetails(task,device:remote.id)
+            let review = try #require(details.componentReview)
+            #expect(try Data(contentsOf:calls).count == count)
+            let decision = OperationDecision(id:try review.identifier("operationID"),fingerprint:try review.field("digest"),
+                                             sequence:try #require(details.sequence),approve:true)
+            _ = try await service.decide(task,input:decision,device:remote.id)
+            let claim = try #require(try await store.claimQueuedReply())
+            let snapshot = await latest()
+            let current = try #require(snapshot.context.requests[task])
+            let context = try ChatContextPreparation.prepare(work:claim.run,model:model,snapshot:snapshot)
+            var turn = try await TurnSession(current,latest:latest,work:claim.run,model:model,registry:registry,
+                base:context,recovering:true,componentStore:store,componentHost:service.host,delivery:delivery)
+            try await turn.continueActions(latest:latest)
+        }
+        try await approve("page", .object(["resource":try #require(input["resource"])]))
+        try await approve("append", input)
+        let receipts = await latest().agentReceipts(task)
+        #expect(receipts.count == 2)
+        #expect(receipts.allSatisfy { $0.1["status"] == .string("ok") })
     }
 }
 #endif
