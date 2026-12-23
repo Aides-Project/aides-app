@@ -347,6 +347,43 @@ extension AppleHostTests {
         let output = CJ.object(["ok":.bool(true)])
         _ = try await f.receive(.complete,ticket:lease,result:AppleResult(value:output))
         #expect(try await result.value == output)
+        await #expect(throws:ApprovalWait.self) {
+            try await gateway.invokeAgent(store:service.store,request:pin,binding:binding,operation:"create",
+                input:.object(["name":.string("Private event proposal")]),requestKey:"proposal")
+        }
+        #expect(try await f.receive(.poll).ticket == nil)
+        let info = try await service.operationDetails(pin.taskID,device:f.host.id)
+        #expect(info.executionDevice == f.executor.id)
+        let review = try #require(info.componentReview)
+        let decision = OperationDecision(id:try review.identifier("operationID"),fingerprint:try review.field("digest"),
+            sequence:try #require(info.sequence),approve:true)
+        let before = await service.store.snapshot()
+        #expect(!String(decoding:try before.workspaceSnapshot(),as:UTF8.self).contains("Private event proposal"))
+        _ = try await service.decide(pin.taskID,input:decision,device:f.host.id)
+        let next = try #require(try await service.store.claimQueuedReply())
+        let resumed = await service.store.snapshot()
+        let current = try #require(resumed.context.requests[next.run.id])
+        let work = try #require(resumed.runs.first(where:{ $0.id == next.run.id }))
+        let context = try ChatContextPreparation.prepare(work:work, model:model, snapshot:resumed)
+        let continuation = Task {
+            var turn = try await TurnSession(current,latest:{ await service.store.snapshot() },work:work,
+                model:model, registry:gateway.registry, base:context, recovering:false,
+                componentStore:service.store, componentHost:service.host)
+            try await turn.continueActions(latest:{ await service.store.snapshot() })
+            return try turn.plan(.reply,model:model).input.reviewableText()
+        }
+        defer { continuation.cancel() }
+        let write = try await f.claim()
+        #expect(write.invocation?.approver == f.host.id)
+        #expect(write.invocation?.mutation == true)
+        _ = try await f.receive(.complete,ticket:write,result:AppleResult(value:output))
+        let prompt = try await continuation.value
+        #expect(!prompt.contains("opaque-device-owned"))
+        #expect(!prompt.contains(f.executor.id.uuidString))
+        let final = await service.store.snapshot()
+        let row = try #require(final.components.receipts[decision.id])
+        #expect(row["status"] == .string("ok"))
+        #expect(row["evidence"] == nil && row["payload"] == nil)
     }
 }
 #endif
