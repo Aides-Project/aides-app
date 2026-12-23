@@ -9,7 +9,7 @@ package enum NativePresentation {
     package static let supported = [version, localizedVersion, interactiveVersion]
     package static let inputs: Set<String> = [
         "input","toggle","picker","date","time","dateRange","number","decimal","multiline",
-        "search","file","multiselect","segmented"
+        "search","file","multiselect","segmented","slider"
     ]
     package static func localized(_ page: ComponentJSON) -> Bool {
         (page["presentationVersion"]?.intValue ?? 1) >= localizedVersion
@@ -40,12 +40,13 @@ package enum NativePresentation {
                   pairs.allSatisfy({ text($0.key) && text($0.value.stringValue) }) else { throw invalid }
         }
         let actions = Set((page["actions"]?.arrayValue ?? []).compactMap { $0["id"]?.stringValue })
-        let allowed = Set((nodeFields + (modern ? extraFields : "") + (localized ? " arguments optionLabels" : "") + (interactive ? " required initialField scale integer reference" : "")).split(separator: " ").map(String.init))
+        let allowed = Set((nodeFields + (modern ? extraFields : "") + (localized ? " arguments optionLabels" : "") + (interactive ? " required initialField scale integer reference range" : "")).split(separator: " ").map(String.init))
         var count = 0
         func visit(_ node: ComponentJSON, _ depth: Int) throws {
             count += 1
             guard depth <= 8, count <= 200, let body = node.objectValue, Set(body.keys).isSubset(of: allowed),
-                  let type = node["type"]?.stringValue, controls.contains(type) || (interactive && (inputs.contains(type) || ["badge","tag","progress"].contains(type))) || (modern && ["result","sheet","binding"].contains(type)) else { throw invalid }
+                  let type = node["type"]?.stringValue, controls.contains(type) || (interactive && (inputs.contains(type) || ["badge","tag","progress","plot","formula"].contains(type))) || (modern && ["result","sheet","binding"].contains(type)) else { throw invalid }
+            if node["range"] != nil && type != "slider" { throw invalid }
             if let children = node["children"] {
                 guard let items = children.arrayValue else { throw invalid }
                 for item in items { try visit(item, depth + 1) }
@@ -115,6 +116,7 @@ package enum NativePresentation {
             }
         }
         for node in page["layout"]?.arrayValue ?? [] { try visit(node, 0) }
+        try PlotPresentation.validate(page)
         _ = try PresentationEditor(page)
     }
 }

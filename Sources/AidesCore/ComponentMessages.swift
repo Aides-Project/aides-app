@@ -81,6 +81,12 @@ package struct ComponentMessages: Sendable {
         if !pages.isEmpty {
             let version = manifest["minAidesVersion"]?.stringValue ?? ""
             let interactive = pages.contains { $0["presentationVersion"]?.intValue == NativePresentation.interactiveVersion }
+            if pages.contains(where: { !PlotPresentation.nodes($0).isEmpty }) {
+                let core = version.prefix { $0 != "+" }
+                let components = core.prefix { $0 != "-" }.split(separator: ".").compactMap { Int($0) }
+                guard components.count == 3, !components.lexicographicallyPrecedes([0,8,1]),
+                      components != [0,8,1] || !core.contains("-") else { throw invalid("minAidesVersion") }
+            }
             let parts = version.split(separator:".")
             guard parts.count >= 3, let major = Int(parts[0]), let minor = Int(parts[1]),
                   major > 0 || (interactive ? (minor >= 8 && !version.hasPrefix("0.8.0-")) : (minor >= 7 && !version.hasPrefix("0.7.0-"))) else { throw invalid("minAidesVersion") }
