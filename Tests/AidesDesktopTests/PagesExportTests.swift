@@ -49,6 +49,34 @@ struct PagesExportTests {
         }
     }
 
+    @Test func wordCannotUseHiddenOrRemovedRunsAsProofAndMustExcludeComments() throws {
+        let word = PagesExport(format: .word, pages: 1, text: sample)
+        func archive(_ fragment: String, comments: Bool = false) throws -> Data {
+            let xml = #"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p>\#(fragment)</w:p></w:body></w:document>"#
+            var entries = [("word/document.xml", Data(xml.utf8))]
+            if comments { entries.append(("word/comments.xml", Data("<comments/>".utf8))) }
+            return try IWorkArchive.store(entries)
+        }
+        let run = "<w:r><w:t>August 月报</w:t></w:r>"
+        for body in ["<w:moveFrom>\(run)</w:moveFrom>", "<w:del>\(run)</w:del>",
+                     "<w:r><w:rPr><w:vanish/></w:rPr><w:t>August 月报</w:t></w:r>",
+                     "<other:t xmlns:other='urn:different'>August 月报</other:t>"] {
+            #expect(throws: AppleFailure.conflict) { try word.verify(archive(body)) }
+        }
+        #expect(throws: AppleFailure.unauthorized) { try word.verify(archive(run, comments: true)) }
+    }
+
+    @Test func epubNavigationAndInvisibleTextCannotVerifyAChapter() throws {
+        for element in ["nav", "script", "style", "section hidden='hidden'", "template"] {
+            let tag = String(element.prefix { $0 != " " })
+            let html = "<html><body><\(element)>August 月报</\(tag)><p>Other</p></body></html>"
+            let data = try IWorkArchive.store([("chapter.xhtml", Data(html.utf8))])
+            #expect(throws: AppleFailure.conflict) {
+                try PagesExport(format: .epub, pages: 1, text: sample).verify(data)
+            }
+        }
+    }
+
     @Test func epubExcludesMetadataAndExternalEntities() throws {
         let body = "<!DOCTYPE html><html><head><title>private</title></head><body><p>August 月报</p></body></html>"
         let data = try IWorkArchive.store([
