@@ -52,6 +52,139 @@ struct OAuthLoopbackReceiverTests {
         let reply = try await listener.receive()
         #expect(reply.issuedClient == "fixture" && reply.issuer == chatIssuer && reply.code == "example")
     }
+
+    @Test func rejectsMalformedTargetsWithoutBurningTheChallenge() async throws {
+        let listener = try await Listener(.component, timeout: .seconds(10))
+        defer { listener.close() }
+        try listener.arm(authorizationURL: authorization(listener), callbackPath: path, issuer: issuer)
+        let browser = Browser(port: listener.port)
+        let base = path + "?state=" + state
+        let valid = base + "&iss=" + issuer + "&code=fixture"
+        for bad in [
+            base, base + "&code=fixture", base + "&iss=" + issuer + "&error=", valid + "&code=fixture",
+            valid + "&%73tate=" + state, valid + "&%69ss=" + issuer, valid + "&error=denied",
+            valid + "&access_token=unexpected", valid + "&refresh_token=unexpected", valid + "&id_token=unexpected",
+            valid + "&extra=1&extra=2", valid + "#fragment", valid + "%00", valid + "+", valid + "%zz",
+            valid.replacingOccurrences(of: path, with: path + "/"),
+            valid.replacingOccurrences(of: path, with: "/oauth/%64emo"),
+            valid.replacingOccurrences(of: state, with: "other"),
+            valid.replacingOccurrences(of: issuer, with: issuer + "/"),
+            valid + String(repeating: "x", count: 8192)
+        ] {
+            let status = browser.get(bad)?.prefix(12)
+            #expect(status == "HTTP/1.1 400")
+        }
+        #expect(browser.get(valid, method: "POST")?.contains("400") == true)
+        #expect(browser.get(valid, host: "localhost:\(listener.port)")?.contains("400") == true)
+        #expect(browser.get(valid, host: "127.0.0.1")?.contains("400") == true)
+        #expect(browser.get(valid, headers: "Content-Length: 0\r\n")?.contains("400") == true)
+        #expect(browser.get(valid, headers: "Host: 127.0.0.1:\(listener.port)\r\n")?.contains("400") == true)
+        #expect(browser.get(valid)?.contains("200 OK") == true)
+        #expect(try await listener.receive().code == "fixture")
+    }
+
+    @Test func competingPortBindFailsAndOnlyOneConcurrentResponseWins() async throws {
+        let listener = try await Listener(.component, timeout: .seconds(10))
+        defer { listener.close() }
+        let browser = Browser(port: listener.port)
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        try #require(fd >= 0)
+        defer { Darwin.close(fd) }
+        let result = browser.address { Darwin.bind(fd, $0, $1) }
+        let failure = errno
+        #expect(result == -1 && failure == EADDRINUSE)
+        try listener.arm(authorizationURL: authorization(listener), callbackPath: path)
+        let target = path + "?state=" + state + "&code=fixture"
+        #expect(browser.get(target + "&iss=" + issuer)?.contains("400") == true)
+        let waiter = Task { try await listener.receive() }
+        let accepted = await withTaskGroup(of: Bool.self) { group in
+            for _ in 0..<6 { group.addTask { browser.get(target)?.contains("200 OK") == true } }
+            var accepted = 0
+            for await value in group where value { accepted += 1 }
+            return accepted
+        }
+        #expect(accepted == 1)
+        #expect(try await waiter.value.code == "fixture")
+    }
+
+    @Test func denialDoesNotExposeProviderTextAndDoesNotCancelAdjacentFlows() async throws {
+        let chat = try await Listener(.chatGPT, timeout: .seconds(10))
+        defer { chat.close() }
+        let other = try await Listener(.component, timeout: .seconds(10))
+        defer { other.close() }
+        #expect(chat.port != other.port)
+        try chat.arm(authorizationURL: authorization(chat, chat: true))
+        try other.arm(authorizationURL: authorization(other), callbackPath: path)
+        let target = chatPath + "?state=" + state + "&error=access_denied&error_description=synthetic"
+        let text = try #require(Browser(port: chat.port).get(target))
+        #expect(text.contains("200 OK") && !text.contains("synthetic") && !text.contains(state))
+        let result = try await chat.receive()
+        #expect(result.denied && result.code == nil && result.issuer == nil)
+        let valid = path + "?state=" + state + "&code=fixture"
+        #expect(Browser(port: other.port).get(valid)?.contains("200 OK") == true)
+        #expect(try await other.receive().code == "fixture")
+    }
+
+    @Test func timeoutAndCancellationTearDownEvenWhenNoResponseArrives() async throws {
+        let cancelled = try await Listener(.component, timeout: .seconds(10))
+        try cancelled.arm(authorizationURL: authorization(cancelled), callbackPath: path)
+        let waiter = Task { try await cancelled.receive() }
+        try await Task.sleep(for: .milliseconds(20))
+        waiter.cancel()
+        await #expect(throws: CancellationError.self) { try await waiter.value }
+        await #expect(throws: CancellationError.self) { try await cancelled.receive() }
+        let expired = try await Listener(.component, timeout: .milliseconds(300))
+        try expired.arm(authorizationURL: authorization(expired), callbackPath: path)
+        await #expect(throws: Listener.Failure.timedOut) { try await expired.receive() }
+        let target = path + "?state=" + state + "&code=fixture"
+        #expect(Browser(port: cancelled.port).get(target) == nil)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(Browser(port: expired.port).get(target) == nil)
+    }
+
+    @Test func explicitCloseAndReleaseClearUnusedResultsAndListeners() async throws {
+        let listener = try await Listener(.component)
+        try listener.arm(authorizationURL: authorization(listener), callbackPath: path)
+        let target = path + "?state=" + state + "&code=fixture"
+        #expect(Browser(port: listener.port).get(target)?.contains("200 OK") == true)
+        listener.close()
+        listener.close()
+        await #expect(throws: CancellationError.self) { try await listener.receive() }
+        var dropped: Listener? = try await Listener(.component)
+        let port = try #require(dropped?.port)
+        dropped = nil
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(Browser(port: port).get(target) == nil)
+    }
+
+    @Test func rejectsServerChallengesWithWrongOriginPortPathStateOrPKCE() async throws {
+        let chat = try await Listener(.chatGPT)
+        defer { chat.close() }
+        let page = try authorization(chat, chat: true).absoluteString
+        for bad in [
+            page + "&state=extra", page + "#fragment", page + "&client_secret=secret",
+            page + "&access_token=unexpected", page + "&response_mode=form_post",
+            page.replacingOccurrences(of: "https:", with: "http:"),
+            page.replacingOccurrences(of: chatIssuer, with: issuer),
+            page.replacingOccurrences(of: chatPath, with: path),
+            page.replacingOccurrences(of: String(chat.port), with: "1"),
+            page.replacingOccurrences(of: "S256", with: "plain"),
+            page.replacingOccurrences(of: state, with: "short")
+        ] {
+            let address = try #require(URL(string: bad))
+            #expect(throws: Listener.Failure.invalidRequest) { try chat.arm(authorizationURL: address) }
+        }
+        try chat.arm(authorizationURL: authorization(chat, chat: true))
+        #expect(throws: Listener.Failure.invalidRequest) { try chat.arm(authorizationURL: authorization(chat, chat: true)) }
+        let component = try await Listener(.component)
+        defer { component.close() }
+        #expect(throws: Listener.Failure.invalidRequest) {
+            try component.arm(authorizationURL: authorization(component), callbackPath: path, issuer: chatIssuer)
+        }
+        #expect(throws: Listener.Failure.invalidRequest) {
+            try component.arm(authorizationURL: authorization(component, chat: true), callbackPath: chatPath)
+        }
+    }
 }
 
 /// Raw local test client so malformed Host, headers, and target are not

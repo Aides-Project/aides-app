@@ -180,8 +180,11 @@ private extension OAuthLoopbackReceiver {
             let authority = "127.0.0.1:\(port)"
             guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
                   parts.scheme == "https", let host = parts.host, !host.isEmpty,
-                  parts.user == nil, parts.password == nil, parts.fragment == nil,
+                  parts.user == nil, parts.password == nil, parts.fragment == nil, parts.port == nil,
                   let fields = Self.fields(parts), fields["response_type"] == "code",
+                  fields["client_id"]?.isEmpty == false, fields["response_mode"] ?? "query" == "query",
+                  fields["code"] == nil, fields["access_token"] == nil, fields["id_token"] == nil,
+                  fields["refresh_token"] == nil,
                   fields["code_challenge_method"] == "S256",
                   fields["code_challenge"]?.wholeMatch(of: /[A-Za-z0-9_-]{43}/) != nil,
                   fields["code_verifier"] == nil, fields["client_secret"] == nil,
@@ -200,7 +203,7 @@ private extension OAuthLoopbackReceiver {
             case .component:
                 guard let path, path.hasPrefix("/oauth/"),
                       path.dropFirst(7).wholeMatch(of: /[a-z][a-z0-9-]{0,62}/) != nil,
-                      issuer == nil || issuer?.hasPrefix("https://") == true
+                      issuer == nil || issuer == "https://\(host)"
                 else { throw Failure.invalidRequest }
                 self.path = path
                 self.issuer = issuer
