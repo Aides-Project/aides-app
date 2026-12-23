@@ -346,6 +346,205 @@ private extension WeeklyWorkspace {
     }
 }
 
+private struct WeeklyPage {
+    let page: ComponentBinding
+    let context: WeeklyWorkspace
+    let delivery: ComponentDelivery
+
+    func call(_ op: String, _ args: [String:CJ] = [:], key: UUID = UUID(),
+              decision: Bool? = nil, device: UUID? = nil) async throws -> CJ {
+        try await context.service.invokePage(.object([
+            "hostCapabilities":HostCapability.advertisement,"area":.id(page.area),"binding":.id(page.id),
+            "version":.int(page.version),"presentationVersion":.int(4),"requestID":.id(key),
+            "action":.string(decision == nil ? "invoke" : "approve"),"approval":.id(key),"allow":.bool(decision == true),
+            "readOnly":.bool(["browse","list","filelist"].contains(op)),"operation":.string(op),"input":.object(args)
+        ]),device:device ?? context.f.peer,delivery:delivery)
+    }
+
+    func run(_ op: String, _ args: [String:CJ] = [:]) async throws -> CJ {
+        let key = UUID()
+        let first = try await call(op,args,key:key)
+        if first["status"] == .string("waiting") {
+            return try #require(try await call(op,key:key,decision:true)["data"])
+        }
+        return try #require(first["data"])
+    }
+
+    /// Check both rejections and the one-shot permit. A changed request needs
+    /// a fresh decision, even for the same host, Area, file and paired user.
+    func review(_ op: String, _ args: [String:CJ], matching: [String],
+                beforeApproval: () throws -> Void) async throws -> CJ {
+        let rejected = UUID()
+        let first = try await call(op,args,key:rejected)
+        try #require(first["status"] == .string("waiting"))
+        #expect(try await call(op,key:rejected,decision:false)["status"] == .string("denied"))
+        #expect(try await call(op,args,key:rejected)["status"] == .string("denied"))
+        let key = UUID()
+        let second = try await call(op,args,key:key)
+        try #require(second["status"] == .string("waiting"))
+        let summary = try second.field("summary")
+        for item in matching { #expect(summary.contains(item)) }
+        await #expect(throws:(any Error).self) {
+            try await call(op,key:key,decision:true,device:context.f.owner)
+        }
+        try beforeApproval()
+        let receipt = try #require(try await call(op,key:key,decision:true)["data"])
+        #expect(receipt["status"] == .string("verified"))
+        #expect(try await call(op,args,key:key)["status"] == .string("ok"))
+        await #expect(throws:(any Error).self) { try await call(op,key:key,decision:true) }
+        return receipt
+    }
+}
+
+private extension WeeklyWorkspace {
+    func authorize(_ id: UUID, entry: String, scopes: [String]) async throws -> UUID {
+        let gateway = OperationGateway(registry:registry)
+        let current = await latest()
+        let workspace = try #require(current.workspaceID)
+        let begin = try await gateway.manage(.object(["action":.string("oauthBegin"),
+            "workspaceID":.id(workspace),"revision":.int(current.contextRevision ?? 0),
+            "hostCapabilities":HostCapability.advertisement,"installation":.id(id),
+            "entry":.string(entry),"origin":.string(OutlookOAuth.origin),
+            "declaration":.string(entry),"name":.string(entry),"method":.string("oauth"),
+            "subject":.string("22222222-2222-4222-8222-222222222222:A"),"scopes":.array(scopes.map(CJ.string))]),
+            device:f.owner,service:service)
+        let query = try #require(URLComponents(string:begin.field("authorization"))?.queryItems)
+        let redirect = try #require(query.first { $0.name == "redirect_uri" }?.value)
+        let nonce = try #require(query.first { $0.name == "state" }?.value)
+        let callback = try #require(URL(string:redirect + "?code=approved&state=" + nonce))
+        try #require(callback.host == "127.0.0.1" && callback.path == "/oauth/" + entry)
+        let (_,response) = try await URLSession(configuration:.ephemeral).data(from:callback)
+        try #require((response as? HTTPURLResponse)?.statusCode == 200)
+        let linked = try await gateway.manage(.object(["action":.string("oauthPoll"),
+            "workspaceID":.id(workspace),"flow":try #require(begin["flow"])]),device:f.owner,service:service)
+        let key = try linked.identifier("connection")
+        let stored = try HostAccount.decode(#require(await latest().components.connections[key]))
+        try #require(stored.scopes == Set(scopes) && stored.installation == id)
+        return key
+    }
+
+    func page(_ source: ComponentBinding, _ name: String, transport: ServiceTransport) async throws -> WeeklyPage {
+        let page = try await service.store.update { state in
+            try state.saveBinding(.object(["installation":.string(source.component),"area":.id(area),"kind":.string("view"),
+                "entry":.string(name),"connector":.id(source.id)]),registry:registry)
+            return try #require(state.bindings?.last)
+        }
+        let delivery = ComponentDelivery(transport:{ _ in throw ComponentAdapterError.denied },testHostHandler:{ request in
+            if request.capability == "file" { return try await FileHost.execute(request) }
+            return try await ServiceHost.execute(request,transport:transport)
+        })
+        return WeeklyPage(page:page,context:self,delivery:delivery)
+    }
+}
+
+private extension WeeklyWorkspace {
+    func upload(_ file: URL) async throws -> (CJ,CJ) {
+        let peer = try WeeklyPeer("onedrive",in:f.root)
+        defer { stopLoopbackServer(peer.server) }
+        let transport = peer.transport
+        let provider = try OneDriveOAuth.profile(OneDriveTests.client)
+        let coordinator = OAuthCoordinator(providers:[provider],transport:transport)
+        return try await OAuthCoordinator.$current.withValue(coordinator) {
+            let id = try await install("onedrive")
+            let connection = try await authorize(id,entry:"onedrive",scopes:["drive.read","drive.write","drive.upload","drive.agent"])
+            let source = try await bind(id,"onedrive",["browse","list","read","upload","details"],"D/F",
+                connection:connection,files:grant(file,to:id,entry:"onedrive",resource:"D/F"))
+            let files = try await page(source,"files",transport:transport)
+            let transfer = try await page(source,"transfer",transport:transport)
+            let chat = try await start("On the workspace host check the chosen OneDrive folder for report.docx and request approval to upload it.",selecting:[source])
+            var turn = try await session(chat,delivery:files.delivery)
+            let prompt = try turn.plan(.lookup,model:model).input.blocks.map(\.text).joined(separator:"\n")
+            #expect(!turn.catalog.operations.contains { $0.binding.id == source.id && $0.id == "upload" })
+            let request = try command("Browse or search OneDrive",["resource":.string("D/F")],in:prompt)
+            await #expect(throws:ApprovalWait.self) { try await turn.evaluate(request,latest:latest) }
+            let resumed = try await approve("browse",task:chat.run.id)
+            var verified = try await session(resumed,delivery:files.delivery,resume:true)
+            _ = try await finish(resumed,turn:&verified) { messages in
+                let rows = messages.compactMap { try? JSONDecoder().decode(CJ.self,from:Data($0.utf8)) }
+                let listing = try #require(rows.first { $0["resource"] == .string("D/F") })
+                try #require(listing["status"] == .string("ok"))
+                #expect(listing["items"]?.list.contains { $0["title"] == .string("report.docx") } == false)
+                return "Select report.docx in OneDrive Transfer to review an upload."
+            }
+            let folder = try await files.run("browse")
+            let chosen = try await transfer.run("list")
+            let handle = try #require(chosen["items"]?.list.first?["handle"])
+            let local = try await transfer.run("read",["handle":handle])
+            let data = try Data(contentsOf:file)
+            let digest = LocalImport.digest(data)
+            try #require(local["digest"] == .string(digest))
+            try data.write(to:peer.root.appending(path:"report.docx"))
+            try Data("weekly".utf8).write(to:peer.root.appending(path:"scenario"))
+            let input: [String:CJ] = ["resource":.string("D/F"),"folderVersion":try #require(folder["version"]),
+                                     "name":.string("report.docx"),"handle":handle,"digest":.string(digest)]
+            let frames = peer.root.appending(path:"frames")
+            let result = try await transfer.review("upload",input,matching:["report.docx",digest,"D/F"]) {
+                #expect(!FileManager.default.fileExists(atPath:frames.path))
+            }
+            try #require(result["digest"] == .string(digest))
+            let details = try await files.run("details",["id":try #require(result["items"]?.list.first?["id"]),
+                                                         "version":try #require(result["version"])])
+            try #require(details["items"] == result["items"])
+            #expect(try String(contentsOf:frames,encoding:.utf8) == "PUT\n")
+            print("OneDrive verified one upload after refusal and replay · " + digest)
+            return (result,handle)
+        }
+    }
+
+    func saveDraft(_ file: URL, upload: CJ, driveHandle: CJ) async throws {
+        let peer = try WeeklyPeer("outlook",in:f.root)
+        defer { stopLoopbackServer(peer.server) }
+        let transport = peer.transport
+        let provider = try OutlookOAuth.profile(OutlookTests.client)
+        let coordinator = OAuthCoordinator(providers:[provider],transport:transport)
+        try await OAuthCoordinator.$current.withValue(coordinator) {
+            let id = try await install("email")
+            let connection = try await authorize(id,entry:"outlook",scopes:["mail.attachment","mail.draft"])
+            let source = try await bind(id,"outlook",["filelist","fileinspect","attach","draft","reopen"],"attachments",
+                connection:connection,files:grant(file,to:id,entry:"outlook",resource:"attachments"))
+            let writer = try await page(source,"outlook",transport:transport)
+            let question = "Prepare an Outlook draft with the verified report. Never send."
+            // This account has only the interactive draft and attachment grants.
+            let claim = try await start(question,selecting:[])
+            var turn = try await session(claim,delivery:writer.delivery)
+            #expect(!turn.catalog.operations.contains { $0.binding.id == source.id })
+            _ = try await finish(claim,turn:&turn) { _ in
+                "Open the Outlook composer and review the attachment and recipient before saving a draft."
+            }
+            let resource: CJ = .string("attachments")
+            await #expect(throws:ComponentAdapterError.denied) {
+                try await writer.run("fileinspect",["resource":resource,"handle":driveHandle])
+            }
+            let selected = try await writer.run("filelist",["resource":resource])
+            let handle = try #require(selected["items"]?.list.first?["handle"])
+            #expect(handle != driveHandle)
+            let inspected = try await writer.run("fileinspect",["resource":resource,"handle":handle])
+            let digest = try upload.field("digest")
+            let name = try #require(upload["items"]?.list.first?["title"])
+            try #require(inspected["digest"] == .string(digest) && inspected["name"] == name)
+            let attachment = try await writer.run("attach",["resource":resource,"handle":handle,"name":name,"digest":.string(digest)])
+            let body = "Weekly report attached. OneDrive copy verified: " + name.text + " · SHA-256 " + digest
+            let fields: [String:CJ] = [
+                "from":.string("me@example.net"),"to":.string("review@example.net"),"cc":.string(""),
+                "bcc":.string(""),"replyTo":.string(""),"source":.string(""),"sourceTitle":.string(""),
+                "subject":.string("Weekly report"),"body":.string(body),"attachments":try #require(attachment["attachment"])
+            ]
+            let calls = peer.root.appending(path:"calls")
+            let draft = try await writer.review("draft",fields,matching:["SAVE REMOTE DRAFT","review@example.net",body,digest]) {
+                #expect(!FileManager.default.fileExists(atPath:calls.path))
+            }
+            let reopened = try await writer.run("reopen",["id":try #require(draft["id"]),"version":try #require(draft["version"])])
+            for key in ["subject","body","from","to","cc","bcc"] { #expect(reopened[key] == fields[key]) }
+            #expect(reopened["attachments"]?.text.isEmpty == false)
+            let log = try String(contentsOf:calls,encoding:.utf8).split(separator:"\n")
+            #expect(log.filter { $0.hasPrefix("POST") } == ["POST messages"])
+            #expect(log.filter { $0.hasSuffix("/attachments") }.count >= 2)
+            #expect(!log.contains { $0.hasSuffix("/send") })
+            print("Outlook draft verified with one attachment · 1 create · 0 send · no send scope")
+        }
+    }
+}
+
 struct WeeklyReportTests {
     @Test(.enabled(if: archives != nil)) func report() async throws {
         let f = try await OperationFixture()
@@ -356,7 +555,9 @@ struct WeeklyReportTests {
             #expect(report.contains(expected))
         }
         #expect(!report.contains("/pull/82"))
-        _ = try await workspace.document(report)
+        let file = try await workspace.document(report)
+        let (receipt,handle) = try await workspace.upload(file)
+        try await workspace.saveDraft(file,upload:receipt,driveHandle:handle)
         print("WEEKLY SYNTHETIC\n" + report)
     }
 }
