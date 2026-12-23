@@ -240,3 +240,52 @@ struct ApplePhotosAdapterTests {
         await #expect(throws: AppleFailure.revoked) { try await adapter.execute(fake.pick(resource)) }
     }
 }
+
+@MainActor
+struct ApplePhotosRegistryTests {
+    @Test func pickerRequiresAnInteractiveLeaseAndCannotReplay() async throws {
+        let fake = FakePhotos(), sample = fake.sample
+        fake.state.withLock { $0 = .init(albums: .denied, adding: .denied) }
+        func invoke(_ registry: AppleServiceRegistry, _ call: AppleInvocation) async -> AppleResult {
+            await registry.invoke(call, workspace: sample.workspace, device: sample.device,
+                                  expires: Date().addingTimeInterval(20)) {}
+        }
+        for (session, reason) in [(AppleSession.headless, AppleFailure.headless), (.locked, .locked)] {
+            let registry = AppleServiceRegistry([fake.adapter], session: { session }, permits: { _, _ in true })
+            #expect(await invoke(registry, sample.select(["pick"]).invocation).failure == reason)
+        }
+        let registry = AppleServiceRegistry([fake.adapter], session: { .interactive }, permits: { _, _ in true })
+        #expect(await invoke(registry, sample.select(["list"]).invocation).failure == .unsupported)
+        let source = await invoke(registry, sample.select(["pick", "get"]).invocation)
+        let resource = try #require(source.value?["resourceID"]?.stringValue)
+        let pick = fake.pick(resource).invocation
+        let first = await invoke(registry, pick)
+        let item = try #require(first.value)
+        #expect(await invoke(registry, pick).failure == .conflict)
+        let args = try fake.ref(item, ["mode": .string("preview")])
+        #expect(await invoke(registry, sample.call("get", args, resource: resource, origin: UUID())).failure == .conflict)
+        let preview = await invoke(registry, sample.call("get", args, resource: resource))
+        #expect(preview.value?["preview"]?.stringValue?.isEmpty == false)
+        registry.suspend()
+        #expect(await invoke(registry, sample.call("get", args, resource: resource)).failure == .conflict)
+        #expect(fake.prompts.isEmpty && fake.albumReads == 0)
+    }
+
+    @Test func cloudPlaceholderIsNeverExportedOrClassified() async throws {
+        let fake = FakePhotos(), adapter = fake.adapter
+        try fake.files.setup()
+        defer { fake.files.cleanup() }
+        fake.visionAllowed = true
+        let resource = try await adapter.selectSource(fake.sample.select(["list", "get", "export"])).resourceID
+        let list = try await adapter.execute(fake.list(resource))
+        let item = try #require(list["items"]?.arrayValue?.first)
+        fake.cloud = true
+        let classify = fake.request("get", resource, try fake.ref(item, ["mode": .string("classify")]))
+        let response = try await adapter.execute(classify)
+        #expect(response["status"] == .string("cloudOnly") && response["labels"] == nil && response["preview"] == nil)
+        let export = fake.request("export", resource, try fake.ref(item, ["name": .string("Cloud.jpg")]))
+        await #expect(throws: AppleFailure.offline) { try await adapter.execute(export) }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: fake.files.root.path).isEmpty)
+        #expect(fake.commits.isEmpty)
+    }
+}
