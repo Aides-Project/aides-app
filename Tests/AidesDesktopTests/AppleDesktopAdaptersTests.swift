@@ -17,6 +17,11 @@ struct AppleDesktopAdaptersTests {
             "apple.dictionary": AppleDictionaryAdapter.self,
             "apple.translation": AppleTranslationAdapter.self,
             "apple.weather": AppleWeatherAdapter.self,
+            "apple.pages": ApplePagesAdapter.self,
+            "apple.numbers": AppleNumbersAdapter.self,
+            "apple.keynote": AppleKeynoteAdapter.self,
+            "apple.notes": AppleNotesAdapter.self,
+            "apple.shortcuts": AppleShortcutsAdapter.self,
             "apple.files": AppleFilesAdapter.self
         ]
         for (profile, adapter) in expected {
@@ -28,16 +33,21 @@ struct AppleDesktopAdaptersTests {
     private let reads = [
         "apple.calendar": "list", "apple.reminders": "list", "apple.contacts": "search",
         "apple.dictionary": "lookup", "apple.translation": "availability",
-        "apple.weather": "forecast", "apple.files": "browse"
+        "apple.weather": "forecast", "apple.files": "browse",
+        "apple.pages": "inspect", "apple.numbers": "inspect", "apple.keynote": "inspect",
+        "apple.notes": "list", "apple.shortcuts": "inspect"
     ]
 
     private func invocation(_ profile: String, _ operation: String, selecting: Bool) -> AppleInvocation {
-        .init(workspace: UUID(), origin: UUID(), host: nil, approver: nil, target: UUID(), area: UUID(),
+        // iWork inspection opens a controlled copy, so even a read needs approval.
+        let approved = !selecting && AppleRoute.resolve(profile: profile, operation: operation)?.requiresApproval == true
+        return .init(workspace: UUID(), origin: UUID(), host: nil, approver: approved ? UUID() : nil,
+              target: UUID(), area: UUID(),
               project: nil, component: "sample", installation: UUID(), binding: UUID(), generation: UUID(),
               resource: selecting ? "" : "synthetic", profile: profile,
               operation: selecting ? "selectSource" : operation,
               input: selecting ? .object(["actions": .array([.string(operation)])]) : .object([:]),
-              mutation: false, authorization: selecting)
+              mutation: approved, authorization: selecting)
     }
 
     private func expectRefusal(_ registry: AppleServiceRegistry, _ call: AppleInvocation,
@@ -71,6 +81,16 @@ struct AppleDesktopAdaptersTests {
             case "apple.dictionary", "apple.translation":
                 #expect(status.access == .authorized)
                 #expect(Set(status.operations) == Set(AppleRoute.all.filter { $0.profile == profile }.map(\.operation)))
+            case "apple.shortcuts":
+                // Discovery validates public application metadata only. A missing or
+                // untrusted CLI must not disable unrelated services.
+                if status.access == .unavailable {
+                    #expect(status.operations.isEmpty)
+                } else {
+                    #expect(status.access == .authorized)
+                    #expect(status.version?.isEmpty == false)
+                    #expect(Set(status.operations) == ["inspect", "run"])
+                }
             case "apple.files":
                 #expect(status.access == .limited)
                 #expect(Set(status.operations).isSuperset(of: ["browse", "details", "download", "read", "create"]))
@@ -95,7 +115,8 @@ struct AppleDesktopAdaptersTests {
 
     @Test func interactiveSessionStillNeedsEligibleProcessAndSupportedActions() async throws {
         let registry = AppleServiceRegistry(AppleDesktopAdapters.make(), session: { .interactive })
-        for profile in ["apple.calendar", "apple.reminders", "apple.contacts", "apple.weather"] {
+        for profile in ["apple.calendar", "apple.reminders", "apple.contacts", "apple.weather",
+                        "apple.pages", "apple.numbers", "apple.keynote", "apple.notes"] {
             let read = try #require(reads[profile])
             for selecting in [true, false] {
                 await expectRefusal(registry, invocation(profile, read, selecting: selecting), .unavailable)

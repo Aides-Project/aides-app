@@ -11,7 +11,9 @@ struct AppleNumbersAdapter: AppleServiceAdapter {
         let call = request.invocation
         guard call.profile == profile, call.authorization, call.operation == "selectSource",
               !call.mutation, call.caller == "view", call.resource.isEmpty,
-              !request.actions.isEmpty, request.actions.allSatisfy({
+              !request.actions.isEmpty,
+              request.actions.contains("inspect") || request.actions.allSatisfy({ ["create", "templates"].contains($0) }),
+              request.actions.allSatisfy({
                   AppleRoute.resolve(profile: profile, operation: $0) != nil
               }) else { throw AppleFailure.unauthorized }
         try await request.check()
@@ -38,13 +40,7 @@ struct AppleNumbersAdapter: AppleServiceAdapter {
         let call = request.invocation
         let plan = try NumbersPlan(operation: call.operation, input: call.input)
         if case let .templates(offset) = plan.action {
-            let access = try await AppleFileRoots.shared.iWorkAccess(call)
-            let check: @Sendable () async throws -> Void = {
-                try await request.check()
-                _ = try await access.protected()
-                _ = try await access.vault.load(call, as: IWorkBookmark.self)
-            }
-            try await check()
+            let check = try await IWorkAccess.grantCheck(request)
             return try await AppleAutomation.perform(.numbers, operation: call.operation, check: check) {
                 try NumbersTransaction.templates($0, offset: offset, generation: call.generation)
             }
