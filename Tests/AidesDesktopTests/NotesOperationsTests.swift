@@ -106,6 +106,53 @@ struct NotesOperationsTests {
         }
     }
 
+    @Test func appendPreservesTrailingLineEndingWithAndWithoutAnExplicitEmptyParagraph() throws {
+        for explicitBreak in [true, false] {
+            let p = try Pipeline()
+            p.m.text += "\n"
+            if explicitBreak { p.m.html += "<div><br></div>" }
+            let original = p.m.html
+            let fields = try p.change("新段")
+            p.m.nextText = p.m.text + "\n新段"
+            let result = try p.run("append", fields)
+            #expect(result["readBack"] == .bool(true))
+            #expect(p.m.sideEffects == 1)
+            #expect(p.m.html.hasPrefix(original))
+            #expect(p.m.html == "<div>Meeting</div><div>明天</div><div><br></div><div>新段</div>")
+            #expect(try p.run("get", ["id": .string(p.id)])["writable"] == .bool(true))
+        }
+    }
+
+    @Test func noSessionOrRevokedPermissionNeverDispatchesAnEvent() throws {
+        for failure in [AppleFailure.headless, .locked, .unauthorized, .revoked, .timeout] {
+            let p = try Pipeline()
+            let fields = try p.change("uncommitted")
+            for action in ["list", "search", "open", "get", "append", "create", "update"] {
+                let input: [String: ComponentJSON] = switch action {
+                case "list": [:]
+                case "search": ["query": .string("Meeting")]
+                case "get": ["id": .string(p.id)]
+                case "open": ["id": .string(p.id), "currentTitle": .string("Meeting")]
+                case "create": ["text": .string("new")]
+                default: fields
+                }
+                let request = try NotesInput(p.f.call(action, input, resource: p.grant))
+                let session = try AutomationSession(target: .notes, operation: action, files: [],
+                    notes: p.scope.automation, terms: [], preflight: { _ in throw failure }, transport: { _, _ in
+                        Issue.record("Unavailable session reached Apple Events")
+                        return .null()
+                    })
+                #expect(throws: failure) {
+                    try session.run {
+                        try NotesOperations(input: request, scope: p.scope, handles: p.f.handles, ae: $0).run()
+                    }
+                }
+            }
+            #expect(p.m.sideEffects == 0)
+            #expect(try p.run("get", ["id": .string(p.id)])["text"] == .string("Meeting\n明天"))
+        }
+    }
+
     @Test func movedOrSharedFolderDuringFinalCheckPreventsCreationAndEditing() throws {
         for operation in ["create", "append", "update"] {
             for moved in [false, true] {

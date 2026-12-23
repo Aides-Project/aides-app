@@ -61,7 +61,15 @@ struct NotesOperations {
             guard combined != record.text else { throw AppleFailure.invalid }
             // Notes has no append command. Retain the prior, strictly plain
             // paragraph markup byte-for-byte instead of reserializing it.
-            let html = (append ? record.html : "") + NotesText.html(input.text)
+            var html = append ? record.html : ""
+            // Some Notes versions expose the final paragraph terminator in
+            // plaintext only. Preserve that line when it becomes an interior
+            // line, without doubling an existing explicit blank paragraph.
+            if append, record.text.hasSuffix("\n"),
+               NotesText.simple(html: html, text: String(record.text.dropLast())) {
+                html += NotesText.html("")
+            }
+            html += NotesText.html(input.text)
             try ae.replaceNote(note, html: html, expectedHTML: record.html, modified: record.modified)
             return try verify(note, expected: combined, previous: record.modified)
         default: throw AppleFailure.unsupported
