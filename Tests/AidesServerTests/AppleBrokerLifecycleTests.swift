@@ -87,6 +87,38 @@ struct AppleBrokerLifecycleTests {
         await #expect(throws: Abort.self) { try await f.send(.poll) }
     }
 
+    @Test func capabilityRestorationCannotReviveAnInterruptedTicket() async throws {
+        let f = try await BridgeFixture()
+        defer { f.operation.cleanup() }
+        try await f.register()
+        let task = f.dispatch()
+        let ticket = try await f.claim()
+        for access in [AppleAccess.denied, .authorized] {
+            let caps = AppleCapabilities(os: "15.0", version: "0.8.1", session: .interactive,
+                services: [.init(profile: "apple.calendar", access: access, operations: ["create", "list"])])
+            _ = try await f.broker.receive(.init(.poll, workspace: f.workspace, session: f.session, capabilities: caps),
+                                           from: f.operation.peer, in: f.store)
+        }
+        await #expect(throws: Abort.self) { try await f.send(.check, ticket) }
+        await #expect(throws: AppleFailure.unauthorized) { try await task.value }
+    }
+
+    @Test func ordinaryDevicePollsCannotRenewAStalledLease() async throws {
+        let f = try await BridgeFixture(lifetime: .seconds(1))
+        defer { f.operation.cleanup() }
+        try await f.register()
+        let task = f.dispatch(writing: true)
+        let ticket = try await f.claim()
+        try await f.send(.check, ticket)
+        for _ in 0..<6 {
+            try await Task.sleep(for: .milliseconds(200))
+            try await f.send(.poll)
+        }
+        await #expect(throws: AppleFailure.unknown) { try await task.value }
+        await #expect(throws: Abort.self) { try await f.send(.complete, ticket, result: .init(value: .object([:]))) }
+        #expect(await f.broker.devices(in: f.store).count == 1)
+    }
+
     @Test func disconnectAndReconnectCannotRetargetOrReviveAWrite() async throws {
         let f = try await BridgeFixture()
         defer { f.operation.cleanup() }
