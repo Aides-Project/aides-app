@@ -77,6 +77,25 @@ struct PlotDesktopTests {
         #expect(rows[12].point.move)
     }
 
+    @Test func tightZoomPreservesDistinctCoordinatesAndCountsOnlyVisibleMarkers() throws {
+        let labels = PlotViewport.ticks(999999.999999...1000000)
+        #expect(Set(labels).count == 5)
+        #expect(labels.compactMap(Double.init).count == 5)
+        let high = 1e12
+        let narrow = try #require(PlotViewport(high.nextDown, high, -1, 1))
+        #expect(narrow.zoom(0.5) == nil)
+        #expect(PlotViewport.ticks(narrow.x).filter { !$0.isEmpty }.count == 2)
+        let data = try PlotData(graph)
+        let subset = try #require(PlotViewport(0,1,-1,1))
+        #expect(data.intersections.filter(subset.contains) == [data.intersections[0]])
+        #expect(subset.markerCount(data) == "1 / 2")
+        #expect(PlotViewport(data).markerCount(data) == "2")
+        let all = String(decoding:PlotExport.csv(data),as:UTF8.self)
+        #expect(all.components(separatedBy:",intersection,").count == 3)
+        let roots = [0.12345678,0.12345679]
+        #expect(Set(PlotViewport.labels(roots,minimum:6)).count == 2)
+    }
+
     @Test func writesInertCSVAndRefusesReplacement() throws {
         let bytes = try PlotExport.csv(PlotData(graph))
         let text = String(decoding:bytes,as:UTF8.self)
