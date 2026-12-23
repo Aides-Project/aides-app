@@ -1316,6 +1316,7 @@
   "Important · starred or flagged": "重要邮件 · 已加星标或旗标",
   "Pending reply · starred or flagged and unread": "待回复 · 已加星标或旗标且未读",
   "Received today · schedule time zone": "今日收件 · 按计划时区",
+  "Choose an account with access to this count and an active refresh schedule.": "请选择已授权此项统计并已启用刷新计划的账户。",
   "Optional inbox counts": "可选的收件箱统计",
   "Allow headers and background refresh first. Each count covers up to 50 recent messages. Enable a refresh schedule separately in Automations.": "请先允许列出邮件头和后台刷新。以下每项最多统计最近 50 封邮件。另需在自动化中启用刷新计划。",
   "Browser sign-in is unavailable for this service on the host.": "主机暂不支持通过浏览器登录此服务。",

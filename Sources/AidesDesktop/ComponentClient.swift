@@ -242,7 +242,7 @@ final class ComponentClient {
 
     /// The timer retains the original widget while layout edits keep the page alive.
     /// Only presentation may drift. Never follow a replacement grant or a hidden card.
-    private func visibleWidget(matching original: ComponentJSON) throws -> ComponentJSON {
+    func visibleWidget(matching original: ComponentJSON) throws -> ComponentJSON {
         let matches = bindings.filter { $0.fieldID == original.fieldID }
         guard matches.count == 1, let current = matches.first, current.flag("enabled"),
               current.items("projects").isEmpty, current["widgetLayout"]?.flag("hidden") != true,
@@ -259,6 +259,12 @@ final class ComponentClient {
               action == "approve" || binding["widgetLayout"]?.flag("hidden") != true,
               let version = binding["version"], let id = binding["id"] else { throw CancellationError() }
         guard !pagePresentation(binding).needsReview else { throw ComponentPagePresentation.ReviewRequired() }
+        let mail = mailWidget(binding)
+        if let mail {
+            guard widgetRead, action == "page" || (fields["operation"] == .string(mail.counter.rawValue)
+                && fields["source"] == fields["operation"] && fields["input"] == .object([:]))
+            else { throw ComponentPage.Invalid.unsupported }
+        }
         var body = fields
         body["binding"] = id
         body["version"] = version
@@ -285,6 +291,9 @@ final class ComponentClient {
             activityChanged()
         }
         if widgetRead { _ = try visibleWidget(matching: original) }
+        if let mail, action == "page", !mail.accepts(result["page"] ?? .null) {
+            throw ComponentPage.Invalid.unsupported
+        }
         return result
     }
 }
@@ -320,6 +329,11 @@ extension ComponentClient {
               connector["installation"] == page["installation"],
               let version = page["connectorVersion"]?.intValue, connector["version"]?.intValue == version else {
             return display(review: true)
+        }
+        if let package, let entry, page.text("kind") == "widget",
+           let mail = MailWidget(entry:entry,package:package),
+           !package.canJoinArea || !isMember(package) || mail.account(for:connector,client:self) == nil {
+            return display(review:true)
         }
         var details = [String]()
         if let account = connector["connection"]?.stringValue {
