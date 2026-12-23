@@ -16,6 +16,8 @@ struct ComponentRules: View {
                     Text(rule.fieldName).desktopUIFont(.headline)
                     Text([L10n.lookup(rule.text("trigger").capitalized), rule.text("schedule"), rule.text("timeZone"),
                           L10n.lookup(rule.text("status").capitalized), (rule["spent"]?.printable ?? "0") + "/" + (rule["budget"]?.printable ?? "")].filter { !$0.isEmpty }.joined(separator: " · ")).foregroundStyle(.secondary)
+                    let issue = client.bindings.first { $0.fieldID == rule.text("binding") }.flatMap { client.accountIssue(for:$0) }
+                    if let issue { AccountAccessNotice(workspace:workspace,issue:issue,inSheet:true) }
                     let detail = details(rule)
                     if !detail.isEmpty {
                         Text(verbatim: detail).desktopUIFont(.caption).foregroundStyle(.secondary).textSelection(.enabled)
@@ -32,18 +34,19 @@ struct ComponentRules: View {
                         Text(verbatim: sync.joined(separator:" · "))
                             .desktopUIFont(.caption).foregroundStyle(.secondary)
                     }
-                    if let result = rule["result"] {
+                    if issue == nil, let result = rule["result"] {
                         DisclosureGroup(L10n.text("Result")) { Text(result.printable).textSelection(.enabled) }
                     }
                     HStack {
                         Button(L10n.text("Run now")) { manage(rule, "runRule", L10n.text("Run now")) }
-                            .disabled(rule.text("trigger") == "record" || !rule.flag("enabled") || (rule["spent"]?.intValue ?? 0) >= (rule["budget"]?.intValue ?? 0))
+                            .disabled(issue != nil || rule.text("trigger") == "record" || !rule.flag("enabled") || (rule["spent"]?.intValue ?? 0) >= (rule["budget"]?.intValue ?? 0))
                         Toggle(L10n.text("Enabled"), isOn: Binding(
                             get: { rule["configuredEnabled"]?.boolValue ?? rule.flag("enabled") },
                             set: { enabled in
                                 manage(rule, "pauseRule", enabled ? L10n.text("Resume") : L10n.text("Pause"))
                             }
-                        )).toggleStyle(.switch).disabled(!client.areaEnabled || rule.text("status") == "revoked")
+                        )).toggleStyle(.switch).disabled(!client.areaEnabled || rule.text("status") == "revoked" ||
+                            (issue != nil && !rule.flag("configuredEnabled")))
                         Spacer()
                         Button(L10n.text("Remove"), role: .destructive) { manage(rule, "removeRule", L10n.text("Remove")) }
                     }
@@ -74,7 +77,7 @@ struct ComponentRules: View {
            rule["bindingVersion"] == binding["version"] {
             var scope = [binding.fieldName, operationLabel(rule)]
             if let account = client.connections.first(where: { $0.fieldID == binding.text("connection") }) {
-                scope += [account.fieldName, account.text("origin")]
+                scope += [client.accountLabel(account), account.text("origin")]
             }
             if let dataset = client.datasets.first(where: { $0.fieldID == binding.text("dataset") }) {
                 scope.append(dataset.fieldName)
@@ -247,7 +250,8 @@ private struct ComponentRuleEditor: View {
     }
 
     private var choices: [ComponentJSON] {
-        client.bindings.filter { $0.text("kind") == "connector" && $0.flag("enabled") && $0.items("projects").isEmpty }
+        client.bindings.filter { $0.text("kind") == "connector" && $0.flag("enabled") &&
+            $0.items("projects").isEmpty && client.accountIssue(for:$0) == nil }
     }
     private var binding: ComponentJSON? { choices.first { $0.fieldID == bindingID } }
     private var connector: ComponentJSON? {
@@ -281,7 +285,11 @@ private struct ComponentRuleEditor: View {
                     TextField("", text: $name).desktopInput(label: L10n.text("Name"))
                     Picker(L10n.text("Connector"), selection: $bindingID) {
                         Text(L10n.text("None")).tag("")
-                        ForEach(choices, id: \.fieldID) { Text($0.fieldName + " · " + String($0.fieldID.prefix(8))).tag($0.fieldID) }
+                        ForEach(choices, id: \.fieldID) { option in
+                            let parts = [option.fieldName,client.bindingSource(option,workspace:workspace),
+                                         String(option.fieldID.prefix(8))]
+                            Text(verbatim:parts.filter { !$0.isEmpty }.joined(separator:" · ")).tag(option.fieldID)
+                        }
                     }.onChange(of: bindingID) { operation = ""; input = .object([:]) }.desktopSelectionControl()
                     if let templates = connector?.items("automations"), !templates.isEmpty {
                         Menu(L10n.text("Start from a template")) {

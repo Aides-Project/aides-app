@@ -100,7 +100,14 @@ struct ChatContextPicker: View {
                                 }
                             }
                         }
-                        if options.items.isEmpty { Text(L10n.text("No additional sources available.")) }
+                        ForEach(options.unavailableAccounts ?? []) { issue in
+                            if issue.workspace == workspace.currentWorkspaceID {
+                                AccountAccessNotice(workspace:workspace,issue:issue,inSheet:true)
+                            }
+                        }
+                        if options.items.isEmpty && options.unavailableAccounts?.isEmpty != false {
+                            Text(L10n.text("No additional sources available."))
+                        }
                     } header: {
                         DesktopSectionHeader(L10n.text("Skills and references"))
                     }

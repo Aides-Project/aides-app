@@ -31,6 +31,11 @@ struct AreaDashboard: View {
                 ComponentReceipts(workspace: workspace, inbox: session.inbox,
                                   feed: AreaRunFeed(workspace: workspace, area: area.id), openChat: openChat)
             } else if case let .component(id) = selection,
+                      let page = client.displayPages("view").first(where: { $0.fieldID == id }),
+                      let issue = client.accountIssue(for:page) {
+                Text(verbatim:client.entryTitle(page)).desktopUIFont(.title2,weight:.semibold)
+                AccountAccessNotice(workspace:workspace,issue:issue)
+            } else if case let .component(id) = selection,
                       let selected = client.pages("view").first(where: { $0.fieldID == id }) {
                 ScrollViewReader { proxy in
                     ScrollView {
@@ -79,7 +84,7 @@ struct AreaDashboard: View {
     }
 
     private var dashboard: some View {
-        let widgets = client.pages("widget")
+        let widgets = client.displayPages("widget")
         let visible = widgets.filter { $0["widgetLayout"]?.flag("hidden") != true }
         return VStack(alignment: .leading, spacing: 20) {
             HStack {
@@ -168,7 +173,12 @@ struct AreaDashboard: View {
             show(.component(id))
             return true
         }
-        if client.usesLogs(item) {
+        if let issue = client.accountIssue(for:item) {
+            VStack(alignment:.leading,spacing:10) {
+                Text(verbatim:title).desktopUIFont(.title3,weight:.semibold)
+                AccountAccessNotice(workspace:workspace,issue:issue)
+            }
+        } else if client.usesLogs(item) {
             ComponentLogPanel(workspace: workspace, client: client, binding: item, alias: title, navigate: navigate)
                 .id(client.epoch.uuidString + item.fieldID)
         } else if client.usesTranslation(item) {
