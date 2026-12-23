@@ -83,15 +83,20 @@ package struct PlotSlider: Sendable {
     package func index(_ value: ComponentJSON?) -> Int? {
         guard let n = PlotPresentation.number(value), (lower...upper).contains(n) else { return nil }
         let i = (n - lower) / step
-        guard abs(i.rounded() - i) <= 1e-7 else { return nil }
-        return Int(i.rounded())
+        let index = Int(i.rounded())
+        guard abs(i.rounded() - i) <= 1e-7 || rawValue(index) == n else { return nil }
+        return index
     }
 
-    package func value(_ index: Int) -> ComponentJSON {
-        if index <= 0 { return .number(lower) }
-        if index >= steps { return .number(upper) }
-        return .number(lower.addingProduct(step, Double(index)))
+    package func rawValue(_ index: Int) -> Double {
+        if index <= 0 { return lower }
+        if index >= steps { return upper }
+        // Preserve the exact zero of symmetric decimal ranges such as
+        // [-2,2,0.1]. An FMA here would pass a tiny nonzero value to the app.
+        return lower + step * Double(index)
     }
+
+    package func value(_ index: Int) -> ComponentJSON { .number(rawValue(index)) }
 }
 
 package struct PlotData: Equatable, Sendable {

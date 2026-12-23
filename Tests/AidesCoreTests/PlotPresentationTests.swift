@@ -19,6 +19,7 @@ struct PlotPresentationTests {
         try NativePresentation.validate(definition)
         let slider = try #require(PlotSlider(PlotPresentation.nodes(definition)[0]))
         for index in 0...slider.steps { #expect(slider.index(slider.value(index)) == index) }
+        #expect(slider.value(20) == .number(0))
         #expect(slider.index(.number(-2.1)) == nil)
         #expect(slider.index(.number(1.05)) == nil)
         for (from,to) in [("[-2,2,0.1]","[-2,2,0]"), ("[-2,2,0.1]","[0,1,0.000001]"),
