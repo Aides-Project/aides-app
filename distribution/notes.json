@@ -330,5 +330,47 @@
         "此版本使用临时签名，未经 Apple 公证。首次打开时，macOS 可能显示安全警告。应用内更新由 Sparkle 验证签名。"
       ]
     }
+  },
+  {
+    "version": "0.8.1",
+    "tag": "0.8.1",
+    "commit": "56ff4762f82e6a7653235e8e19582ca75119c68b",
+    "publishedAt": "2026-12-23T21:29:30Z",
+    "en": {
+      "added": [
+        "Open Settings → Accounts to name and group workspace accounts, set an expiry reminder and pause one connection or an entire account. Each service keeps its own permissions.",
+        "In Files, browse the locations you’ve allowed in the current Area. Choose a folder on a Mac or in iCloud Drive, or use a separately connected storage service. Saving a copy to another location leaves the original in place.",
+        "Compatible components can use the calendar, reminders list or notes folder you select on a Mac. For Pages, Numbers and Keynote, choose the Mac with the app installed and work on a copy.",
+        "Look up a word from selected text. Compatible components can also show places on a map or plot a function with an accessible table of values."
+      ],
+      "improved": [
+        "Start a sign-in or review a request from a paired device. Grant macOS permissions on the Mac that performs the action.",
+        "Review affected connections and data before removing an account from Aides. Your account with the provider and your independently saved workspace documents stay intact."
+      ],
+      "fixed": [],
+      "upgrade": [
+        "Requires a Mac with Apple silicon and macOS 15 or later. Back up the workspace before updating the host and paired Macs. Check the component catalog in Aides for compatible versions.",
+        "Components are distributed separately. Features depend on the selected Mac, its apps and permissions. Apple Weather, Apple Music and Google Drive connections stay disabled without the required service approvals and configuration.",
+        "This build is ad hoc signed and has not been notarized by Apple. macOS may display a security warning on first launch. Sparkle verifies the signature of in-app updates."
+      ]
+    },
+    "zh": {
+      "added": [
+        "在「设置 → 账户」中为工作区账户命名、分类，设置预计到期提醒。可以暂停一条连接，也可以暂停整个账户。各项服务仍需分别授权。",
+        "在「文件」中浏览当前领域已获授权的位置。可以选择 Mac 或 iCloud 云盘中的文件夹，也可以使用单独连接的存储服务。将副本存到其他位置时，原件会保留。",
+        "兼容的组件可以使用你在 Mac 上选定的日历、提醒事项列表或备忘录文件夹。处理 Pages、Numbers 和 Keynote 文件时，请选择已安装相应应用的 Mac，在副本上操作。",
+        "选中文本即可查词。兼容的组件还可以在地图上标出地点，或绘制函数曲线并提供支持辅助功能的数值表。"
+      ],
+      "improved": [
+        "可以从已配对的设备发起登录，或在该设备上审批操作。macOS 系统权限仍需在执行操作的 Mac 上授予。",
+        "从 Aides 移除账户前，可以先查看受影响的连接和资料。服务商处的账户和你独立保存在工作区中的文档都会保留。"
+      ],
+      "fixed": [],
+      "upgrade": [
+        "需要搭载 Apple 芯片且运行 macOS 15 或更高版本的 Mac。升级工作区主机和已配对的 Mac 前，请先备份工作区。可在 Aides 的组件目录中查看兼容版本。",
+        "组件单独分发。具体功能取决于所选 Mac、已安装的应用和授权。Apple 天气、Apple Music 和 Google 云端硬盘连接在缺少所需服务许可或配置时保持停用。",
+        "此版本使用临时签名，未经 Apple 公证。首次打开时，macOS 可能显示安全警告。应用内更新由 Sparkle 验证签名。"
+      ]
+    }
   }
 ]
