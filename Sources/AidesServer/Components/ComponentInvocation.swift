@@ -54,7 +54,7 @@ struct ComponentInvocation: Sendable {
         }
         if LogHost.handles(execution) {
             guard !child, LogHost.permits(execution, caller: source.name, automatic: payload["readOnly"] == .bool(true)),
-                  state.devices?.host == device else { throw invalid }
+                  state.devices?.host != nil else { throw invalid }
             if case .page(let page) = source, page.kind == .widget {
                 guard page.projects.isEmpty, state.components.widgetLayout?[page.id]?["hidden"] != .bool(true) else { throw invalid }
             }
