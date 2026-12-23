@@ -20,107 +20,217 @@ actor ChatGPTConnection {
         let email: String?
         var tokens: ChatGPTPlan.Tokens?
         var expiresAt: Date
+        var revision: Int?
     }
 
-    private struct Attempt {
-        let state: String
-        let nonce: String
-        let verifier: String
+    private struct Attempt: Sendable {
+        let id = UUID()
+        let state = Host.token()
+        let nonce = Host.token()
+        let verifier = Host.token()
         let deviceID: UUID
+        let workspace: UUID
         let expiresAt: Date
-        let previous: Profile?
+        let redirect: String
+        let legacy: Bool
+        let connection: UUID?
+        let revision: Int?
+        let clientID: String?
+        let subject: String?
+        var exchanging = false
+
+        func check(_ state: ServerState) throws {
+            try state.requirePairedDevice(deviceID)
+            let current = state.app.cloudConnections?.first { $0.method == .chatGPTSubscription }
+            guard workspace == state.workspaceID, connection == current?.id, revision == current?.credentialRevision,
+                  expiresAt > .now else {
+                throw Abort(.conflict, reason: "The connection changed. Refresh the list and try again.")
+            }
+        }
+    }
+
+    private struct Receipt {
+        let device: UUID
+        let status: ChatGPTFlowStatus
+        let date = Date.now
     }
 
     private let host: Host
     private let store: StateStore<ServerState>
     private let provider: Provider
-    private var attempt: Attempt?
-    private var changing = false
+    private let lifetime: TimeInterval
+    private var attempts: [UUID: Attempt] = [:]
+    private var receipts: [UUID: Receipt] = [:]
     private var failures: [UUID: String] = [:]
+    private var publishing: UUID?
+    private var changing = false
+    private var generation = UUID()
     private var refreshTask: Task<Profile, Error>?
 
-    private var redirect: String { "http://127.0.0.1:\(host.port)/auth/callback" }
     private var folder: URL { host.directory.appending(path: "chatgpt", directoryHint: .isDirectory) }
     private var profileURL: URL { folder.appending(path: "profile.json") }
+    private var stagedURL: URL { folder.appending(path: "pending-profile.json") }
 
-    init(host: Host, store: StateStore<ServerState>, provider: Provider = Provider()) {
+    init(host: Host, store: StateStore<ServerState>, provider: Provider = Provider(), lifetime: TimeInterval = 600) {
         self.host = host
         self.store = store
         self.provider = provider
+        self.lifetime = lifetime
     }
 
+    // Original local sign-in is kept separate. Its unauthenticated callback cannot redeem a paired flow.
     func start(deviceID: UUID, replace: Bool?) async throws -> URL {
-        guard host.bind == "127.0.0.1" else {
-            throw Abort(.conflict, reason: "Set the Aides server to listen at 127.0.0.1 before signing in.")
+        try await begin(deviceID: deviceID, port: host.port, replace: replace, legacy: true).url
+    }
+
+    func begin(deviceID: UUID, port: Int, replace: Bool?, expected: CloudExpectation? = nil,
+               legacy: Bool = false) async throws -> ChatGPTFlow {
+        guard (1024...65535).contains(port) else { throw Abort(.badRequest) }
+        let snapshot = try await stableSnapshot()
+        try snapshot.requirePairedDevice(deviceID)
+        guard let workspace = snapshot.workspaceID else { throw Abort(.conflict) }
+        let connection = snapshot.app.cloudConnections?.first { $0.method == .chatGPTSubscription }
+        try expected?.validate(connection)
+        if let replace, replace != (connection != nil) {
+            throw Abort(.conflict, reason: "The connection changed. Refresh the list and try again.")
         }
-        guard !changing, refreshTask == nil else { throw busy() }
-        let profile = try loadProfile()
-        if let replace {
-            let exists = await store.snapshot().app.cloudConnections?.contains { $0.method == .chatGPTSubscription } == true
-            guard replace == exists else {
-                throw Abort(.conflict, reason: "The connection changed. Refresh the list and try again.")
-            }
+        expire()
+        guard attempts.count < 64, attempts.values.filter({ $0.deviceID == deviceID }).count < 8 else {
+            throw Abort(.tooManyRequests)
         }
-        let pending = Attempt(
-            state: Host.token(), nonce: Host.token(), verifier: Host.token(), deviceID: deviceID,
-            expiresAt: .now.addingTimeInterval(600), previous: profile
-        )
+        let profile = try currentProfile(connection)
+        let pending = Attempt(deviceID: deviceID, workspace: workspace, expiresAt: .now.addingTimeInterval(lifetime),
+                              redirect: "http://127.0.0.1:\(port)/auth/callback", legacy: legacy,
+                              connection: connection?.id, revision: connection?.credentialRevision,
+                              clientID: profile?.clientID, subject: profile?.tokens == nil ? nil : profile?.subject)
         let address = try ChatGPTPlan.authorizeURL(
-            hostID: try hostID(), clientID: profile?.clientID, redirect: redirect, state: pending.state,
+            hostID: try hostID(), clientID: pending.clientID, redirect: pending.redirect, state: pending.state,
             nonce: pending.nonce, verifier: pending.verifier
         )
+        if legacy { failures.removeValue(forKey: deviceID) }
+        attempts[pending.id] = pending
+        Task { [weak self, lifetime] in
+            try? await Task.sleep(for: .seconds(lifetime))
+            await self?.expire()
+        }
+        return ChatGPTFlow(id: pending.id, url: address, expiresAt: pending.expiresAt)
+    }
+
+    private func expire() {
+        for attempt in attempts.values where attempt.expiresAt <= .now && publishing != attempt.id {
+            conclude(attempt, .expired)
+        }
+        receipts = receipts.filter { $0.value.date > .now.addingTimeInterval(-600) }
+    }
+
+    private func conclude(_ attempt: Attempt, _ status: ChatGPTFlowStatus) {
+        guard attempts.removeValue(forKey: attempt.id) != nil else { return }
+        if attempt.legacy {
+            failures[attempt.deviceID] = switch status {
+            case .connected: nil
+            case .expired: "ChatGPT sign-in expired. Start sign-in again."
+            default: "ChatGPT could not connect. Start sign-in again."
+            }
+        } else {
+            if receipts.count >= 256, let oldest = receipts.min(by: { $0.value.date < $1.value.date }) {
+                receipts.removeValue(forKey: oldest.key)
+            }
+            receipts[attempt.id] = Receipt(device: attempt.deviceID, status: status)
+        }
+    }
+
+    func status(_ id: UUID, deviceID: UUID, cancel: Bool = false) async throws -> ChatGPTFlowStatus {
+        try await store.snapshot().requirePairedDevice(deviceID)
+        expire()
+        if let receipt = receipts[id], receipt.device == deviceID { return receipt.status }
+        guard let attempt = attempts[id], !attempt.legacy, attempt.deviceID == deviceID else { throw Abort(.notFound) }
+        if cancel && publishing != id {
+            conclude(attempt, .cancelled)
+            return .cancelled
+        }
+        return attempt.exchanging ? .exchanging : .pending
+    }
+
+    func cancelSignIns(deviceID: UUID) {
+        for attempt in attempts.values where attempt.deviceID == deviceID && publishing != attempt.id {
+            conclude(attempt, .cancelled)
+        }
         failures.removeValue(forKey: deviceID)
-        attempt = pending
-        return address
+        receipts = receipts.filter { $0.value.device != deviceID }
     }
 
     func finish(state: String?, code: String?, issuedClient: String?, denied: Bool) async throws {
-        guard let pending = attempt, let state, state == pending.state, pending.expiresAt > .now,
-              !changing, refreshTask == nil else {
+        guard let pending = attempts.values.first(where: { $0.legacy && $0.state == state }) else {
             throw Abort(.badRequest)
         }
-        attempt = nil
-        var completed = false
-        defer {
-            if !completed { failures[pending.deviceID] = "ChatGPT could not connect. Start sign-in again." }
-        }
-        guard !denied, let code, (1...4_096).contains(code.utf8.count) else { throw Abort(.badRequest) }
-        guard let client = pending.previous?.clientID ?? issuedClient, client != "dynamic_agent_client",
-              (1...256).contains(client.utf8.count), issuedClient == nil || issuedClient == client else {
-            throw Abort(.badRequest)
-        }
-        changing = true
-        defer { changing = false }
-        let tokens = try await provider.exchange(code, client, redirect, pending.verifier)
-        let identity = try await provider.identity(tokens.idToken, client, pending.nonce)
-        let connectedProfile = pending.previous.flatMap { $0.tokens == nil ? nil : $0 }
-        guard connectedProfile == nil || connectedProfile?.subject == identity.subject else {
-            throw ModelExecutionError.unauthorized
-        }
-        let catalog = try await provider.models(tokens.accessToken)
-        guard !catalog.isEmpty else { throw ModelExecutionError.unavailable }
-        let profile = Profile(
-            id: connectedProfile?.id ?? UUID(), clientID: client, subject: identity.subject, email: identity.email,
-            tokens: tokens, expiresAt: .now.addingTimeInterval(TimeInterval(tokens.expiresIn))
-        )
-        try await store.snapshot().requirePairedDevice(pending.deviceID)
-        try save(profile)
+        let response = ChatGPTResponse(state: pending.state, code: code, clientID: issuedClient, issuer: nil, denied: denied)
+        _ = try await redeem(pending, response: response)
+    }
+
+    func finish(_ id: UUID, deviceID: UUID, response: ChatGPTResponse) async throws -> AppState {
+        guard let pending = attempts[id], !pending.legacy, pending.deviceID == deviceID else { throw Abort(.notFound) }
+        return try await redeem(pending, response: response)
+    }
+
+    private func revalidate(_ pending: Attempt) async throws {
+        let snapshot = await store.snapshot()
+        guard attempts[pending.id]?.exchanging == true else { throw Abort(.conflict) }
+        try pending.check(snapshot)
+    }
+
+    private func redeem(_ pending: Attempt, response: ChatGPTResponse) async throws -> AppState {
+        try response.validate()
+        guard pending.state == response.state, attempts[pending.id]?.exchanging == false else { throw Abort(.badRequest) }
+        // Claim before the first suspension. A lost response can only be queried, never exchanged twice.
+        attempts[pending.id]?.exchanging = true
+        defer { conclude(pending, .failed) }
+        guard !response.denied, let code = response.code,
+              let client = pending.clientID ?? response.clientID,
+              response.clientID == nil || response.clientID == client else { throw Abort(.badRequest) }
+        try await revalidate(pending)
+        let tokens = try await provider.exchange(code, client, pending.redirect, pending.verifier)
         do {
-            _ = try await publish(catalog, profile: profile, deviceID: pending.deviceID, credentialChanged: true)
-            completed = true
+            try await revalidate(pending)
+            let identity = try await provider.identity(tokens.idToken, client, pending.nonce)
+            guard pending.subject == nil || pending.subject == identity.subject else { throw ModelExecutionError.unauthorized }
+            try await revalidate(pending)
+            let catalog = try await provider.models(tokens.accessToken)
+            guard !catalog.isEmpty else { throw ModelExecutionError.unavailable }
+            try await revalidate(pending)
+            let profile = Profile(
+                id: pending.connection ?? UUID(), clientID: client, subject: identity.subject, email: identity.email,
+                tokens: tokens, expiresAt: .now.addingTimeInterval(TimeInterval(tokens.expiresIn)),
+                revision: (pending.revision ?? 0) + 1
+            )
+            let result = try await commit(catalog, profile: profile, pending: pending)
+            conclude(pending, .connected)
+            return result
         } catch {
-            if let previous = pending.previous {
-                try? save(previous)
-            } else {
-                try? FileManager.default.removeItem(at: profileURL)
+            conclude(pending, .failed)
+            // Avoid revoking a refresh token reused by a provider for the still-live grant.
+            if (try? loadProfile()?.tokens?.refreshToken) != tokens.refreshToken {
+                try? await provider.revoke(tokens.refreshToken, client)
             }
             throw error
         }
     }
 
-    func cancelSignIns(deviceID: UUID) {
-        if attempt?.deviceID == deviceID { attempt = nil }
-        failures.removeValue(forKey: deviceID)
+    private func commit(_ catalog: [ChatGPTPlan.CatalogModel], profile: Profile, pending: Attempt) async throws -> AppState {
+        guard !changing, refreshTask == nil else { throw busy() }
+        changing = true
+        publishing = pending.id
+        defer { changing = false; publishing = nil }
+        do {
+            try save(profile, at: stagedURL)
+            let result = try await publish(catalog, profile: profile, deviceID: pending.deviceID, pending: pending)
+            generation = UUID()
+            // The committed connection ID and revision select the staged profile even after an interrupted rename.
+            try? promote()
+            return result
+        } catch {
+            try? FileManager.default.removeItem(at: stagedURL)
+            throw error
+        }
     }
 
     func migrationID() -> UUID? {
@@ -129,9 +239,7 @@ actor ChatGPTConnection {
     }
 
     func signInFailure(deviceID: UUID) -> String? {
-        if attempt?.deviceID == deviceID, let expires = attempt?.expiresAt, expires <= .now {
-            return "ChatGPT sign-in expired. Start sign-in again."
-        }
+        expire()
         return failures[deviceID]
     }
 
@@ -143,85 +251,116 @@ actor ChatGPTConnection {
         }
     }
 
+    private func stableSnapshot() async throws -> ServerState {
+        let before = generation
+        let state = await store.snapshot()
+        guard before == generation, !changing else { throw busy() }
+        return state
+    }
+
     func accessToken(for id: UUID) async throws -> String {
-        guard !changing else { throw ModelExecutionError.unavailable }
-        return try await validToken(for: id)
+        let snapshot = try await stableSnapshot()
+        guard let connection = snapshot.app.cloudConnections?.first(where: { $0.method == .chatGPTSubscription }),
+              connection.id == id, let profile = try currentProfile(connection), let tokens = profile.tokens else {
+            throw ModelExecutionError.unauthorized
+        }
+        if profile.expiresAt > .now.addingTimeInterval(90) { return tokens.accessToken }
+        let before = generation
+        if refreshTask == nil {
+            refreshTask = Task { [self] in
+                defer { if before == generation { refreshTask = nil } }
+                let replacement = try await provider.refresh(tokens.refreshToken, profile.clientID)
+                do {
+                    let snapshot = try await stableSnapshot()
+                    guard before == generation,
+                          snapshot.app.cloudConnections?.contains(where: {
+                              $0.id == id && $0.method == .chatGPTSubscription &&
+                              $0.credentialRevision == connection.credentialRevision
+                          }) == true else { throw ModelExecutionError.unauthorized }
+                    var refreshed = profile
+                    refreshed.tokens = replacement
+                    refreshed.expiresAt = .now.addingTimeInterval(TimeInterval(replacement.expiresIn))
+                    try save(refreshed)
+                    return refreshed
+                } catch {
+                    try? await provider.revoke(replacement.refreshToken, profile.clientID)
+                    throw error
+                }
+            }
+        }
+        guard let refreshed = try await refreshTask?.value.tokens, before == generation, !changing else {
+            throw ModelExecutionError.unauthorized
+        }
+        return refreshed.accessToken
     }
 
     func refreshCatalog(deviceID: UUID, expected: CloudExpectation? = nil) async throws -> AppState {
-        let snapshot = await store.snapshot()
+        let snapshot = try await stableSnapshot()
         try snapshot.requirePairedDevice(deviceID)
-        try expected?.validate(snapshot.app.cloudConnections?.first { $0.method == .chatGPTSubscription })
-        guard !changing, let profile = try loadProfile(), profile.tokens != nil else {
+        let connection = snapshot.app.cloudConnections?.first { $0.method == .chatGPTSubscription }
+        try expected?.validate(connection)
+        guard let connection, let profile = try currentProfile(connection), profile.tokens != nil else {
             throw Abort(.conflict, reason: "Sign in to ChatGPT before refreshing its models.")
         }
-        changing = true
-        defer { changing = false }
-        let token = try await validToken(for: profile.id)
+        let token = try await accessToken(for: profile.id)
+        let version = try CloudExpectation(id: connection.id, revision: connection.credentialRevision ?? 0)
+        let current = try await stableSnapshot()
+        try current.requirePairedDevice(deviceID)
+        try version.validate(current.app.cloudConnections?.first { $0.method == .chatGPTSubscription })
         let catalog = try await provider.models(token)
-        return try await publish(catalog, profile: profile, deviceID: deviceID)
+        guard !catalog.isEmpty else { throw ModelExecutionError.unavailable }
+        return try await publish(catalog, profile: profile, deviceID: deviceID, expected: version)
     }
 
     func disconnect(expectedID: UUID? = nil, deviceID: UUID, expected: CloudExpectation? = nil) async throws -> (state: AppState, revoked: Bool) {
-        guard !changing, refreshTask == nil else { throw busy() }
+        let snapshot = try await stableSnapshot()
+        try snapshot.requirePairedDevice(deviceID)
+        let connection = snapshot.app.cloudConnections?.first { $0.method == .chatGPTSubscription }
+        try expected?.validate(connection)
+        if let expectedID, connection?.id != expectedID { throw Abort(.notFound) }
+        let stored = try? currentProfile(connection)
         changing = true
         defer { changing = false }
-        let stored = try loadProfile()
         let state = try await store.update { state in
             try state.requirePairedDevice(deviceID)
-            try expected?.validate(state.app.cloudConnections?.first { $0.method == .chatGPTSubscription })
-            if let expectedID, state.app.cloudConnections?.contains(where: {
-                $0.id == expectedID && $0.method == .chatGPTSubscription
-            }) != true { throw Abort(.notFound) }
+            let current = state.app.cloudConnections?.first { $0.method == .chatGPTSubscription }
+            guard connection?.id == current?.id, connection?.credentialRevision == current?.credentialRevision else {
+                throw Abort(.conflict)
+            }
             state.app.models.removeAll { $0.kind == .chatGPT }
             state.app.cloudConnections?.removeAll { $0.method == .chatGPTSubscription }
             state.app.chatGPTAccount = nil
             state.revise()
             return state.chatState
         }
-        attempt = nil
-        var revoked = true
-        if var profile = stored, let tokens = profile.tokens {
-            do {
-                try await provider.revoke(tokens.refreshToken, profile.clientID)
-            } catch {
-                revoked = false
-            }
-            profile.tokens = nil
-            profile.expiresAt = .distantPast
-            try save(profile)
+        generation = UUID()
+        refreshTask = nil
+        for attempt in attempts.values { conclude(attempt, .cancelled) }
+        // Keep the host registration, remove usable credentials before any external request.
+        try? FileManager.default.removeItem(at: stagedURL)
+        guard var profile = stored, let tokens = profile.tokens else {
+            if connection != nil { try? FileManager.default.removeItem(at: profileURL) }
+            return (state, connection == nil)
         }
-        return (state, revoked)
-    }
-
-    private func validToken(for id: UUID) async throws -> String {
-        guard let profile = try loadProfile(), profile.id == id, let tokens = profile.tokens else {
-            throw ModelExecutionError.unauthorized
+        profile.tokens = nil
+        profile.expiresAt = .distantPast
+        do { try save(profile) } catch { try? FileManager.default.removeItem(at: profileURL) }
+        do {
+            try await provider.revoke(tokens.refreshToken, profile.clientID)
+            return (state, true)
+        } catch {
+            return (state, false)
         }
-        if profile.expiresAt > .now.addingTimeInterval(90) { return tokens.accessToken }
-        if let refreshTask {
-            guard let replacement = try await refreshTask.value.tokens else { throw ModelExecutionError.unauthorized }
-            return replacement.accessToken
-        }
-        let task = Task { [self] in
-            let replacement = try await provider.refresh(tokens.refreshToken, profile.clientID)
-            var refreshed = profile
-            refreshed.tokens = replacement
-            refreshed.expiresAt = .now.addingTimeInterval(TimeInterval(replacement.expiresIn))
-            try save(refreshed)
-            return refreshed
-        }
-        refreshTask = task
-        defer { refreshTask = nil }
-        guard let replacement = try await task.value.tokens else { throw ModelExecutionError.unauthorized }
-        return replacement.accessToken
     }
 
     private func publish(
-        _ catalog: [ChatGPTPlan.CatalogModel], profile: Profile, deviceID: UUID, credentialChanged: Bool = false
+        _ catalog: [ChatGPTPlan.CatalogModel], profile: Profile, deviceID: UUID,
+        pending: Attempt? = nil, expected: CloudExpectation? = nil
     ) async throws -> AppState {
         try await store.update { state in
             try state.requirePairedDevice(deviceID)
+            try pending?.check(state)
+            try expected?.validate(state.app.cloudConnections?.first { $0.method == .chatGPTSubscription })
             var seen: Set<String> = []
             state.app.models.removeAll { $0.kind == .chatGPT }
             for model in catalog where seen.insert(model.slug).inserted {
@@ -237,7 +376,7 @@ actor ChatGPTConnection {
             if let index = connections.firstIndex(where: { $0.method == .chatGPTSubscription }) {
                 connections[index].account = account
                 connections[index].modelCount = seen.count
-                if credentialChanged {
+                if pending != nil {
                     connections[index].credentialRevision = (connections[index].credentialRevision ?? 0) + 1
                 }
             } else {
@@ -283,18 +422,49 @@ actor ChatGPTConnection {
         return try AppJSON.decoder().decode(Profile.self, from: Data(contentsOf: profileURL))
     }
 
-    private func save(_ profile: Profile) throws {
+    private func promote() throws {
+        if rename(stagedURL.path, profileURL.path) != 0 {
+            throw StorageError("The ChatGPT connection could not be saved.")
+        }
+    }
+
+    private func currentProfile(_ connection: CloudConnection?) throws -> Profile? {
+        if FileManager.default.fileExists(atPath: stagedURL.path) {
+            // The database commit is the boundary between a discarded and a published sign-in.
+            if let staged = try? AppJSON.decoder().decode(Profile.self, from: Data(contentsOf: stagedURL)),
+               connection?.id == staged.id, connection?.credentialRevision == staged.revision {
+                try promote()
+            } else {
+                try FileManager.default.removeItem(at: stagedURL)
+            }
+        }
+        guard var profile = try loadProfile() else { return nil }
+        if let connection {
+            guard profile.id == connection.id, profile.revision == nil || profile.revision == connection.credentialRevision
+            else { throw Abort(.conflict) }
+        } else if profile.tokens != nil {
+            profile.tokens = nil
+            profile.expiresAt = .distantPast
+            try save(profile)
+        }
+        return profile
+    }
+
+    private func save(_ profile: Profile, at url: URL? = nil) throws {
+        let target = url ?? profileURL
         try prepareFolder()
-        try AppJSON.encoder().encode(profile).write(to: profileURL, options: .atomic)
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: profileURL.path)
+        try AppJSON.encoder().encode(profile).write(to: target, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: target.path)
     }
 
     private func busy() -> Abort { Abort(.conflict, reason: "ChatGPT sign-in is already updating. Try again shortly.") }
 }
 
 func registerChatGPTRoutes(_ app: Application, api: any RoutesBuilder, service: AidesService) {
+    registerChatGPTFlows(api, service: service)
     api.post("models", "chatgpt", "sign-in") { request in
         let device = try await service.authenticatedDevice(request)
+        try requireLegacyChatGPTClient(request, host: service.host)
         let input = try decode(ChatGPTSignInIntent.self, request)
         let url = try await service.chatGPT.start(deviceID: device, replace: input.replace)
         return try json(ChatGPTSignIn(url: url))
@@ -317,12 +487,10 @@ func registerChatGPTRoutes(_ app: Application, api: any RoutesBuilder, service: 
         var status = HTTPResponseStatus.ok
         var message = "ChatGPT is connected. You can return to Aides."
         do {
-            guard request.headers.first(name: .host) == "127.0.0.1:\(service.host.port)" else { throw Abort(.badRequest) }
-            try await service.chatGPT.finish(
-                state: request.query[String.self, at: "state"], code: request.query[String.self, at: "code"],
-                issuedClient: request.query[String.self, at: "client_id"],
-                denied: request.query[String.self, at: "error"] != nil
-            )
+            try requireLegacyChatGPTClient(request, host: service.host)
+            let reply = try ChatGPTResponse.parse(request.url.string)
+            try await service.chatGPT.finish(state: reply.state, code: reply.code,
+                                             issuedClient: reply.clientID, denied: reply.denied)
         } catch {
             status = .badRequest
             message = "ChatGPT could not connect. Return to Aides and start sign-in again."
