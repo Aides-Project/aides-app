@@ -14,6 +14,7 @@ extension OneDrive {
                  directory: Bool, original: Item? = nil) async throws -> Item {
         let result = try parse(response,parent:parent.id)
         guard result.name.utf8.elementsEqual(name.utf8), result.directory == directory,
+              result.tenantHost == parent.tenantHost,
               original == nil || original?.id == result.id && original?.version != result.version,
               try await resolve(relative).id == parent.id,
               try await item(result.id,parent:parent.id).version == result.version else {

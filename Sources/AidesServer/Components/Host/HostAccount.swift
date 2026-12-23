@@ -109,6 +109,11 @@ struct HostAccount: Codable, Equatable, Sendable {
         switch declaration {
         case "notion": try NotionService.validateAccount(self)
         case "webdav": _ = try WebDAVService.endpoint(self)
+        case "onedrive":
+            guard oauth, origin == OutlookOAuth.origin, endpoint == nil, !privateNetwork else {
+                throw ComponentAdapterError.denied
+            }
+            _ = try OneDriveOAuth.requested(scopes)
         case "imap", "icloud": _ = try IMAPClient.endpoint(self)
         case "smtp", "icloudsmtp": _ = try SMTPClient.endpoint(self)
         default: break

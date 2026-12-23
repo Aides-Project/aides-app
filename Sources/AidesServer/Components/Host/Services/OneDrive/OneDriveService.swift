@@ -19,6 +19,9 @@ enum OneDriveService: ServiceAdapter {
         route("rename",selection.union(["old","name"]),action:"update",scopes:["drive.write"]),
         route("move",selection.union(["old","destination","destinationVersion"]),action:"update",scopes:["drive.write"]),
         route("preview",selection.union(["page"]),scopes:["drive.download"],callers:["view"]),
+        route("refresh",[],action:"refresh",scopes:["drive.sync"],callers:["automation"]),
+        route("upload",["folder","folderVersion","handle","name","digest"],action:"create",
+              scopes:["drive.write","drive.upload"],callers:["view"]),
         route("download",selection.union(["name","directory"]),action:"create",scopes:["drive.download"],callers:["view"])
     ]
 
@@ -30,6 +33,8 @@ enum OneDriveService: ServiceAdapter {
             case "browse","recent": return try await drive.browse()
             case "details","versions": return try await drive.details()
             case "mkdir","rename","move": return try await drive.change()
+            case "refresh": return try await drive.refresh()
+            case "upload": return try await drive.upload()
             case "download","preview": return try await drive.download()
             default: throw ComponentAdapterError.denied
             }
@@ -115,7 +120,7 @@ struct OneDrive: Sendable {
         ]
         if let retry { fields["retryAfter"] = .int(retry) }
         if let digest { fields["digest"] = .string(digest) }
-        if session.request.caller == "view" { fields["summary"] = .array([.object(fields)]) }
+        if ["view","widget"].contains(session.request.caller) { fields["summary"] = .array([.object(fields)]) }
         fields["items"] = .array(rows)
         return .object(fields)
     }

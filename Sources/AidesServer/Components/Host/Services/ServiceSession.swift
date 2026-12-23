@@ -212,3 +212,24 @@ extension ServiceSession {
         return try await deliver(ServicePlan(method:"POST",headers:[:],body:Data(),mutating:true),url:url,limit:128 << 10)
     }
 }
+
+extension ServiceSession {
+    /// Preserve Graph's literal colon path delimiters while percent-encoding
+    /// the item ID and file name. There is no general raw URL dispatch.
+    func beginOneDriveUpload(drive: String, parent: String, name: String) async throws -> ServiceResponse {
+        let target = try endpoint()
+        guard route.profile == "onedrive", route.operation == "upload", route.action == "create",
+              route.scopes.isSuperset(of:["drive.read","drive.upload","drive.write"]), request.caller == "view",
+              try target.url().absoluteString == OutlookOAuth.origin + "/v1.0",
+              OneDrive.validID(drive), OneDrive.validID(parent), try OneDrive.leaf(name) == name else {
+            throw ComponentAdapterError.denied
+        }
+        let path = ["drives",drive,"items",parent + ":",name + ":","createUploadSession"]
+        let encoded = try target.url(segments:path).absoluteString
+        let url = try target.validate(encoded.replacingOccurrences(of:"%3A/",with:":/"))
+        let item = CJ.object(["name":.string(name),"@microsoft.graph.conflictBehavior":.string("fail")])
+        let command = ServiceCommand.post(.object(["item":item]))
+        let plan = try command.prepare(on:target,path:path,action:route.action,headers:[:])
+        return try await deliver(plan,url:url,limit:32 << 10)
+    }
+}

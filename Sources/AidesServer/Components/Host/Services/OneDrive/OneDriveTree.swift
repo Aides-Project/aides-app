@@ -2,7 +2,7 @@ import AidesCore
 import Foundation
 
 extension OneDrive {
-    static let fields = "id,name,eTag,size,lastModifiedDateTime,folder,file,parentReference,remoteItem,deleted,root,package"
+    static let fields = "id,name,eTag,cTag,webUrl,size,lastModifiedDateTime,folder,file,parentReference,remoteItem,deleted,root,package"
     static let metadata = [URLQueryItem(name:"$select",value:fields)]
 
     struct Item: Sendable {
@@ -11,6 +11,8 @@ extension OneDrive {
         let name: String
         let size: Int
         let etag: String
+        let contentTag: String?
+        let tenantHost: String?
         let modified: Date
         let directory: Bool
         let version: String
@@ -49,9 +51,15 @@ extension OneDrive {
               row["deleted"] == nil, row["root"] == nil, row["package"] == nil,
               folder != (row["file"]?.objectValue != nil), let size = row["size"]?.intValue, size >= 0,
               tag.wholeMatch(of:/"[!#-~]{1,256}"/) != nil else { throw ComponentAdapterError.denied }
+        let contentTag = row["cTag"]?.stringValue
+        if let contentTag, contentTag.wholeMatch(of:/"[!#-~]{1,256}"/) == nil {
+            throw ComponentAdapterError.invalid
+        }
         let name = try Self.leaf(row.field("name"))
-        let version = try TaskBasis.fingerprint([scope,owner,id,tag,name,String(size)])
-        return try Item(id:id,parent:owner,name:name,size:size,etag:tag,modified:Self.validDate(row),
+        let tenantHost = try Self.tenant(row["webUrl"]?.stringValue)
+        let version = try TaskBasis.fingerprint([scope,owner,id,tag,name,String(size),tenantHost ?? ""])
+        return try Item(id:id,parent:owner,name:name,size:size,etag:tag,contentTag:contentTag,
+                        tenantHost:tenantHost,modified:Self.validDate(row),
                         directory:folder,version:version)
     }
 
@@ -73,7 +81,9 @@ extension OneDrive {
         guard directory.directory else { throw ComponentAdapterError.denied }
         let route = path + [directory.id,"children"]
         let query = Self.metadata + [.init(name:"$top",value:"100")]
-        var pages = try ServicePagination(initial:session.endpoint().url(segments:route,query:query),maxPages:4)
+        let endpoint = try session.endpoint()
+        let initial = try endpoint.url(segments:route,query:query)
+        var seen = ServicePagination(initial:initial,maxPages:4)
         var response = try await session.send(.get,path:route,query:query)
         var result = Listing(), found = [String:String]()
         for index in 0..<4 {
@@ -85,6 +95,7 @@ extension OneDrive {
                       row["parentReference"]?["id"] == .string(directory.id)
                 else { result.partial = true; continue }
                 let entry = try parse(row,parent:directory.id)
+                guard entry.tenantHost == directory.tenantHost else { result.partial = true; continue }
                 if let previous = found[entry.id] {
                     guard previous == entry.version else { throw ComponentAdapterError.conflict }
                     continue
@@ -94,11 +105,24 @@ extension OneDrive {
             }
             guard body["@odata.nextLink"] != nil else { break }
             guard index < 3 else { result.partial = true; break }
-            response = try await session.next(body.field("@odata.nextLink"),pages:&pages) {
-                OutlookMail.validPage($0,query)
+            let link = try body.field("@odata.nextLink")
+            try seen.advance(cursor:link)
+            let url = try endpoint.validate(link)
+            let alternate = "/v1.0/drives('" + drive + "')/items('" + directory.id + "')/children"
+            let allowed = [initial.path(percentEncoded:false),alternate]
+            guard allowed.contains(url.path(percentEncoded:false)),
+                  let base = link.split(separator:"?",maxSplits:1).first else {
+                throw ServiceTransportError.pagination
+            }
+            var pages = try ServicePagination(initial:endpoint.validate(String(base)))
+            response = try await session.next(link,pages:&pages) { items in
+                OutlookMail.validPage(items.map {
+                    URLQueryItem(name:$0.name == "$skipToken" ? "$skiptoken" : $0.name,value:$0.value)
+                },query)
             }
         }
-        guard try await item(directory.id,parent:directory.parent).version == directory.version else {
+        let after = try await item(directory.id,parent:directory.parent)
+        guard after.version == directory.version, after.contentTag == directory.contentTag else {
             throw ComponentAdapterError.conflict
         }
         return result
@@ -115,6 +139,11 @@ extension OneDrive {
                 throw ComponentAdapterError.denied
             }
             here = child
+        }
+        if !steps.isEmpty {
+            guard try await item(here.id,parent:here.parent).version == here.version else {
+                throw ComponentAdapterError.conflict
+            }
         }
         return here
     }
