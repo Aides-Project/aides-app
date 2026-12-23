@@ -76,6 +76,46 @@ struct AppleCalendarAdapterTests {
         picker.duringSelection = {}
     }
 
+    @Test func lockedHeadlessOrReplayedCallsCannotCommit() async throws {
+        let db = SyntheticCalendars()
+        let adapter = AppleCalendarAdapter(provider: db, picker: picker)
+        for session in [AppleSession.locked, .headless, .interactive] {
+            let registry = AppleServiceRegistry([adapter], session: { session }, permits: { _, _ in true })
+            let call = db.fixture.call("create", db.fixture.create, resource: db.grant)
+            func run(_ target: UUID) async -> AppleResult {
+                await registry.invoke(call, workspace: call.workspace, device: target,
+                                      expires: .now.addingTimeInterval(30), lease: {})
+            }
+            #expect(await run(UUID()).failure == .unauthorized)
+            let result = await run(call.target)
+            if session == .interactive {
+                #expect(result.value?["status"] == .string("verified"))
+                #expect(await run(call.target).failure == .conflict)
+            } else {
+                #expect(result.failure == (session == .locked ? AppleFailure.locked : .headless))
+                #expect(db.state.withLock { $0.commits.isEmpty && $0.lists == 0 && $0.reads == 0 })
+            }
+        }
+        #expect(db.state.withLock { $0.commits == [false] })
+    }
+
+    @Test func duplicateAppearingDuringSelectionRequiresAnotherChoice() async throws {
+        let db = SyntheticCalendars()
+        let adapter = AppleCalendarAdapter(provider: db, picker: picker)
+        let selected = db.fixture.calendar
+        let replacement = EventCalendar(sourceID: "different-account", calendarID: "other-calendar",
+            source: selected.source, title: selected.title, writable: true)
+        picker.duringSelection = { db.state.withLock { $0.sources.append(replacement) } }
+        await #expect(throws: AppleFailure.conflict) {
+            try await adapter.selectSource(selection(db, ["list", "get", "create"]))
+        }
+        #expect(db.state.withLock { $0.reads == 0 && $0.commits.isEmpty })
+        picker.duringSelection = {}
+        db.state.withLock { $0.sources = [selected] }
+        let grant = try await adapter.selectSource(selection(db, ["list"]))
+        #expect(grant.resourceID == selected.reference(db.fixture.call("selectSource", [:]), actions: ["list"]))
+    }
+
     @Test func readonlySourcesNeverReceiveWrites() async throws {
         let db = SyntheticCalendars()
         db.state.withLock { $0.sources = [

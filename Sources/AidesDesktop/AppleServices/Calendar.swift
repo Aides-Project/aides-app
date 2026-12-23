@@ -55,7 +55,7 @@ final class AppleCalendarAdapter: AppleServiceAdapter {
         try await request.check()
         guard provider.access == access else { throw AppleFailure.revoked }
 
-        let options = sources.map { source -> String in
+        func displayLabel(_ source: EventCalendar) -> String {
             if virtual { return L10n.lookup("System calendar · Add only") }
             let suffix = source.writable ? "" : " · " + L10n.lookup("Read only")
             func clean(_ value: String) -> String {
@@ -64,6 +64,7 @@ final class AppleCalendarAdapter: AppleServiceAdapter {
             }
             return L10n.lookup("Calendar") + " · " + clean(source.source) + " › " + clean(source.title) + suffix
         }
+        let options = sources.map(displayLabel)
         let index = try await picker.choose(options, writeOnly: virtual, expires: request.expires)
         try await request.check()
         guard provider.access == access, sources.indices.contains(index) else { throw AppleFailure.revoked }
@@ -74,6 +75,9 @@ final class AppleCalendarAdapter: AppleServiceAdapter {
         if !virtual {
             let refreshed = try await operations.choices(write: writing)
             guard refreshed.contains(source) else { throw AppleFailure.revoked }
+            // A new account or a renamed calendar can make a previously
+            // distinct label ambiguous while the picker is still open.
+            guard refreshed.filter({ displayLabel($0) == label }).count == 1 else { throw AppleFailure.conflict }
             try await request.check()
         }
         guard provider.access == access else { throw AppleFailure.revoked }
