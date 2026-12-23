@@ -17,7 +17,7 @@ keyUsage = critical, keyCertSign, cRLSign
 basicConstraints = critical, CA:FALSE
 keyUsage = critical, digitalSignature, keyEncipherment
 extendedKeyUsage = serverAuth
-subjectAltName = DNS:graph.microsoft.com,DNS:login.microsoftonline.com,DNS:files.1drv.com,DNS:storage.up.1drv.com
+subjectAltName = DNS:graph.microsoft.com,DNS:login.microsoftonline.com,DNS:storage.files.1drv.com,DNS:storage.up.1drv.com
 """)
 
 
@@ -114,6 +114,18 @@ class Peer(http.server.BaseHTTPRequestHandler):
     files = {}
     data = {"T": b"test"}
 
+    def transfer(self, raw, scenario):
+        assert self.command == "GET"
+        key = self.path.split("?")[0].split("/")[-1]
+        if scenario == "expired" and not pathlib.Path("used").exists():
+            pathlib.Path("used").touch()
+            return self.reply({},403)
+        data = self.data[key]
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
     def graph(self, url, raw, scenario):
         if not self.files:
             for row in [self.entry("F","P","Scope",True), self.entry("T","F","note.txt"),
@@ -133,6 +145,26 @@ class Peer(http.server.BaseHTTPRequestHandler):
         if len(path) == 6 and self.command == "GET":
             if scenario == "root":
                 return self.reply(dict(current, root={}))
+            if "downloadUrl" in urllib.parse.unquote(url.query):
+                host = "spoof.invalid" if scenario == "spoof" else "storage.files.1drv.com"
+                ticket = "https://" + host + "/download/" + key + "?secret=synthetic"
+                return self.reply({**current, "@microsoft.graph.downloadUrl": ticket})
+            return self.reply(current)
+        if path[-1] == "children" and self.command == "POST":
+            args = json.loads(raw)
+            assert args["@microsoft.graph.conflictBehavior"] == "fail" and args["folder"] == {}
+            self.files["C"] = self.entry("C",key,args["name"],True)
+            return self.reply(self.files["C"],201)
+        if len(path) == 6 and self.command == "PATCH":
+            assert self.headers["If-Match"] == current["eTag"]
+            if scenario == "race":
+                return self.reply({},412)
+            args = json.loads(raw)
+            if "name" in args:
+                current["name"] = args["name"]
+            else:
+                current["parentReference"]["id"] = args["parentReference"]["id"]
+            current["eTag"] = '"v2"' if current["eTag"] == '"v1"' else '"v3"'
             return self.reply(current)
         if path[-1] == "children" and self.command == "GET":
             values = [dict(row) for row in self.files.values() if row["parentReference"]["id"] == key]

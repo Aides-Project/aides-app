@@ -93,7 +93,7 @@ struct OneDriveTests {
         let host = try Host(environment:["AIDES_DATA_DIR":peer.root.appending(path:"workspace").path])
         let service = try await AidesService(host:host)
         let owner = PairedDevice(name:"Host"), remote = PairedDevice(name:"Remote")
-        let area = Area(name:"Mail",icon:.book,sortOrder:0)
+        let area = Area(name:"Drive",icon:.book,sortOrder:0)
         let routes = OneDriveService.routes
         let archive: LocalImport
         if let path = ProcessInfo.processInfo.environment["AIDES_TEST_ONEDRIVE_ARCHIVE"] {
@@ -118,7 +118,7 @@ struct OneDriveTests {
         let gateway = OperationGateway(registry:registry)
         let initial = await service.store.snapshot()
         let workspace = try #require(initial.workspaceID)
-        let names = routes.map(\.operation)
+        let names = routes.map(\.operation) + ["filelist"]
         let permissions = OneDriveOAuth.permissions
         let start = try await gateway.manage(.object(["action":.string("oauthBegin"),
             "workspaceID":.id(workspace), "revision":.int(initial.contextRevision ?? 0),
@@ -139,6 +139,13 @@ struct OneDriveTests {
             var options: [String:CJ] = ["installation":.id(installation),"area":.id(area.id),"kind":.string("connector"),
                 "entry":.string("onedrive"), "connection":.id(id), "operations":.array(names.map(CJ.string))]
             options["resources"] = .array([.string("D/F")])
+            let folder = peer.root.appending(path:"downloads")
+            try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false)
+            let grant = try ComponentFileGrant(pin:ComponentFilePin.choose(folder,directory:true),actions:["create"],
+                resource:"D/F",installation:installation.uuidString,area:area.id,entry:"onedrive",binding:nil)
+            let token = UUID()
+            try JSONEncoder().encode(grant).write(to:registry.data.appending(path:token.uuidString + ".file-grant"))
+            options["fileTokens"] = .object(["output":.id(token)])
             try state.saveBinding(.object(options),registry:registry)
             let source = try #require(state.bindings?.last)
             try state.saveBinding(.object(["installation":.id(installation),"area":.id(area.id),"kind":.string("view"),
@@ -150,7 +157,7 @@ struct OneDriveTests {
             let reply = try await service.invokePage(.object(["action":.string(op == "approve" ? "approve" : "invoke"),
                 "hostCapabilities":HostCapability.advertisement,"binding":.id(page.id),"version":.int(page.version),
                 "area":.id(area.id),"operation":.string(op),"approval":.id(key),"allow":.bool(allow),
-                "requestID":.id(key),"presentationVersion":.int(4),"readOnly":.bool(["browse","recent"].contains(op)),
+                "requestID":.id(key),"presentationVersion":.int(4),"readOnly":.bool(["browse","recent","filelist"].contains(op)),
                 "input":.object(input)]),device:remote.id,delivery:delivery)
             if reply["status"] == .string("waiting"), ["details","versions","preview"].contains(op) {
                 return try await call("approve",key:key)
@@ -185,6 +192,48 @@ struct OneDriveTests {
         try peer.scenario("changed")
         await #expect(throws:ComponentAdapterError.conflict) { try await call("details",target) }
         try peer.scenario("normal")
+        func approve(_ op: String, _ input: [String:CJ], key: UUID = UUID()) async throws -> CJ {
+            #expect(try await call(op,input,key:key)["status"] == .string("waiting"))
+            return try #require(try await call("approve",key:key)["data"])
+        }
+        try peer.scenario("spoof")
+        await #expect(throws:ComponentAdapterError.denied) { try await call("preview",target) }
+        try peer.scenario("expired")
+        let preview = try #require(try await call("preview",target)["data"])
+        #expect(preview["size"] == .int(4))
+        #expect(!String(decoding:try JSONEncoder().encode(preview),as:UTF8.self).contains("synthetic"))
+        let files = try #require(try await call("filelist")["data"])
+        var save = target
+        save["directory"] = files["directory"]
+        save["name"] = .string("note.txt")
+        save["resource"] = .string("D/F")
+        let download = try await approve("download",save)
+        #expect(download["items"]?.list.first?["status"] == .string("ok"))
+        #expect(try Data(contentsOf:peer.root.appending(path:"downloads/note.txt")) == Data("test".utf8))
+        await #expect(throws:ComponentAdapterError.conflict) { try await call("download",save) }
+        try peer.scenario("normal")
+        let mkdir = ["resource":CJ.string("D/F"),"name":.string("New"),"folderVersion":try #require(listing["version"])]
+        let made = try await approve("mkdir",mkdir)
+        #expect(made["status"] == .string("verified"))
+        await #expect(throws:ComponentAdapterError.conflict) { try await approve("mkdir",mkdir) }
+        var rename = target
+        rename["resource"] = .string("D/F")
+        rename["old"] = .string("note.txt")
+        rename["name"] = .string("new.txt")
+        try peer.scenario("race")
+        await #expect(throws:ComponentAdapterError.conflict) { try await approve("rename",rename) }
+        try peer.scenario("normal")
+        let renamed = try await approve("rename",rename)
+        #expect(renamed["items"]?.list.first?["title"] == .string("new.txt"))
+        var move = rename
+        move["name"] = nil
+        move["old"] = .string("new.txt")
+        move["version"] = renamed["version"]
+        move["destination"] = .string("C")
+        move["destinationVersion"] = made["version"]
+        let moved = try await approve("move",move)
+        #expect(moved["items"]?.list.first?["path"] == .string("C/T"))
+        #expect(source.id != page.id)
         let revoked = try await gateway.manage(.object(["action":.string("disconnect"), "connection":.id(id),
             "revision":.int(await service.store.snapshot().contextRevision ?? 0)]),device:owner.id,service:service)
         #expect(revoked["local"] == .string("disconnected"))
@@ -205,7 +254,7 @@ struct OneDriveTests {
             let method = route.action == "refresh" ? "read" : route.action
             let resource = route.requiresResource ? #""resources":["drive"],"# : ""
             let capability = route.action == "refresh" ? "sync" : "service"
-            let output = ""
+            let output = route.operation == "preview" ? MailAttachmentTests.previewSchema : ""
             return #"""
             {\#(resource)"id":"\#(route.operation)","name":"Test","effects":["\#(method)","outbound"],"availability":["\#(route.action == "refresh" ? "automation" : "view")"],
             "connection":"onedrive","input":{"type":"object","additionalProperties":true},
@@ -213,11 +262,18 @@ struct OneDriveTests {
             "execution":{"adapter":"host","capability":"\#(capability)","action":"\#(route.action)","version":1,"profile":{"id":"onedrive"}}}
             """#
         }
+        for (id, action) in [("filelist","list")] {
+            operations.append(#"""
+            {"id":"\#(id)","name":"File","resources":["drive"],"effects":["read"],"availability":["view"],
+             "input":{"type":"object","additionalProperties":true},"output":{"type":"object","additionalProperties":true},
+             "execution":{"adapter":"host","version":1,"capability":"file","action":"\#(action)"}}
+            """#)
+        }
         let resources = #""resources":[{"id":"drive","type":"directory"}],"#
         let body = #"""
         {\#(resources)"connections":[{"id":"onedrive","origin":"https://graph.microsoft.com"}],"operations":[\#(operations.joined(separator:","))]}
         """#
-        let reads = ["browse","recent"]
+        let reads = ["browse","recent","filelist"]
         let sources = reads.map { #"{"id":"\#($0)","operation":"\#($0)"}"# }
         let actions = routes.filter { $0.callers.contains("view") && !reads.contains($0.operation) }
             .map { #"{"id":"\#($0.operation)","operation":"\#($0.operation)"}"# }
