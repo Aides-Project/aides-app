@@ -66,3 +66,56 @@ extension ComponentClient {
         return try await change("disconnect",["connection":.string(account.fieldID)],at:revision)
     }
 }
+
+/// A host disconnect and a provider revocation have independent outcomes.
+/// Never follow a management URL supplied by a component or an IMAP server.
+struct MailDisconnectReceipt {
+    enum Status { case accepted, unconfirmed, unsupported, appPassword }
+    let label: String
+    let status: Status
+    let links: [(name:String,url:URL)]
+
+    init?(account:ComponentJSON, result:ComponentJSON) {
+        guard result.text("local") == "disconnected" else { return nil }
+        var destinations = [(String,String)]()
+        let provider: String
+        if let mail = ComponentMailProfile.account(account) {
+            provider = mail.title
+            status = .appPassword
+            if mail.preset { destinations = [(L10n.text("Manage app-specific passwords"),"https://account.apple.com/")] }
+        } else {
+            guard account.text("method") == "oauth", account["entry"] == account["declaration"] else { return nil }
+            switch (account.text("declaration"),account.text("origin")) {
+            case ("fastmail",MailOAuthProvider.fastmail.origin):
+                provider = "Fastmail"
+                destinations = [(L10n.text("Manage account access"),"https://app.fastmail.com/settings/security/general?sessionpicker=1")]
+            case ("outlook",MailOAuthProvider.outlook.origin):
+                provider = "Outlook"
+                destinations = [(L10n.text("Personal Microsoft account"),"https://account.microsoft.com/privacy/app-access"),
+                                (L10n.text("Work or school account"),"https://myapps.microsoft.com/")]
+            case ("gmail","https://gmail.googleapis.com"), ("gmailagent","https://gmailmcp.googleapis.com"):
+                provider = "Gmail"
+                destinations = [(L10n.text("Manage account access"),"https://myaccount.google.com/connections")]
+            default: return nil
+            }
+            switch result.text("provider") {
+            case "accepted": status = .accepted
+            case "unsupported": status = .unsupported
+            default: status = .unconfirmed
+            }
+        }
+        label = account.fieldName + " · " + provider + " · " + String(account.fieldID.prefix(8))
+        links = status == .accepted ? [] : destinations.compactMap { name,address in
+            URL(string:address).map { (name,$0) }
+        }
+    }
+
+    var message: String {
+        switch status {
+        case .accepted: L10n.text("The provider accepted the revocation request.")
+        case .unsupported: L10n.text("Automatic revocation is unavailable. Revoke access in your account settings.")
+        case .unconfirmed: L10n.text("The provider did not confirm revocation. Review access in your account settings.")
+        case .appPassword: L10n.text("Revoke this app-specific password in your provider’s account settings.")
+        }
+    }
+}

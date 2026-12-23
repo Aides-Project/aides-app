@@ -77,3 +77,31 @@ struct ComponentMailBindingTests {
         #expect(requests == 1)
     }
 }
+
+extension ComponentMailBindingTests {
+    @Test func disconnectSeparatesHostAndProviderWithOnlyTrustedDestinations() throws {
+        let response = ComponentJSON.object(["local":.string("disconnected"),"provider":.string("notRequested")])
+        let custom = row(.imap,id:"one",permissions:["mail.list"])
+        let apple = row(.icloud,id:"two",permissions:["mail.list"])
+        #expect(MailDisconnectReceipt(account:custom,result:response)?.links.isEmpty == true)
+        #expect(MailDisconnectReceipt(account:apple,result:response)?.links.first?.url.host == "account.apple.com")
+        for (entry,origin,hosts) in [
+            ("fastmail","https://api.fastmail.com",["app.fastmail.com"]),
+            ("outlook","https://graph.microsoft.com",["account.microsoft.com","myapps.microsoft.com"]),
+            ("gmail","https://gmail.googleapis.com",["myaccount.google.com"]),
+            ("gmailagent","https://gmailmcp.googleapis.com",["myaccount.google.com"])
+        ] {
+            let account = custom.updating("entry",.string(entry)).updating("declaration",.string(entry))
+                .updating("origin",.string(origin)).updating("method",.string("oauth"))
+            #expect(MailDisconnectReceipt(account:account,result:.null) == nil)
+            #expect(MailDisconnectReceipt(account:account.updating("origin",.string("https://invalid.example")),result:response) == nil)
+            for (value,status) in [("accepted",MailDisconnectReceipt.Status.accepted),("unsupported",.unsupported),
+                                   ("unconfirmed",.unconfirmed),("unexpected",.unconfirmed)] {
+                let receipt = try #require(MailDisconnectReceipt(account:account,result:response.updating("provider",.string(value))))
+                #expect(receipt.status == status)
+                #expect(receipt.links.allSatisfy { $0.url.scheme == "https" })
+                #expect(receipt.links.compactMap { $0.url.host } == (status == .accepted ? [] : hosts))
+            }
+        }
+    }
+}
