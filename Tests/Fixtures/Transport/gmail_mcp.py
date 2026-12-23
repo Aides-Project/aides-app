@@ -60,12 +60,18 @@ class Peer(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         if self.headers["Host"] == "oauth2.googleapis.com":
             form = urllib.parse.parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
-            assert form["client_id"] == ["123-synthetic.apps.googleusercontent.com"]
+            agent = form["client_id"] == ["456-agent.apps.googleusercontent.com"]
+            assert agent or form["client_id"] == ["123-synthetic.apps.googleusercontent.com"]
             if self.path == "/revoke":
                 assert form["token"] == ["synthetic-refresh"]
                 return self.reply({})
             assert self.path == "/token"
             assert form["code"] == ["synthetic"] and form["code_verifier"]
+            if agent:
+                assert form["redirect_uri"] == ["http://127.0.0.1:50123/oauth/googledriveagent"]
+                return self.reply({"access_token": "synthetic-mcp-access", "refresh_token": "synthetic-refresh",
+                                   "scope": "openid https://www.googleapis.com/auth/drive.file",
+                                   "expires_in": 3600, "token_type": "Bearer"})
             assert form["redirect_uri"][0].endswith("/oauth/gmailagent")
             scopes = ["https://www.googleapis.com/auth/gmail.messages." + s for s in ("readonly", "modify", "delete")]
             scenario = pathlib.Path("scenario").read_text()
@@ -175,6 +181,9 @@ class Peer(http.server.BaseHTTPRequestHandler):
                     result = self.complete(name, params["arguments"]) if mode == "saved" else challenge
             if mode == "textOnly":
                 result = {"resultType": "complete", "content": [{"type": "text", "text": "{}"}]}
+            if drive and mode == "restricted":
+                result = {"resultType": "complete", "isError": True,
+                          "content": [{"type": "text", "text": "ineligible item: confidential"}]}
             if mode == "blocked":
                 result = {"resultType": "complete", "isError": True,
                           "_meta": {"google.com/error": {"details": [{"domain": "mcp.googleapis.com",

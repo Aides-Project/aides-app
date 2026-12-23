@@ -64,6 +64,7 @@ struct ServiceRoute: Sendable {
 
 enum ServiceHost {
     static let adapters: [any ServiceAdapter.Type] = [
+        GoogleDriveAgentService.self,
         NotionService.self, CloudflareService.self, FastmailService.self,
         FastmailComposeService.self, MailAttachmentService.self, OutlookService.self,
         IMAPService.self, MailComposeService.self, GmailAgentService.self,

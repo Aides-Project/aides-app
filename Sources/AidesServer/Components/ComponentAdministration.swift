@@ -290,6 +290,7 @@ extension ServerState {
         if let schema = definition?["configuration"] { try ComponentSchema.check(raw["configuration"] ?? .object([:]),schema) }
         var reservedGeneration: UUID?
         if kind == .connector {
+            try requireDriveAgentChoice(raw, binding:&b)
             reservedGeneration = try bindAppleSource(raw, to: b, definition: definition, device: device, fields: &fields)
             let ops = Set(definition?["operations"]?.list.compactMap { $0["id"]?.stringValue } ?? [])
             guard Set(raw["operations"]?.strings ?? []).isSubset(of:ops) else { throw Abort(.forbidden) }

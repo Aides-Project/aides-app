@@ -19,7 +19,7 @@ enum DriveMCPCommand: Sendable {
     }
 
     static func keyword(_ raw: String) throws -> String {
-        let value = try GmailMCPScreen.text(raw, limit: 1020)
+        let value = try GmailMCPScreen.text(raw, limit: 255)
         let normalized = value.precomposedStringWithCompatibilityMapping
         guard !value.isEmpty, value.count <= 255, value == value.trimmingCharacters(in: .whitespacesAndNewlines),
               normalized.range(of: #"['\\]"#, options: .regularExpression) == nil,
@@ -61,7 +61,8 @@ enum DriveMCPCommand: Sendable {
         guard value.objectValue != nil else { throw invalid }
         switch self {
         case .search(let keyword, _):
-            guard let rows = (value["files"] ?? .array([])).arrayValue, rows.count <= 5 else { throw invalid }
+            guard let fields = value.objectValue, Set(fields.keys).isSubset(of:["files","nextPageToken"]),
+                  let rows = (value["files"] ?? .array([])).arrayValue, rows.count <= 5 else { throw invalid }
             let next = value["nextPageToken"]?.stringValue
             if value["nextPageToken"] != nil {
                 guard let next, (1...4096).contains(next.utf8.count),
@@ -80,7 +81,7 @@ enum DriveMCPCommand: Sendable {
             return .metadata
         case .read(let file):
             guard file.readable, value["title"] == .string(file.title),
-                  value["sharedDriveId"]?.stringValue == file.sharedDrive,
+                  value["sharedDriveId"] == file.sharedDrive.map(CJ.string),
                   value["fileId"] == nil || value["fileId"] == .string(file.id),
                   value["commentThreads"] == nil || value["commentThreads"] == .array([]),
                   value["textFormattingNotSupported"] == nil || value["textFormattingNotSupported"] == .bool(false),
