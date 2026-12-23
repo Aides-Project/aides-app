@@ -122,14 +122,30 @@ struct ComponentDataSettings: View {
         panel.resolvesAliases = false
         panel.begin { result in
             guard result == .OK, let url = panel.url, client.epoch == epoch else { return }
-            confirmation = ComponentConfirmation(title: L10n.text("Restore this dataset?"),
-                summary: url.lastPathComponent, button: L10n.text("Restore")) {
-                guard client.epoch == epoch else { throw CancellationError() }
-                let value = try await Task.detached {
-                    try JSONDecoder().decode(ComponentJSON.self, from: LocalImport.read(url, limit: 24_000_000))
-                }.value
-                guard client.epoch == epoch else { throw CancellationError() }
-                try await client.changeData("restore", ["area": .string(area.uuidString), "data": value], at: revision)
+            let protected = workspace.files.protected
+            loading = true
+            Task {
+                defer { loading = false }
+                do {
+                    // Confirm the exact snapshot that will be sent, even if the
+                    // selected file changes while the alert is open.
+                    let value = try await Task.detached {
+                        try LocalImport.checkDocumentSource(url, protected: protected)
+                        return try JSONDecoder().decode(ComponentJSON.self, from: LocalImport.read(url, limit: 24_000_000))
+                    }.value
+                    guard client.epoch == epoch else { return }
+                    let destination = workspace.state.areas.first { $0.id == area }?.name ?? ""
+                    let host = workspace.state.devices.first { $0.id == workspace.files.board.host }?.name ?? L10n.text("Workspace host")
+                    let lines = [L10n.text("This Mac") + " → " + host + " · " + destination,
+                                 url.lastPathComponent + " · " + value.fieldName]
+                    confirmation = ComponentConfirmation(title: L10n.text("Restore this dataset?"),
+                        summary: lines.joined(separator: "\n"), button: L10n.text("Restore")) {
+                        guard client.epoch == epoch else { throw CancellationError() }
+                        try await client.changeData("restore", ["area": .string(area.uuidString), "data": value], at: revision)
+                    }
+                } catch {
+                    if client.epoch == epoch { self.error = L10n.error(error.localizedDescription) }
+                }
             }
         }
     }

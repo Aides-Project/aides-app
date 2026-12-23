@@ -11,12 +11,16 @@ extension LocalImport {
         })
     }
 
-    static func documentSelection(at url: URL, protected: [String]) throws -> LocalImport {
+    static func checkDocumentSource(_ url: URL, protected: [String]) throws {
         let path = url.standardizedFileURL.resolvingSymlinksInPath().path.lowercased()
         guard url.isFileURL, path != "/", !protected.contains(where: { raw in
             let root = URL(fileURLWithPath: raw).standardizedFileURL.resolvingSymlinksInPath().path.lowercased()
             return path == root || path.hasPrefix(root + "/")
         }) else { throw StorageError("Choose a file outside protected folders.") }
+    }
+
+    static func documentSelection(at url: URL, protected: [String]) throws -> LocalImport {
+        try checkDocumentSource(url, protected: protected)
         let metadata = try url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
         guard metadata.isSymbolicLink != true else { throw StorageError("Choose a regular file or a specific folder outside protected locations.") }
         if metadata.isDirectory == true { return try LocalImport(at: url, documents: true) }
@@ -72,7 +76,16 @@ struct DocumentImportTarget {
         }
         var payload = fields
         payload["files"] = files
-        let result = try await client.change("importDocuments", payload, at: revision)
+        let result: ComponentJSON
+        do {
+            result = try await client.change("importDocuments", payload, at: revision)
+        } catch ServerError.response(409, _) {
+            throw StorageError("Reload before saving.")
+        } catch ServerError.response(403, _) {
+            throw StorageError("This collection or library is no longer available for import.")
+        } catch ServerError.response(413, _) {
+            throw StorageError("Select a smaller folder.")
+        }
         guard result["imported"]?.intValue == batch.files.count,
               result["workspaceID"] == fields["workspaceID"] else { throw ServerError.invalidResponse }
     }

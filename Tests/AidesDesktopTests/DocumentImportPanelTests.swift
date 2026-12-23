@@ -83,4 +83,30 @@ struct DocumentImportPanelTests {
             #expect(sent.last?["workspaceID"] == (old ? nil : workspace))
         }
     }
+
+    @Test func staleDeniedAndOversizeImportsGiveDistinctLocalGuidance() async throws {
+        let area = UUID(), workspace = Value.string(UUID().uuidString)
+        let set = Value.object(["id": .string(UUID().uuidString), "area": .string(area.uuidString),
+                                "documents": .bool(true), "revision": .number(1)])
+        let batch = LocalImport(source: "local", files: ["One.md": Data("One".utf8)])
+        for (status, message) in [(403, "This collection or library is no longer available for import."),
+                                  (409, "Reload before saving."), (413, "Select a smaller folder.")] {
+            let client = ComponentClient(area: area) { input in
+                if input["action"] == .string("catalog") {
+                    return .object(["revision": .number(2), "installations": .array([]), "workspaceID": workspace,
+                                    "copyImportVersion": .number(1), "datasets": .array([set])])
+                }
+                throw ServerError.response(status: status, message: "Server message")
+            }
+            await client.refresh(force: true)
+            let pin = try DocumentImportTarget(client: client, target: set, library: false, revision: 2)
+            do {
+                try await pin.send(batch, client: client)
+                Issue.record("Unexpectedly imported a rejected document")
+            } catch {
+                #expect(error.localizedDescription == message)
+                #expect(L10n.error(message, language: .simplifiedChinese) != message)
+            }
+        }
+    }
 }
