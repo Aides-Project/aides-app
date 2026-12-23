@@ -66,6 +66,9 @@ class Peer(socketserver.StreamRequestHandler):
                 identity = base64.b64decode(self.rfile.readline())
                 second = identity == b"\x00second\x00fixture2"
                 authorized = second or identity == b"\x00user\x00fixture"
+                if mode == "stat-refuse":
+                    self.reply(tag + " NO [AUTHENTICATIONFAILED] invalid credentials")
+                    return
                 if not authorized:
                     self.reply(tag + " NO bad auth")
                     return

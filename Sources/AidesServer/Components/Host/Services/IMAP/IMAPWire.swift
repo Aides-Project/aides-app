@@ -105,6 +105,13 @@ final class IMAPWire {
                     if rows.contains(where: { $0.code("COPYUID") != nil || $0.code("APPENDUID") != nil }) {
                         throw ComponentAdapterError.unknown
                     }
+                    if words[1].uppercased() == "NO", words.count == 3,
+                       text == "AUTHENTICATE PLAIN" || text.hasPrefix("LOGIN "),
+                       let code = words[2].split(separator:" ").first?.uppercased(),
+                       ["[AUTHENTICATIONFAILED]","[AUTHORIZATIONFAILED]"].contains(code) {
+                        try await stopRejectedSyncs()
+                        throw ComponentAdapterError.denied
+                    }
                     throw IMAPError.rejected
                 }
                 guard words[1].uppercased() == "OK", pending.isEmpty else { throw ComponentAdapterError.invalid }
@@ -125,6 +132,28 @@ final class IMAPWire {
             }
         }
         throw ComponentAdapterError.limit
+    }
+
+    /// A typed login refusal invalidates the authority for automatic
+    /// refreshes across this principal's Areas. It does not confirm remote
+    /// revocation. Preserve the connection for rotation or disconnection.
+    /// Timeouts, temporary refusals and individual mailbox errors never enter.
+    private func stopRejectedSyncs() async throws {
+        let principal = try session.principal()
+        try await session.request.store.update { state in
+            guard state.components.connections[principal.id] == (try CJ.encoding(principal)) else {
+                throw ComponentAdapterError.denied
+            }
+            let affected = Set(state.components.settings.compactMap { binding, settings in
+                settings["connection"]?.uuid == principal.id ? binding : nil
+            })
+            guard state.components.rules.values.contains(where: {
+                $0["network"] == .bool(true) && $0["enabled"] == .bool(true) &&
+                    $0["binding"]?.uuid.map(affected.contains) == true
+            }) else { return }
+            for binding in affected { state.retireSyncs(binding:binding) }
+            state.automationChanged()
+        }
     }
 
     private func discover() async throws {
