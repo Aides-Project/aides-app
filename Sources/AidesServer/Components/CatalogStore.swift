@@ -46,6 +46,7 @@ extension OperationGateway {
             try check(state)
             try catalog.accept(bytes, in: tx)
         }
+        await service.center.record(catalog.stamp)
         return catalog
     }
 
@@ -75,7 +76,10 @@ extension OperationGateway {
             selections[try entry.field("id")] = selection.projection
         }
         let formatter = ISO8601DateFormatter()
+        let checkedAt = await service.center.checkedAt(catalog.stamp)
         return .object([
+            "centerVersion": .int(1),
+            "checkedAt": checkedAt.map { .string(formatter.string(from: $0)) } ?? .null,
             "workspaceID": .id(scope.workspace), "deviceID": .id(device),
             "schemaVersion": .int(1), "registryVersion": .int(catalog.stamp.schemaVersion.rawValue),
             "catalogRevision": .int(catalog.stamp.revision),
@@ -85,5 +89,48 @@ extension OperationGateway {
             "cached": .bool(reason != nil), "reason": reason.map(CJ.string) ?? .null,
             "entries": .array(catalog.entries), "selections": .object(selections)
         ])
+    }
+}
+
+extension OperationGateway {
+    /// No network authority crosses this boundary. A client can ask only for a
+    /// named field of an already projected entry on this paired workspace.
+    func centerContent(_ request: CJ, service: AidesService, scope: OperationScope,
+                       distribution: ComponentDistribution) async throws -> CJ {
+        guard let device = scope.device, request["workspaceID"] == nil || request["workspaceID"]?.uuid == scope.workspace,
+              let locale = request["locale"]?.stringValue, ["en","zh"].contains(locale),
+              let kind = request["kind"]?.stringValue, ["index","asset","detail"].contains(kind)
+        else { throw OperationGateway.Denied() }
+        let common = "action workspaceID kind locale"
+        let file = common + " component sha256"
+        try request.fields(kind == "index" ? common : kind == "asset" ? file + " asset scale" : file, "center")
+        try Task.checkCancellation()
+        let stamp: OfficialCatalog.Stamp
+        let reply: CenterStore.Reply
+        if kind == "index" {
+            let catalog = try await service.store.inspect { current, tx in
+                guard try policy.page(device, in:current) == scope else { throw OperationGateway.Denied() }
+                return try OfficialCatalog.cached(in:tx, keys:distribution.keys)
+            }
+            stamp = catalog.stamp
+            reply = try await service.center.index(locale:locale, catalog:catalog)
+        } else {
+            stamp = try await service.store.inspect { current, tx in
+                guard try policy.page(device, in:current) == scope, let stamp = try OfficialCatalog.accepted(tx)
+                else { throw OperationGateway.Denied() }
+                return stamp
+            }
+            reply = try await service.center.resource(request, locale:locale, stamp:stamp)
+        }
+        // A withdrawal, catalog replacement or pairing revocation during an
+        // in-flight transfer also invalidates a previously valid response.
+        try Task.checkCancellation()
+        try await service.store.inspect { current, tx in
+            guard try policy.page(device, in:current) == scope, try OfficialCatalog.accepted(tx) == stamp
+            else { throw OperationGateway.Denied() }
+        }
+        return .object(["workspaceID":.id(scope.workspace), "catalogRevision":.int(stamp.revision),
+                        "content":reply.content, "cached":.bool(reply.cached),
+                        "checkedAt":.string(ISO8601DateFormatter().string(from:reply.time))])
     }
 }

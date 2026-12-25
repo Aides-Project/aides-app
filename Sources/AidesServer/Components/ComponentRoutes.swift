@@ -331,6 +331,8 @@ extension OperationGateway {
         case "accountImpact","accountDisconnect","accountRemove","accountCleanup","accountReceipts":
             return try await accountRetirement(p, device:device, service:service)
         case "runRule","event": return try await service.triggerAutomation(p,device:device)
+        case "center":
+            return try await centerContent(p, service:service, scope:principal, distribution:distribution)
         case "index":
             return try await officialIndex(service, scope: principal, distribution: distribution, client: p)
         case "export","migrationPreview","copyDetail":

@@ -9,6 +9,7 @@ struct AidesService: Sendable {
     let store: StateStore<ServerState>
     let jobs: JobRunner
     let widgetReads = WidgetReads()
+    let center: CenterStore
     let componentUpdates = ComponentUpdateCoordinator()
     let fileViews = FileViews()
     let fileCopyQueue = FileCopyQueue()
@@ -19,11 +20,13 @@ struct AidesService: Sendable {
     init(
         host: Host,
         chatGPTProvider: ChatGPTConnection.Provider = .init(),
+        center: CenterStore = CenterStore(),
         cloudCatalog: @escaping @Sendable (CloudConnectionMethod, String) async throws -> [CloudModel] = {
             try await ModelClient().discoverModels(for: $0, apiKey: $1)
         }
     ) async throws {
         self.host = host
+        self.center = center
         self.cloudCatalog = cloudCatalog
         let store = try StateStore(directory: host.directory, defaultState: ServerState())
         self.store = store
