@@ -14,6 +14,7 @@ struct ServiceTransport: Sendable {
     #if DEBUG
     /// Test-only routing, restricted to loopback and a caller-provided isolated CA.
     private var loopbackPort: Int?
+    var isLoopbackTest: Bool { loopbackPort != nil && anchor != nil }
     init(loopbackTestAnchor: Data, port: Int) {
         anchor = loopbackTestAnchor
         loopbackPort = port

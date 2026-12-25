@@ -98,7 +98,9 @@ struct OAuthDowngradeTests {
             return try #require(result["profiles"]?.arrayValue)
         }
         let baseline = try await legacyDiscovery(f.service)
-        #expect(baseline.map { $0["declaration"] } == [.string("fastmail")])
+        // Fastmail's installed renewal adapter cannot advertise a fresh
+        // login until the public registration review is complete.
+        #expect(baseline.isEmpty)
         let signer = OAuthDeliveryTests.Signer()
         for bytes in try [signer.document(1),signer.document(2,fields:["status":.string("withdrawn")])] {
             try await f.service.store.acceptOAuthSnapshot(bytes,keys:signer.keys,workspace:workspace)
