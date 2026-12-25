@@ -1,4 +1,5 @@
 import AidesCore
+import AidesExecution
 import Foundation
 import Testing
 @testable import AidesServer
@@ -129,6 +130,34 @@ extension ContentUseTests {
 /// Exercised with real task, receipt, binding and model state from each
 /// synthetic OAuth/MCP integration suite, before the live test disconnects.
 enum PrivateAgentRetention {
+    static func verifyReply(_ state: ServerState, request: ContextRequest, connection: UUID) throws {
+        let task = request.taskID
+        let run = try #require(state.runs.first(where:{ $0.id == task }))
+        let model = try #require(state.app.models.first(where:{ $0.id == run.modelID }))
+        let token = try AttemptToken(workspaceID:request.scope.workspaceID,taskID:task,attemptID:#require(request.attemptID))
+        let claim = ClaimedReply(owner:token,run:run,reviewModelID:request.reviewModelID)
+        let marker = "Synthetic private derivation"
+        let reply = CallResult(id:UUID(),output:.init(text:marker,inputTokens:1,outputTokens:1))
+        var trace = ContextTrace()
+        trace.sources = [.init(id:"source",kind:.reference,location:.init(UUID(),position:marker),label:marker)]
+        trace.attachmentLabels = [marker]
+        trace.omissions = [marker]
+        var done = state
+        try done.reserveCall(reply.id,for:claim,purpose:.reply,modelID:model.id)
+        done.context.calls[reply.id]?.dispatchedAt = .now
+        try done.completeReply(claim,model:model,result:reply,trace:trace)
+        #expect(done.context.traces[task]?.restricted == true)
+        #expect(done.context.notes[task] == nil && done.context.summaries[task] == nil)
+        #expect(done.context.mail[task]?.evidence.isEmpty == true)
+        #expect(done.chatState.chats.flatMap(\.messages).contains { $0.text == marker })
+        for bytes in try [done.workspaceSnapshot()] + Array(done.workspaceRows().values) {
+            #expect(!String(decoding:bytes,as:UTF8.self).contains(marker))
+        }
+        done.retireAccount(connection)
+        #expect(done.context.mail[task] == nil)
+        #expect(!done.chatState.chats.flatMap(\.messages).contains { $0.text == marker })
+    }
+
     static func verify(_ state: ServerState, task: UUID, connection: UUID) async throws {
         let turn = try #require(state.context.mail[task])
         let pin = try #require(state.context.requests[task])
@@ -162,6 +191,15 @@ enum PrivateAgentRetention {
 
         var restarted = try AppJSON.decoder().decode(ServerState.self,from:state.workspaceSnapshot())
         try restarted.restoreRows(state.workspaceRows())
+        for (id,receipt) in restarted.agentReceipts(task) {
+            #expect(receipt["mail"] == .bool(true))
+            #expect(state.components.receipts[id]?["resultDigest"] == nil)
+            for field in ["digest","requestDigest","resultDigest","actionKey","hostGrant","serviceApprovals",
+                          "summary","review","payload","evidence","preview"] {
+                #expect(receipt[field] == nil)
+            }
+        }
+        try verifyReply(state,request:pin,connection:connection)
         #expect(restarted.interruptedMailApprovals.contains(task))
         restarted.recoverChatQueue()
         #expect(restarted.runs.first(where:{ $0.id == task })?.status == .cancelled)
