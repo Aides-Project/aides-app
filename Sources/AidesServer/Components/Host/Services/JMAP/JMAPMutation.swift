@@ -65,7 +65,15 @@ extension JMAPClient {
         try await session.beginSpecializedMutation()
         do {
             let response = try await transport.send(service.endpoint, url: url, method: "POST",
-                                                    headers: headers, body: body)
+                headers: headers, body: body, beforeWrite: {
+                    // A pause or revocation during TLS setup is conclusive:
+                    // not even the request headers have left this host.
+                    do { try await check() }
+                    catch {
+                        session.rejectSpecializedMutation()
+                        throw error
+                    }
+                })
             try await check()
             switch response.status {
             case 400, 401, 403, 404, 413, 415: throw JMAPError.rejected
@@ -83,6 +91,7 @@ extension JMAPClient {
             session.rejectSpecializedMutation()
             throw ComponentAdapterError.conflict
         } catch {
+            guard session.possibleMutation else { throw error }
             session.uncertainSpecializedMutation()
             throw ComponentAdapterError.unknown
         }

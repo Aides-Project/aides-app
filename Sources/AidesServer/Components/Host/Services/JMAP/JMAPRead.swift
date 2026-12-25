@@ -182,7 +182,8 @@ extension JMAPClient {
         }
         let data = try envelope(methods, submission: kind.submission)
         let response = try await transport.send(service.endpoint, url: service.api, method: "POST",
-            headers: ["Authorization": authorization(), "Content-Type": "application/json"], body: data, limit: 4 << 20)
+            headers: ["Authorization": authorization(), "Content-Type": "application/json"], body: data, limit: 4 << 20,
+            beforeWrite: check)
         try await check()
         guard let results = try JMAPSession.json(response)["methodResponses"]?.arrayValue,
               results.count == calls.count else { throw ComponentAdapterError.invalid }

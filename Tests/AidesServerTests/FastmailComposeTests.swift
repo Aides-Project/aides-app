@@ -23,7 +23,8 @@ extension FastmailTests {
             if response["status"] == .string("waiting") {
                 if op == "send" {
                     let summary = try response.field("summary")
-                    #expect(summary.contains("SEND · me@example.net"))
+                    let sender = try CJ.object(input).field("from")
+                    #expect(summary.contains("SEND · " + sender))
                     #expect(summary.contains("Bcc: private@example.net"))
                     #expect(summary.contains("Agenda.txt (10 bytes)"))
                     #expect(summary.contains("final body"))
@@ -39,7 +40,11 @@ extension FastmailTests {
         }
 
         let identities = try await run("identities")
-        let identity = try #require(identities["items"]?.list.first?["identity"])
+        let senders = try #require(identities["items"]?.list)
+        #expect(senders.compactMap { $0["from"]?.stringValue } == ["me@example.net", "support@example.net"])
+        let identity = try #require(senders.first?["identity"])
+        let alias = try #require(senders.last?["identity"])
+        #expect(identity != alias)
         let row = try #require(try await run("inbox")["items"]?.list.first)
         let reply = try await run("compose",["mode":.string("replyAll"),"from":.string("me@example.net"),
             "id":try #require(row["id"]),"version":try #require(row["version"])])
@@ -131,6 +136,23 @@ extension FastmailTests {
         current = try await AidesService(host:host)
         #expect(try await run("reconcile")["status"] == .string("accepted"))
         #expect(try submissions() == 6)
+        // The same mailbox can offer multiple From identities. A main
+        // address pin must never authorize a draft from the alias.
+        var aliasFields = fields
+        aliasFields["from"] = .string("support@example.net")
+        try peer.scenario("compose")
+        var aliasSend = try sendInput(try await run("draft", aliasFields))
+        await #expect(throws:ComponentAdapterError.conflict) { try await run("send",aliasSend) }
+        aliasSend["identity"] = alias
+        let pending = UUID()
+        _ = try await call("send",aliasSend,key:pending)
+        try peer.scenario("compose-removed")
+        await #expect(throws:ComponentAdapterError.conflict) { try await call("approve",key:pending) }
+        #expect(try submissions() == 6)
+        try peer.scenario("compose")
+        let aliasResult = try await run("send",aliasSend)
+        #expect(aliasResult["status"] == .string("verified") && aliasResult["filed"] == .bool(true))
+        #expect(try submissions() == 7)
         let privateRows = try JSONEncoder().encode(await current.store.snapshot().components.mail?.submissions)
         let journal = String(decoding:privateRows,as:UTF8.self)
         #expect(!journal.contains("@example.net") && !journal.contains("final body") && !journal.contains("Agenda.txt"))
