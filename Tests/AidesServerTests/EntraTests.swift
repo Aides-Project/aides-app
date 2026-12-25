@@ -7,6 +7,15 @@ import Testing
 struct EntraTests {
     private static let mailID = UUID(uuidString:"33333333-3333-4333-8333-333333333333")!
 
+    @Test func graphResponsesRejectAmbiguousIDsAndPagePointers() throws {
+        for text in [#"{"id":"A","\u0069d":"B"}"#,
+                     #"{"value":[{"id":"A","id":"B"}]}"#,
+                     #"{"@odata.nextLink":"a","@odata.nextLink":"b"}"#] {
+            let response = ServiceResponse(status:200,headers:["content-type":"application/json"],body:Data(text.utf8))
+            #expect(throws:ComponentAdapterError.invalid) { try OutlookOAuth.json(response) }
+        }
+    }
+
     @Test func refusalIsAdvisoryRedactedAndOnlyForMicrosoft() async throws {
         try await OneDriveTests().loopback { peer in
             let drive = try OneDriveOAuth.profile(OneDriveTests.client)
