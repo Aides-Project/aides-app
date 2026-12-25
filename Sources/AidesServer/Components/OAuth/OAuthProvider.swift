@@ -418,16 +418,21 @@ struct OAuthProvider: Sendable {
         // Local cancellation must not suppress cleanup of an issued credential.
         return await Task {
             guard let response = try? await post(revoke,fields:fields,transport:transport),
-                  response.status == 200 else { return "unconfirmed" }
-            if id == "vercel" {
-                // A refresh-only receipt does not establish revocation of
-                // its access token. Never accept an error page as success.
-                guard useAccess, response.body.isEmpty || (OAuthStandardService.isJSON(response) &&
-                    (try? ComponentJSONDocument.decode(response.body,path:"withdraw")) == .object([:]))
-                else { return "unconfirmed" }
-            }
+                  acceptsWithdrawal(response,usedAccess:useAccess) else { return "unconfirmed" }
             return "accepted"
         }.value
+    }
+
+    func acceptsWithdrawal(_ response: ServiceResponse, usedAccess: Bool) -> Bool {
+        guard response.status == 200 else { return false }
+        // The standard profile contract only requires HTTP 200. Built-in
+        // providers must never treat HTML or an error payload as acceptance.
+        guard standard == nil, id == "cloudflare" || ComponentOAuthService(rawValue:id) != nil else { return true }
+        if id == "vercel", !usedAccess { return false }
+        if response.body.isEmpty { return true }
+        guard OAuthStandardService.isJSON(response),
+              let value = try? ComponentJSONDocument.decode(response.body,path:"withdraw") else { return false }
+        return value == .object([:]) || value == .object(["success":.bool(true)])
     }
 }
 
