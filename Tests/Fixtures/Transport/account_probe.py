@@ -56,7 +56,7 @@ def gate():
 def mail(peer, lines, mode):
     login = b"sender@icloud.com" if mode.startswith("icloud") else b"me@example.test"
     plain = base64.b64encode(b"\0" + login + b"\0fixture")
-    if mode.startswith("imap") or mode == "icloud":
+    if mode.startswith("imap") or mode in ("icloud", "icloud-deny"):
         peer.sendall(b"* OK hello\r\n")
         assert lines.readline() == b"A1 CAPABILITY\r\n"
         peer.sendall(b"* CAPABILITY IMAP4rev1 AUTH=PLAIN\r\nA1 OK ok\r\n")
@@ -70,7 +70,7 @@ def mail(peer, lines, mode):
             assert lines.readline() == b"A3 CAPABILITY\r\n"
             peer.sendall(b"* CAPABILITY IMAP4rev1\r\nA3 OK ok\r\n")
     else:
-        if mode != "icloudsmtp":
+        if not mode.startswith("icloudsmtp"):
             peer.sendall(b"220 welcome\r\n")
         assert lines.readline() == b"EHLO [127.0.0.1]\r\n"
         if mode.endswith("-gate"):
@@ -136,7 +136,7 @@ def web(peer, lines, mode):
     fields = http.client.parse_headers(lines)
     if mode.startswith("app-"):
         return github_app(peer, mode, method, path, fields, lines)
-    if mode == "webdav":
+    if mode.startswith("webdav"):
         assert method == "PROPFIND" and path == "/root/" and fields["Host"] == "origin.test"
         assert fields["Depth"] == "0"
         assert fields["Authorization"] == "Basic " + base64.b64encode(b"me:fixture").decode()
@@ -144,7 +144,15 @@ def web(peer, lines, mode):
         data = (b'<multistatus xmlns="DAV:"><response><href>/root/</href><propstat><prop>'
                 b'<resourcetype><collection/></resourcetype></prop><status>HTTP/1.1 200 OK</status>'
                 b'</propstat></response></multistatus>')
-        status = 207
+        if mode == "webdav-file":
+            data = data.replace(b"<collection/>", b"")
+        if mode == "webdav-child":
+            data = data.replace(b"/root/", b"/root/child/")
+        if mode == "webdav-unrelated":
+            data = data.replace(b"/root/", b"/other/")
+        if mode == "webdav-forbidden":
+            data = data.replace(b"200 OK", b"403 Forbidden")
+        status = 401 if mode == "webdav-deny" else 207
     else:
         assert method == "GET" and fields["Authorization"] == "Bearer fixture"
         status = 200
@@ -152,6 +160,8 @@ def web(peer, lines, mode):
             assert fields["Host"] == "api.notion.com" and path == "/v1/users/me"
             assert fields["Notion-Version"] == "2025-09-03"
             workspace = "wrong" if mode.endswith("-wrong") else "a9c80606-d8fa-4ca4-b1ca-c1e75baf4afe"
+            if mode == "notion-deny":
+                status = 401
             owner = {"type": "workspace", "workspace": True}
             if mode == "notion-personal":
                 owner = {"type": "user", "user": {}}
@@ -188,10 +198,15 @@ with socket.socket() as listener:
             mode = Path("scenario").read_text()
             event("connect")
             try:
-                if mode == "icloudsmtp":
+                if mode.startswith("icloudsmtp") or mode == "smtp-no-tls":
                     conn.sendall(b"220 hello\r\n")
                     with conn.makefile("rb") as clear:
                         assert clear.readline() == b"EHLO [127.0.0.1]\r\n"
+                        if mode.endswith("-no-tls"):
+                            conn.sendall(b"250-test\r\n250 AUTH PLAIN\r\n")
+                            assert not clear.readline()
+                            event("withheld")
+                            continue
                         conn.sendall(b"250-test\r\n250 STARTTLS\r\n")
                         assert clear.readline() == b"STARTTLS\r\n"
                         conn.sendall(b"220 ready\r\n")
