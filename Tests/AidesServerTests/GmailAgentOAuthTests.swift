@@ -62,4 +62,47 @@ struct GmailAgentOAuthTests {
         try await quota.reserve(now:start + .seconds(86400))
         #expect(await quota.throttles == 1)
     }
+
+    @Test func controlledProject() throws {
+        let valid = try Self.review()
+        let checks: Set<TrustedOAuth.Check> = [.standardTier,.verifiedDeletion,.regionalAccess,.adminAccess,
+                                               .limitedUse,.agentClient,.mcpAPI]
+        func candidate(_ flags: Set<TrustedOAuth.Check>, age: TimeInterval = 0,
+                       limit: Int = 100, wrongService: Bool = false) -> GmailAgentReview? {
+            let review = TrustedOAuth.Review(environment:.testing,service:wrongService ? .gmail : .gmailagent,
+                reference:"fixture",checks:flags,scopes:["openid","https://www.googleapis.com/auth/gmail.messages.readonly"])
+            return GmailAgentReview.review(.init(review:review,clientID:valid.clientID,
+                agent:.init(firstObtained:Date.now.addingTimeInterval(-age),pins:valid.pins,
+                            dailyLimit:limit,standardTier:true,verifiedDeletion:true)))
+        }
+        #expect(candidate(checks)?.quota.limit == 100)
+        for check in checks { #expect(candidate(checks.subtracting([check])) == nil) }
+        #expect(candidate(checks,wrongService:true) == nil)
+        #expect(candidate(checks,limit:5001) == nil)
+        #expect(candidate(checks,limit:0) == nil)
+        #expect(candidate(checks,age:30*86400) == nil)
+        #expect(candidate(checks,age:-300) == nil)
+        #expect(GmailAgentReview.installed == nil)
+    }
+
+    @Test func compositeQuotaAndMinuteWindow() async throws {
+        let daily = GmailProjectQuota(limit:11), start = ContinuousClock.now
+        try await daily.reserve(tool:"search_threads",now:start)
+        try await daily.reserve(tool:"send_message",now:start)
+        await #expect(throws:GmailMCPError.rateLimited(nil)) {
+            try await daily.reserve(now:start + .seconds(86399))
+        }
+        let minute = GmailProjectQuota(limit:5000,perMinute:700)
+        try await minute.reserve(tool:"search_threads",now:start)
+        await #expect(throws:GmailMCPError.rateLimited(nil)) {
+            try await minute.reserve(tool:"create_draft",now:start + .seconds(59))
+        }
+        for name in ["forward","reply","get_message","get_draft","trash_message","untrash_message",
+                     "send_message","create_draft","update_message_labels"] {
+            try await minute.reserve(tool:name,now:start + .seconds(60))
+        }
+        await #expect(throws:GmailMCPError.rateLimited(nil)) {
+            try await minute.reserve(tool:"reply",now:start + .seconds(61))
+        }
+    }
 }
