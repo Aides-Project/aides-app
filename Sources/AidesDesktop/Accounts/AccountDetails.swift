@@ -92,7 +92,7 @@ struct AccountDetails: View {
             Label {
                 DesktopSectionHeader(name + " · " + id.accountTag)
             } icon: {
-                Image(systemName: item?.componentSymbol ?? ComponentSymbol.fallback)
+                InstalledComponentIcon(item: item, size: 16)
             }
         }
     }

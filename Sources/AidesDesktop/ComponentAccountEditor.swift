@@ -378,7 +378,7 @@ struct ComponentAccountEditor: View {
         VStack(alignment:.leading,spacing:12) {
             Text(reauthorizeConnection != nil ? L10n.text("Sign in again") :
                  replacing == nil ? L10n.text("Connect account") : L10n.text("Replace credential")).desktopUIFont(.title2)
-            Label(item.packageLabel, systemImage:item.componentSymbol).desktopUIFont(.caption).foregroundStyle(.secondary)
+            ComponentLabel(item: item).desktopUIFont(.caption).foregroundStyle(.secondary)
             deviceDescription.desktopUIFont(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal:false,vertical:true)
             Form {

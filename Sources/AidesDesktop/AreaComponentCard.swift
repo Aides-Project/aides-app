@@ -1,3 +1,4 @@
+import AidesCore
 import SwiftUI
 
 /// Holding the button in layout while it fades in keeps keyboard and
@@ -9,6 +10,7 @@ struct AreaComponentCard: View {
     let icon: String
     let kind: Kind
     let invalid: Bool
+    var package: ComponentJSON?
     var focusID = "card"
     var selection: FocusState<String?>.Binding?
     var action: () -> Void
@@ -59,8 +61,11 @@ struct AreaComponentCard: View {
         let shape = RoundedRectangle(cornerRadius: compact ? 9 : 12, style: .continuous)
         let background = palette.surface.mix(palette.text, compact ? 0.043 : 0.06).color
         HStack(spacing: compact ? 8 : 12) {
-            ComponentSymbol(icon, size: compact ? 17 : 26)
-                .frame(width: compact ? 20 : 31)
+            if let package {
+                InstalledComponentIcon(item: package, size: compact ? 20 : 31, kind: compact ? "mono" : "color")
+            } else {
+                ComponentSymbol(icon, size: compact ? 17 : 26).frame(width: compact ? 20 : 31)
+            }
             labels.mask { fade(.sharp) }
                 .overlay { labels.blur(radius: 2.4).mask { fade(.blur) }.accessibilityHidden(true).allowsHitTesting(false) }
                 .overlay(alignment: .trailing) {

@@ -176,6 +176,7 @@ struct AreaComponentsManager: View {
                 .padding(.horizontal, 20).padding(.vertical, 14)
         }
         .frame(minWidth: 350, idealWidth: 920, maxWidth: .infinity, minHeight: 400, idealHeight: 600, maxHeight: .infinity)
+        .componentArtwork(client: client)
         .interactiveDismissDisabled(pending != nil)
         .alert(L10n.text("Remove from Area?"), isPresented: Binding(get: { removing != nil },
             set: { if !$0 { removing = nil } }), presenting: removing) { item in
@@ -231,7 +232,7 @@ struct AreaComponentsManager: View {
         let duplicate = client.installations.contains { $0.fieldID != item.fieldID && $0.componentName == item.componentName }
         let detail = duplicate && item.canJoinArea ? item.sourceLabel : item.componentSummary
         return AreaComponentCard(name: item.componentName, detail: detail, icon: item.componentSymbol, kind: kind,
-                                 invalid: !item.canJoinArea,
+                                 invalid: !item.canJoinArea, package: item,
                                  focusID: (kind == .remove ? "remove-" : "add-") + item.fieldID, selection: $focused) {
             guard pending == nil, let revision = client.revision else { return }
             if kind == .remove && client.bindings.contains(where: { $0.text("installation") == item.fieldID }) {

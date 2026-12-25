@@ -20,7 +20,9 @@ struct DesktopUpdateView: View {
     static let windowID = "aides-updates"
     let host: ComponentUpdateHost?
     let updates: DesktopUpdates
+    var workspace: Workspace?
     let check: () -> Void
+    @ViewState private var media = CenterMedia()
     @Environment(\.dismissWindow) private var dismissWindow
 
     var body: some View {
@@ -60,7 +62,21 @@ struct DesktopUpdateView: View {
             }
             .padding()
         }
-        .onChange(of: host) { updates.hostChanged(to: host) }
+        .environment(media)
+        .task(id: updates.noticeStamp) {
+            guard !Task.isCancelled else { return }
+            media.reset()
+            guard let workspace, let host, case .checked(let rows) = updates.componentResult(for: host),
+                  !rows.isEmpty, host == ComponentUpdateHost.current(workspace) else { return }
+            let client = ComponentClient(workspace: workspace, area: nil)
+            guard let signed = try? await client.request("index"), host == ComponentUpdateHost.current(workspace),
+                  signed.text("deviceID") == host.device.uuidString, let id = host.workspace,
+                  signed.text("workspaceID") == id.uuidString else { return }
+            let locale = DesktopLocalization.shared.language.resolved == .simplifiedChinese ? "zh" : "en"
+            await media.load(client: client, catalog: signed, locale: locale)
+        }
+        .onChange(of: host) { media.reset(); updates.hostChanged(to: host) }
+        .onDisappear { media.reset() }
         .frame(minWidth: 430, minHeight: 325)
     }
 
@@ -69,6 +85,7 @@ struct DesktopUpdateView: View {
 
 struct ComponentUpdateRows: View {
     let result: ComponentUpdateResult
+    @Environment(CenterMedia.self) private var media: CenterMedia?
 
     var body: some View {
         switch result {
@@ -91,7 +108,8 @@ struct ComponentUpdateRows: View {
             if rows.isEmpty { Text(L10n.text("No official components installed.")) }
             ForEach(rows, id: \.installationKey) { row in
                 HStack(spacing: 10) {
-                    ComponentSymbol(row.componentSymbol, size: 18)
+                    CenterArt(entry: media?.entry(forInstallation: row.installationKey),
+                              kind: "mono", size: 18, fallback: row.componentSymbol)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(row.text("name").isEmpty ? row.installationKey : row.text("name"))
                             .desktopUIFont(.body, weight: .medium)

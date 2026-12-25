@@ -432,7 +432,7 @@ private struct ComponentBindingEditor: View {
     var body: some View {
         VStack(alignment: .leading) {
             Text(item.displayName(kind,entry)).desktopUIFont(.title2)
-            Label(item.packageLabel, systemImage: item.componentSymbol).desktopUIFont(.callout).foregroundStyle(.secondary)
+            ComponentLabel(item: item).desktopUIFont(.callout).foregroundStyle(.secondary)
             if let error { Text(error).foregroundStyle(DesktopWarning()) }
             if staleScope {
                 Text(L10n.text("The selection expired or changed. Review the resource and choose again."))

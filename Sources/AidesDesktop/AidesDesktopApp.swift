@@ -90,7 +90,7 @@ struct AidesDesktopApp: App {
         }
 
         Window(L10n.text("Software Update"), id: DesktopUpdateView.windowID) {
-            DesktopUpdateView(host: ComponentUpdateHost.current(workspace), updates: updates) {
+            DesktopUpdateView(host: ComponentUpdateHost.current(workspace), updates: updates, workspace: workspace) {
                 updates.check(workspace: workspace)
             }
                 .buttonStyle(.desktopFlat)

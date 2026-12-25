@@ -54,6 +54,7 @@ struct ComponentSetupTarget: Identifiable, Equatable {
 struct ComponentSetupFlow: View {
     @Environment(\.desktopPalette) private var palette
     let workspace: Workspace
+    @Environment(CenterMedia.self) private var media: CenterMedia?
     let target: ComponentSetupTarget
     let close: () -> Void
     let open: (UUID, WorkspacePage) -> Void
@@ -71,7 +72,8 @@ struct ComponentSetupFlow: View {
                         .accessibilityLabel(L10n.text("Choose an Area"))
                         .help(L10n.text("Choose an Area"))
                 }
-                ComponentSymbol(target.icon, size: 24)
+                CenterArt(entry: media?.entry(forInstallation: target.id.uuidString, generation: target.generation.uuidString),
+                          kind: "color", size: 24, fallback: target.icon)
                 PageHeading(target.name, description: [area?.name, target.source].compactMap { $0 }.joined(separator: " · "))
             }.padding(20)
             Divider()

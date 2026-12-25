@@ -91,6 +91,7 @@ struct AccountsPane: View {
             }
         }
         .formStyle(.grouped)
+        .componentArtwork(client: client)
         .buttonStyle(.desktopFlat)
         .disabled(client.busy || loading)
         .task(id: refresh) { await load() }
@@ -160,8 +161,8 @@ struct AccountsPane: View {
                 ForEach(choices) { choice in
                     Button { accountEditor = choice } label: {
                         let suffix = String(choice.item.fieldID.prefix(8))
-                        Label([choice.item.packageLabel, suffix, choice.item.displayName("connector", choice.entry)]
-                            .joined(separator: " · "), systemImage: choice.item.componentSymbol)
+                        ComponentLabel(item: choice.item, title: [choice.item.packageLabel, suffix,
+                            choice.item.displayName("connector", choice.entry)].joined(separator: " · "))
                     }
                 }
             } label: {
