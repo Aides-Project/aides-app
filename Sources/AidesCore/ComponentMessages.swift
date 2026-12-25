@@ -112,8 +112,13 @@ package struct ComponentMessages: Sendable {
     ]
 
     package static func githubInspection(_ page: ComponentJSON) -> Bool {
-        page["actions"]?.arrayValue?.contains {
-            $0["operation"] == .string("inspect") && $0["input"]?["headSource"] == .string("$row.headSource")
+        guard NativePresentation.localized(page),
+              page["dataSources"]?.arrayValue?.contains(where: { $0["operation"] == .string("open-pulls") }) == true
+        else { return false }
+        return page["actions"]?.arrayValue?.contains {
+            $0["id"] == .string("inspect") && $0["operation"] == .string("inspect") &&
+                $0["input"]?["number"] == .string("$row.number") && $0["input"]?["sha"] == .string("$row.sha") &&
+                $0["input"]?["headSource"] == .string("$row.headSource")
         } == true
     }
 
