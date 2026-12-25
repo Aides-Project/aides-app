@@ -217,6 +217,14 @@ enum MailConsent: String, CaseIterable {
 }
 
 extension MailConsent {
+    /// Shared Email skills can also target a non-Google connector. Only
+    /// suppress cloud controls for the actual or required Gmail dependency.
+    static func localSkill(_ entry: ComponentJSON, connector: ComponentJSON?) -> Bool {
+        let required = entry.strings("requires")
+        return required.contains("connector:gmailagent") || required.contains("connector:gmail") ||
+            connector.flatMap { Self(rawValue:$0.text("entry")) }?.google == true
+    }
+
     /// The human Gmail route cannot inherit a model, widget, automation
     /// or script operation just because a connector reused a familiar ID.
     func humanOperations(_ connector: ComponentJSON?, account: ComponentJSON) -> Set<String> {
