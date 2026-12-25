@@ -654,11 +654,11 @@ struct ComponentAccountEditor: View {
 #if DEBUG
 extension ComponentAccountEditor {
     init(preview workspace: Workspace, client: ComponentClient, item: ComponentJSON, entry: ComponentJSON,
-         draft: ComponentAccountDraft, profiles: [ComponentJSON], identity: UUID? = nil) {
+         draft: ComponentAccountDraft, profiles: [ComponentJSON], identity: UUID? = nil, availability: String? = nil) {
         self.init(workspace:workspace,client:client,revision:1,item:item,entry:entry)
         _draft = ViewState(initialValue:draft)
         _selectedIdentity = ViewState(initialValue:identity.map(ComponentSignInIdentity.Target.existing) ?? .undecided)
-        _access = ViewState(initialValue:ComponentAccountAccess(pairedCallbacks:true,profiles:profiles))
+        _access = ViewState(initialValue:ComponentAccountAccess(pairedCallbacks:true,profiles:profiles,availability:availability))
     }
 }
 #endif
