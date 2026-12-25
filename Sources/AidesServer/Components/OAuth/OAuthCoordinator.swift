@@ -92,7 +92,7 @@ actor OAuthCoordinator {
         self.transport = transport
     }
 
-    func profile(origin: String, declaration: String) -> OAuthProvider? {
+    nonisolated func profile(origin: String, declaration: String) -> OAuthProvider? {
         let matches = providers.filter { $0.origin == origin && $0.declaration == declaration }
         guard matches.count == 1, let value = matches.first,
               providers.filter({ $0.id == value.id }).count == 1 else { return nil }
@@ -159,7 +159,8 @@ actor OAuthCoordinator {
         var availability: String?
         var identitiesFor: (entry: String, origins: [CJ])?
         var available = providers.filter {
-            GoogleDrivePurpose(rawValue:$0.id) == nil && profile(origin:$0.origin,declaration:$0.declaration) != nil
+            GoogleDrivePurpose(rawValue:$0.id) == nil && $0.id != "gmail" && $0.id != "gmailagent"
+                && profile(origin:$0.origin,declaration:$0.declaration) != nil
         }
         if p["installation"] != nil || p["entry"] != nil {
             let id = try p.identifier("installation")
@@ -178,7 +179,18 @@ actor OAuthCoordinator {
                 identitiesFor = (entry,origins)
             }
             availability = state.oauthAvailability(installation:id,entry:entry)
-            if let purpose = GoogleDrivePurpose(rawValue:entry) {
+            if entry == "gmail" || entry == "gmailagent" {
+                let origin = entry == "gmail" ? GmailOAuth.origin : GmailAgentOAuth.origin
+                if !GmailOAuth.trusted(package,installation:id) {
+                    availability = "untrustedComponent"
+                } else if identitiesFor?.origins == [.string(origin)],
+                          let provider = profile(origin:origin,declaration:entry), provider.id == entry {
+                    available.append(provider)
+                    availability = "available"
+                } else {
+                    availability = "missingReview"
+                }
+            } else if let purpose = GoogleDrivePurpose(rawValue:entry) {
                 if !GoogleDriveContract.trusted(package,installation:id) {
                     availability = "untrustedComponent"
                 } else if let provider = profile(origin:purpose.origin,declaration:entry),

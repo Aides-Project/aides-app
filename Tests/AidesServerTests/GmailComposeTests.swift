@@ -66,6 +66,13 @@ extension GmailTests {
         let saved = try await run("localopen",["local":try #require(local["local"]),"revision":try #require(local["revision"])])
         #expect(saved["body"] == fields["body"])
         #expect(saved["bcc"] == fields["bcc"])
+        let disabled = OAuthCoordinator(providers:[],transport:peer.transport)
+        await OAuthCoordinator.$current.withValue(disabled) {
+            await #expect(throws:ComponentAdapterError.unavailable) { try await call("localdrafts") }
+            await #expect(throws:ComponentAdapterError.unavailable) {
+                try await call("filelist",["resource":.string("attachments")])
+            }
+        }
         #expect(try Data(contentsOf:peer.root.appending(path:"calls")) == before)
 
         let file = try #require(try await run("filelist",["resource":.string("attachments")])["items"]?.list.first)
