@@ -11,7 +11,7 @@
   "Upload new copies without replacing files": "上传新副本，不替换已有文件",
   "Read approved text excerpts": "读取已批准的文本片段",
   "Preview and download files": "预览和下载文件",
-  "Search eligible files and review metadata through Google Drive MCP. Select this source for each task. Only a local model can use the results.": "通过 Google Drive MCP 搜索符合条件的文件并查看元数据。每项任务都需要单独选择此来源。只有本地模型能使用结果。",
+  "This separate, read-only connection uses Google Drive MCP. Choose it in each private task to search files with a local model.": "这是独立的 Google Drive MCP 只读连接。每次在私密任务中选择它后，才能使用本地模型搜索文件。",
   "Browse authorized files in the app. Agent access requires a separate connection.": "在应用内浏览已授权的文件。智能体访问需要单独连接。",
   "Google grants openid and drive.file for your identity and files shared with this app. Google may allow edits. Aides only enables the actions you approve.": "Google 通过 openid 和 drive.file 授予身份验证和已共享文件的访问权限。即使 Google 允许编辑，Aides 也只启用你批准的操作。",
   "Allow search first. Select this source explicitly for each local task. Cloud models cannot access these files.": "请先允许搜索。每次执行本地任务时都要明确选择此来源。云模型无法访问这些文件。"

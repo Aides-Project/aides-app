@@ -34,6 +34,27 @@ struct GoogleDriveConsentTests {
             return try ComponentAccountAccess.verifiedAuthorization(challenge,profile:profile)
         }
         #expect(try verify(authorization).host == "accounts.google.com")
+        let discovered = profile.updating("pickerClientID",.string(client))
+        let swapped = authorization.replacingOccurrences(of:client,with:"789-other.apps.googleusercontent.com")
+        for response in [profile, profile.updating("pickerClientID",.string("789-other.apps.googleusercontent.com"))] {
+            let challenge = response.updating("authorization",.string(swapped))
+            #expect(throws:ComponentAccountAccess.Failure.self) {
+                try ComponentAccountAccess.verifiedAuthorization(challenge,profile:discovered)
+            }
+        }
+        let challenge = discovered.updating("authorization",.string(authorization))
+        #expect(try ComponentAccountAccess.verifiedAuthorization(challenge,profile:discovered).host == "accounts.google.com")
+        let other = purpose == .view ? GoogleDrivePurpose.agent : .view
+        let identity = UUID()
+        let existing = profile.updating("identities",.array([.object(["id":.string(identity.uuidString),"name":.string("Example")])]))
+        var fields = ["entry":JSON.string(id),"declaration":.string(id),"origin":.string(purpose.origin),
+                      "method":.string("oauth"),"subject":.string("oauth")]
+        let wrong = existing.updating("id",.string(other.rawValue)).updating("origin",.string(other.origin))
+        #expect(!ComponentSignInIdentity.attach(identity,recovery:nil,profile:wrong,to:&fields))
+        #expect(ComponentSignInIdentity.attach(identity,recovery:nil,profile:existing,to:&fields))
+        #expect(fields["identity"] == .string(identity.uuidString) && fields["subject"] == .string("oauth"))
+        #expect(fields["secret"] == nil)
+
         for invalid in [authorization + "&scope=openid",authorization + "&trigger_onepick=true",
                         authorization.replacingOccurrences(of:client,with:"789-other.apps.googleusercontent.com"),
                         authorization.replacingOccurrences(of:"drive.file",with:"drive"),
@@ -52,6 +73,35 @@ struct GoogleDriveConsentTests {
         }
         #expect(payload()?["drivePurpose"] == .string(id))
         #expect(payload()?["subject"] == .string("oauth"))
+        draft.subject = "1234567890"
+        #expect(payload() == nil)
+        draft.subject = ""
+        let baseOperation = purpose == .view ? "browse" : "find"
+        let readOperation = purpose == .view ? "preview" : "extract"
+        let service = JSON.object(["adapter":.string("host"),"version":.number(1),"capability":.string("service"),
+                                   "profile":.object(["id":.string(id)]),"action":.string("read")])
+        let action = JSON.object(["id":.string(baseOperation),"execution":service,"connection":.string(id),
+                                  "availability":.array([.string(purpose == .view ? "view" : "agent")])])
+        let read = action.updating("id",.string(readOperation))
+        let upload = action.updating("id",.string("upload")).updating("execution",service.updating("action",.string("create")))
+        let export = upload.updating("id",.string("export"))
+        func offered(_ operations: [JSON]) -> [String] {
+            purpose.offered(profile,connector:.object(["connections":.array([choice]),"operations":.array(operations)]))
+        }
+        #expect(offered([read,upload]).isEmpty)
+        #expect(offered([action]) == purpose.required.sorted())
+        #expect(Set(offered([action,read])) == purpose.required.union(["drive.read"]))
+        #expect(Set(offered([action,read,upload,export])) == purpose.scopes)
+        for invalid in [read.updating("connection",.string(other.rawValue)),
+                        read.updating("availability",.array([.string("automation")])),
+                        read.updating("execution",service.updating("action",.string("create"))),
+                        read.updating("execution",service.updating("adapter",.string("other")))] {
+            #expect(offered([action,invalid]) == purpose.required.sorted())
+        }
+        draft.scopeText += ", drive.read"
+        #expect(draft.fields(installation:"fixture",entry:id,choices:[choice],replacing:nil,
+            allowedOAuthScopes:offered([action]),verifiesIdentity:true) == nil)
+
         draft.scopeText += ", drive.cloud"
         #expect(payload() == nil)
     }
@@ -61,7 +111,8 @@ struct GoogleDriveConsentTests {
         let id = agent.rawValue
         let operations = ["find","details","extract","upload"].map { action in
             JSON.object(["id":.string(action),"connection":.string(id),"availability":.array([.string("agent")]),
-                         "execution":.object(["profile":.object(["id":.string(id)])])])
+                         "execution":.object(["adapter":.string("host"),"version":.number(1),"capability":.string("service"),
+                                               "action":.string("read"),"profile":.object(["id":.string(id)])])])
         }
         let connector = JSON.object(["operations":.array(operations)])
         let account = JSON.object(["entry":.string(id),"method":.string("oauth"),"origin":.string(agent.origin),

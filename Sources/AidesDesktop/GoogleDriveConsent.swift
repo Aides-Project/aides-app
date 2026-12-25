@@ -11,6 +11,12 @@ extension GoogleDrivePurpose {
         if status == "untrustedComponent" {
             return L10n.text("Install the official Google Drive component to connect this account.")
         }
+        guard let status else {
+            return ComponentAccountAccess.Failure.message(ComponentAccountAccess.Failure.upgrade, browser:true)
+        }
+        if status != "missingReview" {
+            return ComponentAccountAccess.Failure.unavailable(standard:false,status:status)
+        }
         return self == .view
             ? L10n.text("Google Drive sign-in is unavailable. The host has no approved Drive API configuration for files.")
             : L10n.text("Google Drive Agent is unavailable. The host needs an approved AI client and Drive MCP access.")
@@ -41,7 +47,42 @@ extension GoogleDrivePurpose {
             profile["externalScopes"] == .array(Self.providerScopes.map(ComponentJSON.string))
     }
 
-    func verifies(_ response: ComponentJSON, query: [URLQueryItem]) -> Bool {
+    /// The trusted host validates the signed package. The editor can further
+    /// narrow the consent to operations present in this installed version.
+    func offered(_ profile: ComponentJSON, connector: ComponentJSON?) -> [String] {
+        guard validProfile(profile), let connector,
+              connector["connections"] == .array([.object(["id":.string(rawValue),"origin":.string(origin)])])
+        else { return [] }
+        let operations = serviceActions(connector)
+        guard operations.contains(self == .view ? "browse" : "find") else { return [] }
+        var result = required.sorted()
+        if self == .agent {
+            if operations.contains("extract") { result.append("drive.read") }
+        } else {
+            if !operations.isDisjoint(with:["preview","download","export"]) { result.append("drive.read") }
+            if operations.contains("export") { result.append("drive.export") }
+            if operations.contains("upload") { result.append("drive.write") }
+        }
+        return result
+    }
+
+    private func serviceActions(_ connector: ComponentJSON) -> Set<String> {
+        let caller = self == .view ? "view" : "agent"
+        return Set(connector.items("operations").compactMap { op in
+            guard op["availability"] == .array([.string(caller)]), op.text("connection") == rawValue,
+                  let exec = op["execution"], exec.text("adapter") == "host", exec["version"] == .number(1),
+                  exec.text("capability") == "service", exec["profile"]?.fieldID == rawValue else { return nil }
+            switch (self,exec.text("action"),op.fieldID) {
+            case (.view,"read","browse"), (.view,"read","details"), (.view,"read","preview"),
+                 (.view,"create","download"), (.view,"create","export"), (.view,"create","upload"),
+                 (.agent,"read","find"), (.agent,"read","details"), (.agent,"read","extract"):
+                return op.fieldID
+            default: return nil
+            }
+        })
+    }
+
+    func verifies(_ response: ComponentJSON, profile: ComponentJSON, query: [URLQueryItem]) -> Bool {
         let names = query.map(\.name)
         let required: Set<String> = ["scope","include_granted_scopes","access_type","prompt","code_challenge_method",
                                      "code_challenge","state","response_type","client_id","redirect_uri"]
@@ -50,7 +91,8 @@ extension GoogleDrivePurpose {
         let values = Dictionary(uniqueKeysWithValues:query.map { ($0.name,$0.value ?? "") })
         guard let client = values["client_id"],
               client.wholeMatch(of:/[1-9][0-9]*-[a-z0-9]+\.apps\.googleusercontent\.com/) != nil,
-              response["pickerClientID"] == nil || response["pickerClientID"] == .string(client)
+              response["pickerClientID"] == nil || response["pickerClientID"] == .string(client),
+              profile["pickerClientID"] == nil || profile["pickerClientID"] == .string(client)
         else { return false }
         return values["response_type"] == "code" && values["scope"] == Self.providerScopes.joined(separator:" ") &&
             values["include_granted_scopes"] == "false" && values["access_type"] == "offline" &&
@@ -60,36 +102,32 @@ extension GoogleDrivePurpose {
     static func matchesAgent(_ account: ComponentJSON, installation: String) -> Bool {
         account.text("installation") == installation && account.text("entry") == agent.rawValue &&
             account.text("declaration") == agent.rawValue && account.text("method") == "oauth" &&
-            account.text("origin") == agent.origin && agent.permits(Set(account.strings("scopes")))
+            account.text("origin") == agent.origin && account.items("scopes").count == Set(account.strings("scopes")).count &&
+            agent.permits(Set(account.strings("scopes")))
     }
 
     static func agentActions(_ connector: ComponentJSON?, _ account: ComponentJSON?, installation: String) -> Set<String> {
-        guard let account, matchesAgent(account,installation:installation) else { return [] }
-        let canRead = account.strings("scopes").contains("drive.read")
-        return Set((connector?.items("operations") ?? []).compactMap { operation in
-            guard operation.text("connection") == agent.rawValue,
-                  operation["execution"]?["profile"]?.fieldID == agent.rawValue,
-                  operation.strings("availability") == ["agent"],
-                  ["find","details"].contains(operation.fieldID) || (canRead && operation.fieldID == "extract")
-            else { return nil }
-            return operation.fieldID
-        })
+        guard let account, let connector, matchesAgent(account,installation:installation) else { return [] }
+        let actions = agent.serviceActions(connector)
+        guard actions.contains("find") else { return [] }
+        return account.strings("scopes").contains("drive.read") ? actions : actions.subtracting(["extract"])
     }
 }
 
 struct GoogleDriveConsent: View {
     let purpose: GoogleDrivePurpose
+    let offered: [String]
     @Binding var draft: ComponentAccountDraft
 
     var body: some View {
         Text(verbatim:purpose.title).desktopUIFont(.headline)
         Text(purpose == .agent
-             ? L10n.text("Search eligible files and review metadata through Google Drive MCP. Select this source for each task. Only a local model can use the results.")
+             ? L10n.text("This separate, read-only connection uses Google Drive MCP. Choose it in each private task to search files with a local model.")
              : L10n.text("Browse authorized files in the app. Agent access requires a separate connection."))
             .desktopUIFont(.callout).fixedSize(horizontal:false,vertical:true)
         Text(L10n.text("Google grants openid and drive.file for your identity and files shared with this app. Google may allow edits. Aides only enables the actions you approve."))
             .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-        ForEach(purpose.options,id:\.self) { scope in
+        ForEach(purpose.options.filter(offered.contains),id:\.self) { scope in
             Toggle(purpose.permissionLabel(scope),isOn:Binding(get:{ draft.scopes.contains(scope) },set:{ enabled in
                 var selected = Set(draft.scopes)
                 if enabled { selected.insert(scope) } else {
