@@ -23,6 +23,17 @@ extension GmailTests {
             "installation":.id(installation),"entry":.string("gmail"),"declaration":.string("gmail"),
             "name":.string("Paired"),"method":.string("oauth"),"subject":.string("oauth"),
             "origin":.string(GmailOAuth.origin),"port":.int(50129),"scopes":.array([.string("mail.list")])]
+        let installed = try #require(initial.installed?[installation.uuidString])
+        try await service.store.update { state in
+            state.installed?[installation.uuidString]?.github = nil
+        }
+        let untrusted = try await request("oauthProfiles",source,as:device)
+        #expect(untrusted["availability"] == .string("untrustedComponent"))
+        #expect(untrusted["profiles"]?.list.contains { $0["id"] == .string("gmail") } == false)
+        await #expect(throws:ComponentAdapterError.denied) { try await request("oauthBegin",fields,as:device) }
+        try await service.store.update { state in
+            state.installed?[installation.uuidString] = installed
+        }
         let invalid = fields.merging(["scopes":CJ.array([.string("mail.list"),.string("mail.agent")])]) { $1 }
         await #expect(throws:ComponentAdapterError.denied) { try await request("oauthBegin",invalid,as:device) }
         let begin = try await request("oauthBegin",fields,as:device)

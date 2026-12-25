@@ -46,8 +46,11 @@ extension GmailMail {
             guard current["messagesTotal"] == .int(0), current["threadsTotal"] == .int(0) else {
                 throw ComponentAdapterError.conflict
             }
-            let reply = try await session.send(.delete,path:["labels",id])
-            guard [200,204].contains(reply.status), reply.body.isEmpty,
+            let reply = try await checked(session.send(.delete,path:["labels",id]),write:true)
+            // Gmail documents an empty JSON object. A no-content response
+            // still requires the identical read-back before reporting success.
+            let deleted = reply.status == 200 && (try? GmailOAuth.json(reply)) == .object([:])
+            guard deleted || ([200,204].contains(reply.status) && reply.body.isEmpty),
                   try await !directory().contains(where:{ $0["id"] == .string(id) })
             else { throw ComponentAdapterError.unknown }
             return .object(["status":.string("verified")])
@@ -57,7 +60,7 @@ extension GmailMail {
               name == Self.display(name), !name.contains("/"),
               !all.contains(where:{ $0["name"]?.text.lowercased() == name.lowercased() })
         else { throw ComponentAdapterError.invalid }
-        let reply = try await session.send(.patch(.object(["name":.string(name)])),path:["labels",id])
+        let reply = try await checked(session.send(.patch(.object(["name":.string(name)])),path:["labels",id]),write:true)
         let updated = try GmailOAuth.json(reply), row = try await get(["labels",id])
         guard updated["id"] == .string(id), row["id"] == .string(id), row["name"] == .string(name),
               row["type"] == .string("user") else { throw ComponentAdapterError.unknown }
@@ -96,7 +99,7 @@ extension GmailMail {
             let args: CJ = .object(["addLabelIds":.array(add.map(CJ.string)),"removeLabelIds":.array(remove.map(CJ.string))])
             response = try await session.send(.post(args),path:["messages",id,"modify"])
         }
-        let changed = try GmailOAuth.json(response)
+        let changed = try await GmailOAuth.json(checked(response,write:true))
         guard changed["id"] == .string(id) else { throw ComponentAdapterError.unknown }
         let row = try await message(id), labels = try Self.labels(row)
         guard labels.contains("TRASH") == trash, !labels.contains("DRAFT"),
