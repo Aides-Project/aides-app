@@ -86,7 +86,7 @@ extension OutlookTests {
         #expect(try await call("approve",key:denied,allow:false)["status"] == .string("denied"))
         let changed = send.merging(["body":CJ.string("final body, edited")]) { _,v in v }
         await #expect(throws:ComponentAdapterError.conflict) { try await run("send",changed) }
-        for scenario in ["body","identity","file","origin"] {
+        for scenario in ["body","html","identity","file","origin"] {
             let pending = UUID()
             _ = try await call("send",send,key:pending)
             try peer.scenario("compose-" + scenario)
