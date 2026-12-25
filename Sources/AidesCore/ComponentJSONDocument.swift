@@ -4,7 +4,8 @@ import Foundation
 /// Check decoded keys first, including escape aliases and Unicode normalization.
 /// The decoder remains responsible for parsing values and validating the grammar.
 package enum ComponentJSONDocument {
-    package static func decode(_ data: Data, path: String, maxDepth: Int = 36, unsignedIntegersOnly: Bool = false) throws -> ComponentJSON {
+    package static func decode(_ data: Data, path: String, maxDepth: Int = 36,
+                               unsignedIntegersOnly: Bool = false, unsignedNumberKeys: Set<String> = []) throws -> ComponentJSON {
         let bytes = Array(data)
         let invalid = StorageError("json: " + path)
         var scopes = [Set<String>]()
@@ -45,6 +46,19 @@ package enum ComponentJSONDocument {
                     }
                     guard scopes[scopes.count-1].insert(key).inserted else {
                         throw StorageError("duplicate: " + path)
+                    }
+                    // Check numeric tokens before the Double conversion rounds
+                    // fractional values to integers. Other types are validated
+                    // by the caller, including optional nulls in nested rows.
+                    if unsignedNumberKeys.contains(key) {
+                        let value = next(after + 1)
+                        guard value < bytes.count, bytes[value] != 45 else { throw invalid }
+                        if (48...57).contains(bytes[value]) {
+                            var end = value + 1
+                            while end < bytes.count && (48...57).contains(bytes[end]) { end += 1 }
+                            end = next(end)
+                            guard end < bytes.count, bytes[end] == 44 || bytes[end] == 125 else { throw invalid }
+                        }
                     }
                 }
             case 45, 46, 43, 69, 101:
