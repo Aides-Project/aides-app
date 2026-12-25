@@ -23,6 +23,39 @@ extension OperationGateway {
         try package.requireClient(p)
         try registry.verifyContents(package)
 
+        if row["method"] == .string("oauth"), row["origin"] == .string(GitHubAppOAuth.origin) {
+            let account = try HostAccount.decode(row)
+            try GitHubAppOAuth.validate(account,package:package)
+            let check: @Sendable () async throws -> Void = {
+                let current = await service.store.snapshot()
+                try account.validateOwner(in:current)
+                try account.validateAuthorization(in:current)
+                guard try policy.page(device,in:current) == actor,
+                      try current.connectionLease(id) == lease, current.components.connections[id] == row,
+                      current.installed?[installation.uuidString]?.generation == generation
+                else { throw Abort(.conflict) }
+            }
+            let coordinator = OAuthCoordinator.current
+            let credential: HostAccountSecret
+            do {
+                credential = try await coordinator.credential(account,host:service.host,store:service.store,check:check)
+            } catch { return AccountProbe.Result.unavailable.payload }
+            let validate: @Sendable () async throws -> Void = {
+                try await check()
+                guard !credential.expired, try HostAccountVault(host:service.host).read(account).version == credential.version
+                else { throw Abort(.conflict) }
+            }
+            let result: AccountProbe.Result
+            do {
+                let user = try await GitHubAppAPI(access:credential.access,transport:coordinator.transport,
+                                                  check:validate).user()
+                result = user.subject == account.subject ? .verified : .rejected
+            } catch ComponentAdapterError.denied { result = .rejected }
+            catch { result = .failed }
+            try await validate()
+            return result.payload
+        }
+
         let probe: AccountProbe
         let secret: String
         let owner: UUID
@@ -188,7 +221,7 @@ private struct AccountProbe: Sendable {
             path = account.scopes.contains("account.read")
                 ? ["accounts",account.subject] : ["user","tokens","verify"]
         }
-        headers["Accept"] = "application/json"
+        headers["Accept"] = target == .github ? "application/vnd.github+json" : "application/json"
         let response = try await transport.send(endpoint,url:endpoint.url(segments:path),method:"GET",
                                                  headers:headers,limit:65536,timeout:15,beforeWrite:check)
         if [401,403].contains(response.status) { return .rejected }

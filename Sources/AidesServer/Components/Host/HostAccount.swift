@@ -106,7 +106,7 @@ struct HostAccount: Codable, Equatable, Sendable {
               let connector = package.manifest.connectors?.first(where:{ $0.id == entry }),
               let body = package.definitions?[connector.entry],
               body["connections"]?.list.filter({ $0["id"] == .string(declaration) }).map({ $0["origin"] }) == [.string(origin)],
-              body["operations"]?.list.contains(where: {
+              (oauth && origin == GitHubAppOAuth.origin) || body["operations"]?.list.contains(where: {
                   $0["execution"]?["adapter"] == .string("host") && $0["connection"] == .string(declaration)
               }) == true
         else { throw ComponentAdapterError.denied }
@@ -131,6 +131,10 @@ struct HostAccount: Codable, Equatable, Sendable {
         guard let package = state.installed?[installation.uuidString],
               let connector = package.manifest.connectors?.first(where:{ $0.id == entry }),
               let body = package.definitions?[connector.entry] else { throw ComponentAdapterError.denied }
+        if origin == GitHubAppOAuth.origin {
+            try GitHubAppOAuth.validate(self,package:package)
+        }
+        try GmailOAuth.validateInstallation(self,package:package)
         if declaration == "cloudflare" || origin == CloudflareService.origin {
             try CloudflareOAuth.validateAccount(self, in:state)
         }
@@ -140,6 +144,13 @@ struct HostAccount: Codable, Equatable, Sendable {
                   origin == purpose.origin, purpose.permits(scopes) else { throw ComponentAdapterError.denied }
         } else if GoogleDriveContract.reserves(origin) || GoogleDriveContract.reserves(endpoint) {
             throw ComponentAdapterError.denied
+        }
+        if entry == "vercel", method == "oauth" {
+            guard VercelOAuth.trusted(package,installation:installation),
+                  declaration == entry, origin == VercelService.origin, endpoint == nil, !privateNetwork,
+                  let provider = VercelService.installed, scopes.isSubset(of:provider.scopes),
+                  VercelOAuth.permits(scopes), subject == "oauth" || VercelOAuth.validUser(subject)
+            else { throw ComponentAdapterError.denied }
         }
         if Self.referencesStandard(body) ||
            OAuthProvider.requiresStandard(entry:entry,declaration:declaration,origin:origin,endpoint:endpoint,in:state) {
@@ -201,6 +212,10 @@ struct HostAccountSecret: Codable, Sendable {
     }
 
     let oauth: OAuthRegistration?
+
+    var refreshExpired: Bool {
+        oauth?.refreshExpiresAt.map { Double($0) <= Date.now.timeIntervalSince1970 } ?? false
+    }
 
     init(access: String, refresh: String? = nil, expiresAt: Int? = nil, oauth: OAuthRegistration? = nil) throws {
         try HostAccount.validate(access,limit:32768)

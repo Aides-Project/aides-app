@@ -24,6 +24,7 @@ package enum ComponentOAuthService: String, CaseIterable, Sendable {
         return [origin,endpoint].compactMap { $0 }.contains { address in
             guard let host = URLComponents(string:address)?.host?.lowercased()
                 .trimmingCharacters(in:CharacterSet(charactersIn:".")) else { return false }
+            if host == "vercel.com" || host.hasSuffix(".vercel.com") { return true }
             return host == "drive.googleapis.com" || allCases.contains { $0.origin == "https://" + host }
         }
     }

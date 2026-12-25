@@ -28,7 +28,7 @@ extension GmailMail {
         }
         let bytes = try await GmailMIME.generate(letter,files:upload(letter),reply:reply)
         let args: CJ = .object(["message":.object(["raw":.string(GmailMIME.encode(bytes))])])
-        let result = try await session.send(.post(args),path:["drafts"])
+        let result = try await checked(session.send(.post(args),path:["drafts"]),write:true)
         let created = try GmailOAuth.json(result)
         let container = try Self.remote(created)
         let draft = try await fetch(container,expected:bytes,origin:pin)

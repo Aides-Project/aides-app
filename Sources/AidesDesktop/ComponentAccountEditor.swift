@@ -9,6 +9,9 @@ extension ComponentJSON {
     }
 
     var accountDetail: String {
+        if text("entry") == "repository", text("origin") == GitHubSignIn.origin {
+            return text("method") == "oauth" ? "GitHub App" : L10n.text("GitHub access token")
+        }
         let title = NotionConnection.matches(self) ? "Notion" : ComponentMailProfile.account(self)?.title ?? ComponentStorageProfile.account(self)?.title
         let purpose = GoogleDrivePurpose(rawValue:text("entry"))
         let service = (purpose?.title ?? title).map { [$0] } ?? [text("origin"), text("declaration")]
@@ -260,7 +263,7 @@ struct ComponentAccountEditor: View {
         guard access != nil else { return false }
         if standard || drive != nil { return profile == nil }
         if replacing != nil { return browserRequired || blockedEndpoint }
-        return browserRequired && choices.count == 1 && storage == nil && oauthScopes.isEmpty
+        return browserRequired && choices.count == 1 && oauthScopes.isEmpty
     }
     private var fields: [String:ComponentJSON]? {
         guard access != nil, !unavailable, !blockedEndpoint, !browserRequired || draft.method == "oauth" else { return nil }
@@ -297,6 +300,15 @@ struct ComponentAccountEditor: View {
     }
 
     var body: some View {
+        if replacing == nil, GitHubSignIn.matches(item,entry:entry.fieldID) {
+            GitHubAccountEditor(workspace:workspace,client:client,revision:revision,item:item,
+                                recovery:reauthorizeConnection,label:reauthorizationLabel)
+        } else {
+            accountForm
+        }
+    }
+
+    private var accountForm: some View {
         VStack(alignment:.leading,spacing:12) {
             Text(reauthorizeConnection != nil ? L10n.text("Sign in again") :
                  replacing == nil ? L10n.text("Connect account") : L10n.text("Replace credential")).desktopUIFont(.title2)
@@ -441,7 +453,7 @@ struct ComponentAccountEditor: View {
         } catch {
             guard !Task.isCancelled else { return }
             switch error {
-            case ServerError.response(401,_), ServerError.response(403,_), ServerError.response(409,_),
+            case ServerError.response(401,_), ServerError.response(403,_), ServerError.response(409,_), ServerError.response(429,_),
                  is ComponentAccountAccess.Failure, is URLError, is CancellationError:
                 self.error = ComponentAccountAccess.Failure.message(error,browser:true)
             default: self.error = L10n.text("Unable to load account options. Reload and try again.")
@@ -456,7 +468,7 @@ struct ComponentAccountEditor: View {
 
     private var signInUnavailable: some View {
         Text(drive?.unavailable(access?.availability) ??
-             ComponentAccountAccess.Failure.unavailable(standard:standard,status:access?.availability ?? access?.profileStatus))
+             ComponentAccountAccess.Failure.unavailable(standard:standard,status:access?.availability ?? (standard ? access?.profileStatus : nil)))
             .desktopUIFont(.callout).foregroundStyle(DesktopWarning()).fixedSize(horizontal:false,vertical:true)
     }
 

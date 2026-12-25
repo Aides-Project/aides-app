@@ -49,26 +49,58 @@ struct FastmailTests {
                     "privateNetwork":.bool(false), "permissions":.array(scopes.map(CJ.string))]))
             }
             let reader = try account(["mail.list"])
+            try #require(!FastmailOAuth.allowsRegistration(.init()))
+            await #expect(throws: ComponentAdapterError.unavailable) {
+                try await provider.begin(reader, callback: callback, transport: .init())
+            }
+            try peer.scenario("reader")
             let (url, registration) = try await provider.begin(reader, callback: callback, transport: peer.transport)
-            #expect(url.absoluteString.contains("code_challenge_method=S256"))
-            #expect(!url.absoluteString.contains("submission"))
+            func review(_ url: URL, sending: Bool) throws {
+                let items = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+                let query = Dictionary(grouping: items, by: \.name)
+                #expect(query.values.allSatisfy { $0.count == 1 })
+                #expect(query["code_challenge_method"]?.first?.value == "S256")
+                #expect(query["code_challenge"]?.first?.value == OAuthProvider.challenge(callback.verifier))
+                #expect(query["redirect_uri"]?.first?.value == callback.redirect)
+                #expect(query["resource"]?.first?.value == JMAPSession.origin + "/jmap/session")
+                #expect(query["prompt"]?.first?.value == "consent")
+                let scopes = try #require(query["scope"]?.first?.value).components(separatedBy: " ")
+                let mail = [JMAPSession.core, JMAPSession.mail, "offline_access"]
+                #expect(scopes.sorted() == (sending ? mail + [JMAPSession.submission] : mail).sorted())
+            }
+            try review(url, sending: false)
             let sender = try account(["mail.send"])
-            let (sendURL, _) = try await provider.begin(sender, callback: callback, transport: peer.transport)
-            #expect(sendURL.absoluteString.contains("submission"))
+            try peer.scenario("sender")
+            let (sendURL, sendRegistration) = try await provider.begin(sender, callback: callback, transport: peer.transport)
+            try review(sendURL, sending: true)
             let grant = try await provider.exchange(.code("approved", callback), account: reader,
                                                      registration: registration, transport: peer.transport)
             let next = try await provider.exchange(.refresh(try #require(grant.refresh)), account: reader,
                                                     registration: registration, transport: peer.transport)
             #expect(next.refresh == "updated")
             #expect(await provider.withdraw(next, for: reader, transport: peer.transport) == "accepted")
-            try peer.scenario("extra")
+            for scenario in ["extra", "no-refresh", "no-scope", "repeated", "coarse"] {
+                try peer.scenario(scenario)
+                await #expect(throws: ComponentAdapterError.denied) {
+                    try await provider.exchange(.code("approved", callback), account: reader,
+                                                 registration: registration, transport: peer.transport)
+                }
+            }
+            try peer.scenario("reduced")
             await #expect(throws: ComponentAdapterError.denied) {
-                try await provider.exchange(.code("approved", callback), account: reader,
+                try await provider.exchange(.code("approved", callback), account: sender,
+                                             registration: sendRegistration, transport: peer.transport)
+            }
+            try peer.scenario("same-refresh")
+            await #expect(throws: ComponentAdapterError.denied) {
+                try await provider.exchange(.refresh(try #require(grant.refresh)), account: reader,
                                              registration: registration, transport: peer.transport)
             }
-            try peer.scenario("foreign")
-            await #expect(throws: ComponentAdapterError.denied) {
-                try await provider.begin(reader, callback: callback, transport: peer.transport)
+            for scenario in ["foreign", "policy", "wider", "no-offline", "duplicate"] {
+                try peer.scenario(scenario)
+                await #expect(throws: ComponentAdapterError.denied) {
+                    try await provider.begin(reader, callback: callback, transport: peer.transport)
+                }
             }
         }
     }

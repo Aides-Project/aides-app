@@ -52,7 +52,9 @@ struct ComponentAccountAccess {
     }
 
     func profile(entry: String, choice: ComponentJSON?, standard: Bool) -> ComponentJSON? {
-        guard let choice else { return nil }
+        // A stale profile must never override a targeted refusal from the host.
+        // Older hosts omit availability for their built-in services.
+        guard let choice, availability == nil || availability == "available" else { return nil }
         let matches = profiles.filter { $0["origin"] == choice["origin"] && $0["declaration"] == choice["id"] }
         guard matches.count == 1, let profile = matches.first, profile.flag("standard") == standard,
               !profile.strings("scopes").isEmpty else { return nil }
@@ -60,7 +62,7 @@ struct ComponentAccountAccess {
             guard pairedCallbacks, availability == "available", purpose.validProfile(profile) else { return nil }
         }
         if standard {
-            guard pairedCallbacks, (availability ?? "available") == "available",
+            guard pairedCallbacks,
                   profileStatus.isEmpty || profileStatus == "available",
                   profile.fieldID == entry, choice.fieldID == entry,
                   profile.text("callbackPath") == "/oauth/" + entry,

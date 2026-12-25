@@ -69,6 +69,7 @@ struct GoogleDriveResourcePicker: View {
     @ViewState private var availability: GoogleDriveChoiceScope.Availability?
     @ViewState private var page: GoogleDriveChoicePage?
     @ViewState private var offsets: [Int] = []
+    @ViewState private var accountMismatch = false
     @ViewState private var status: GoogleDriveChoicePage.Status?
 
     var body: some View {
@@ -100,14 +101,17 @@ struct GoogleDriveResourcePicker: View {
             } else {
                 Button(L10n.text("Choose from authorized items…")) { request = .list([0]) }
                 Button(L10n.text("Authorize another Google Drive item…")) { request = .authorize }
-                    .disabled(availability != .picker)
+                    .disabled(availability == .authorizedOnly)
                 if availability == .authorizedOnly {
                     Text(L10n.text("Google Picker is unavailable on this host. You can still select previously authorized items."))
                         .desktopUIFont(.caption).foregroundStyle(.secondary)
                 }
                 if let page { list(page) }
             }
-            if let status, let message = status.message {
+            if accountMismatch {
+                Text(L10n.text("You chose a different Google account. No item was linked. Check that account’s permissions at Google, then choose the account connected to Aides."))
+                    .desktopUIFont(.callout).foregroundStyle(DesktopWarning()).fixedSize(horizontal:false,vertical:true)
+            } else if let status, let message = status.message {
                 Text(message).desktopUIFont(.callout).foregroundStyle(.secondary)
             }
             Text(L10n.text("Changing the item clears previous operation and file permissions. Uploads and downloads create new files only."))
@@ -159,6 +163,7 @@ struct GoogleDriveResourcePicker: View {
         defer { if !Task.isCancelled && action == request { request = nil } }
         page = nil
         status = nil
+        accountMismatch = false
         do {
             let response: GoogleDriveChoicePage
             switch action {
@@ -175,9 +180,9 @@ struct GoogleDriveResourcePicker: View {
                 response = try await scope.choices(client,offset:history.last ?? 0)
                 offsets = history
             case .authorize:
-                guard availability == .picker else { return }
+                guard case .picker(let registration) = availability else { return }
                 let session = try ComponentOAuthSession.capture(workspace,id:scope.workspace,picker:scope)
-                guard let chosen = try await scope.pick(client,session:session,open:{ NSWorkspace.shared.open($0) })
+                guard let chosen = try await scope.pick(client,registration:registration,session:session,open:{ NSWorkspace.shared.open($0) })
                 else { return }
                 response = chosen
             case .select(let item):
@@ -198,6 +203,7 @@ struct GoogleDriveResourcePicker: View {
         } catch {
             guard !Task.isCancelled, request == action else { return }
             selection = nil
+            accountMismatch = error is GoogleDriveChoiceScope.AccountMismatch
             status = .unavailable
         }
     }

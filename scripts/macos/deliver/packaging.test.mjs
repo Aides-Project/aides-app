@@ -106,7 +106,7 @@ test('the updater must be linked even when CI contains a Sparkle framework', {
 }, t=>{
   const scratch=mkdtempSync(join(tmpdir(),'aides-link-'))
   t.after(()=>rmSync(scratch,{recursive:true,force:true}))
-  const env={PATH:path}
+  const env={PATH:path,TMPDIR:scratch}
   const compile=(args,code)=>execFileSync('xcrun',['clang','-x','c',...args,'-'],{env,cwd:scratch,input:code})
   const installName='@rpath/Sparkle.framework/Versions/B/Sparkle'
   compile(['-dynamiclib','-install_name',installName,'-o','libStub.dylib'],'void test(void){}')

@@ -8,7 +8,7 @@ import os
 /// clients need a server-side loopback listener. A paired client supplies a
 /// port and returns the raw HTTP target over its authenticated connection.
 struct OAuthCallback: Sendable {
-    enum Response: Equatable { case code(String), denied }
+    enum Response: Equatable { case code(String), denied, entra(EntraRefusal) }
 
     private struct Slot: Sendable {
         var listener: Channel?
@@ -133,7 +133,11 @@ struct OAuthCallback: Sendable {
               input["id_token"] == nil, input["refresh_token"] == nil, input["picked_file_ids"] == nil else {
             return nil
         }
-        if input["error"] != nil { return input["code"] == nil ? .denied : nil }
+        if input["error"] != nil {
+            guard input["code"] == nil else { return nil }
+            if let refusal = EntraRefusal.callback(path:path,fields:input) { return .entra(refusal) }
+            return .denied
+        }
         guard let code = input["code"], (1...8192).contains(code.utf8.count), code.utf8.allSatisfy({ (33...126).contains($0) }) else {
             return nil
         }

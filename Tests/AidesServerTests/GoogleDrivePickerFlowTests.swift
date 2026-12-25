@@ -89,6 +89,10 @@ struct GoogleDrivePickerFlowTests {
 
     @Test func pairedSelectionUsesNewTokenThenRechecksExistingAccess() async throws {
         try await fixture { x in
+            let profiles = try await x.client.discover(.view)
+            let profile = try #require(profiles["profiles"]?.list.first { $0["id"] == .string("googledrive") })
+            #expect(profile["pickerEnabled"] == .bool(true))
+            #expect(profile["pickerClientID"] == .string(GoogleDrivePickerTests.review.clientID))
             let state = await x.f.service.store.snapshot()
             let account = try HostAccount.decode(#require(state.components.connections[x.connection]))
             let old = try x.f.vault.read(account)
@@ -100,6 +104,8 @@ struct GoogleDrivePickerFlowTests {
                 var invalid = start
                 invalid[field] = .id(UUID())
                 await #expect(throws:(any Error).self) { try await x.request("Finish",invalid) }
+                invalid["response"] = nil
+                await #expect(throws:(any Error).self) { try await x.request("Cancel",invalid) }
             }
             #expect(x.calls.isEmpty)
             let selected = try await x.request("Finish",start)
@@ -116,7 +122,15 @@ struct GoogleDrivePickerFlowTests {
             let choices = try await x.client.call("googleDriveChoices",lookup)
             #expect(choices["status"] == .string("ok") && choices["items"]?.list.first?["id"] == selected["selectedID"])
             #expect(x.calls.last == "rechecked")
-            #expect(await x.f.service.store.snapshot().context.driveChoices.count == 1)
+            let before = await x.f.service.store.snapshot()
+            let key = try GoogleDriveChoiceLease.key(in:before,account:account,device:x.f.remote.id,
+                                                      area:x.f.area.id,id:"Pick_Me-1")
+            #expect(before.context.driveChoices.count == 1 && before.context.driveChoices[key] != nil)
+            try await x.f.service.store.update { $0.tokenOwners[Host.digest(Host.token())] = x.f.remote.id }
+            let renewed = await x.f.service.store.snapshot()
+            let newKey = try GoogleDriveChoiceLease.key(in:renewed,account:account,device:x.f.remote.id,
+                                                         area:x.f.area.id,id:"Pick_Me-1")
+            #expect(key != newKey && renewed.context.driveChoices[newKey] == nil)
         }
     }
 
@@ -140,7 +154,12 @@ struct GoogleDrivePickerFlowTests {
                 try x.scenario(mode)
                 let start = try await x.start()
                 let before = x.calls.count
-                await #expect(throws:(any Error).self) { try await x.request("Finish",start) }
+                if mode == "wrong" {
+                    #expect(try await x.request("Finish",start) == .object(["accountMismatch":.bool(true)]))
+                    #expect(await x.f.service.store.snapshot().context.driveChoices.isEmpty)
+                } else {
+                    await #expect(throws:(any Error).self) { try await x.request("Finish",start) }
+                }
                 await #expect(throws:(any Error).self) { try await x.request("Finish",start) }
                 let expected = switch mode {
                 case "denied","wide","offline": ["exchange"]

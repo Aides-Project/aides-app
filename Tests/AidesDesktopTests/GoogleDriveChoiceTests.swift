@@ -7,6 +7,7 @@ import Testing
     typealias CJ = ComponentJSON
     typealias Scope = GoogleDriveChoiceScope
     typealias Page = GoogleDriveChoicePage
+    let registration = "123-test.apps.googleusercontent.com"
     let row = CJ.object(["id":.string("Fi_Le"),"title":.string("Report"),"type":.string("file")])
 
     @Test func authorizedPagesPreserveDistinctIDsAndRejectInvalidRowsAndOffsets() throws {
@@ -39,20 +40,25 @@ import Testing
         let profile = CJ.object(["id":.string("googledrive"),"declaration":.string("googledrive"),
             "origin":.string("https://www.googleapis.com"),"drivePurpose":.string("googledrive"),
             "scopes":.array(ComponentStorageProfile.googledrive.permissions.sorted().map(CJ.string)),
-            "pickerEnabled":.bool(true),"verifiesIdentity":.bool(true),"callbackPath":.string("/oauth/googledrive"),
+            "pickerClientID":.string(registration),"pickerEnabled":.bool(true),"verifiesIdentity":.bool(true),"callbackPath":.string("/oauth/googledrive"),
             "issuer":.string("https://accounts.google.com"),"authorizationURL":.string("https://accounts.google.com/o/oauth2/v2/auth"),
             "externalScopes":.array([.string("https://www.googleapis.com/auth/drive.file"),.string("openid")])])
         func check(_ provider: CJ, _ status: String = "available") -> Scope.Availability {
             Scope.availability(.init(pairedCallbacks:true,profiles:[provider],availability:status))
         }
-        #expect(check(profile) == .picker)
+        #expect(check(profile) == .picker(registration))
+        #expect(check(profile.updating("pickerClientID",nil)) == .authorizedOnly)
+        #expect(check(profile.updating("pickerClientID",.string("untrusted"))) == .authorizedOnly)
         #expect(check(profile.updating("pickerEnabled",nil)) == .authorizedOnly)
         #expect(check(profile.updating("drivePurpose",.string("googledriveagent"))) == .unavailable)
         #expect(check(profile,"missingReview") == .unavailable)
         #expect(check(profile,"untrustedComponent") == .unavailable)
     }
 
-    enum Mode: CaseIterable { case picked, denied, changedAccount, stale, lostReceipt, wrongID, blockedBrowser, cancelled }
+    enum Mode: CaseIterable {
+        case picked, denied, changedAccount, stale, lostReceipt, wrongID, blockedBrowser, cancelled
+        case wrongClient, missingOptOut, mixedReceipt, accountMismatch
+    }
 
     @Test(arguments:Mode.allCases)
     func pickerUsesInitiatingLoopbackAndRevalidatesWithExistingConnection(_ mode: Mode) async throws {
@@ -84,6 +90,8 @@ import Testing
             if input["action"] == .string("googleDrivePickerFinish") {
                 calls.append("finish")
                 #expect(input["flow"] == flow && input["response"] == .string(target))
+                if mode == .accountMismatch { return .object(["accountMismatch":.bool(true)]) }
+                if mode == .mixedReceipt { return .object(["selectedID":.string("Fi_Le"),"denied":.bool(true)]) }
                 if mode == .lostReceipt { throw URLError(.timedOut) }
                 if mode == .denied { return .object(["denied":.bool(true)]) }
                 return .object(["selectedID":.string(mode == .wrongID ? "fi_le" : "Fi_Le")])
@@ -103,10 +111,12 @@ import Testing
             calls.append("start")
             #expect(input.filter({ $0.key != "port" }) == scope.fields)
             port = try #require(input["port"]?.intValue)
-            let url = "https://accounts.google.com/o/oauth2/v2/auth?client_id=123-test.apps.googleusercontent.com" +
+            let id = mode == .wrongClient ? "456-agent.apps.googleusercontent.com" : registration
+            let url = "https://accounts.google.com/o/oauth2/v2/auth?client_id=" + id +
                 "&state=" + state + "&response_type=code&code_challenge_method=S256&code_challenge=" +
                 String(repeating:"a",count:43) + "&redirect_uri=http://127.0.0.1:\(port)" + path +
-                "&scope=" + permission + "&prompt=consent&trigger_onepick=true&allow_folder_selection=true"
+                "&scope=" + permission + "&prompt=consent&trigger_onepick=true&allow_folder_selection=true" +
+                "&allow_multiple=false&access_type=online" + (mode == .missingOptOut ? "" : "&include_granted_scopes=false")
             return .object(["authorization":.string(url),"flow":flow])
         },cancel:{ id in
             #expect(id == flow)
@@ -114,7 +124,7 @@ import Testing
         })
         var browser: Task<Void,Error>?
         let task = Task {
-            try await scope.pick(client,session:session) { _ in
+            try await scope.pick(client,registration:registration,session:session) { _ in
                 calls.append("open")
                 if mode == .blockedBrowser { return false }
                 if mode == .changedAccount { live = false }
@@ -134,9 +144,16 @@ import Testing
             let result = try await task.value
             #expect(result?.items.first?.id == (mode == .picked ? "Fi_Le" : nil))
             #expect(calls == (mode == .picked ? ["start","open","finish","verify"] : ["start","open","finish"]))
+        } else if mode == .accountMismatch {
+            await #expect(throws:Scope.AccountMismatch.self) { try await task.value }
+            #expect(calls == ["start","open","finish","cancel"])
         } else {
             await #expect(throws:(any Error).self) { try await task.value }
-            let submitted = mode == .lostReceipt || mode == .wrongID
+            if mode == .wrongClient || mode == .missingOptOut {
+                #expect(calls == ["start","cancel"])
+                return
+            }
+            let submitted = mode == .lostReceipt || mode == .wrongID || mode == .mixedReceipt
             #expect(calls == (submitted ? ["start","open","finish","cancel"] : ["start","open","cancel"]))
         }
         try await browser?.value

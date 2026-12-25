@@ -15,6 +15,15 @@ static JSValue receive(JSContext *ctx) {
     if (!fgets(frame, sizeof(frame), stdin)) _Exit(70);
     size_t size = strlen(frame);
     if (!size || frame[size - 1] != '\n') _Exit(70);
+    // JSON frames, including untrusted provider objects, can never start
+    // with '!'. The broker alone emits a bounded, non-secret failure code.
+    if (frame[0] == '!') {
+        if (size < 3 || size > 32) _Exit(70);
+        JSValue error = JS_NewError(ctx);
+        if (JS_IsException(error)) _Exit(70);
+        JS_DefinePropertyValueStr(ctx, error, "code", JS_NewStringLen(ctx, frame + 1, size - 2), JS_PROP_ENUMERABLE);
+        return JS_Throw(ctx, error);
+    }
     return JS_ParseJSON(ctx, frame, size, "<input>");
 }
 

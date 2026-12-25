@@ -145,8 +145,12 @@ extension ServerState {
         var text = result.output.text
         if context.mail[id] != nil {
             context.mail[id]?.reply = text
+            // Source locations include content digests. Omission text and
+            // attachment labels can also identify the selected item.
+            saved.sources.removeAll()
+            saved.omissions.removeAll()
+            saved.attachmentLabels = nil
             if context.mail[id]?.driveUse != nil {
-                saved.sources.removeAll()
                 text = "Private Drive reply expired. Select Google Drive again to review the current file."
             } else {
                 text = context.mail[id]?.log == true

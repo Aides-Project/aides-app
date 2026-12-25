@@ -78,7 +78,14 @@ extension GmailMail {
         return files
     }
 
-    func incoming() async throws -> [(GmailAttachment,Data)] {
+    fileprivate func incomingForView() async throws -> [(GmailAttachment,Data)] {
+        do { return try await incoming() }
+        catch let issue as GmailRefusal {
+            throw issue == .restricted ? ComponentAdapterError.denied : .unavailable
+        }
+    }
+
+    private func incoming() async throws -> [(GmailAttachment,Data)] {
         guard session.route.scopes.contains("mail.attachment") else { throw ComponentAdapterError.denied }
         let row = try await selected(full:true), id = try Self.remote(row), revision = try version(row)
         var total = 0, result = [(GmailAttachment,Data)]()
@@ -110,7 +117,7 @@ extension GmailService {
               session.route.action == "read", session.request.selector == nil else {
             throw ComponentAdapterError.denied
         }
-        let files = try await mail.incoming()
+        let files = try await mail.incomingForView()
         let rows = try files.map { pin, _ -> CJ in
             try .object(["attachment":.string(mail.issue("incoming",pin)), "name":.string(pin.file.name),
                          "size":.int(pin.file.size),"digest":.string(pin.file.digest)])
@@ -130,7 +137,7 @@ extension GmailService {
               pin.message == (try mail.resolve("message",mail.input.field("id")) as String) else {
             throw ComponentAdapterError.denied
         }
-        guard let current = try await mail.incoming().first(where:{ $0.0.file == pin.file })
+        guard let current = try await mail.incomingForView().first(where:{ $0.0.file == pin.file })
         else { throw ComponentAdapterError.conflict }
         return (pin.file.name,current.1)
     }

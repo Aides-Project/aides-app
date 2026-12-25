@@ -14,7 +14,7 @@ struct OAuthIdentityChoice: Sendable {
     }
 
     static func proof(_ account: HostAccount, secret: HostAccountSecret, provider: OAuthProvider) throws -> CJ? {
-        guard account.method == "oauth", account.entry == provider.id,
+        guard account.method == "oauth", account.entry == provider.connectorEntry,
               provider.accepts(secret,for:account), let namespace = provider.identityNamespace else { return nil }
         return try namespace.proof(subject:account.subject, workspace:account.workspace)
     }
@@ -61,6 +61,9 @@ extension OAuthProvider {
                   let host = URL(string:standard.issuer)?.host else { return nil }
             return .init(provider:host, domain:"standard-\(standard.semanticDigest)-\(epoch)")
         }
+        if let github {
+            return .init(provider:"GitHub",domain:"github-app-" + github.identityDomain)
+        }
         guard id == declaration else { return nil }
         switch id {
         case "outlook","onedrive":
@@ -71,6 +74,10 @@ extension OAuthProvider {
             guard issuer == "https://accounts.google.com",
                   authorizationURL == "https://accounts.google.com/o/oauth2/v2/auth" else { return nil }
             return .init(provider:"Google",domain:"google")
+        case "vercel":
+            guard origin == VercelService.origin, authorizationURL == VercelOAuth.authorize,
+                  let client = registeredClientID else { return nil }
+            return .init(provider:"Vercel",domain:"vercel-" + client)
         case "fastmail":
             guard issuer == JMAPSession.origin, origin == JMAPSession.origin else { return nil }
             return .init(provider:"Fastmail",domain:"fastmail-jmap")

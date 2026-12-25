@@ -33,6 +33,7 @@ extension OperationGateway {
         let store = service.store, state = await store.snapshot()
         let account = try googleDriveAccount(input,device:device,state:state)
         let lease = try state.connectionLease(account.id)
+        let session = try GoogleDriveChoiceLease.session(in:state,account:account,device:device)
         guard let package = state.installed?[account.installation.uuidString] else { throw Abort(.conflict) }
         try registry.verifyContents(package)
         let recheck: @Sendable () async throws -> Void = {
@@ -40,6 +41,7 @@ extension OperationGateway {
             let current = await store.snapshot()
             guard try googleDriveAccount(input,device:device,state:current) == account,
                   try current.connectionLease(account.id) == lease,
+                  try GoogleDriveChoiceLease.session(in:current,account:account,device:device) == session,
                   current.installed?[account.installation.uuidString]?.generation == package.generation
             else { throw Abort(.conflict) }
         }
@@ -64,6 +66,8 @@ extension OperationGateway {
                     try await store.update { current in
                         guard try googleDriveAccount(input,device:device,state:current) == account,
                               try current.connectionLease(account.id) == lease,
+                              try GoogleDriveChoiceLease.session(in:current,account:account,device:device) == session,
+                              current.installed?[account.installation.uuidString]?.generation == package.generation,
                               let area = input["area"]?.uuid else { throw Abort(.conflict) }
                         let key = try GoogleDriveChoiceLease.key(in:current,account:account,device:device,area:area,id:chosen)
                         let choice = GoogleDriveChoiceLease(connection:account.id,fingerprint:key,

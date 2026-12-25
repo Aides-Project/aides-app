@@ -30,8 +30,11 @@ enum DriveMCPCommand: Sendable {
 
     func arguments(for route: ServiceRoute) throws -> CJ {
         let denied = ComponentAdapterError.denied
-        guard route.profile == "googledriveagent", route.action == "read",
-              route.scopes.isSuperset(of: ["drive.agent", "drive.list", "drive.local"]) else { throw denied }
+        let purpose = GoogleDrivePurpose.agent
+        guard route.profile == purpose.rawValue, route.origin == purpose.origin,
+              case .specialized = route.endpoint, route.methods == ["oauth"], route.callers == ["agent"],
+              route.action == "read", purpose.permits(route.scopes), route.optionalScopes.isEmpty,
+              route.operation != "extract" || route.scopes.contains("drive.read") else { throw denied }
         switch self {
         case .search(let keyword, let token):
             guard route.operation == "find" else { throw denied }
@@ -45,7 +48,7 @@ enum DriveMCPCommand: Sendable {
             guard ["details","extract"].contains(route.operation) else { throw denied }
             return .object(["fileId": .string(file.id), "excludeContentSnippets": .bool(true)])
         case .read(let file):
-            guard route.operation == "extract", route.scopes.contains("drive.read"), file.readable else { throw denied }
+            guard route.operation == "extract", file.readable else { throw denied }
             return .object(["fileId": .string(file.id), "includeComments": .bool(false)])
         }
     }

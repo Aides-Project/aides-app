@@ -4,7 +4,7 @@ import Foundation
 enum AccountHost {
     static func status(_ secret: HostAccountSecret?) -> String {
         guard let secret else { return "unavailable" }
-        return secret.refreshPending == true || (secret.expired && secret.refresh == nil) ? "expired" : "connected"
+        return secret.refreshExpired || secret.refreshPending == true || (secret.expired && secret.refresh == nil) ? "expired" : "connected"
     }
 
     static func execute(_ request: HostRequest) async throws -> CJ {
@@ -134,6 +134,17 @@ extension ServerState {
             _ = try connectionEpoch(id)
         } else {
             try requireActiveConnection(id)
+        }
+        if row["generation"] != nil, row["origin"] == .string(GitHubAppOAuth.origin) {
+            let account = try HostAccount.decode(row)
+            let route = try GitHubOperation(operation)
+            try account.validateOwner(in:self)
+            try account.validateAuthorization(in:self)
+            guard account.id == id, !account.expired, GitHubAppOAuth.validSubject(account.subject),
+                  GitHubAppOAuth.appID != nil, route.permits(account.scopes),
+                  definition["connections"]?.list.first?["origin"] == .string(account.origin)
+            else { throw ComponentAdapterError.denied }
+            return
         }
         guard let declaration = operation["connection"] else { return }
         let host = operation["execution"]?["adapter"] == .string("host")

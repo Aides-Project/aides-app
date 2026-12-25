@@ -50,6 +50,7 @@ struct ComponentRenderer: View {
     var clearReceipt: (() -> Void)?
     var scroll: ScrollViewProxy?
     var git: GitPage?
+    var github: GitHubPulls?
     var completedAppleWrite: String?
     var templates: IWorkTemplateControls?
     var mailReplyMenu: MailReplyMenu?
@@ -187,7 +188,8 @@ struct ComponentRenderer: View {
     }
 
     private func control(_ node: ComponentJSON, row: ComponentJSON, inForm: Bool) -> AnyView {
-        guard driveActions?.shows(node,page:page,row:row,data:data,fields:state) != false else { return AnyView(EmptyView()) }
+        guard github?.shows(node) != false,
+              driveActions?.shows(node,page:page,row:row,data:data,fields:state) != false else { return AnyView(EmptyView()) }
         let title = page.localize(node.text("title"))
         if ["plot","formula"].contains(node.text("type")) {
             guard row == .null || node["source"] != nil || row == submittedRow else { return AnyView(EmptyView()) }
@@ -391,11 +393,12 @@ struct ComponentRenderer: View {
             } ?? false
             let review = page.action(action).map { !ComponentActionForm.ready($0,result:nil) } ?? false
             let previousRow = submittedRow ?? (action == "send" ? stagedMailRow : nil)
+            let repeatable = incoming != nil || (github?.canInspect == true && action == "inspect")
             return AnyView(Button(title) { submit(action,row:row) }
                 .buttonStyle(.desktopFlat)
                 .disabled(!ready || !valid(action) || (review && previousRow != row) ||
                           (row == .null && action == completedAppleWrite) ||
-                          (incoming == nil && row != .null && result != nil && resultAction == action && submittedRow == row))
+                          (!repeatable && row != .null && result != nil && resultAction == action && submittedRow == row))
                 .accessibilityIdentifier("component-action-"+action))
         case "navigation":
             return AnyView(Button { navigate(node.text("target")) } label: {
@@ -424,6 +427,9 @@ struct ComponentRenderer: View {
             return AnyView(PresentationBars(title:title,rows:rows,columns:columns))
         case "result":
             guard let result, resultAction == action, row == .null || row == submittedRow else { return AnyView(EmptyView()) }
+            if github?.independent == true, action == "inspect" {
+                return AnyView(GitHubInspectionResult(result:result,copy:page.copy))
+            }
             if let templates, action == "templates" {
                 return AnyView(IWorkTemplateRows(title: title, controls: templates))
             }

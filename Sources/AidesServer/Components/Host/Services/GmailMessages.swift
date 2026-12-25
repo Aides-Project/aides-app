@@ -115,7 +115,8 @@ extension GmailMail {
                 var args = [URLQueryItem(name:"startHistoryId",value:start),.init(name:"maxResults",value:"100"),
                             .init(name:"fields",value:"history(id,messages(id)),nextPageToken,historyId")]
                 if let next { args.append(.init(name:"pageToken",value:next)) }
-                let response = try await session.send(.get,path:["history"],query:args,limit:256 << 10)
+                try await GmailBackoff.shared.check(account.generation)
+                let response = try await checked(session.send(.get,path:["history"],query:args,limit:256 << 10))
                 if response.status == 404 {
                     baseline = nil
                     changed.removeAll()

@@ -120,11 +120,11 @@ struct ChatContextPicker: View {
                             if let source = workspace.state.chats.first(where: { $0.id == fromChat }) {
                                 Picker(L10n.text("Message"), selection: $selection.reference) {
                                     Text(L10n.text("None")).tag(UUID?.none)
-                                    ForEach(source.messages.filter { $0.role != .system }) {
+                                    ForEach(source.messages.filter { $0.role != .system && $0.privateReplyExpiry == nil }) {
                                         Text(String($0.text.prefix(60))).tag(Optional($0.id))
                                     }
                                 }.desktopSelectionControl()
-                                if let message = source.messages.first(where: { $0.id == selection.reference }) {
+                                if let message = source.messages.first(where: { $0.id == selection.reference && $0.privateReplyExpiry == nil }) {
                                     Text(message.text).desktopContentFont().textSelection(.enabled)
                                     Text(L10n.text("The reply will be saved in the current chat. Access is limited to this turn."))
                                         .foregroundStyle(.secondary)

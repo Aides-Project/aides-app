@@ -70,7 +70,7 @@ extension ServiceTransport {
         guard (0...Self.maximum).contains(limit), (body?.count ?? 0) <= Self.maximum else {
             throw ServiceTransportError.limit
         }
-        guard (endpoint.host == "drivemcp.googleapis.com") == (drivePermit != nil)
+        guard ["drivemcp.googleapis.com", "gmailmcp.googleapis.com"].contains(endpoint.host) == (drivePermit != nil)
         else { throw ServiceTransportError.request }
         let checked = try endpoint.validate(url.absoluteString)
         let path = checked.path(percentEncoded: true)
@@ -93,7 +93,9 @@ extension ServiceTransport {
                 try await beforeWrite?()
                 try Task.checkCancellation()
                 try await Self.writeRequest(head, body: body) { try await output.write(contentsOf: $0) }
-                return try await Self.receive(input, options: method == "OPTIONS", limit: min(limit, grant?.bytes ?? limit))
+                return try await Self.receive(input, options: method == "OPTIONS",
+                                              github: endpoint.authority == "api.github.com" && !endpoint.privateNetwork,
+                                              limit: min(limit, grant?.bytes ?? limit))
             }
         } catch let error as ComponentAdapterError { throw error }
         catch let error as ServiceTransportError { throw error }
@@ -135,30 +137,33 @@ extension ServiceTransport {
             "range", "content-range", "prefer", "consistencylevel", "notion-version", "depth", "destination",
             "overwrite", "mcp-protocol-version", "mcp-session-id", "idempotency-key"
         ]
-        // Drive MCP is never a generic HTTP resource. Limit both the exact
+        // Workspace MCP is never a generic HTTP resource. Limit both the exact
         // endpoint and mirrored headers, even for callers outside the adapter.
         let drive = endpoint.host == "drivemcp.googleapis.com"
-        if drive {
-            guard url.absoluteString == "https://drivemcp.googleapis.com/mcp/v1",
+        if drive || endpoint.host == "gmailmcp.googleapis.com" {
+            let tools: Set<String> = drive
+                ? ["search_files", "get_file_metadata", "read_file_content"]
+                : GmailAgentReview.tools
+            guard url.absoluteString == "https://" + endpoint.host + "/mcp/v1",
                   method == "POST", !endpoint.privateNetwork,
                   headers["MCP-Protocol-Version"] == "2026-07-28",
                   let rpc = headers["Mcp-Method"], ["server/discover","tools/list","tools/call"].contains(rpc),
-                  rpc == "tools/call" ? ["search_files","get_file_metadata","read_file_content"].contains(headers["Mcp-Name"] ?? "")
+                  rpc == "tools/call" ? tools.contains(headers["Mcp-Name"] ?? "")
                                       : headers["Mcp-Name"] == nil else { throw ServiceTransportError.request }
-        }
-        if method == "POST", !endpoint.privateNetwork,
-           (drive || url.absoluteString == "https://gmailmcp.googleapis.com/mcp/v1"),
-           headers["MCP-Protocol-Version"] == "2026-07-28",
-           let rpc = headers["Mcp-Method"], ["server/discover", "tools/list", "tools/call"].contains(rpc) {
             allowed.insert("mcp-method")
             if rpc == "tools/call" { allowed.insert("mcp-name") }
         }
         guard methods.contains(method), size == nil || !["GET", "HEAD"].contains(method),
               headers.values.reduce(0, { $0 + $1.utf8.count }) <= 32_768 else { throw ServiceTransportError.request }
         var fields: HTTPHeaders = ["Host": endpoint.authority, "Accept-Encoding": "identity", "Connection": "close"]
-        // GitHub requires a product name for its authenticated user endpoint.
-        // Do not accept identity headers from the caller.
-        if method == "GET", url.absoluteString == "https://api.github.com/user" {
+        // Pin product and version at the transport boundary. OAuth token
+        // endpoints are not REST endpoints and do not take an API version.
+        if endpoint.authority == "api.github.com", !endpoint.privateNetwork {
+            fields.add(name: "User-Agent", value: "Aides")
+            fields.add(name: "X-GitHub-Api-Version", value: "2026-03-10")
+        } else if method == "POST", !endpoint.privateNetwork,
+                  ["https://github.com/login/device/code", "https://github.com/login/oauth/access_token"]
+                    .contains(url.absoluteString) {
             fields.add(name: "User-Agent", value: "Aides")
         }
         for (name, value) in headers {
@@ -175,7 +180,7 @@ extension ServiceTransport {
     }
 
     private static func receive(_ input: NIOAsyncChannelInboundStream<HTTPClientResponsePart>,
-                                options: Bool, limit: Int) async throws -> ServiceResponse {
+                                options: Bool, github: Bool, limit: Int) async throws -> ServiceResponse {
         var status: Int?
         var fields = [String: String]()
         var bytes = Data()
@@ -190,7 +195,8 @@ extension ServiceTransport {
                     if options && key == "allow" {
                         fields[key] = [fields[key], value].compactMap { $0 }.joined(separator: ",")
                     } else if ["location", "etag", "retry-after", "content-encoding", "content-length", "content-range",
-                        "transfer-encoding", "content-type", "mcp-session-id"].contains(key) {
+                        "transfer-encoding", "content-type", "mcp-session-id"].contains(key) ||
+                        (github && key == "x-ratelimit-remaining") {
                         guard fields.updateValue(value, forKey: key) == nil else { throw ServiceTransportError.response }
                     }
                 }

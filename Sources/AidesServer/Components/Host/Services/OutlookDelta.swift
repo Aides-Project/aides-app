@@ -47,7 +47,7 @@ extension OutlookMail {
                     .init(name:"$select",value:"id,parentFolderId,isRead")],headers:Self.prefer)
             }
             if response.status == 410 || (response.status == 404 &&
-                (try? JSONDecoder().decode(CJ.self,from:response.body))?["error"]?["code"] == .string("SyncStateNotFound")) {
+                (try? ComponentJSONDocument.decode(response.body,path:"sync"))?["error"]?["code"] == .string("SyncStateNotFound")) {
                 guard !restarting, link != nil else { throw ComponentAdapterError.conflict }
                 restarting = true
                 continuing = false

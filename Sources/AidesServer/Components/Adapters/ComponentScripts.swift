@@ -46,7 +46,7 @@ extension ComponentAdapterHost {
         return try await withThrowingTaskGroup(of: ComponentJSON.self) { jobs in
             jobs.addTask {
                 try await withTaskCancellationHandler {
-                    try await serviceScript(child, allowed:allowed)
+                    try await serviceScript(child, allowed:allowed, until:until)
                 } onCancel: { child.finish() }
             }
             jobs.addTask {
@@ -63,7 +63,27 @@ extension ComponentAdapterHost {
         }
     }
 
-    private func serviceScript(_ child: ComponentProcess, allowed: Set<String>) async throws -> ComponentJSON {
+    // Leave time for the sibling read and final rendering within the same
+    // eight-second broker deadline. No retries or extra calls are granted.
+    private func inspectionRead(_ id: String, _ arguments: CJ, until: ContinuousClock.Instant) async throws -> CJ {
+        let remaining = ContinuousClock.now.duration(to:until) - .milliseconds(500)
+        guard remaining > .zero else { throw GitHubReadFailure.unavailable }
+        return try await withThrowingTaskGroup(of:CJ.self) { group in
+            group.addTask { try await read(id,arguments) }
+            group.addTask {
+                try await Task.sleep(for:min(remaining,.seconds(3)))
+                throw GitHubReadFailure.unavailable
+            }
+            defer { group.cancelAll() }
+            // Across eight reads leave room in the four MiB pipe budget for
+            // the final one MiB frame, the script and the bounded requests.
+            guard let result = try await group.next(),
+                  try JSONEncoder().encode(result).count <= 352 << 10 else { throw GitHubReadFailure.failed }
+            return result
+        }
+    }
+
+    private func serviceScript(_ child: ComponentProcess, allowed: Set<String>, until: ContinuousClock.Instant) async throws -> ComponentJSON {
         for index in 0...8 {
             let line = try await child.receive(line: true)
             guard let kind = line.first, let body = try? JSONDecoder().decode(ComponentJSON.self, from: line.dropFirst())
@@ -76,9 +96,16 @@ extension ComponentAdapterHost {
                 guard index < 8, let id = body["id"]?.stringValue, allowed.contains(id),
                       let arguments = body["input"], arguments.objectValue != nil else { throw ComponentAdapterError.denied }
                 try await recheck(body)
-                let response = try await read(id, arguments)
-                try await recheck(body)
-                try await child.write(response)
+                do {
+                    let response: CJ
+                    if githubInspection { response = try await inspectionRead(id,arguments,until:until) }
+                    else { response = try await read(id,arguments) }
+                    try await recheck(body)
+                    try await child.write(response)
+                } catch let failure as GitHubReadFailure where githubInspection {
+                    try await recheck(body)
+                    try await child.writeBytes(Data(("!" + failure.rawValue + "\n").utf8))
+                }
             default: throw ComponentAdapterError.invalid
             }
         }

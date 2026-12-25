@@ -26,23 +26,42 @@ enum GmailService: ServiceAdapter {
     // writer, storage, model action, or outbound bridge. Only list-style
     // data sources are eligible for automatic loading on a human's page.
     static func allows(_ op: CJ, account: CJ, automatic: Bool) -> Bool {
-        guard account["declaration"] == .string("gmail"), account["origin"] == .string(GmailOAuth.origin),
+        guard account["entry"] == .string("gmail"), op["availability"] == .array([.string("view")]),
+              account["declaration"] == .string("gmail"), account["origin"] == .string(GmailOAuth.origin),
               account["method"] == .string("oauth"), let execution = op["execution"],
               execution["adapter"] == .string("host"), let id = op["id"]?.stringValue else { return false }
         if execution["capability"] == .string("file") {
-            return op["connection"] == nil && op["resources"]?.strings == ["attachments"]
+            return account["permissions"]?.strings.contains("mail.attachment") == true
+                && op["connection"] == nil && op["resources"]?.strings == ["attachments"]
                 && ((id == "filelist" && execution["action"] == .string("list")) ||
                     (id == "fileinspect" && execution["action"] == .string("read") && !automatic))
         }
         guard op["connection"] == .string("gmail") else { return false }
         if execution["capability"] == .string("account") { return id == "status" && execution["action"] == .string("status") }
         guard execution["capability"] == .string("service"),
-              execution["profile"]?["id"] == .string("gmail") else { return false }
+              execution["profile"]?["id"] == .string("gmail"),
+              (routes + GmailAttachmentService.routes).contains(where:{
+                  $0.operation == id && execution["action"] == .string($0.action)
+              }) else { return false }
         return !automatic || ["folders","inbox","localdrafts","identities"].contains(id)
     }
 
     static func execute(_ session: ServiceSession) async throws -> CJ {
         let mail = try GmailMail(session)
+        do {
+            if !["localdraft","localopen","localdrafts","attach"].contains(session.route.operation) {
+                try await GmailBackoff.shared.check(mail.account.generation)
+            }
+            return try await execute(mail)
+        } catch let issue as GmailRefusal {
+            return try issue.result(session)
+        } catch let error as ServiceTransportError where error == .connection || error == .timeout {
+            return try GmailRefusal.unavailable.result(session)
+        }
+    }
+
+    private static func execute(_ mail: GmailMail) async throws -> CJ {
+        let session = mail.session
         if composeRoutes.contains(where:{ $0.operation == session.route.operation }) {
             return try await mail.composeAction()
         }
@@ -77,6 +96,9 @@ struct GmailMail: Sendable {
         guard account.declaration == "gmail", account.entry == "gmail", account.origin == GmailOAuth.origin,
               account.method == "oauth", account.scopes.isSubset(of:GmailOAuth.permissions),
               request.profile == "gmail", request.caller == "view", request.mailBasis == nil,
+              request.binding.entry == account.entry, request.binding.component == account.installation.uuidString,
+              request.operation["availability"] == .array([.string("view")]),
+              request.operation["connection"] == .string("gmail"), request.modelGateway == nil,
               request.localModel == nil, request.conditional == nil else { throw ComponentAdapterError.denied }
         scope = try MailStorage.scope(session)
         let info = try JSONEncoder().encode(["Gmail REST view v1",scope,request.device.uuidString])
@@ -124,7 +146,8 @@ struct GmailMail: Sendable {
     }
 
     func get(_ path: [String], _ query: [URLQueryItem] = [], limit: Int = 2 << 20) async throws -> CJ {
-        let response = try await session.send(.get,path:path,query:query,limit:limit)
+        try await GmailBackoff.shared.check(account.generation)
+        let response = try await checked(session.send(.get,path:path,query:query,limit:limit))
         if response.status == 404 { throw ComponentAdapterError.conflict }
         return try GmailOAuth.json(response)
     }

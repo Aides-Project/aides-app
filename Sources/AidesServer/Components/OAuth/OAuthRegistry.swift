@@ -6,13 +6,15 @@ extension OAuthProvider {
     /// adapters. A signed standard profile cannot override their identity.
     // Test-scoped registrations must not become process-wide defaults.
     static var installed: [OAuthProvider] { builtins + [
+        try? GitHubAppOAuth.profile(),
+        try? GmailAgentOAuth.profile(GmailAgentReview.installed),
         try? GoogleDriveOAuth.profile(GoogleDriveOAuth.reviewed),
+        VercelService.installed,
         try? GoogleDriveAgentOAuth.profile(GoogleDriveAgentReview.installed)
     ].compactMap { $0 } }
 
     private static let builtins: [OAuthProvider] = [
         try? CloudflareOAuth.profile(CloudflareOAuth.reviewed), try? FastmailOAuth.profile(),
-        try? GmailAgentOAuth.profile(GmailAgentReview.installed),
         try? OneDriveOAuth.profile(OneDriveOAuth.reviewed),
         try? OutlookOAuth.profile(OutlookOAuth.reviewed), GmailOAuth.installed
     ].compactMap { $0 }
@@ -43,7 +45,12 @@ extension OAuthProvider {
 
     func requireCurrent(for account: HostAccount, in state: ServerState) throws {
         try account.validateOwner(in:state)
-        if id == "cloudflare" || GoogleDrivePurpose(rawValue:id) != nil {
+        if id == "cloudflare" || GoogleDrivePurpose(rawValue:id) != nil || id == "gmail" || id == "gmailagent" || id == "vercel" {
+            try account.validateAuthorization(in:state)
+        }
+        if let github {
+            guard try GitHubAppOAuth.Client(GitHubAppOAuth.reviewed).digest == github.digest
+            else { throw ComponentAdapterError.unavailable }
             try account.validateAuthorization(in:state)
         }
         if standard != nil {

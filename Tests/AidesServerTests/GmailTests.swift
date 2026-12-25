@@ -62,20 +62,36 @@ struct GmailTests {
         #expect(try GmailOAuth.requested(["mail.list"]) == ["openid",root+"gmail.readonly"])
         #expect(try GmailOAuth.requested(["mail.folderDelete"]) == ["openid",root+"gmail.labels"])
         #expect(try GmailOAuth.requested(GmailOAuth.permissions) == ["openid",root+"userinfo.email",root+"gmail.modify"])
+        let read = try GmailOAuth.profile(Self.client,ceiling:["openid",root+"gmail.readonly"])
+        #expect(read.scopes == ["mail.list","mail.body","mail.attachment"])
+        let compose = try GmailOAuth.profile(Self.client,ceiling:["openid",root+"userinfo.email",root+"gmail.compose"])
+        #expect(compose.scopes == ["mail.draft","mail.send"])
+        #expect(throws:ComponentAdapterError.unavailable) {
+            try GmailOAuth.profile(Self.client,ceiling:["openid",root+"gmail.compose"])
+        }
+        #expect(throws:ComponentAdapterError.unavailable) {
+            try GmailOAuth.profile(Self.client,ceiling:["openid",root+"gmail.messages.readonly"])
+        }
         for key in ["mail.agent","mail.cloud","mail.local","mail.sync"] {
             #expect(throws:ComponentAdapterError.denied) { try GmailOAuth.requested(["mail.list",key]) }
         }
     }
 
     @Test func mixedUseIsDenied() {
-        let account = CJ.object(["declaration":.string("gmail"),"method":.string("oauth"),"origin":.string(GmailOAuth.origin)])
-        func allowed(_ capability: String, _ id: String, _ profile: String = "gmail", automatic: Bool = false) -> Bool {
-            let execution: CJ = .object(["adapter":.string("host"),"capability":.string(capability),
+        let account = CJ.object(["entry":.string("gmail"),"declaration":.string("gmail"),"method":.string("oauth"),"origin":.string(GmailOAuth.origin)])
+        func allowed(_ capability: String, _ id: String, _ profile: String = "gmail", automatic: Bool = false, callers:[String] = ["view"]) -> Bool {
+            let execution: CJ = .object(["action":.string("read"),"adapter":.string("host"),"capability":.string(capability),
                                           "profile":.object(["id":.string(profile)])])
-            let op: CJ = .object(["connection":.string("gmail"),"id":.string(id),"execution":execution])
+            let op: CJ = .object(["connection":.string("gmail"),"id":.string(id),"execution":execution,
+                                   "availability":.array(callers.map(CJ.string))])
             return GmailService.allows(op,account:account,automatic:automatic)
         }
         #expect(allowed("service","inbox",automatic:true))
+        for caller in ["agent","widget","script","automation"] {
+            #expect(!allowed("service","inbox",callers:[caller]))
+            #expect(!allowed("service","inbox",callers:["view",caller]))
+        }
+        #expect(!allowed("service","refresh"))
         #expect(!allowed("service","history",automatic:true))
         #expect(!allowed("service","compose",automatic:true))
         #expect(!allowed("service","find","gmailagent"))
@@ -105,7 +121,14 @@ struct GmailTests {
             let refreshed = try await provider.exchange(.refresh(try #require(grant.refresh)),account:account,
                                                        registration:registration,transport:peer.transport)
             #expect(refreshed.refresh == "initial")
-            #expect(await provider.withdraw(refreshed,for:account,transport:peer.transport) == "accepted")
+            #expect(await GmailOAuth.withdrawRetired(refreshed,for:account,transport:peer.transport) == "accepted")
+            var wrong = registration
+            wrong.verifiedSubject = "not-this-account"
+            let other = try HostAccountSecret(access:grant.access,refresh:grant.refresh,oauth:wrong)
+            #expect(await GmailOAuth.withdrawRetired(other,for:account,transport:peer.transport) == "unconfirmed")
+            let altered = OAuthRegistration(client:registration.client,profile:"wrong",standard:nil)
+            let forged = try HostAccountSecret(access:grant.access,refresh:grant.refresh,oauth:altered)
+            #expect(await GmailOAuth.withdrawRetired(forged,for:account,transport:peer.transport) == "unconfirmed")
             for scenario in ["denied","extra","account"] {
                 try peer.scenario(scenario)
                 await #expect(throws:ComponentAdapterError.denied) {
@@ -210,7 +233,13 @@ struct GmailTests {
             state.devices?.profiles = [profile]
             state.app.areas.append(area)
             try registry.install(archive,state:&state)
-            let id = try #require(state.installed?.values.first?.installation)
+            var package = try #require(state.installed?.values.first)
+            let id = try #require(package.installation)
+            #expect(!GmailOAuth.trusted(package,installation:id))
+            GmailInstallation.markFixtureTrusted(&package)
+            #expect(GmailOAuth.trusted(package,installation:id))
+            #expect(!GmailOAuth.trusted(package,installation:UUID()))
+            state.installed?[package.storageKey] = package
             state.components.areaMembers = [area.id:[id.uuidString]]
             return id
         }
@@ -219,8 +248,13 @@ struct GmailTests {
         let workspace = try #require(initial.workspaceID)
         let names = routes.map(\.operation) + (compose ? ["filelist","fileinspect"] : [])
         let permissions = Set(routes.flatMap(\.scopes))
+        if !compose && !incoming {
+            try await pairedSignIn(service,gateway:gateway,device:remote.id,owner:owner.id,
+                                  installation:installation,workspace:workspace,peer:peer)
+            try peer.scenario("workspace")
+        }
         let start = try await gateway.manage(.object(["action":.string("oauthBegin"),
-            "workspaceID":.id(workspace), "revision":.int(initial.contextRevision ?? 0),
+            "workspaceID":.id(workspace), "revision":.int(await service.store.snapshot().contextRevision ?? 0),
             "hostCapabilities":HostCapability.advertisement,"installation":.id(installation),
             "entry":.string("gmail"),"origin":.string(GmailOAuth.origin),
             "declaration":.string("gmail"),"name":.string("Work"),"method":.string("oauth"),
@@ -358,6 +392,16 @@ struct GmailTests {
         await #expect(throws:ComponentAdapterError.conflict) { try await approve("folderdelete",pin(boxes[0])) }
         #expect(try await approve("folderdelete",pin(renamed))["status"] == .string("verified"))
 
+        try peer.scenario("forbidden")
+        let refused = try #require(try await call("folders")["data"])
+        #expect(refused == .object(["status":.string("restricted"),"items":.array([])]))
+        try peer.scenario("rate")
+        let limited = try #require(try await call("folders")["data"])
+        #expect(limited["status"] == .string("rateLimited") && limited["retryAfter"] == .int(60))
+        let recorded = try Data(contentsOf:peer.root.appending(path:"calls"))
+        try peer.scenario("normal")
+        #expect(try await call("inbox")["data"]?["status"] == .string("rateLimited"))
+        #expect(try Data(contentsOf:peer.root.appending(path:"calls")) == recorded)
         let pending = UUID()
         let last = current.merging(["change":CJ.string("star")]) { $1 }
         #expect(try await call("change",last,key:pending)["status"] == .string("waiting"))
@@ -377,7 +421,7 @@ struct GmailTests {
 
     private func fixture(_ routes: [ServiceRoute], compose: Bool) throws -> LocalImport {
         let manifest = #"""
-        {"id":"demo","name":"Demo","schemaVersion":1,"minAidesVersion":"0.8.0","version":"1.0.0",
+        {"id":"email","name":"Demo","schemaVersion":1,"minAidesVersion":"0.8.0","version":"1.0.0",
          "connectors":[{"id":"gmail","name":"Source","entry":"connector/source.json"}],
          "views":[{"id":"gmail","name":"Panel","entry":"views/panel.json","requires":["connector:gmail"]}]}
         """#
@@ -417,8 +461,9 @@ struct GmailTests {
         {"title":"Panel","dataSources":[\#(sources.joined(separator:","))],"actions":[\#(actions.joined(separator:","))],
          "layout":[{"type":"text","text":"Mail"}]}
         """#
-        return LocalImport(source:"test",files:["component.json":Data(manifest.utf8),
-            "connector/source.json":Data(body.utf8),"views/panel.json":Data(view.utf8)])
+        let files = ["component.json":Data(manifest.utf8),"connector/source.json":Data(body.utf8),
+                     "views/panel.json":Data(view.utf8)]
+        return LocalImport(source:try TaskBasis.fingerprint(files),files:files)
     }
 }
 #endif

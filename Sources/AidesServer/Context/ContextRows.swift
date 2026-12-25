@@ -55,6 +55,9 @@ extension ServerState: WorkspaceRows {
     }
     func workspaceSnapshot() throws -> Data {
         var snapshot = self
+        for (id,row) in components.receipts where row["mail"] == .bool(true) {
+            snapshot.components.receipts[id] = MailTurn.durableReceipt(row.objectValue ?? [:])
+        }
         if workspaceID != nil, let split = try $installed.split() {
             snapshot.installed = nil
             snapshot.externalCatalog = split.digest

@@ -131,6 +131,12 @@ extension OAuthCoordinator {
         let outcome: String
         if GoogleDrivePurpose(rawValue:account.entry) != nil {
             outcome = await GoogleDriveOAuth.withdrawRetired(prior,for:account,transport:transport)
+        } else if account.entry == "cloudflare" {
+            outcome = await CloudflareOAuth.withdrawRetired(prior,for:account,transport:transport)
+        } else if account.entry == "gmail" {
+            outcome = await GmailOAuth.withdrawRetired(prior,for:account,transport:transport)
+        } else if account.entry == "gmailagent" {
+            outcome = await GmailAgentOAuth.withdrawRetired(prior,for:account,transport:transport)
         } else {
             guard let provider = profile(for:account, in:await store.snapshot()),
                   provider.accepts(prior, for:account) else { return "unconfirmed" }

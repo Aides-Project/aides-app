@@ -108,6 +108,9 @@ jobs:
         env:
           PRODUCTS_DIR: ${{ steps.build.outputs.products }}
           RELEASE_BUILD: ${{ steps.plan.outputs.build }}
+          AIDES_ENABLE_MUSICKIT: ${{ vars.AIDES_ENABLE_MUSICKIT || '0' }}
+          AIDES_ENABLE_WEATHERKIT: ${{ vars.AIDES_ENABLE_WEATHERKIT || '0' }}
+          AIDES_WEATHERKIT_PROFILE_BASE64: ${{ vars.AIDES_ENABLE_WEATHERKIT == '1' && secrets.AIDES_WEATHERKIT_PROFILE_BASE64 || '' }}
           AIDES_DEVELOPER_ID_P12: ${{ secrets.AIDES_DEVELOPER_ID_P12 }}
           AIDES_DEVELOPER_ID_PASSWORD: ${{ secrets.AIDES_DEVELOPER_ID_PASSWORD }}
           AIDES_CODESIGN_IDENTITY: ${{ vars.AIDES_CODESIGN_IDENTITY }}
