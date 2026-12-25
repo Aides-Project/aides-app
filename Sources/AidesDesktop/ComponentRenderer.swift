@@ -59,6 +59,7 @@ struct ComponentRenderer: View {
     var driveLabels: DriveSourceLabels?
     var webDAVOperations: Set<String> = []
     var cloudflareOperations: Set<String>?
+    var vercelOperations: Set<String>?
     var stagedMailRow: ComponentJSON?
     var locationContext: PageLocationContext?
     var openMeteo: OpenMeteoAttribution?
@@ -378,6 +379,7 @@ struct ComponentRenderer: View {
                !storage.canPreviewWebDAV(row,listing:data["browse"],fields:state) { return AnyView(EmptyView()) }
             if let entry = page.action(action),
                 cloudflareOperations?.contains(entry.text("operation")) == false ||
+                vercelOperations?.contains(entry.text("operation")) == false ||
                 templates?.permits(action) == false ||
                 inbox?.operations.contains(entry.text("operation")) == false || git?.allows(entry) == false {
                 return AnyView(Label(title,systemImage:"lock").foregroundStyle(.secondary)

@@ -169,6 +169,25 @@ extension VercelAccessTests {
         #expect(draft.vercelTarget == nil && !draft.value.flag("eligible"))
     }
 
+    @Test func interactivePageShowsOnlyBoundReads() async {
+        let area = UUID()
+        let source = binding.updating("id",.string("grant")).updating("area",.string(area.uuidString))
+            .updating("enabled",.bool(true)).updating("version",.number(2))
+        let page = ComponentJSON.object(["id":.string("panel"),"entry":.string("panel"),"kind":.string("view"),
+            "installation":.string(installation),"area":.string(area.uuidString),"connector":.string("grant"),
+            "enabled":.bool(true),"connectorVersion":.number(2)])
+        let widget = page.updating("kind",.string("widget"))
+        let stale = page.updating("connectorVersion",.number(1))
+        let catalog = ComponentJSON.object(["revision":.number(1),"installations":.array([item]),
+            "bindings":.array([source,page,widget,stale]),"connections":.array([account])])
+        let client = ComponentClient(area:area) { _ in catalog }
+        await client.refresh(force:true)
+        #expect(client.vercelOperations(page) == ["project"])
+        #expect(client.vercelOperations(stale) == [])
+        #expect(client.vercelOperations(widget) == [])
+        #expect(client.vercelOperations(page.updating("installation",.string("other"))) == nil)
+    }
+
     @Test func pairedDiscoveryFailsClosedWithoutServiceApproval() async throws {
         let workspace = ComponentJSON.string(UUID().uuidString)
         var actions = [String]()

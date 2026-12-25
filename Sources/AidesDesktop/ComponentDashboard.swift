@@ -556,6 +556,7 @@ struct ComponentPanel: View {
                                   driveActions:driveActions, storage:storage, driveLabels:client.driveWidgetLabels(binding),
                                   webDAVOperations:client.webDAVOperations(binding),
                                   cloudflareOperations:client.cloudflareOperations(binding),
+                                  vercelOperations:client.vercelOperations(binding),
                                   stagedMailRow:ComponentMailProfile(rawValue:binding.text("entry"))?.sending == true
                                     ? form.stagedMailRow(page) : nil, locationContext:locationContext, openMeteo:credit)
                     .disabled(busy || waiting != nil || uncertain)
@@ -1386,6 +1387,7 @@ struct ComponentPanel: View {
         guard !uncertain, !busy, waiting == nil, row != .null || completedAppleWrite != id,
               let action = page?.action(id),
               client.cloudflareOperations(binding)?.contains(action.text("operation")) != false,
+              client.vercelOperations(binding)?.contains(action.text("operation")) != false,
               (inbox ?? standaloneWriter)?.operations.contains(action.text("operation")) != false else { return }
         let fields = form.fields, epoch = client.epoch
         launch {

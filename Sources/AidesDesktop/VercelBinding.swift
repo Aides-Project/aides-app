@@ -145,3 +145,21 @@ struct VercelResourcePicker: View {
         }
     }
 }
+
+extension ComponentClient {
+    /// A page can declare more actions than its connector was granted.
+    /// The host rechecks the registration and selected resource on each read.
+    func vercelOperations(_ page: ComponentJSON) -> Set<String>? {
+        guard let item = installations.first(where:{ $0.fieldID == page.text("installation") }),
+              item["manifest"]?.fieldID == VercelAccess.entry else { return nil }
+        guard item.isOfficial, page.text("kind") == "view", page.flag("enabled"),
+              bindings.contains(page), !pagePresentation(page).needsReview,
+              let id = page["connector"]?.stringValue,
+              let connector = bindings.first(where:{ $0.fieldID == id }), !connector.flag("eligible"),
+              let account = availableAccounts.first(where:{ $0.fieldID == connector.text("connection") })
+        else { return [] }
+        let reads = VercelAccess.reads(item["connectors"]?[VercelAccess.entry])
+        let grant = VercelBinding(installation:item.fieldID,scopes:Set(account.strings("scopes")))
+        return grant.permitted(connector,account:account).intersection(connector.strings("operations")).intersection(reads)
+    }
+}
