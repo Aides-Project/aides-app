@@ -288,9 +288,12 @@ extension ServerState {
         b.eligible = raw["eligible"]?.boolValue ?? false
         // Enforce the interactive-only registration on writes from every
         // client. Older skill and widget bindings may still be disabled.
-        if b.enabled, package.manifest.id == "vercel" {
+        // Development archives have no catalog receipt and cannot acquire
+        // a Vercel OAuth account. They remain usable for isolated previews.
+        if b.enabled, package.manifest.id == "vercel", package.github != nil {
             guard VercelOAuth.trusted(package,installation:installation), VercelService.installed != nil,
-                  (kind == .connector && entry == "vercel" && raw["connection"]?.uuid != nil) ||
+                  (kind == .connector && entry == "vercel" &&
+                   raw["connection"]?.uuid.flatMap({ components.connections[$0]?["method"] }) == .string("oauth")) ||
                   (kind == .view && raw["connector"]?.uuid != nil) else { throw ComponentAdapterError.denied }
             b.manual = true
             b.eligible = false
