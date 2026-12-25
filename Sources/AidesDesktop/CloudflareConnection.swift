@@ -61,7 +61,8 @@ enum CloudflareConnection {
         let scopes = profile.strings("scopes")
         return profile.fieldID == entry && profile.text("origin") == origin && profile.text("declaration") == entry &&
             profile.text("callbackPath") == "/oauth/cloudflare" && profile.text("authorizationURL") == authorization &&
-            profile["verifiesIdentity"] == .bool(false) && !profile.flag("standard") && !profile.flag("deviceFlow") &&
+            profile["verifiesIdentity"] == .bool(false) && profile["issuer"] == nil &&
+            !profile.flag("standard") && !profile.flag("deviceFlow") &&
             profile.items("scopes").count == scopes.count && allows(scopes,method:"oauth") &&
             profile["externalScopes"] == .array(external(scopes).sorted().map(ComponentJSON.string))
     }
@@ -74,12 +75,20 @@ enum CloudflareConnection {
         let input = ComponentJSON.object(fields)
         let scopes = input.strings("scopes")
         let query = URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems ?? []
-        let request = query.filter { $0.name == "scope" }
+        // The loopback receiver independently pins the state, S256
+        // challenge and callback to the listener on this Mac.
+        let keys: Set<String> = ["client_id","response_type","scope","redirect_uri","state",
+                                 "code_challenge","code_challenge_method"]
+        guard query.count == keys.count, Set(query.map(\.name)) == keys else {
+            throw ComponentAccountAccess.Failure.invalidService
+        }
+        let request = Dictionary(uniqueKeysWithValues:query.map { ($0.name,$0.value ?? "") })
         guard let profile, validProfile(profile), response["externalScopes"] == profile["externalScopes"],
               input.text("entry") == entry, input.text("declaration") == entry, input.text("origin") == origin,
               validID(input.text("subject")), input.items("scopes").count == scopes.count,
               allows(scopes,method:"oauth"), Set(scopes).isSubset(of:profile.strings("scopes")),
-              request.count == 1, let value = request.first?.value,
+              let client = request["client_id"], validID(client), request["response_type"] == "code",
+              request["code_challenge_method"] == "S256", let value = request["scope"],
               value.components(separatedBy:" ").sorted() == external(scopes).sorted()
         else { throw ComponentAccountAccess.Failure.invalidService }
     }
