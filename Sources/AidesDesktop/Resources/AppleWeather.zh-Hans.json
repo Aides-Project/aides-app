@@ -6,5 +6,13 @@
   "Forecast time zone": "预报地点时区",
   "Choose a time zone": "选择时区",
   "Temperature unit": "温度单位",
-  "Use this location": "使用此地点"
+  "Use this location": "使用此地点",
+  "Choose a Mac with a WeatherKit-enabled build of Aides. Enter coordinates on that Mac. Forecasts send them to Apple without requesting Location Services. Aides never switches providers automatically.": "请选择装有支持 WeatherKit 的 Aides 的 Mac，并在该机输入坐标。查询预报时会将坐标发送给 Apple，无需申请定位权限。Aides 不会自动切换来源。",
+  "The selected Mac supports WeatherKit. Apple checks access when you request a forecast.": "所选 Mac 支持 WeatherKit。请求预报时，Apple 会核验服务使用资格。",
+  "To use Open-Meteo, add its location separately in Area settings.": "如需使用 Open-Meteo，请在领域设置中单独添加 Open-Meteo 地点。",
+  "Apple Weather is unavailable on the selected Mac. Check the signed build, service availability and connection.": "所选 Mac 无法使用 Apple 天气。请检查应用签名、服务状态和网络连接。",
+  "The selected Mac cannot access Apple Weather. Check WeatherKit access for this build and refresh devices in five minutes.": "所选 Mac 无权访问 Apple 天气。请核实此版本的 WeatherKit 使用资格，五分钟后刷新设备。",
+  "Apple Weather is busy or the local request limit was reached. Try again later.": "Apple 天气正在处理请求，或已达到本机请求上限。请稍后重试。",
+  "The workspace host sends this location and temperature unit to Open-Meteo. The free service is for noncommercial use only. Aides limits requests to 60 per minute and 360 per hour. Shared service limits may apply sooner.": "工作区主机会将此地点和温度单位发送给 Open-Meteo。免费服务仅限非商业用途。Aides 每分钟最多请求 60 次，每小时最多 360 次。共享服务配额可能提前用尽。",
+  "Open-Meteo terms": "Open-Meteo 使用条款"
 }

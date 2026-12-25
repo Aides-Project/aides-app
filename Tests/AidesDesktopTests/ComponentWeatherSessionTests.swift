@@ -173,6 +173,28 @@ struct WeatherSessionTests {
         #expect(catalog.requests.count == 2)
     }
 
+    @Test func denialAndThrottlingDoNotTriggerAnotherReadOrExposeAProjection() async throws {
+        let catalog = Catalog()
+        let client = await catalog.client()
+        for kind in ["view", "widget"] {
+            let binding = try #require(client.pages(kind).first)
+            let session = try #require(WeatherSession(client: client, binding: binding, restart: UUID()))
+            for failure in [AppleFailure.unauthorized, .unavailable, .busy] {
+                catalog.output = .object(["status": .string("denied"), "appleFailure": .string(failure.rawValue),
+                                          "data": try WeatherFixture.report().value(cached: true)])
+                let before = catalog.requests.count
+                do {
+                    _ = try await session.read(client: client, current: { true }, now: { WeatherFixture.now })
+                    Issue.record("Denied result was displayed")
+                } catch let ServerError.response(_, message) {
+                    #expect(message == WeatherSetup.message(failure))
+                }
+                #expect(catalog.requests.count == before + 1)
+                #expect(catalog.requests.last?["binding"] == binding["id"])
+            }
+        }
+    }
+
     @Test func malformedAndReplacedGrantsNeverFallThroughToGenericControls() async throws {
         let catalog = Catalog()
         for index in 0...3 {

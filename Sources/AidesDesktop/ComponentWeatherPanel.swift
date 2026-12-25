@@ -66,6 +66,8 @@ struct ComponentWeatherPanel: View {
             if !eligible {
                 Text(L10n.text("Apple Weather is unavailable in this build of Aides."))
                     .accessibilityIdentifier("weather-unavailable")
+                Text(verbatim: WeatherSetup.separateSource)
+                    .desktopUIFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else if !online {
                 Text(L10n.text("Offline"))
             } else if let active {
