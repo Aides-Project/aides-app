@@ -124,7 +124,7 @@ struct OAuthProvider: Sendable {
         return Set(parts)
     }
 
-    private func permissions(_ account: HostAccount) throws -> Set<String> {
+    private func permissions(_ account: HostAccount, cleanup: Bool = false) throws -> Set<String> {
         guard account.origin == origin, account.declaration == declaration, account.method == "oauth",
               account.scopes.isSubset(of:scopes), account.endpoint == nil, !account.privateNetwork
         else { throw ComponentAdapterError.denied }
@@ -134,12 +134,22 @@ struct OAuthProvider: Sendable {
         try service?.validate(account)
         let result = try requested(account.scopes)
         guard Self.valid(result) else { throw ComponentAdapterError.denied }
+        if service == nil, let route = TrustedOAuth.Service(rawValue:id) {
+            // Only an isolated unit-test adapter can run without a selected
+            // catalog. Neither release nor a provisioned test build can.
+            guard account.entry == id, declaration == id else { throw ComponentAdapterError.denied }
+            if TrustedOAuth.buildEnvironment != nil, !cleanup {
+                guard case .registered(let value) = client,
+                      TrustedOAuth.registration(route)?.permits(client:value, requested:result) == true
+                else { throw ComponentAdapterError.denied }
+            }
+        }
         return result
     }
 
     /// Bind the trusted configuration to the vault record across app upgrades.
     private func registration(_ value: String, account: HostAccount,
-                              preserving prior: OAuthRegistration? = nil) throws -> OAuthRegistration {
+                              preserving prior: OAuthRegistration? = nil, cleanup: Bool = false) throws -> OAuthRegistration {
         try HostAccount.validate(value,limit:1024)
         let kind: String
         switch client {
@@ -148,14 +158,20 @@ struct OAuthProvider: Sendable {
             kind = "registered"
         case .dynamic: kind = "dynamic"
         }
-        let remote = try permissions(account).sorted()
+        let remote = try permissions(account,cleanup:cleanup).sorted()
         var fields = try [id, origin, declaration, kind, value,
             authorization.url().absoluteString, token.url().absoluteString, revoke?.url().absoluteString ?? "",
             issuer ?? "", String(rotating), remote.joined(separator:" "), TaskBasis.fingerprint(parameters)]
-        if GoogleDrivePurpose(rawValue:id) != nil {
-            // Local masks may map to the same remote scope. Pin both to one vault row.
-            fields += [account.workspace.uuidString,account.installation.uuidString,account.owner.uuidString,
-                       account.generation.uuidString,account.scopes.sorted().joined(separator:" ")]
+        if service == nil, let route = TrustedOAuth.Service(rawValue:id) {
+            // Local masks may map to the same remote scope. Pin both to one vault
+            // row. Keep the legacy Entra fingerprint for unprovisioned fixtures.
+            let environment = TrustedOAuth.buildEnvironment
+            if environment != nil || (route != .outlook && route != .onedrive) {
+                fields += [account.workspace.uuidString,account.installation.uuidString,account.owner.uuidString,
+                           account.generation.uuidString,account.scopes.sorted().joined(separator:" ")]
+            }
+            if let environment { fields.append(environment.rawValue) }
+            if route == .cloudflare { fields.append(account.subject) }
         }
         var trusted: OAuthRegistration.Standard?
         if let service {
@@ -331,7 +347,7 @@ struct OAuthProvider: Sendable {
         // A login can fail before the verified subject replaces the placeholder.
         // The exact original registration still pins this cleanup destination.
         guard let registration = secret.oauth,
-              let expected = try? self.registration(registration.client,account:account,preserving:registration),
+              let expected = try? self.registration(registration.client,account:account,preserving:registration,cleanup:true),
               expected == registration else { return "unconfirmed" }
         return await revokeGrant(access:secret.access,refresh:secret.refresh,registration:registration,transport:transport)
     }
