@@ -371,7 +371,12 @@ struct ComponentInvocation: Sendable {
             }
             return cached
         }
-        let result = try await client.execute(operation:op,input:args)
+        let result:CJ
+        if let github = try await performGitHub(op,args:args,state:state,child:child) {
+            result = github
+        } else {
+            result = try await client.execute(operation:op,input:args)
+        }
         try ComponentSchema.check(result,output,strict:false)
         try validatePageOutput(result)
         if adapter == "http", let check = op["verification"] {
@@ -442,6 +447,8 @@ struct ComponentInvocation: Sendable {
         if sensitive {
             let fileDetails = approval == nil && initial.components.receipts[id] == nil
                 ? try await fileReview(op, state:initial, grant:grant) : nil
+            let comment = approval == nil && initial.components.receipts[id] == nil
+                ? try await reviewGitHubComment(op,state:initial) : nil
             let decision: CJ? = try await store.update { state in
                 guard try resolve(state,name:name) == op else { throw Abort(.conflict) }
                 if let grant, try hostGrant(op,in:state) != grant { throw Abort(.conflict) }
@@ -472,6 +479,9 @@ struct ComponentInvocation: Sendable {
                         fields["approver"] = .id(reviewer)
                         fields["decisionTime"] = .int(Int(Date().timeIntervalSince1970 * 1000))
                         state.components.receipts[id] = .object(fields)
+                    }
+                    if approval, let key = previous["githubComment"]?.stringValue {
+                        try GitHubCommentReview.requireUnresolvedFree(key,receipts:state.components.receipts,excluding:id)
                     }
                     if apple || privateView { state.context.appleReviews[id] = nil }
                     if let pin = previous["modelTask"] {
@@ -528,6 +538,7 @@ struct ComponentInvocation: Sendable {
                     target += "\n" + set.name + " · " + set.id.uuidString
                 }
                 let account = op["execution"]?["capability"] == .string("apple") ? "" :
+                    comment?.actor ??
                     (settings["connection"]?.uuid.flatMap(state.connectionLabel) ?? "")
                 let resources = service.map { [$0.source.label] } ?? AppleSourceGrant.ordinaryResources(settings)
                 if op["execution"]?["adapter"] == .string("cli"), case .page = source {
@@ -535,6 +546,10 @@ struct ComponentInvocation: Sendable {
                 }
                 if !apple, case .agent(let request) = source {
                     target = try agentDestination(op, state: state, request: request, fallback: target)
+                }
+                if let comment {
+                    try GitHubCommentReview.requireUnresolvedFree(comment.key,receipts:state.components.receipts,excluding:id)
+                    target = source.name == "agent" ? target + "\n" + comment.target : comment.target
                 }
                 let summary = [name, effects.sorted().joined(separator: ", "), target, account,
                                resources.joined(separator: ", "), fields]
@@ -547,6 +562,8 @@ struct ComponentInvocation: Sendable {
                 reviewFields["appleNotice"] = service?.appleNotice.map(CJ.string)
                 let review = CJ.object(reviewFields)
                 var pending = stamp.objectValue ?? [:]
+                pending["githubComment"] = comment.map { .string($0.key) }
+                pending["githubStamp"] = comment.map { .string($0.stamp) }
                 if case .page(let page) = source {
                     pending["pageGrant"] = .string(try state.pageGrant(page,binding))
                 }
@@ -771,7 +788,7 @@ extension ServerState {
     mutating func recordOutcome(_ receipt: CJ, id: UUID) {
         var fields = receipt.objectValue ?? [:]
         if let previous = components.receipts[id] {
-            for key in ["approver","executionDevice","decisionTime","serviceApprovals","serviceApprovers","pageGrant","apple","driveView","draftView","project"] {
+            for key in ["approver","executionDevice","decisionTime","serviceApprovals","serviceApprovers","pageGrant","apple","driveView","draftView","project","githubComment","githubStamp","githubMatch"] {
                 fields[key] = previous[key]
             }
         }
