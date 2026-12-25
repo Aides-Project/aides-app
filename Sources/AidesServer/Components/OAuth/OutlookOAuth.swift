@@ -27,7 +27,11 @@ enum OutlookOAuth {
         } else if selected.contains("mail.list") {
             result.insert("Mail.ReadBasic")
         }
-        if selected.contains("mail.send") { result.insert("Mail.Send") }
+        if selected.contains("mail.send") {
+            // The only send route submits a separately authorized draft.
+            guard selected.contains("mail.draft") else { throw ComponentAdapterError.denied }
+            result.insert("Mail.Send")
+        }
         guard result.count > 3, selected.isSubset(of: permissions) else { throw ComponentAdapterError.denied }
         return result
     }
