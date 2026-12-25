@@ -81,6 +81,8 @@ class Peer(http.server.BaseHTTPRequestHandler):
             assert self.path == "/common/oauth2/v2.0/token" and self.command == "POST"
             params = urllib.parse.parse_qs(raw.decode())
             assert params["client_id"] == [client] and "client_secret" not in params
+            if scenario == "policy":
+                return self.reply(dict(error="invalid_grant", error_codes=[53003], error_description="private"), 400)
             if scenario == "tenantdeny":
                 return self.reply(dict(error="invalid_grant"), 400)
             if "code" in params:
