@@ -26,6 +26,7 @@ struct WorkspaceMCPClient: Sendable {
               request.profile == route.profile, request.operation["id"] == .string(route.operation),
               request.caller == "agent", request.action == route.action, request.capability == "service",
               request.selector == nil, request.binding.entry == route.profile, account.entry == route.profile,
+              request.localModel == true, account.scopes.contains("mail.local"), !account.scopes.contains("mail.cloud"),
               configuration.lease != nil, configuration.quota != nil,
               Set(configuration.pins.keys) == GmailAgentReview.tools,
               route.scopes.contains("mail.agent"), route.scopes.isSubset(of:account.scopes),
