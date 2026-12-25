@@ -1,0 +1,9 @@
+{
+  "Vercel access is off. The workspace host has no approved Vercel API configuration. Signing in alone cannot grant project access.": "Vercel 访问已停用。工作区主机尚无获准使用的 Vercel API 配置，仅登录无法获得项目访问权限。",
+  "Verify team membership and read the selected project": "核对团队成员身份并读取所选项目",
+  "Check one domain’s verification status": "查看一个域名的验证状态",
+  "Read deployments for this project": "读取此项目的部署记录",
+  "Read events for a selected deployment": "读取所选部署的事件",
+  "Read-only access in the Vercel page. Agents, widgets and automations cannot use this connection.": "此连接仅供 Vercel 页面只读访问，智能体、小组件和自动化无法使用。",
+  "Sign in at vercel.com. Vercel verifies your identity and lets the workspace host renew access. Choose a team and project separately in your Area.": "请在 vercel.com 登录。Vercel 会核验身份，并允许工作区主机续期。请在领域中另行指定团队和项目。"
+}

@@ -103,6 +103,10 @@ struct ComponentAccountAccess {
             guard let scope = externalScope(profile), scope == externalScope(response),
                   scopes.count == 1, scopes[0].value == scope else { throw Failure.invalidService }
         }
+        if profile.fieldID == VercelAccess.entry,
+           !VercelAccess.verifies(profile,query:endpoint?.queryItems ?? []) {
+            throw Failure.invalidService
+        }
         endpoint?.query = nil
         guard profile["authorizationURL"] == response["authorizationURL"],
               endpoint?.string == profile.text("authorizationURL"),

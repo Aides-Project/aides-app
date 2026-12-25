@@ -88,11 +88,12 @@ struct ComponentAccountDraftTests {
         draft.name = "Test"
         draft.declaration = name
         let drive = GoogleDrivePurpose(rawValue:name)
-        draft.subject = drive == nil ? subject : ""
+        let verifiesIdentity = drive != nil || service == .vercel
+        draft.subject = verifiesIdentity ? "" : subject
         draft.scopeText = scopes.joined(separator:",")
         func submit(_ profiles: [ComponentJSON]) -> [String:ComponentJSON]? {
             let allowed = draft.profileScopes(choices:[choice],profiles:profiles)
-            return draft.fields(installation:"item",entry:name,choices:[choice],replacing:nil,allowedOAuthScopes:allowed,verifiesIdentity:drive != nil)
+            return draft.fields(installation:"item",entry:name,choices:[choice],replacing:nil,allowedOAuthScopes:allowed,verifiesIdentity:verifiesIdentity)
         }
         for method in ["token","appPassword"] {
             draft.method = method
