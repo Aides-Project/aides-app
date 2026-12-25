@@ -192,6 +192,9 @@ actor OAuthCoordinator {
             GoogleDrivePurpose(rawValue:$0.id) == nil && $0.id != "gmail" && $0.id != "gmailagent"
                 && profile(origin:$0.origin,declaration:$0.declaration) != nil
         }
+        // Like identity hints, private-beta availability is disclosed only
+        // for the signed installation that owns the requested connector.
+        available.removeAll { $0.id == "vercel" }
         if p["installation"] != nil || p["entry"] != nil {
             let id = try p.identifier("installation")
             let entry = try p.field("entry")
@@ -232,7 +235,6 @@ actor OAuthCoordinator {
                     availability = "missingReview"
                 }
             } else if entry == "vercel" {
-                available.removeAll { $0.id == entry }
                 if !VercelOAuth.trusted(package,installation:id) {
                     availability = "untrustedComponent"
                 } else if let provider = profile(origin:VercelService.origin,declaration:entry),

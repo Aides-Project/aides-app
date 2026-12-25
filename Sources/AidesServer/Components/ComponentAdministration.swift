@@ -308,6 +308,9 @@ extension ServerState {
                 if b.enabled { try requireActiveConnection(connection) }
                 try bindGitHub(raw,binding:b,row:owner,proof:github,fields:&fields)
                 if b.enabled, let definition {
+                    if entry == "vercel", owner["method"] == .string("oauth") {
+                        try VercelService.validateBinding(raw, account:HostAccount.decode(owner))
+                    }
                     for op in definition["operations"]?.list ?? [] where raw["operations"]?.strings.contains(op["id"]?.text ?? "") == true {
                         try checkConnection(owner,id:connection,operation:op,definition:definition)
                     }

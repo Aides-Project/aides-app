@@ -121,6 +121,11 @@ struct VercelOAuthTests {
     func pairedLoginSingleFlightAndDisconnect(_ accepted: Bool) async throws {
         try await run { client in
             let f = client.fixture
+            let unscoped = try await client.call("oauthProfiles",[:])
+            #expect(unscoped["profiles"]?.list.contains { $0["id"] == .string("vercel") } == false)
+            await #expect(throws:ComponentAdapterError.denied) {
+                try await client.call("oauthProfiles",["installation":.id(UUID()),"entry":.string("vercel")])
+            }
             #expect(try await client.discover()["availability"] == .string("available"))
             let account = try await client.connect()
             #expect(account.subject == "userABC" && account.authorizedBy == f.remote.id && account.owner == f.owner.id)

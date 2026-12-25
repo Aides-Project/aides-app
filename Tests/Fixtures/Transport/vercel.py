@@ -105,14 +105,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
             assert marker not in wire
         assert self.headers["Host"] == "api.vercel.com"
         query = parse_qs(url.query)
-        account = {"Bearer fixture": "team_alpha", "Bearer beta": "team_beta",
+        mode = pathlib.Path("mode").read_text() if pathlib.Path("mode").exists() else ""
+        if url.path == "/v2/teams/team_alpha":
+            assert self.headers["Authorization"] == "Bearer synthetic-next" and not query
+            return self.respond(dict(id="team_other" if mode=="wrongTeam" else "team_alpha",
+                membership=dict(confirmed=mode!="pending", uid="userXYZ" if mode=="wrongUser" else "userABC"),
+                inviteCode="never-raw"))
+        account = {"Bearer synthetic-next": "team_alpha", "Bearer fixture": "team_alpha", "Bearer beta": "team_beta",
                    "Bearer personal": "userABC"}[self.headers["Authorization"]]
         if account.startswith("team_"):
             assert query.pop("teamId") == [account]
         else:
             assert "teamId" not in query
         project = "prj_Example"
-        mode = pathlib.Path("mode").read_text() if pathlib.Path("mode").exists() else ""
         if url.path == "/v9/projects/" + project:
             assert not query
             if mode in ("403", "429"):
@@ -126,7 +131,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.respond(dict(id="prj_Wrong" if mode == "otherProject" else project,
                                      accountId="team_other" if mode == "otherTeam" else account,
                                      name="sample", env=[{"key":"PRIVATE", "value":"never-raw"}]))
+        if url.path == "/v9/projects/" + project + "/domains/alpha.test":
+            assert self.headers["Authorization"] == "Bearer synthetic-next" and not query
+            if mode == "restrictedDomain":
+                return self.respond({"error":"never-raw"}, 403)
+            return self.respond(dict(name="beta.test" if mode=="wrongDomain" else "alpha.test",
+                verified=mode!="unverified", verification=[dict(value="never-raw")],
+                projectId="prj_Other" if mode=="badDomain" else project))
         if url.path == "/v9/projects/" + project + "/domains":
+            assert self.headers["Authorization"] != "Bearer synthetic-next"
             assert query["limit"] == ["20"] and query["order"] == ["DESC"]
             page = int(query["until"][0])
             data = dict(name=account.split("_")[-1].lower()+".test", verified=True,
@@ -196,7 +209,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                  event("exit", "1")])
         return self.respond({}, 403)
 
-    do_POST = do_PUT = do_DELETE = do_PATCH = do_GET
+    do_PUT = do_DELETE = do_PATCH = do_GET
 
 
 with http.server.HTTPServer(("127.0.0.1", 0), Handler) as server:
