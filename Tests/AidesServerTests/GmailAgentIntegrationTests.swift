@@ -278,6 +278,21 @@ extension GmailMCPTests {
             try await turn.continueActions(latest:latest)
             let checkpoint = try turn.evidence().checked(for:current)
             #expect(checkpoint.operations.allSatisfy { $0.target?.id != source.id })
+            if ["extract","change","trash"].contains(name) {
+                // The planner stops after private contents or a mutation. A
+                // direct gateway call must not start a new approval either.
+                let item = try #require(snapshot.context.mail[task]?.evidence.values
+                    .compactMap { $0["items"]?.list.first }.first)
+                let next: CJ = .object(["id":try #require(item["id"]),"version":try #require(item["version"])])
+                let before = peer.calls
+                await #expect(throws:ComponentAdapterError.denied) {
+                    try await gateway.invokeAgent(store:store,request:current,binding:source,
+                        operation:name == "trash" ? "extract" : "trash",input:next,
+                        host:service.host,delivery:delivery,requestKey:"after-terminal")
+                }
+                #expect(peer.calls == before)
+                #expect(await latest().agentReceipts(task).count == 2)
+            }
             if name == "extract" {
                 let plan = try turn.plan(.reply,model:model)
                 let body = try plan.input.reviewableText()

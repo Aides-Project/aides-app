@@ -114,12 +114,13 @@ struct MailTurn: Sendable {
             // mutating a message. A draft is a reviewed external disclosure.
             let found = evidence.values.filter { $0["items"]?.arrayValue != nil }
             let drafts = evidence.values.filter { $0["status"] == .string("verified") && $0["id"]?.stringValue != nil }
+            guard found.count <= 1, drafts.count <= 1,
+                  evidence.count == found.count + drafts.count else { return false }
             if operation == "draft" {
-                return evidence.count == found.count && found.count <= 1 && (try? GmailMCPMail.proposal(input)) != nil
+                return drafts.isEmpty && (try? GmailMCPMail.proposal(input)) != nil
             }
             if !drafts.isEmpty {
-                guard drafts.count == 1, found.count <= 1, evidence.count == drafts.count + found.count,
-                      let draft = drafts.first, let fields = input.objectValue,
+                guard let draft = drafts.first, let fields = input.objectValue,
                       draft["id"] == input["id"], draft["version"] == input["version"] else { return false }
                 if found.isEmpty {
                     return operation == "send" && Set(fields.keys) == ["id","version"]
@@ -149,8 +150,10 @@ extension ServerState {
         let task = request.taskID
         var turn = try context.mail[task] ?? MailTurn(binding,request:request,state:self,log:log)
         guard turn.log == log, turn.active(task,in:self), turn.binding == binding.id else { throw ComponentAdapterError.denied }
-        if turn.driveUse != nil {
-            guard let payload = pending["payload"], let operation = payload["operation"]?.stringValue,
+        if turn.driveUse != nil || binding.entry == "gmailagent" {
+            // Recheck in the transaction that reserves the approval. Two
+            // concurrent proposals must not reuse the same search result.
+            guard turn.pending.isEmpty, let payload = pending["payload"], let operation = payload["operation"]?.stringValue,
                   let input = payload["input"], turn.permits(binding.id,operation:operation,input:input)
             else { throw ComponentAdapterError.denied }
         }
