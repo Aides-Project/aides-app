@@ -1,4 +1,5 @@
 """Synthetic Graph protocol peer. No real addresses, credentials or external traffic."""
+import hashlib
 import http.server
 import urllib.parse
 import json
@@ -49,11 +50,24 @@ key = dict(kty="RSA", use="sig", kid="one", issuer=issuer,
            x5c=[base64.b64encode(pathlib.Path("ca.der").read_bytes()).decode()])
 
 
-def token(tenant):
+def token(tenant, scenario):
     def enc(data):
         return base64.urlsafe_b64encode(data).rstrip(b"=")
     payload = dict(iss=issuer.replace("{tenantid}", tenant), aud=client, tid=tenant, ver="2.0",
-                   sub="test", nbf=int(time.time()) - 120, exp=int(time.time()) + 3600)
+                   sub="test", nbf=int(time.time()) - 120, exp=int(time.time()) + 3600,
+                   iat=int(time.time()) - 30, azp=client)
+    payload.update({
+        "future": dict(iat=int(time.time()) + 3600),
+        "expiredID": dict(exp=int(time.time()) - 1),
+        "issuer": dict(iss=issuer.replace("{tenantid}", personal)),
+        "client": dict(azp=org),
+        "audience": dict(aud=org),
+        "tenant": dict(tid="common"),
+        "object": dict(oid="other"),
+        "objectOK": dict(oid="A"),
+        "invalidHash": dict(at_hash="different"),
+        "bound": dict(at_hash=enc(hashlib.sha256(b"fixture").digest()[:16]).decode()),
+    }.get(scenario, {}))
     msg = b".".join(enc(json.dumps(v).encode()) for v in [dict(kid="one", alg="RS256"), payload])
     sig = subprocess.check_output(["/usr/bin/openssl", "dgst", "-sha256", "-sign", "ca.key"], input=msg)
     return (msg + b"." + enc(sig)).decode()
@@ -77,6 +91,12 @@ class Peer(http.server.BaseHTTPRequestHandler):
         if self.headers["Host"] == "login.microsoftonline.com":
             assert self.headers.get("Authorization") is None
             if self.path == "/common/discovery/v2.0/keys":
+                if scenario == "wrongKeyTenant":
+                    return self.reply(dict(keys=[dict(key, issuer=issuer.replace("{tenantid}", personal))]))
+                if scenario == "ambiguousKey":
+                    return self.reply(dict(keys=[key, key]))
+                if scenario == "wrongAlgorithm":
+                    return self.reply(dict(keys=[dict(key, alg="RS512")]))
                 return self.reply(dict(keys=[key]))
             assert self.path == "/common/oauth2/v2.0/token" and self.command == "POST"
             params = urllib.parse.parse_qs(raw.decode())
@@ -87,13 +107,26 @@ class Peer(http.server.BaseHTTPRequestHandler):
                 return self.reply(dict(error="invalid_grant"), 400)
             if "code" in params:
                 assert "code_verifier" in params and "/oauth/outlook" in params["redirect_uri"][0]
-            jwt = token(personal if scenario == "personal" else org)
-            scopes = "openid User.Read Mail.ReadBasic"
+            else:
+                assert params["grant_type"] == ["refresh_token"]
+                assert params["scope"] == ["Mail.ReadBasic User.Read offline_access openid"]
+            jwt = token(personal if scenario == "personal" else org, scenario)
+            scopes = {
+                "lost": "openid User.Read",
+                "duplicate": "openid User.Read Mail.ReadBasic https://graph.microsoft.com/Mail.ReadBasic",
+                "qualified": "https://graph.microsoft.com/User.Read https://graph.microsoft.com/Mail.ReadBasic",
+                "otherGraph": "User.Read Files.Read",
+                "writeOnly": "User.Read Mail.ReadWrite",
+                "wrongResource": "openid User.Read https://example.net/Mail.ReadBasic",
+                "body": "User.Read Mail.Read",
+                "send": "User.Read Mail.ReadWrite Mail.Send",
+            }.get(scenario, "openid User.Read Mail.ReadBasic")
             if scenario == "extra":
                 scopes += " Mail.Send"
             if scenario == "workspace":
                 scopes = "openid User.Read Mail.ReadWrite Mail.Send" if params.get("code") == ["compose"] else "openid User.Read Mail.ReadWrite"
-            return self.reply(dict(token_type="Bearer", expires_in=3600, access_token="fixture",
+            expiry = 50 if scenario == "shortGrant" else 3600
+            return self.reply(dict(token_type="Bearer", expires_in=expiry, access_token="fixture",
                                    id_token=jwt + ("AA" if scenario == "bad" else ""),
                                    scope=scopes, refresh_token="updated" if "refresh_token" in params else "initial"))
         assert self.headers["Host"] == "graph.microsoft.com"

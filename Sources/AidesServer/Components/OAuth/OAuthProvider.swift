@@ -317,6 +317,11 @@ struct OAuthProvider: Sendable {
             guard matchesSubject(registration,account:account) else { throw ComponentAdapterError.denied }
             fields["grant_type"] = "refresh_token"
             fields["refresh_token"] = old
+            // Entra refresh tokens can cover earlier consents. Ask only for
+            // this connection's scopes and verify the returned set again.
+            if id == "outlook" || id == "onedrive" {
+                fields["scope"] = remote.sorted().joined(separator:" ")
+            }
         }
         try await check()
         let start = Int(Date.now.timeIntervalSince1970)

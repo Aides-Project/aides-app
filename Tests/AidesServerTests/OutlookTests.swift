@@ -63,6 +63,22 @@ struct OutlookTests {
                 let refreshed = try await provider.exchange(.refresh(try #require(grant.refresh)),account:account,
                                                             registration:registration,transport:peer.transport)
                 #expect(refreshed.refresh == "updated")
+                if subject == Self.subject {
+                    for scenario in ["bound","objectOK","qualified"] {
+                        try peer.scenario(scenario)
+                        _ = try await provider.exchange(.refresh("initial"),account:account,
+                                                        registration:registration,transport:peer.transport)
+                    }
+                    for scenario in ["lost","duplicate","otherGraph","wrongResource","issuer","tenant","client",
+                                     "audience","object","future","expiredID","wrongKeyTenant","ambiguousKey",
+                                     "wrongAlgorithm","invalidHash"] {
+                        try peer.scenario(scenario)
+                        await #expect(throws:ComponentAdapterError.denied) {
+                            try await provider.exchange(.refresh("initial"),account:account,
+                                                        registration:registration,transport:peer.transport)
+                        }
+                    }
+                }
                 for scenario in ["tenantdeny","bad","extra","account",subject == Self.subject ? "personal" : "normal"] {
                     try peer.scenario(scenario)
                     await #expect(throws:ComponentAdapterError.denied) {
@@ -152,7 +168,18 @@ struct OutlookTests {
         }
     }
 
-    private func exercise(_ peer: Peer, compose: Bool = false, incoming: Bool = false, revoke: Bool? = nil) async throws {
+    @Test(arguments:[false,true]) func readOnlyWorkspace(_ body: Bool) async throws {
+        try await loopback { peer in
+            try peer.scenario(body ? "body" : "normal")
+            let provider = try OutlookOAuth.profile(Self.client)
+            try await OAuthCoordinator.$current.withValue(OAuthCoordinator(providers:[provider],transport:peer.transport)) {
+                try await exercise(peer,readOnlyBody:body)
+            }
+        }
+    }
+
+    private func exercise(_ peer: Peer, compose: Bool = false, incoming: Bool = false,
+                          revoke: Bool? = nil, readOnlyBody: Bool? = nil) async throws {
         let delivery = ComponentDelivery(testHostHandler: {
             if $0.capability == "file" { return try await FileHost.execute($0) }
             if $0.capability == "sync" { return try await SyncHost.execute($0, transport:peer.transport) }
@@ -162,9 +189,12 @@ struct OutlookTests {
         let service = try await AidesService(host:host)
         let owner = PairedDevice(name:"Host"), remote = PairedDevice(name:"Remote")
         let area = Area(name:"Mail",icon:.book,sortOrder:0)
-        let statistics = !compose && !incoming && revoke == nil ? MailStatisticsTests.path : nil
+        let statistics = !compose && !incoming && revoke == nil && readOnlyBody == nil ? MailStatisticsTests.path : nil
         let routes = OutlookService.routes.filter { item in
-            compose || !OutlookService.composeRoutes.contains(where:{ $0.operation == item.operation })
+            if let readOnlyBody {
+                return ["folders","inbox","thread"].contains(item.operation) || (readOnlyBody && item.operation == "open")
+            }
+            return compose || !OutlookService.composeRoutes.contains(where:{ $0.operation == item.operation })
         } + (incoming ? Incoming.routes : [])
             + (statistics == nil ? [] : MailStatisticsService.routes.filter { $0.profile == "outlook" })
         let archive: LocalImport
@@ -275,6 +305,21 @@ struct OutlookTests {
         await #expect(throws: ComponentAdapterError.denied) { try await call("inbox",next) }
         try peer.scenario("normal")
         let target = ["id":try #require(row["id"]), "version":try #require(row["version"])]
+        if let readOnlyBody {
+            let calls = peer.root.appending(path:"calls")
+            #expect(row["body"] == nil && row["contentPreview"] == nil)
+            #expect(try await call("thread",target)["data"]?["items"]?.list.count == 1)
+            if readOnlyBody {
+                #expect(try await call("open",target)["data"]?["contentPreview"] != nil)
+            }
+            let previous = try Data(contentsOf:calls)
+            for op in (readOnlyBody ? [] : ["open"]) + ["change","draft","send","trash"] {
+                await #expect(throws:(any Error).self) { try await call(op,target) }
+            }
+            #expect(try Data(contentsOf:calls) == previous)
+            #expect(String(decoding:previous,as:UTF8.self).split(separator:"\n").allSatisfy { $0.hasPrefix("GET ") })
+            return
+        }
         if incoming {
             try peer.scenario("unsafe")
             await #expect(throws:(any Error).self) { try await call("attachments",target) }
