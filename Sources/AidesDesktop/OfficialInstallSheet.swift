@@ -8,22 +8,41 @@ extension EnvironmentValues {
 struct OfficialInstallSheet: View {
     let workspace: Workspace
     let target: OfficialInstallRequest
+    let onInstalled: ((String) -> Void)?
     let openArea: (UUID) -> Void
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.componentSetupNavigation) private var setupNavigation
+    @Environment(\.desktopTypography) private var typography
     @ViewState private var client: ComponentClient
-    @ViewState private var review: OfficialReview?
-    @ViewState private var busy = false
+    @ViewState private var host: ComponentUpdateHost?
+    @ViewState private var session: ServerClient?
+    @ViewState private var ticket: OfficialInstallTicket?
+    @ViewState private var reload = UUID()
+    @ViewState private var loading = true
+    @ViewState private var writing = false
     @ViewState private var error: String?
     @ViewState private var installed: ComponentSetupTarget?
     @ViewState private var setup: ComponentSetupTarget?
-    @Environment(\.componentSetupNavigation) private var setupNavigation
-    @ViewState private var finished = false
+    @FocusState private var cancelFocused: Bool
 
-    init(workspace: Workspace, target: OfficialInstallRequest, client: ComponentClient? = nil, openArea: @escaping (UUID) -> Void) {
+    init(workspace: Workspace, target: OfficialInstallRequest, client: ComponentClient? = nil,
+         onInstalled: ((String) -> Void)? = nil, openArea: @escaping (UUID) -> Void) {
         self.workspace = workspace
         self.target = target
+        self.onInstalled = onInstalled
         self.openArea = openArea
         _client = ViewState(initialValue: client ?? ComponentClient(workspace: workspace, area: nil))
+        _host = ViewState(initialValue: ComponentUpdateHost.current(workspace))
+        _session = ViewState(initialValue: try? workspace.authenticated())
+    }
+
+    private var review: OfficialReview? { ticket?.review }
+    private var current: Bool {
+        guard let host, host == ComponentUpdateHost.current(workspace) else { return false }
+        if let session, let active = try? workspace.authenticated() {
+            return session.belongsToSameLease(as: active)
+        }
+        return workspace.isPreview && session == nil
     }
 
     var body: some View {
@@ -36,33 +55,45 @@ struct OfficialInstallSheet: View {
                 }
             } else {
                 summary
+                    .defaultFocus($cancelFocused, true)
+                    .task(id: reload) { await load() }
+                    .task(id: writing) { if writing, let ticket { await confirm(ticket) } }
+                    .task(id: workspace.state.revision) { await checkRevision() }
             }
         }
-        .frame(width: 610, height: 500)
+        .frame(minWidth: 330, idealWidth: setup == nil ? 480 : 610, maxWidth: 680,
+               minHeight: 260, idealHeight: 510, maxHeight: 660)
         .buttonStyle(.desktopFlat)
-        .interactiveDismissDisabled(client.busy)
-        .task { await load() }
-        .onDisappear { client.invalidate() }
+        .interactiveDismissDisabled(writing || client.busy)
+        .onChange(of: ComponentUpdateHost.current(workspace)) { if !current { dismiss() } }
+        .onChange(of: target) { dismiss() }
+        .onDisappear {
+            ticket = nil
+            host = nil
+            session = nil
+            client.invalidate()
+        }
     }
 
     private var summary: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                ComponentSymbol(review?.entry?.componentSymbol ?? ComponentSymbol.fallback, size: 24)
-                PageHeading(review?.entry?.fieldName ?? target.id, description: L10n.text("Official catalog"))
-                if let item = review?.entry {
-                    Text(verbatim: item.text("version")).monospacedDigit()
-                        .foregroundStyle(.secondary)
-                }
-            }.padding(.horizontal, 22).padding(.vertical, 16)
-            Divider()
             ScrollView {
-                VStack(alignment: .leading, spacing: 13) {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(spacing: 13) {
+                        CenterArt(entry: review?.entry, kind: "color", size: 32, fallback: review?.entry?.componentSymbol)
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(verbatim: heading).desktopUIFont(.title3, weight: .semibold).accessibilityAddTraits(.isHeader)
+                            Text(L10n.text("Official catalog")).desktopUIFont(.callout).foregroundStyle(.secondary)
+                        }
+                    }
                     if let error { Text(error).foregroundStyle(DesktopWarning()) }
                     if let review {
-                        Label(finished ? L10n.text("Installed") : review.statusLabel,
-                              systemImage: installed != nil ? "checkmark.circle" : "info.circle")
-                            .desktopUIFont(.title3, weight: .semibold)
+                        if review.request == nil || installed != nil {
+                            Label(installed == nil ? review.statusLabel : L10n.text("Installed"),
+                                  systemImage: installed == nil ? "info.circle" : "checkmark.circle")
+                                .desktopUIFont(.headline)
+                        }
                         if review.index.flag("cached") {
                             Text(L10n.error(review.index.text("reason"))).foregroundStyle(DesktopWarning())
                             Text(L10n.text("Catalog issued at \(review.index.text("issuedAt"))")).desktopUIFont(.caption)
@@ -70,63 +101,91 @@ struct OfficialInstallSheet: View {
                         if let item = review.entry { details(item, in: review) }
                     }
                 }
+                .desktopUIFont(.body)
                 .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 22).padding(.vertical, 16)
+                .padding(.horizontal, 22).padding(.vertical, 20)
             }
             Divider()
-            VStack(alignment: .leading, spacing: 12) {
-                Label(L10n.text("Installation grants no access. Add a component to an Area before configuring it."),
-                      systemImage: "lock")
-                    .desktopUIFont(.callout).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                HStack {
-                    if busy { ProgressView().controlSize(.small) }
-                    if installed == nil { Button(L10n.text("Reload")) { Task { await load() } }.disabled(busy) }
-                    Spacer()
-                    Button(installed == nil ? L10n.text("Cancel") : L10n.text("Set up later")) { dismiss() }
-                        .keyboardShortcut(.cancelAction).disabled(client.busy)
+            HStack(spacing: 10) {
+                if loading || writing { ProgressView().controlSize(.small) }
+                if !loading, !writing, installed == nil, ticket?.review.request == nil {
+                    Button(L10n.text("Reload")) { reload = UUID() }
+                }
+                SettingsActions(alignment: .trailing) {
+                    Button(installed == nil || onInstalled != nil ? L10n.text("Cancel") : L10n.text("Set up later")) {
+                        dismiss()
+                    }
+                    .keyboardShortcut(.cancelAction)
+                    .focused($cancelFocused)
+                    .accessibilityIdentifier("official-cancel")
+                    .disabled(writing || client.busy)
                     if let installed {
-                        Button(L10n.text("Set up in an Area")) { setup = installed }
-                            .accessibilityIdentifier("official-configure")
-                            .buttonStyle(.desktopFlatProminent)
-                            .disabled(!installed.valid(in: workspace) || busy)
-                    } else if let review, let request = review.request, !finished {
-                        Button(review.actionLabel) {
-                            Task { await confirm(request, revision: review.revision) }
+                        Button(onInstalled == nil ? L10n.text("Set up in an Area") : ccText("Manage", "管理")) {
+                            if let onInstalled { onInstalled(installed.id.uuidString); dismiss() }
+                            else { setup = installed }
                         }
-                        .accessibilityIdentifier("official-confirm")
+                        .accessibilityIdentifier("official-configure")
                         .buttonStyle(.desktopFlatProminent)
-                        .disabled(busy)
+                        .disabled(!current || !installed.valid(in: workspace))
+                    } else if let review, review.request != nil {
+                        Button(review.actionLabel) { if !writing { writing = true } }
+                            .accessibilityIdentifier("official-confirm")
+                            .buttonStyle(.desktopFlatProminent)
+                            .disabled(loading || writing || !current)
                     }
                 }
-            }.padding(.horizontal, 22).padding(.vertical, 14)
+            }.padding(.horizontal, 22).padding(.vertical, 15)
         }
+        .accessibilityIdentifier("official-review")
+    }
+
+    private var heading: String {
+        let name = review?.entry?.fieldName ?? target.id
+        guard installed == nil, let review, review.request != nil else { return name }
+        return ccText("\(review.actionLabel) \(name)?", "\(review.actionLabel)\(name)？")
+    }
+
+    @ViewBuilder private func fact(_ title: String, _ value: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text(title).foregroundStyle(.secondary)
+                .frame(width: min(136, typography.uiSize * 7.8), alignment: .leading)
+            Text(verbatim: value).frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .combine)
+        Divider()
     }
 
     @ViewBuilder
     private func details(_ item: ComponentJSON, in review: OfficialReview) -> some View {
-        Text(verbatim: item.text("description")).fixedSize(horizontal: false, vertical: true)
-        let impact = ComponentImpact(item.items("capabilities"))
+        let previous = client.installations.first { $0["id"] == review.request?["installation"] }
+        let capabilities = item.items("capabilities")
+        let effects = capabilities.flatMap { $0.strings("effects") }
+        let version = item.text("version")
+        let old = previous?["manifest"]?.text("version") ?? ""
+        VStack(alignment: .leading, spacing: 10) {
+            fact(ccText("Target host", "目标主机"), workspace.isLocalMode ? L10n.text("This Mac") : workspace.address)
+            fact(L10n.text("Workspace"), String(review.index.text("workspaceID").prefix(8)))
+            fact(L10n.text("Version"), old.isEmpty || old == version ? version : old + " → " + version)
+            fact(L10n.text("Requires Aides"), item.text("minAidesVersion"))
+            fact(L10n.text("Source"), item.text("repository"))
+            if !effects.isEmpty {
+                let operations = ["read", "create", "update", "delete", "execute", "outbound"].filter(effects.contains)
+                fact(ccText("Possible actions", "可能的操作"), ComponentImpact.labels(operations).joined(separator: " · "))
+            }
+        }
+        if !item.text("description").isEmpty { Text(verbatim: item.text("description")).desktopContentFont() }
+        let impact = ComponentImpact(capabilities)
         if !impact.sensitive.isEmpty {
             Label(impact.sensitive.joined(separator: " · "), systemImage: "exclamationmark.shield")
-                .foregroundStyle(DesktopWarning()).fixedSize(horizontal: false, vertical: true)
+                .foregroundStyle(DesktopWarning())
         }
-        VStack(alignment: .leading, spacing: 8) {
-            LabeledContent(L10n.text("Source")) {
-                if let url = AidesSite.source(item.text("repository")) {
-                    Link(item.text("repository"), destination: url).desktopLink()
-                }
-            }
-            LabeledContent(L10n.text("App Server"), value: workspace.isLocalMode
-                           ? L10n.text("This Mac") : workspace.address)
-            LabeledContent(L10n.text("Workspace"), value: String(review.index.text("workspaceID").prefix(8)))
-            LabeledContent(L10n.text("Requires Aides"), value: item.text("minAidesVersion"))
-        }
-        .desktopUIFont(.callout)
-        if !finished, review.request?["installation"] != nil {
-            Label(L10n.text("Updating pauses affected bindings until you review them."),
-                  systemImage: "exclamationmark.triangle").foregroundStyle(DesktopWarning())
+        Label(L10n.text("Installation grants no access. Add a component to an Area before configuring it."), systemImage: "lock")
+            .desktopUIFont(.callout).foregroundStyle(.secondary)
+        if installed == nil, let previous {
+            updateWarnings(previous, capabilities: capabilities)
         }
         ForEach(client.installations.filter {
             $0["manifest"]?.fieldID == target.id && (!$0.isOfficial || $0["repositoryID"] != item["repositoryID"])
@@ -137,88 +196,139 @@ struct OfficialInstallSheet: View {
         Divider()
         Text(L10n.text("Capabilities and permissions")).desktopUIFont(.headline)
         let entries = item.items("entries")
-        Text(EntryKindLabels.summary(entries)).desktopUIFont(.callout)
-        ForEach(Array(item.items("capabilities").enumerated()), id: \.offset) { _, op in
+        if !entries.isEmpty { Text(EntryKindLabels.summary(entries)).desktopUIFont(.callout) }
+        ForEach(Array(capabilities.enumerated()), id: \.offset) { _, op in
             VStack(alignment: .leading, spacing: 4) {
-                Text(verbatim: op.text("operation") + " · " + EntryKindLabels.effects(op))
+                Text(verbatim: op.text("connector") + "." + op.text("operation") + " · " + EntryKindLabels.effects(op))
                     .desktopUIFont(.body, weight: .medium)
                 let scope = op.strings("resources") + ["connection", "destination", "program"].compactMap { op[$0]?.stringValue }
-                if !scope.isEmpty { Text(verbatim: scope.joined(separator: " · ")).textSelection(.enabled) }
+                if !scope.isEmpty { Text(verbatim: scope.joined(separator: " · ")) }
                 Text(verbatim: op.text("adapter") + " · " + op.strings("availability").joined(separator: ", "))
                     .foregroundStyle(.secondary)
-            }.desktopUIFont(.callout).fixedSize(horizontal: false, vertical: true)
+            }.desktopUIFont(.callout)
         }
+        technicalDetails(item, in: review)
+    }
+
+    @ViewBuilder private func updateWarnings(_ previous: ComponentJSON, capabilities: [ComponentJSON]) -> some View {
+        Label(L10n.text("Updating pauses affected bindings until you review them."),
+              systemImage: "exclamationmark.triangle").foregroundStyle(DesktopWarning())
+        Text(ccText("File access must be selected again for affected bindings.", "涉及文件访问的绑定需要重新选择文件。"))
+        if let difference = OfficialCapabilityChanges(installed: previous, proposed: capabilities) {
+            if !difference.changed.isEmpty {
+                SettingsDetail(ccText("New or changed operations", "新增或变更的操作"), value: difference.changed.joined(separator: " · "))
+            }
+            if !difference.removed.isEmpty {
+                SettingsDetail(ccText("Removed operations", "移除的操作"), value: difference.removed.joined(separator: " · "))
+            }
+        } else {
+            Text(ccText("Previous declarations unavailable. Review all operations below.", "无法读取原有声明，请复核下列全部操作。"))
+        }
+    }
+
+    private func technicalDetails(_ item: ComponentJSON, in review: OfficialReview) -> some View {
         DisclosureGroup(L10n.text("Technical details")) {
             VStack(alignment: .leading, spacing: 8) {
                 SettingsDetail(L10n.text("Workspace"), value: review.index.text("workspaceID"))
                 if let id = installed?.id.uuidString ?? review.request?["installation"]?.stringValue {
                     SettingsDetail(L10n.text("Installation"), value: id)
                 }
+                if let generation = installed?.generation.uuidString ?? review.request?["generation"]?.stringValue {
+                    SettingsDetail(ccText("Generation", "安装代次"), value: generation)
+                }
                 if let id = item["repositoryID"]?.intValue {
                     SettingsDetail(L10n.text("Repository ID"), value: String(id))
                 }
+                if let revision = review.index["catalogRevision"]?.intValue {
+                    SettingsDetail(ccText("Catalog revision", "目录修订号"), value: String(revision))
+                }
                 SettingsDetail("SHA-256", value: item.text("digest"))
-                ForEach(Array(entries.enumerated()), id: \.offset) { _, entry in
+                if !item.text("commit").isEmpty { SettingsDetail(ccText("Commit", "发布提交"), value: item.text("commit")) }
+                ForEach(Array(item.items("entries").enumerated()), id: \.offset) { _, entry in
                     Text(verbatim: entry.text("kind") + " · " + entry.fieldID)
                 }
-                if let url = AidesSite.marketplace(item.fieldID) { Link(L10n.text("Marketplace"), destination: url) }
+                if let url = AidesSite.source(item.text("repository")) {
+                    Link(item.text("repository"), destination: url).desktopLink()
+                }
+                if let url = AidesSite.marketplace(item.fieldID) {
+                    Link(L10n.text("Marketplace"), destination: url).desktopLink()
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.top, 8)
         }
     }
 
+    private func checkRevision() async {
+        guard let ticket, !loading, !writing, installed == nil else { return }
+        do {
+            try await Task.sleep(for: .milliseconds(200))
+            let stamp = try await client.request("revision")
+            guard !Task.isCancelled, self.ticket === ticket, !writing, installed == nil else { return }
+            if !current || stamp["revision"]?.intValue != ticket.review.revision { dismiss() }
+        } catch {
+            guard !Task.isCancelled, self.ticket === ticket, !writing, installed == nil else { return }
+            self.ticket = nil
+            self.error = L10n.text("Reconnect in Settings → Server to manage components.")
+        }
+    }
+
     private func load() async {
-        guard !busy, let device = workspace.deviceID else { return }
-        busy = true
-        defer { busy = false }
+        guard current, let host else { dismiss(); return }
+        loading = true
+        defer { loading = false }
         error = nil
         installed = nil
-        finished = false
-        review = nil
+        ticket = nil
         await client.refresh(force: true)
+        guard !Task.isCancelled else { return }
+        guard current else { dismiss(); return }
         guard client.supportsMembership, let revision = client.revision else {
             error = client.message ?? L10n.text("Update the App Server to manage Area components.")
             return
         }
         do {
             let index = try await client.request("index")
-            let validated = try OfficialReview(index: index, target: target, device: device, installations: client.installations, revision: revision)
-            guard workspace.deviceID == device else { throw CancellationError() }
-            guard index["workspaceID"] == client.catalog?["workspaceID"] else { throw ServerError.invalidResponse }
-            review = validated
-            if validated.status == "installed", let receipt = index["selections"]?[target.id] {
-                installed = ComponentSetupTarget.resolve(receipt, in: client.installations,
-                    device: device, reset: workspace.workspaceResetRevision)
+            guard current, index["workspaceID"] == client.catalog?["workspaceID"],
+                  index["revision"]?.intValue == revision, index.text("deviceID") == host.device.uuidString,
+                  host.workspace == nil || UUID(uuidString: index.text("workspaceID")) == host.workspace
+            else { throw OfficialInstallError.changed }
+            let validated = try OfficialReview(index: index, target: target, device: host.device,
+                                               installations: client.installations, revision: revision)
+            ticket = OfficialInstallTicket(validated)
+            if validated.status == "installed", let receipt = index["selections"]?[target.id],
+               let row = validated.verifiedInstallation(receipt, catalog: client.catalog) {
+                installed = ComponentSetupTarget(row, device: host.device, reset: host.reset)
             }
-        } catch is CancellationError { return }
-        catch { self.error = L10n.error(error.localizedDescription) }
+        } catch OfficialInstallError.changed { dismiss() }
+        catch {
+            guard !Task.isCancelled else { return }
+            self.error = L10n.error(error.localizedDescription)
+        }
     }
 
-    private func confirm(_ request: ComponentClient.Payload, revision: Int) async {
-        guard !busy, !finished, review?.request == request else { return }
-        busy = true
-        defer { busy = false }
+    private func confirm(_ ticket: OfficialInstallTicket) async {
+        defer { writing = false }
+        guard current, let host, self.ticket === ticket, installed == nil else { dismiss(); return }
         do {
-            let device = workspace.deviceID
-            let reset = workspace.workspaceResetRevision
-            let receipt = try await client.change("install", request, at: revision)
-            guard device == workspace.deviceID, reset == workspace.workspaceResetRevision else { throw CancellationError() }
-            finished = true
-            if let instance = ComponentSetupTarget.resolve(receipt, in: client.installations, device: device, reset: reset),
-               let row = client.installations.first(where: instance.matches), row.isOfficial,
-               row["repositoryID"] == review?.entry?["repositoryID"], row["manifest"]?.fieldID == target.id,
-               row["digest"] == review?.entry?["digest"] {
-                installed = instance
+            let row = try await ticket.submit(using: client) { current && self.ticket === ticket }
+            guard current, self.ticket === ticket, !Task.isCancelled else { return }
+            if let onInstalled {
+                onInstalled(row.fieldID)
+                dismiss()
             } else {
-                error = L10n.text("Reload to verify the installed component before setup.")
+                installed = ComponentSetupTarget(row, device: host.device, reset: host.reset)
             }
-        } catch is CancellationError { return }
-        catch {
-            // A changed target or an uncertain transport result requires another read.
-            // Never replay the POST or leave a stale confirmation button enabled.
-            self.error = L10n.error(error.localizedDescription)
-            review = nil
+        } catch OfficialInstallError.changed {
+            self.ticket = nil
+            dismiss()
+        } catch {
+            guard !Task.isCancelled else { return }
+            self.ticket = nil
+            guard current else { dismiss(); return }
+            let verify = L10n.text("Reload to verify the installed component before setup.")
+            self.error = error is OfficialInstallError || error is CancellationError ? verify :
+                L10n.error(error.localizedDescription) + " " + verify
         }
     }
 }

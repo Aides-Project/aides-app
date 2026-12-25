@@ -28,6 +28,47 @@ struct OfficialInstallRequest: Identifiable, Equatable {
     var installation: String?
     var generation: String?
     var repositoryID: Int?
+    var pin: Pin?
+
+    /// An in-app choice must still describe the exact server projection the
+    /// user selected. A deep link has no authority to supply any of this.
+    struct Pin: Equatable {
+        let entry: ComponentJSON
+        let selection: ComponentJSON
+        let catalogRevision: Int
+        let revision: Int
+        let workspace: UUID
+        let device: UUID
+        let previousVersion: String?
+        let previousDigest: String?
+    }
+
+    static func pinned(entry: ComponentJSON, index: ComponentJSON, installation: ComponentJSON?) -> Self? {
+        guard validID(entry.fieldID), !entry.text("version").isEmpty,
+              entry["ownerID"]?.intValue == 368857922, (entry["repositoryID"]?.intValue ?? 0) > 0,
+              entry.text("repository") == "Aides-Project/comp-" + entry.fieldID,
+              entry.text("digest").wholeMatch(of: /[a-f0-9]{64}/) != nil,
+              index["registryVersion"]?.intValue == 2, index["cached"] == .bool(false),
+              index.items("entries").filter({ $0.fieldID == entry.fieldID }) == [entry],
+              let selection = index["selections"]?[entry.fieldID],
+              let catalogRevision = index["catalogRevision"]?.intValue,
+              let revision = index["revision"]?.intValue,
+              let workspace = UUID(uuidString: index.text("workspaceID")),
+              let device = UUID(uuidString: index.text("deviceID")),
+              selection["installation"] == installation?["id"],
+              selection["generation"] == installation?["generation"] else { return nil }
+        var target = Self(id: entry.fieldID)
+        if let installation {
+            guard let existing = installed(installation), existing.id == target.id,
+                  installation["repositoryID"] == entry["repositoryID"] else { return nil }
+            target = existing
+        }
+        target.version = entry.text("version")
+        target.pin = Pin(entry: entry, selection: selection, catalogRevision: catalogRevision, revision: revision,
+                         workspace: workspace, device: device, previousVersion: installation?["manifest"]?["version"]?.stringValue,
+                         previousDigest: installation?["digest"]?.stringValue)
+        return target
+    }
 
     static func validID(_ text: String) -> Bool {
         text.wholeMatch(of: /[a-z][a-z0-9_-]{0,63}/) != nil
@@ -43,9 +84,10 @@ struct OfficialInstallRequest: Identifiable, Equatable {
     }
 
     static func installed(_ item: ComponentJSON) -> Self? {
-        guard item.isOfficial, let id = item["manifest"]?["id"]?.stringValue, validID(id),
+        guard item.isOfficial, UUID(uuidString: item.fieldID) != nil, let id = item["manifest"]?["id"]?.stringValue, validID(id),
               item["ownerID"]?.intValue == 368857922, let repositoryID = item["repositoryID"]?.intValue,
-              repositoryID > 0, let generation = item["generation"]?.stringValue else { return nil }
+              repositoryID > 0, let generation = item["generation"]?.stringValue,
+              UUID(uuidString: generation) != nil else { return nil }
         return Self(id: id, installation: item.fieldID, generation: generation, repositoryID: repositoryID)
     }
 }
@@ -96,9 +138,14 @@ struct OfficialReview {
               index["selections"]?.objectValue != nil else { throw ServerError.invalidResponse }
         self.index = index
         self.revision = revision
+        guard OfficialInstallRequest.validID(target.id) else { throw ServerError.invalidResponse }
         let matches = index.items("entries").filter { $0.fieldID == target.id }
         let installed = installations.filter { $0.isOfficial && $0["manifest"]?.fieldID == target.id }
         entry = matches.first
+        if target.pin != nil {
+            guard let entry, target == OfficialInstallRequest.pinned(entry: entry, index: index, installation: installed.first)
+            else { throw OfficialInstallError.changed }
+        }
         guard let item = matches.first else {
             status = index.flag("cached") ? "offline" : installed.isEmpty ? "unlisted" : "withdrawn"
             request = nil
@@ -115,7 +162,8 @@ struct OfficialReview {
             // The manage API is still v1. A server without signed v2 can be
             // browsed by a paired device, but must not handle a new confirmation.
             status = "incompatible"
-        } else if (!target.version.isEmpty && target.version != item.text("version")) ||
+        } else if item.text("digest").wholeMatch(of: /[a-f0-9]{64}/) == nil ||
+                    item.text("version").isEmpty || (!target.version.isEmpty && target.version != item.text("version")) ||
                     (target.installation != nil && (target.installation != selection["installation"]?.stringValue ||
                         target.generation != selection["generation"]?.stringValue || target.repositoryID != repositoryID)) {
             status = "blocked"
@@ -135,6 +183,70 @@ struct OfficialReview {
         fields["installation"] = selection["installation"]
         fields["generation"] = selection["generation"]
         request = fields
+    }
+
+    /// Even an authenticated receipt only names a generation. Validate the
+    /// refreshed package and its origin before offering any setup operation.
+    func verifiedInstallation(_ receipt: ComponentJSON, catalog: ComponentJSON?) -> ComponentJSON? {
+        guard request != nil || status == "installed",
+              let entry, let catalog, index["workspaceID"] == catalog["workspaceID"],
+              catalog.flag("memberships"), let revision = catalog["revision"]?.intValue,
+              revision >= self.revision,
+              UUID(uuidString: receipt.text("installation")) != nil,
+              UUID(uuidString: receipt.text("generation")) != nil else { return nil }
+        if let existing = request?["installation"], existing != receipt["installation"] { return nil }
+        if status == "available", request?["generation"] == receipt["generation"] { return nil }
+        let matches = catalog.items("installations").filter {
+            $0["id"] == receipt["installation"] || ($0.isOfficial && $0["manifest"]?.fieldID == entry.fieldID)
+        }
+        guard matches.count == 1, let row = matches.first, row.isOfficial, row.canJoinArea,
+              row["id"] == receipt["installation"], row["generation"] == receipt["generation"],
+              row["repositoryID"] == entry["repositoryID"], row["ownerID"] == entry["ownerID"],
+              row["manifest"]?["id"] == entry["id"], row["manifest"]?["version"] == entry["version"],
+              row["digest"] == entry["digest"] else { return nil }
+        return row
+    }
+}
+
+enum OfficialInstallError: Error {
+    case changed, unverified
+}
+
+/// One user confirmation consumes one ticket, including when a reply is lost.
+/// Neither preflight failure nor a read-back failure can replay the write.
+@MainActor
+final class OfficialInstallTicket {
+    let review: OfficialReview
+    private var consumed = false
+
+    init(_ review: OfficialReview) { self.review = review }
+
+    func submit(using client: ComponentClient, current: () -> Bool) async throws -> ComponentJSON {
+        guard !consumed, current(), client.supportsMembership, let request = review.request, let entry = review.entry,
+              let device = UUID(uuidString: review.index.text("deviceID")),
+              client.catalog?["workspaceID"] == review.index["workspaceID"],
+              client.revision == review.revision, !client.busy else { throw OfficialInstallError.changed }
+        consumed = true
+        let fresh = try await client.request("index")
+        guard current(), client.supportsMembership, client.revision == review.revision,
+              client.catalog?["workspaceID"] == review.index["workspaceID"],
+              let check = try? OfficialReview(index: fresh, target: OfficialInstallRequest(id: entry.fieldID),
+                                              device: device, installations: client.installations, revision: review.revision),
+              check.status == review.status, check.request == request else { throw OfficialInstallError.changed }
+        let receipt: ComponentJSON
+        do {
+            receipt = try await client.change("install", request, at: review.revision)
+        } catch {
+            // Read the actual workspace even when delivery was uncertain. A
+            // concurrent install cannot stand in for this missing receipt.
+            if current(), !Task.isCancelled { await client.refresh(force: true) }
+            if case ServerError.response(status: 409, message: _) = error { throw OfficialInstallError.changed }
+            throw error
+        }
+        guard current() else { throw CancellationError() }
+        guard let row = review.verifiedInstallation(receipt, catalog: client.catalog)
+        else { throw OfficialInstallError.unverified }
+        return row
     }
 }
 
@@ -157,5 +269,45 @@ struct ComponentImpact {
         let names = ["read":"Read", "create":"Create", "update":"Update", "delete":"Delete",
                      "execute":"Execute", "outbound":"Send data"]
         return effects.map { L10n.lookup(names[$0] ?? $0) }
+    }
+}
+
+/// Compare only the declarations the signed index actually supplies. Do not
+/// expose the old connector's URL path, credentials or configuration.
+struct OfficialCapabilityChanges {
+    let changed: [String]
+    let removed: [String]
+
+    init?(installed: ComponentJSON, proposed: [ComponentJSON]) {
+        guard !installed.flag("invalid"), let connectors = installed["connectors"]?.objectValue else { return nil }
+        var old = [String: ComponentJSON]()
+        for (id, connector) in connectors {
+            let resources = Set(connector.items("resources").compactMap { $0["type"]?.stringValue })
+            for op in connector.items("operations") {
+                guard let execution = op["execution"] else { return nil }
+                var fields: [String:ComponentJSON] = ["connector": .string(id),
+                    "resources": .array(resources.sorted().map(ComponentJSON.string))]
+                fields["operation"] = op["id"]
+                fields["adapter"] = execution["adapter"]
+                fields["program"] = execution["program"]
+                for key in ["connection", "availability", "effects"] { fields[key] = op[key] }
+                if let url = execution["url"]?.stringValue, let host = URL(string: url)?.host {
+                    fields["destination"] = .string("https://" + host)
+                } else if let connection = op["connection"] {
+                    fields["destination"] = connector.items("connections").first { $0["id"] == connection }?["origin"]
+                }
+                old[id + "." + op.fieldID] = .object(fields)
+            }
+        }
+        var differences = [String]()
+        for operation in proposed {
+            let key = operation.text("connector") + "." + operation.text("operation")
+            let resources = operation.strings("resources").sorted().map(ComponentJSON.string)
+            if old.removeValue(forKey: key) != operation.updating("resources", .array(resources)) {
+                differences.append(key)
+            }
+        }
+        changed = differences
+        removed = old.keys.sorted()
     }
 }

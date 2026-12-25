@@ -59,6 +59,7 @@ struct OfficialInstallTests {
 
     private var entry: JSON {
         .object(["id":.string("library"), "repository":.string("Aides-Project/comp-library"),
+                 "digest":.string(String(repeating:"a", count:64)),
                  "version":.string("1.0.0"), "ownerID":.number(368857922),"repositoryID":.number(123)])
     }
 
@@ -120,5 +121,140 @@ struct OfficialInstallTests {
         #expect(throws:(any Error).self) {
             try OfficialReview(index:index("installable"),target:target,device:UUID(),installations:[],revision:9)
         }
+    }
+}
+
+extension OfficialInstallTests {
+    private var activeItem: JSON {
+        item.updating("digest", entry["digest"])
+            .updating("manifest", item["manifest"]?.updating("version", entry["version"]))
+    }
+
+    private func catalog(_ items: [JSON], revision: Int = 9) -> JSON {
+        .object(["revision": .number(Double(revision)), "workspaceID": .string(workspace.uuidString),
+                 "memberships": .bool(true), "installations": .array(items)])
+    }
+
+    @Test func pinBindsCatalogRevisionAndBothVersionsAcrossTheSheetBoundary() throws {
+        let source = index("available")
+        let prior = item.updating("digest", .string(String(repeating: "b", count: 64)))
+            .updating("manifest", item["manifest"]?.updating("version", .string("0.9.0")))
+        let pin = try #require(OfficialInstallRequest.pinned(entry: entry, index: source, installation: prior))
+        #expect(OfficialInstallRequest.pinned(entry: entry, index: source, installation: nil) == nil)
+        #expect(OfficialInstallRequest.pinned(entry: entry, index: source, installation: prior.updating("official", .bool(false))) == nil)
+        #expect(try OfficialReview(index:source, target:pin, device:device, installations:[prior], revision:9).status == "available")
+        for stale in [
+            source.updating("catalogRevision", .number(3)), source.updating("revision", .number(10)),
+            source.updating("workspaceID", .string(UUID().uuidString)), source.updating("entries", .array([])),
+            source.updating("entries", .array([entry.updating("digest", .string(String(repeating: "b", count: 64)))])),
+            source.updating("entries", .array([entry.updating("version", .string("1.1.0"))])),
+            source.updating("cached", .bool(true))
+        ] {
+            #expect(throws: OfficialInstallError.self) {
+                try OfficialReview(index:stale, target:pin, device:device, installations:[prior],
+                                   revision:stale["revision"]?.intValue ?? 0)
+            }
+        }
+        for stale in [
+            prior.updating("generation", .string(UUID().uuidString)), prior.updating("digest", entry["digest"]),
+            prior.updating("manifest", activeItem["manifest"])
+        ] {
+            #expect(throws: OfficialInstallError.self) {
+                try OfficialReview(index:source, target:pin, device:device, installations:[stale], revision:9)
+            }
+        }
+    }
+
+    @Test func receiptRequiresExactNewGenerationAndVerifiedCurrentOrigin() throws {
+        let review = try OfficialReview(index:index("available"), target:target, device:device, installations:[item], revision:9)
+        let updated = activeItem.updating("generation", .string(UUID().uuidString))
+        let receipt = JSON.object(["installation": .string(installation.uuidString), "generation": try #require(updated["generation"])])
+        let valid = catalog([updated], revision:10)
+        #expect(review.verifiedInstallation(receipt, catalog:valid) == updated)
+        for malformed in [
+            valid.updating("workspaceID", .string(UUID().uuidString)), valid.updating("memberships", nil),
+            catalog([updated, updated]), catalog([updated.updating("invalid", .bool(true))]),
+            catalog([updated.updating("official", .bool(false))]), catalog([updated.updating("ownerID", .number(1))]),
+            catalog([updated.updating("repositoryID", .number(2))]), catalog([updated.updating("digest", nil)]),
+            catalog([updated.updating("manifest", item["manifest"])]), catalog([activeItem])
+        ] {
+            #expect(review.verifiedInstallation(receipt, catalog:malformed) == nil)
+        }
+        let other = JSON.string(UUID().uuidString)
+        #expect(review.verifiedInstallation(receipt.updating("installation", other),
+                                            catalog:catalog([updated.updating("id", other)])) == nil)
+        #expect(review.verifiedInstallation(receipt.updating("generation", activeItem["generation"]),
+                                            catalog:catalog([activeItem])) == nil)
+    }
+
+    @MainActor @Test func preflightRefusesWithdrawalOfflineStaleSessionAndConcurrentUpdate() async throws {
+        let initial = index("installable")
+        let review = try OfficialReview(index:initial, target:target, device:device, installations:[], revision:9)
+        for stale in [initial.updating("entries", .array([])), index("installable", cached:true),
+                      initial.updating("revision", .number(10)), initial.updating("deviceID", .string(UUID().uuidString)),
+                      initial.updating("catalogRevision", .number(4)), initial] {
+            var reads = [String]()
+            let client = ComponentClient(area:nil) { input in
+                let action = input["action"]?.stringValue ?? ""
+                reads.append(action)
+                return action == "catalog" ? catalog([]) : stale
+            }
+            await client.refresh()
+            let ticket = OfficialInstallTicket(review)
+            await #expect(throws: OfficialInstallError.self) {
+                try await ticket.submit(using:client) { stale != initial || reads.count == 1 }
+            }
+            #expect(reads == ["catalog", "index"])
+        }
+    }
+
+    @MainActor @Test func confirmationIsSingleUseEvenIfTheWriteReplyIsLost() async throws {
+        let initial = index("installable")
+        let review = try OfficialReview(index:initial, target:target, device:device, installations:[], revision:9)
+        for lost in [false, true] {
+            var calls = [String]()
+            let client = ComponentClient(area:nil) { input in
+                let action = input["action"]?.stringValue ?? ""
+                calls.append(action)
+                switch action {
+                case "catalog": return calls.contains("install") ? catalog([activeItem], revision:10) : catalog([])
+                case "index": return initial
+                case "install":
+                    #expect(input["catalogEntry"] == entry && input["delivery"] == .string("registry"))
+                    #expect(input["area"] == nil && input["enabled"] == nil && input["installation"] == nil)
+                    if lost { throw ServerError.invalidResponse }
+                    return .object(["installation": .string(installation.uuidString), "generation": .string(generation.uuidString)])
+                default: throw ServerError.invalidResponse
+                }
+            }
+            await client.refresh()
+            let ticket = OfficialInstallTicket(review)
+            #expect(calls == ["catalog"])
+            if lost {
+                await #expect(throws: ServerError.self) { try await ticket.submit(using:client) { true } }
+            } else {
+                let result = try await ticket.submit(using:client) { true }
+                #expect(result == activeItem)
+            }
+            await #expect(throws: OfficialInstallError.self) { try await ticket.submit(using:client) { true } }
+            #expect(calls == ["catalog", "index", "install", "catalog"])
+            #expect(client.installations == [activeItem])
+        }
+    }
+
+    @Test func detectsChangedOutboundTargetAndRemovedOperationsWithoutSurfacingPaths() throws {
+        let op = JSON.object(["id": .string("get"), "effects": .array([.string("read"), .string("outbound")]),
+                              "execution": .object(["adapter": .string("http"), "url": .string("https://old.example.test/private")])])
+        let previous = item.updating("connectors", .object(["api": .object([
+            "operations": .array([op, op.updating("id", .string("search"))])])]))
+        let projected = JSON.object(["operation": .string("get"), "effects": try #require(op["effects"]),
+                                     "adapter": .string("http"), "connector": .string("api"),
+                                     "resources": .array([]), "destination": .string("https://old.example.test")])
+        let unchanged = try #require(OfficialCapabilityChanges(installed:previous, proposed:[projected]))
+        #expect(unchanged.changed.isEmpty && unchanged.removed == ["api.search"])
+        let next = projected.updating("destination", .string("https://new.example.test"))
+        let change = try #require(OfficialCapabilityChanges(installed:previous, proposed:[next]))
+        #expect(change.changed == ["api.get"])
+        #expect(OfficialCapabilityChanges(installed:previous.updating("invalid", .bool(true)), proposed:[next]) == nil)
     }
 }
