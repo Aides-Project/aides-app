@@ -75,11 +75,11 @@ struct AuthorizationWindowTests {
                                              language: language, dark: language == .english)
                 defer { window.close() }
                 let view = try #require(window.contentView)
-                let fields = children(NSTextField.self, in: view).filter(\.isEditable)
+                let fields = children(NSTextField.self, in: view).filter { $0.isEditable || $0 is NSSecureTextField }
                     .sorted { $0.convert($0.bounds, to: nil).midY > $1.convert($1.bounds, to: nil).midY }
                 try #require(fields.count == 3)
                 let secure = try #require(fields.last as? NSSecureTextField)
-                #expect(secure.isEnabled && secure.acceptsFirstResponder)
+                #expect(!secure.isEnabled)
                 try capture("mail-" + language.rawValue, view)
                 let switches = children(NSSwitch.self, in: view)
                 try #require(switches.count == 3)
@@ -108,6 +108,10 @@ struct AuthorizationWindowTests {
                 previous.insertTab(nil)
                 try await settle(view)
                 let sender = try #require(fields[1].currentEditor() as? NSTextView)
+                sender.insertText("demo@icloud.com", replacementRange: NSRange(location:0,length:0))
+                try await settle(view)
+                try #require(mail.account.subject == "demo@icloud.com")
+                #expect(secure.isEnabled && secure.acceptsFirstResponder)
                 // Let SwiftUI bind a synthetic value. Focusing NSSecureTextField
                 // itself can ask AppKit to order even a hidden window onscreen.
                 mail.input = "x"
@@ -115,11 +119,65 @@ struct AuthorizationWindowTests {
                 #expect(secure.stringValue.count == 1)
                 let masksInput = secure.accessibilityValue() != mail.input
                 #expect(masksInput)
+                sender.selectAll(nil)
                 sender.keyDown(with: event)
                 try await settle(view)
                 #expect(mail.account.subject == "x" && mail.input.isEmpty)
-                #expect(secure.stringValue.isEmpty)
+                #expect(secure.stringValue.isEmpty && !secure.isEnabled)
                 #expect(!window.isVisible)
+            }
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_AUTHORIZATION_WINDOWS"] != nil))
+    func manualPasswordRequiresAValidDestination() async throws {
+        let suite = "authorization-manual-window-" + UUID().uuidString
+        let prefs = try #require(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let settings = DesktopLocalization(preferences: prefs)
+        try await DesktopLocalization.$shared.withValue(settings) {
+            for language in [AppLanguage.english, .simplifiedChinese] {
+                settings.language = language
+                for profile in [ComponentMailProfile.imap, .smtp, nil] {
+                    let mail = Mail()
+                    let name = profile?.rawValue ?? "webdav"
+                    mail.account.subject = "demo@example.test"
+                    mail.account.scopeText = profile == nil ? "dav.list" : profile == .imap ? "mail.list" : "mail.send"
+                    mail.account.mailServer = .init(host:"192.0.2.8", port:profile == .imap ? "993" : "587",
+                                                   startTLS:profile == .smtp)
+                    mail.account.endpoint = "https://192.0.2.8/Reports/"
+                    let draft = Binding(get: { mail.account }, set: { mail.account = $0 })
+                    let secret = Binding(get: { mail.input }, set: { mail.input = $0 })
+                    let form = Form {
+                        if let profile {
+                            ComponentMailForm(profile:profile, replacing:nil, draft:draft, secret:secret, offered:[])
+                        } else {
+                            ComponentStorageForm(profile:.webdav, replacing:nil, oauthScopes:[], draft:draft, secret:secret)
+                        }
+                    }.formStyle(.grouped)
+                    let window = try await mount(form, size:CGSize(width:540, height:1100),
+                                                 language:language, dark:language == .simplifiedChinese)
+                    defer { window.close() }
+                    let view = try #require(window.contentView)
+                    @MainActor func password() throws -> NSSecureTextField {
+                        try #require(children(NSSecureTextField.self, in:view).first)
+                    }
+                    #expect(try !password().isEnabled)
+                    if profile == nil { mail.account.endpoint = "https://files.example.test/Reports/" }
+                    else { mail.account.mailServer.host = "mail.example.test" }
+                    try await settle(view)
+                    #expect(try password().isEnabled)
+                    try capture(name + "-" + language.rawValue, view)
+                    mail.input = "x"
+                    try await settle(view)
+                    #expect(try password().stringValue.count == 1)
+                    if profile == nil { mail.account.endpoint = "https://files.example.test/Other/" }
+                    else { mail.account.mailServer.host = "another.example.test" }
+                    try await settle(view)
+                    #expect(mail.input.isEmpty)
+                    #expect(try password().stringValue.isEmpty)
+                    #expect(!window.isVisible)
+                }
             }
         }
     }
