@@ -133,10 +133,9 @@ private struct GitHubService: Sendable {
         var document = Data(#"{"result":"#.utf8)
         document.append(reply.body)
         document.append(125)
-        guard OAuthStandardService.isJSON(reply), !reply.body.contains(Data(access.utf8)),
-              let envelope = try? ComponentJSONDocument.decode(document,path:"github"),
-              envelope.objectValue?.count == 1, let result = envelope["result"],
-              !result.containsCredential(access) else { throw GitHubReadFailure.failed }
+        guard OAuthStandardService.isJSON(reply),
+              let envelope = GitHubAppAPI.decode(document, credential: access),
+              envelope.objectValue?.count == 1, let result = envelope["result"] else { throw GitHubReadFailure.failed }
         return result
     }
 

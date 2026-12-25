@@ -150,11 +150,16 @@ struct GitHubServiceIntegrationTests {
             #expect(discussion["data"]?["commentsStatus"] == .string("ok"))
             try peer.mode("ok")
         }
-        let pending = try await request("post")
-        #expect(pending["review"]?["account"] == .string("@fixture · 17"))
-        #expect(pending["review"]?["target"]?.text.contains(headSHA) == true)
-        try peer.mode("other-user")
-        await #expect(throws:(any Error).self) { try await approve(pending) }
+        // Live membership and permissions can change while the user reviews a comment.
+        for mode in ["other-user", "revoked", "suspended", "uninstalled", "unselected", "reused", "read-only", "lost-write"] {
+            try peer.mode("ok")
+            let pending = try await request("post")
+            #expect(pending["review"]?["account"] == .string("@fixture · 17"))
+            #expect(pending["review"]?["target"]?.text.contains(headSHA) == true)
+            try peer.mode(mode)
+            await #expect(throws:(any Error).self, Comment(rawValue: mode)) { try await approve(pending) }
+            #expect(!peer.events.contains(where: { $0.hasPrefix("POST") }))
+        }
         try peer.mode("lost-write")
         await #expect(throws:(any Error).self) { try await request("post") }
         try peer.mode("unselected")
@@ -166,6 +171,22 @@ struct GitHubServiceIntegrationTests {
         #expect(result["data"]?["data"]?["id"] == .int(9))
         await #expect(throws:(any Error).self) { try await approve(approved) }
         #expect(peer.events.filter { $0.hasPrefix("POST") }.count == 1)
+
+        // Even an exact earlier match cannot prove which POST created it.
+        // A failed response must not permit an automatic or fresh-ID replay.
+        var uncertain = replies
+        uncertain["POST \(base)/issues/2/comments"] = .object(["status":.int(503),"body":.object([:]),
+            "expected":.object(["body":.string("Test approved.")])])
+        try JSONEncoder().encode(uncertain).write(to:peer.root.appending(path:"responses.json"))
+        let attempt = try await request("post")
+        let key = try attempt.identifier("approval")
+        await #expect(throws:(any Error).self) { try await approve(attempt) }
+        let receipt = await f.service.store.snapshot().components.receipts[key]
+        #expect(receipt?["status"] == .string("unknown"))
+        #expect(receipt?["githubMatch"] == .bool(true))
+        await #expect(throws:(any Error).self) { try await approve(attempt) }
+        await #expect(throws:(any Error).self) { try await request("post") }
+        #expect(peer.events.filter { $0.hasPrefix("POST") }.count == 2)
     }
 }
 #endif

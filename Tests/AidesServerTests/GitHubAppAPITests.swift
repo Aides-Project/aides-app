@@ -31,7 +31,7 @@ struct GitHubAppAPITests {
 
     @Test func authenticatedChoicesIncludeOnlyMatchingInstallationsAcrossPages() async throws {
         try await isolated { peer in
-            let api = GitHubAppAPI(access: "fixture", transport: peer.transport, check: {})
+            let api = GitHubAppAPI(access: "ghu_fixture-secret", transport: peer.transport, check: {})
             try peer.mode("pages")
             let choices = try await api.choices(appID: 518, subject: "17")
             #expect(choices.user == .init(id: 17, login: "fixture"))
@@ -53,7 +53,7 @@ struct GitHubAppAPITests {
 
     @Test func revalidateIdentityAndMembershipOnEveryUse() async throws {
         try await isolated { peer in
-            let api = GitHubAppAPI(access: "fixture", transport: peer.transport, check: {})
+            let api = GitHubAppAPI(access: "ghu_fixture-secret", transport: peer.transport, check: {})
             for mode in ["other-user", "id-zero", "id-text", "id-large", "revoked", "uninstalled", "other-app",
                          "suspended", "missing-suspension", "bad-target", "other-installation", "unselected",
                          "denied", "rename", "reused"] {
@@ -74,7 +74,7 @@ struct GitHubAppAPITests {
 
     @Test func reducedScopesDoNotBlockIndependentReads() async throws {
         try await isolated { peer in
-            let api = GitHubAppAPI(access: "fixture", transport: peer.transport, check: {})
+            let api = GitHubAppAPI(access: "ghu_fixture-secret", transport: peer.transport, check: {})
             for mode in ["read-only", "lost-write", "archived", "no-checks", "disabled", "lost-read"] {
                 try peer.mode(mode)
                 let scope = mode == "no-checks" ? "checks.read" : "pulls.write"
@@ -91,7 +91,7 @@ struct GitHubAppAPITests {
 
     @Test func failuresAndLocalRevocationStopTheWalk() async throws {
         try await isolated { peer in
-            let api = GitHubAppAPI(access: "fixture", transport: peer.transport, check: {})
+            let api = GitHubAppAPI(access: "ghu_fixture-secret", transport: peer.transport, check: {})
             for (mode, error) in [("limited", ComponentAdapterError.limit), ("too-many", .limit),
                                   ("busy", .unavailable), ("duplicate-id", .invalid)] {
                 try peer.mode(mode)
@@ -101,7 +101,7 @@ struct GitHubAppAPITests {
             await #expect(throws: ServiceTransportError.redirect) { try await api.user() }
             try peer.mode("ok")
             let count = peer.events.count
-            let abort = GitHubAppAPI(access: "fixture", transport: peer.transport) {
+            let abort = GitHubAppAPI(access: "ghu_fixture-secret", transport: peer.transport) {
                 if peer.events.count > count { throw ComponentAdapterError.denied }
             }
             await #expect(throws: ComponentAdapterError.denied) { try await abort.repositories(appID: 518, subject: "17") }
