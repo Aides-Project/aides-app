@@ -87,7 +87,8 @@ enum FastmailOAuth {
                   document[$0] == registration[$0]
               }),
               document["client_secret"] == nil, document["client_secret_expires_at"] == nil,
-              document["dpop_bound_access_tokens"] != .bool(true), document["error"] == nil
+              document["dpop_bound_access_tokens"] == nil || document["dpop_bound_access_tokens"] == .bool(false),
+              document["error"] == nil
         else { throw ComponentAdapterError.denied }
         return try document.field("client_id")
     }
