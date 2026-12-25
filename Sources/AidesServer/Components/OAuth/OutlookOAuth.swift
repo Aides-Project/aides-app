@@ -83,20 +83,15 @@ enum OutlookOAuth {
     static func json(_ reply: ServiceResponse, status: Int = 200) throws -> CJ {
         try reply.requireSuccess()
         guard reply.status == status, reply.headers["content-type"]?.lowercased().split(separator:";").first == "application/json",
-              let data = try? JSONDecoder().decode(CJ.self, from:reply.body),
+              let data = try? ComponentJSONDocument.decode(reply.body,path:"provider"),
               data.objectValue != nil, data["error"] == nil else { throw ComponentAdapterError.invalid }
         return data
     }
 
-    // Reject ambiguous duplicate keys in both the trust source and Graph's
-    // identity response. These are small, bounded documents, unlike mail.
+    // A malformed identity response cannot establish or renew a grant.
     private static func identityJSON(_ response: ServiceResponse) throws -> CJ {
-        try response.requireSuccess()
-        guard response.status == 200,
-              response.headers["content-type"]?.lowercased().split(separator:";").first == "application/json",
-              let json = try? ComponentJSONDocument.decode(response.body,path:"identity"), json["error"] == nil
-        else { throw ComponentAdapterError.denied }
-        return json
+        do { return try json(response) }
+        catch ComponentAdapterError.invalid { throw ComponentAdapterError.denied }
     }
 
     // Graph access tokens are opaque. Validate the ID token issued alongside
