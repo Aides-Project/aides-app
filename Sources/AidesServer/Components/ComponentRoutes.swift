@@ -257,6 +257,8 @@ extension OperationGateway {
         let state = await service.store.snapshot()
         let principal = try policy.page(device,in:state)
         switch action {
+        case "githubRepositories":
+            return try await gitHubRepositories(p,device:device,service:service)
         case "googleDriveChoices":
             return try await googleDriveChoices(p,device:device,service:service)
         case "appleSelect", "applePoll", "appleCancel", "appleGrants":
@@ -379,6 +381,7 @@ extension OperationGateway {
                 throw Abort(.conflict, reason: "Device unavailable. Check access and reconnect.")
             }
         }
+        let github = try await gitHubSelection(p,state:state,device:device,service:service)
         let source = action == "install" ? try await prepareInstallation(p, service: service, scope: principal,
             state: state, distribution: distribution) : nil
         let result = try await service.store.checkedUpdate(check: { current, tx in
@@ -425,7 +428,7 @@ extension OperationGateway {
                     try package.requireClient(p)
                     try registry.verifyContents(package)
                 }
-                try current.saveBinding(raw,registry:registry,device:device)
+                try current.saveBinding(raw,registry:registry,device:device,github:github)
             case "removeRSS":
                 let generation = state.bindings?.first { $0.id == p["binding"]?.uuid }?.generation
                 try current.removeRSS(p, originalGeneration: generation)

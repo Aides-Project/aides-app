@@ -4,10 +4,10 @@ import Foundation
 /// Human-operated Gmail only. Never share a client, project, credential,
 /// callback, grant or transport route with an AI application.
 enum GmailOAuth {
-    // No reviewed registration or confirmation of permitted client purpose.
     // The same gate controls both the registry and the service dispatcher.
-    static let reviewedDesktopClient: String? = nil
-    static let installed = try? profile(reviewedDesktopClient)
+    private static let registration = TrustedOAuth.registration(.gmail)
+    static let reviewedDesktopClient = registration?.clientID
+    static let installed = try? profile(reviewedDesktopClient,ceiling:registration?.scopes)
     static let origin = "https://gmail.googleapis.com"
     static let prefix = "https://www.googleapis.com/auth/"
     static let permissions: Set<String> = [
@@ -30,14 +30,28 @@ enum GmailOAuth {
         return remote
     }
 
-    static func profile(_ client: String?) throws -> OAuthProvider {
+    /// Discovery offers only independently requestable permissions. The
+    /// compose grant covers sending a verified draft, and the host always
+    /// requires the two local permissions for that action.
+    static func offered(_ ceiling: Set<String>) -> Set<String> {
+        var local = permissions.filter { scope in
+            guard let remote = try? requested([scope]) else { return false }
+            return remote.isSubset(of:ceiling)
+        }
+        if local.contains("mail.draft") { local.insert("mail.send") }
+        return local
+    }
+
+    static func profile(_ client: String?, ceiling: Set<String>? = nil) throws -> OAuthProvider {
         guard let client, client.wholeMatch(of:/[0-9]+-[A-Za-z0-9_-]+\.apps\.googleusercontent\.com/) != nil
         else { throw ComponentAdapterError.unavailable }
+        let available = ceiling.map(offered) ?? permissions
+        guard !available.isEmpty else { throw ComponentAdapterError.unavailable }
         return try OAuthProvider(id:"gmail",origin:origin,declaration:"gmail",
             authorize:"https://accounts.google.com/o/oauth2/v2/auth",token:"https://oauth2.googleapis.com/token",
             revoke:"https://oauth2.googleapis.com/revoke",issuer:"https://accounts.google.com",
             client:.registered(client),
-            scopes:permissions,rotating:false,
+            scopes:available,rotating:false,
             parameters:["access_type":"offline","prompt":"select_account consent","include_granted_scopes":"false"],
             requested:requested,granted:{ body,_ in
                 let scopes = try body.field("scope").components(separatedBy:" ").map {
@@ -50,6 +64,18 @@ enum GmailOAuth {
                 if proof.requested.contains(prefix + "userinfo.email") { _ = try address(info) }
                 return try info.field("sub")
             })
+    }
+
+    /// When a subsequent build retires this review, cleanup may still use the
+    /// vault-pinned public client and Google's fixed revocation endpoint. This
+    /// provider never enters discovery, login, refresh or service dispatch.
+    static func withdrawRetired(_ secret: HostAccountSecret, for account: HostAccount,
+                                transport: ServiceTransport) async -> String {
+        guard account.entry == "gmail", account.declaration == "gmail", account.origin == origin,
+              let registration = secret.oauth, registration.standard == nil,
+              registration.verifiedSubject.map({ $0.utf8.elementsEqual(account.subject.utf8) }) ?? true,
+              let provider = try? profile(registration.client) else { return "unconfirmed" }
+        return await provider.withdraw(secret,for:account,transport:transport)
     }
 
     static func json(_ reply: ServiceResponse) throws -> CJ {

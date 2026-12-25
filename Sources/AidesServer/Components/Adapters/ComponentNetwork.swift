@@ -126,6 +126,12 @@ extension ComponentAdapterHost {
         guard let url = request.url, let origin = resource["origin"]?.stringValue,
               url.absoluteString.hasPrefix(origin + "/") else { throw ComponentAdapterError.denied }
         var request = request
+        let github = origin == "https://api.github.com"
+        if github {
+            request.setValue("Aides", forHTTPHeaderField: "User-Agent")
+            request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+            request.setValue("2026-03-10", forHTTPHeaderField: "X-GitHub-Api-Version")
+        }
         let actual: ComponentJSON = .object([
             "target": .string(url.absoluteString), "method": .string(request.httpMethod ?? "GET"),
             "payload": .string(String(decoding: request.httpBody ?? Data(), as: UTF8.self)),
@@ -144,6 +150,9 @@ extension ComponentAdapterHost {
             try await recheck(actual)
             guard response.url == request.url, data.count <= 1 << 20 else { throw ComponentAdapterError.failed }
             if !write && request.httpMethod == "GET" {
+                if github, githubInspection, let failure = GitHubReadFailure.provider(response) {
+                    throw failure
+                }
                 if response.statusCode == 304, let tag = conditional?.tag,
                    request.value(forHTTPHeaderField:"If-None-Match") == tag, data.isEmpty {
                     await conditional?.save(tag)
@@ -177,6 +186,11 @@ extension ComponentAdapterHost {
                    decoded.containsCredential(token) { throw ComponentAdapterError.failed }
             }
             return (data, response)
+        } catch let failure as GitHubReadFailure where github && githubInspection && !write {
+            throw failure
+        } catch is URLError where github && githubInspection && !write {
+            try Task.checkCancellation()
+            throw GitHubReadFailure.unavailable
         } catch ComponentAdapterError.conflict { throw ComponentAdapterError.conflict }
         catch {
             if !write, let failure = error as? ComponentAdapterError { throw failure }
@@ -296,7 +310,7 @@ extension JSONEncoder {
     }
 }
 
-private extension ComponentJSON {
+extension ComponentJSON {
     func containsCredential(_ token: String) -> Bool {
         switch self {
         case .object(let members):

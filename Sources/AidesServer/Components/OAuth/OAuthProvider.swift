@@ -264,6 +264,10 @@ struct OAuthProvider: Sendable {
         guard let body = try? ComponentJSONDocument.decode(reply.body,path:"token") else {
             throw ComponentAdapterError.unavailable
         }
+        if case .code = grant, [400,401,403].contains(reply.status),
+           id == "outlook" || id == "onedrive", let refusal = EntraRefusal.token(body) {
+            throw refusal
+        }
         if [400,401].contains(reply.status), body["error"] == .string("invalid_grant") {
             throw ComponentAdapterError.denied
         }

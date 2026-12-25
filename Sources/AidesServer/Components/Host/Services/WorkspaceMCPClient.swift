@@ -254,10 +254,10 @@ struct WorkspaceMCPClient: Sendable {
                        "Content-Type":"application/json", "MCP-Protocol-Version":Self.version, "Mcp-Method":method]
         headers["Mcp-Name"] = fields["name"]?.stringValue
         try await check()
-        try await configuration.quota?.reserve()
+        try await configuration.quota?.reserve(tool:fields["name"]?.stringValue)
         if let expiresAt, Date.now >= expiresAt { throw ComponentAdapterError.denied }
         let response = try await session.transport.send(endpoint,url:endpoint.url(),method:"POST",
-            headers:headers,body:body,limit:2 << 20,timeout:30,drivePermit:provider == .drive ? DrivePermit() : nil,beforeWrite:{
+            headers:headers,body:body,limit:2 << 20,timeout:30,drivePermit:DrivePermit(),beforeWrite:{
                 try await check()
                 if let expiresAt, Date.now >= expiresAt { throw ComponentAdapterError.denied }
             })

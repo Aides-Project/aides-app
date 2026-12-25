@@ -259,6 +259,7 @@ actor OAuthCoordinator {
             let target = try p["response"].map { _ in try p.field("response") }
             guard let result = try flow.callback.consume(target) else { return waiting }
             defer { discard(id) }
+            if case .entra(let refusal) = result { return refusal.reply }
             guard case .code(let code) = result else { return .object(["denied":.bool(true)]) }
             pending[id]?.exchanging = true
             return try await finish(id,flow:flow,code:code,gateway:gateway,service:service)
@@ -364,6 +365,9 @@ actor OAuthCoordinator {
                                                      registration:flow.registration,transport:transport) {
                 try flow.check(await service.store.snapshot())
             }
+        } catch let refusal as EntraRefusal {
+            try flow.check(await service.store.snapshot())
+            return refusal.reply
         } catch { throw ComponentAdapterError.unavailable }
         let result: CJ
         do {
