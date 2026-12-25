@@ -44,6 +44,12 @@ struct DispatchPolicy: Sendable {
     func validate(_ state: ServerState, verifyFiles: Bool = true) throws {
         try Task.checkCancellation()
         do {
+            // Retirement cancels the run and purges its private turn in
+            // one transaction. Report the expired grant before the stale
+            // attempt, even if a model handoff was already queued.
+            if plan.dependencies.mail && state.context.mail[claim.owner.taskID] == nil {
+                throw StorageError("Private access expired. Select the source again.")
+            }
             try claim.validate(in: state, model: model, status: status)
             try checkPurpose(state)
             if let pin = state.context.requests[claim.owner.taskID] {
