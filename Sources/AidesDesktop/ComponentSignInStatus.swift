@@ -4,6 +4,10 @@ extension ComponentAccountAccess.Failure {
     /// Never echo a response body or an underlying URL into the form.
     static func message(_ error: Error, browser: Bool) -> String {
         switch error {
+        case let refusal as ExternalServiceState:
+            refusal.message
+        case ServerError.response(429,_):
+            ExternalServiceState.rateLimited.message
         case Self.upgrade:
             L10n.text("Update Aides on the workspace host to connect this account from here.")
         case Self.offline:
@@ -28,7 +32,15 @@ extension ComponentAccountAccess.Failure {
     }
 
     static func unavailable(standard: Bool, status: String?) -> String {
-        guard standard else { return L10n.text("Browser sign-in is unavailable for this service on the host.") }
+        guard standard else {
+            if status == "untrustedComponent" {
+                return L10n.text("Install the official component before signing in to this service.")
+            }
+            if status == "available" {
+                return message(Self.invalidService, browser: true)
+            }
+            return (status.flatMap(ExternalServiceState.resolve) ?? .notConfigured).message
+        }
         switch status {
         case "unregistered": return L10n.text("No sign-in service is registered for this installation.")
         case "offline": return L10n.text("The host is offline and has no valid service list. Reconnect and check for updates.")

@@ -6,6 +6,7 @@ import Testing
 @MainActor
 struct ComponentBrowserSignInTests {
     enum Mode: CaseIterable {
+        case adminConsent, organizationPolicy
         case success, denied, lostReceipt, unknownResult, invalidDestination, browserFailed, revoked, cancelled
     }
 
@@ -16,10 +17,12 @@ struct ComponentBrowserSignInTests {
         let connection = ComponentJSON.string(UUID().uuidString)
         let state = String(repeating:"x",count:64)
         let issuer = "https://login.example"
-        let path = "/oauth/atlas"
-        let profile = ComponentJSON.object(["standard":.bool(true),"externalScopes":.array([.string("items.read")]),"profileEpoch":.number(2),
+        let microsoft = mode == .adminConsent || mode == .organizationPolicy
+        let provider = microsoft ? (mode == .adminConsent ? "outlook" : "onedrive") : "atlas"
+        let path = "/oauth/" + provider
+        let profile = ComponentJSON.object(["id":.string(provider),"standard":.bool(!microsoft),"externalScopes":.array([.string("items.read")]),"profileEpoch":.number(2),
             "semanticDigest":.string("fixture"),"issuer":.string(issuer),"callbackPath":.string(path),
-            "authorizationURL":.string(issuer + "/authorize"),"declaration":.string("atlas"),
+            "authorizationURL":.string(issuer + "/authorize"),"declaration":.string(provider),
             "origin":.string("https://api.example")])
         let fields: ComponentClient.Payload = ["method":.string("oauth"),"workspaceID":workspace,
             "origin":profile["origin"]!,"declaration":profile["declaration"]!]
@@ -40,7 +43,11 @@ struct ComponentBrowserSignInTests {
                 port = try #require(input["port"]?.intValue)
                 #expect(port >= 1024 && input["revision"] == .number(1))
                 #expect(input["hostCapabilities"] == HostCapability.advertisement)
-                #expect(input["profileEpoch"] == .number(2) && input["semanticDigest"] == .string("fixture"))
+                if microsoft {
+                    #expect(input["profileEpoch"] == nil && input["semanticDigest"] == nil)
+                } else {
+                    #expect(input["profileEpoch"] == .number(2) && input["semanticDigest"] == .string("fixture"))
+                }
                 var url = URLComponents(string:mode == .invalidDestination ? "https://attacker.example" : issuer + "/authorize")!
                 url.queryItems = [
                     .init(name:"redirect_uri",value:"http://127.0.0.1:\(port)" + path),
@@ -63,6 +70,11 @@ struct ComponentBrowserSignInTests {
                 #expect(target.hasPrefix(path + "?"))
                 #expect(!target.contains("127.0.0.1"))
                 if mode == .lostReceipt || mode == .unknownResult { throw URLError(.networkConnectionLost) }
+                if microsoft {
+                    #expect(target.contains("error=access_denied"))
+                    return .object(["denied":.bool(true), "entraRefusal":.string(
+                        mode == .adminConsent ? "adminConsentRequired" : "organizationPolicy")])
+                }
                 if mode == .denied {
                     #expect(target.contains("error=access_denied"))
                     return .object(["denied":.bool(true)])
@@ -88,7 +100,7 @@ struct ComponentBrowserSignInTests {
                 let redirect = URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems?
                     .first { $0.name == "redirect_uri" }?.value
                 guard let redirect, redirect == "http://127.0.0.1:\(port)" + path else { return false }
-                let value = mode == .denied ? "error=access_denied" : "code=synthetic"
+                let value = mode == .denied || microsoft ? "error=access_denied" : "code=synthetic"
                 let target = URL(string:redirect + "?state=" + state + "&iss=" + issuer + "&" + value)!
                 returning = Task {
                     let session = URLSession(configuration:.ephemeral)
@@ -113,6 +125,10 @@ struct ComponentBrowserSignInTests {
             let accepted = try await task.value
             #expect(accepted == (mode != .denied))
             #expect(calls == (mode == .lostReceipt ? ["begin","submit","lookup"] : ["begin","submit"]))
+        case .adminConsent, .organizationPolicy:
+            let refusal: ExternalServiceState = mode == .adminConsent ? .adminConsentRequired : .organizationPolicy
+            await #expect(throws: refusal) { try await task.value }
+            #expect(calls == ["begin","submit","cancel"])
         case .unknownResult:
             await #expect(throws:ComponentAccountAccess.Failure.unknownResult) { try await task.value }
             #expect(calls == ["begin","submit","lookup","cancel"])
