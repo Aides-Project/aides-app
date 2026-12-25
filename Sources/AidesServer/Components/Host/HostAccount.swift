@@ -134,6 +134,7 @@ struct HostAccount: Codable, Equatable, Sendable {
         if origin == GitHubAppOAuth.origin {
             try GitHubAppOAuth.validate(self,package:package)
         }
+        try GmailOAuth.validateInstallation(self,package:package)
         if let purpose = GoogleDrivePurpose(rawValue:entry) {
             guard GoogleDriveContract.trusted(package,installation:installation),
                   method == "oauth", endpoint == nil, !privateNetwork, declaration == entry,

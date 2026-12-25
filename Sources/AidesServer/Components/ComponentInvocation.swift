@@ -130,6 +130,18 @@ struct ComponentInvocation: Sendable {
                 guard !child, source.name == "view", GmailService.allows(op,account:account,
                     automatic:payload["readOnly"] == .bool(true)) else { throw invalid }
             }
+            if binding.entry == "gmail", execution["capability"] != .string("account") {
+                // Local file and draft helpers do not request an access token.
+                // They must still be fenced by the same provider and grant.
+                guard let provider = OAuthCoordinator.current.profile(origin:GmailOAuth.origin,declaration:"gmail")
+                else { throw ComponentAdapterError.unavailable }
+                if execution["capability"] == .string("file") || ["localdraft","localdrafts","localopen","attach"].contains(name) {
+                    let principal = try HostAccount.decode(account)
+                    try principal.validateAuthorization(in:state)
+                    guard let host, let secret = try? HostAccountVault(host:host).read(principal),
+                          provider.accepts(secret,for:principal) else { throw ComponentAdapterError.unavailable }
+                }
+            }
             if let url = execution["url"]?.text {
                 guard url.hasPrefix((try account.field("origin"))+"/") else { throw invalid }
             }
