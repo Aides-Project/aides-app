@@ -12,6 +12,7 @@ struct ComponentPreview: View {
         let mode: String
         private let systemMetrics: Bool
         private(set) var webDAVOperations: Set<String> = []
+        private(set) var cloudflareOperations: Set<String>?
         private(set) var github: GitHubPulls?
         var displayData: [String: ComponentJSON] {
             systemMetrics ? SystemMetricDisplay.values(data, page: page) : data
@@ -47,6 +48,7 @@ struct ComponentPreview: View {
                 let entry = URL(fileURLWithPath: path).pathComponents.dropFirst(folder.pathComponents.count).joined(separator: "/")
                 metrics = SystemMetricDisplay.preview(content, entry: entry, files: files)
                 webDAVOperations = WebDAVDisplay.preview(entry:entry,files:files)
+                cloudflareOperations = CloudflareBinding.preview(entry:entry,files:files)
                 for (name,bytes) in files where name.hasPrefix("locales/") {
                     guard name.hasSuffix(".json") else { throw ComponentPage.Invalid.unsupported }
                     tables[String(name.dropFirst(8).dropLast(5))] = try ComponentJSONDocument.decode(bytes,path:name)
@@ -96,7 +98,7 @@ struct ComponentPreview: View {
                             result:inspection, resultAction:inspection == nil ? nil : "inspect",
                             perform: { id, _ in lastAction = id }, navigate: { lastAction = $0 }, preview:true,
                             github:fixture.github,
-                            webDAVOperations:fixture.webDAVOperations)
+                            webDAVOperations:fixture.webDAVOperations,cloudflareOperations:fixture.cloudflareOperations)
                         if !lastAction.isEmpty { Text(lastAction).foregroundStyle(.secondary) }
                     }
                 } else { Text(L10n.text("Unsupported component page.")) }
