@@ -52,6 +52,28 @@ struct GmailAgentOAuthTests {
         }
     }
 
+    @Test func partialApprovals() throws {
+        let base = "https://www.googleapis.com/auth/"
+        let read = ["openid",base + "gmail.messages.readonly"]
+        let local: Set<String> = ["mail.agent","mail.list","mail.local","mail.cloud","mail.body"]
+        #expect(GmailAgentOAuth.offered(["openid"]).isEmpty)
+        #expect(GmailAgentOAuth.offered(Set(read)) == local)
+        let write = Set(read + [base + "gmail.send",base + "userinfo.email"])
+        #expect(GmailAgentOAuth.offered(write) == local)
+        let draft = write.union([base + "gmail.drafts"])
+        #expect(GmailAgentOAuth.offered(draft) == local.union(["mail.send","mail.draft"]))
+        let broad = draft.union([base + "gmail.modify"])
+        #expect(GmailAgentOAuth.offered(broad) == local.union(["mail.send","mail.draft","mail.forward","mail.attachment"]))
+        var review = try Self.review()
+        review.ceiling = Set(read)
+        #expect(try GmailAgentOAuth.profile(review).scopes == local)
+        let expired = review.firstObtained.addingTimeInterval(30 * 86400)
+        GmailAgentReview.$installed.withValue(review) {
+            #expect(GmailAgentReview.available())
+            #expect(!GmailAgentReview.available(now:expired))
+        }
+    }
+
     @Test func rollingLimit() async throws {
         let quota = GmailProjectQuota(limit:2), start = ContinuousClock.now
         try await quota.reserve(now:start)
@@ -65,12 +87,13 @@ struct GmailAgentOAuthTests {
 
     @Test func controlledProject() throws {
         let valid = try Self.review()
-        let checks: Set<TrustedOAuth.Check> = [.standardTier,.verifiedDeletion,.regionalAccess,.adminAccess,
+        let checks: Set<TrustedOAuth.Check> = [.publicClient,.identity,.refresh,.revocation,.distribution,.loopbackPKCE,
+                                               .standardTier,.verifiedDeletion,.regionalAccess,.adminAccess,
                                                .limitedUse,.agentClient,.mcpAPI]
         func candidate(_ flags: Set<TrustedOAuth.Check>, age: TimeInterval = 0,
                        limit: Int = 100, wrongService: Bool = false) -> GmailAgentReview? {
             let review = TrustedOAuth.Review(environment:.testing,service:wrongService ? .gmail : .gmailagent,
-                reference:"fixture",checks:flags,scopes:["openid","https://www.googleapis.com/auth/gmail.messages.readonly"])
+                reference:"gmailagent.testing.1",checks:flags,scopes:["openid","https://www.googleapis.com/auth/gmail.messages.readonly"])
             return GmailAgentReview.review(.init(review:review,clientID:valid.clientID,
                 agent:.init(firstObtained:Date.now.addingTimeInterval(-age),pins:valid.pins,
                             dailyLimit:limit,standardTier:true,verifiedDeletion:true)))

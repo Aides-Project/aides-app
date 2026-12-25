@@ -6,11 +6,54 @@ import Testing
 @testable import AidesServer
 
 extension GmailMCPTests {
-    private enum Trial: ServiceAdapter {
-        @TaskLocal static var review: GmailAgentReview?
-        static let routes = GmailAgentService.operations
-        static func execute(_ session: ServiceSession) async throws -> CJ {
-            try await GmailAgentService.execute(session,review:#require(review))
+    @Test func reviewedReadOnlyGrantAndRetirement() async throws {
+        try await loopback { peer in
+            try peer.scenario("readonly")
+            let fixture = try GmailAgentOAuthTests.review()
+            let scope = "https://www.googleapis.com/auth/gmail.messages.readonly"
+            let record = TrustedOAuth.Registration(review:.init(environment:.testing,service:.gmailagent,
+                reference:"gmailagent.testing.1",checks:[.publicClient,.identity,.refresh,.revocation,.distribution,
+                    .loopbackPKCE,.standardTier,.verifiedDeletion,.regionalAccess,.adminAccess,.agentClient,.mcpAPI,.limitedUse],
+                scopes:["openid",scope]),clientID:fixture.clientID,
+                agent:.init(firstObtained:fixture.firstObtained,pins:fixture.pins,dailyLimit:100,
+                            standardTier:true,verifiedDeletion:true))
+            let catalog = TrustedOAuth.Catalog(testing:[.init(service:.gmailagent,registration:record)],production:[])
+            let approved = try #require(catalog.registration(.gmailagent,in:.testing))
+            let review = try #require(GmailAgentReview.review(approved))
+            let provider = try GmailAgentOAuth.profile(review)
+            let callback = try await OAuthCallback(provider:provider,expiry:.now + .seconds(30))
+            defer { callback.close() }
+            let fields: [String:CJ] = ["id":.id(UUID()),"generation":.id(UUID()),
+                "workspace":.id(UUID()),"owner":.id(UUID()),"installation":.id(UUID()),
+                "entry":.string("gmailagent"),"declaration":.string("gmailagent"),"origin":.string(GmailAgentOAuth.origin),
+                "name":.string("Test"),"subject":.string("synthetic-user"),"method":.string("oauth"),
+                "privateNetwork":.bool(false),"permissions":.array(["mail.agent","mail.list","mail.local"].map(CJ.string))]
+            let account = try HostAccount.decode(.object(fields))
+            var expanded = fields
+            expanded["permissions"] = .array(account.scopes.union(["mail.trash"]).map(CJ.string))
+            let write = try HostAccount.decode(.object(expanded))
+            await #expect(throws:ComponentAdapterError.denied) {
+                try await provider.begin(write,callback:callback,transport:peer.transport)
+            }
+            let (url, registration) = try await provider.begin(account,callback:callback,transport:peer.transport)
+            let items = try #require(URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems)
+            let granted = try #require(items.first(where:{ $0.name == "scope" })?.value)
+            #expect(Set(granted.components(separatedBy:" ")) == [scope,"openid"])
+            let secret = try await provider.exchange(.code("synthetic",callback),account:account,
+                                                      registration:registration,transport:peer.transport)
+            let refresh = try #require(secret.refresh)
+            let renewed = try await provider.exchange(.refresh(refresh),account:account,registration:registration,
+                                                       transport:peer.transport)
+            #expect(renewed.refresh == refresh && provider.accepts(renewed,for:account))
+            #expect(!provider.accepts(renewed,for:write))
+            try peer.scenario("shrunk")
+            await #expect(throws:ComponentAdapterError.denied) {
+                try await provider.exchange(.refresh(refresh),account:account,registration:registration,
+                                            transport:peer.transport)
+            }
+            #expect(await GmailAgentOAuth.withdrawRetired(renewed,for:account,transport:peer.transport) == "accepted")
+            #expect(await GmailOAuth.withdrawRetired(renewed,for:account,transport:peer.transport) == "unconfirmed")
+            #expect(peer.hits.isEmpty)
         }
     }
 
@@ -42,14 +85,14 @@ extension GmailMCPTests {
         try await gmailAgentWorkspace(trial)
     }
 
-    @Test(arguments:["extract","archive","trash","decline","revoke","changed","unconfirmed","rejectWrite"])
+    @Test(arguments:["extract","archive","trash","decline","revoke","changed","changedAtPrompt","unconfirmed","rejectWrite"])
     func gmailAgentWorkspace(_ trial: String) async throws {
         try await loopback { peer in
             let review = try GmailAgentOAuthTests.review()
             let provider = try GmailAgentOAuth.profile(review)
             try peer.scenario(Self.writeTrials.contains(trial) ? "compose" : "workspace")
             try await OAuthCoordinator.$current.withValue(OAuthCoordinator(providers:[provider],transport:peer.transport)) {
-                try await Trial.$review.withValue(review) {
+                try await GmailAgentReview.$installed.withValue(review) {
                     try await exerciseAgent(peer,trial:trial)
                 }
             }
@@ -61,10 +104,10 @@ extension GmailMCPTests {
             return try ComponentArchive.unpack(Data(contentsOf:URL(filePath:archive)))
         }
         let manifest = #"""
-        {"id":"demo","name":"Demo","schemaVersion":1,"minAidesVersion":"0.8.0","version":"1.0.0",
+        {"id":"email","name":"Demo","schemaVersion":1,"minAidesVersion":"0.8.0","version":"1.0.0",
         "connectors":[{"id":"gmailagent","name":"Agent","entry":"connector/source.json"}]}
         """#
-        let operations = Trial.routes.map { route in
+        let operations = GmailAgentService.routes.map { route in
             #"""
             {"id":"\#(route.operation)","name":"Test","effects":["\#(route.action == "send" ? "create" : route.action)","outbound"],"availability":["agent"],
             "connection":"gmailagent","input":{"type":"object","additionalProperties":true},
@@ -75,7 +118,8 @@ extension GmailMCPTests {
         let body = #"""
         {"connections":[{"id":"gmailagent","origin":"https://gmailmcp.googleapis.com"}],"operations":[\#(operations.joined(separator:","))]}
         """#
-        return LocalImport(source:"test",files:["component.json":Data(manifest.utf8),"connector/source.json":Data(body.utf8)])
+        let files = ["component.json":Data(manifest.utf8),"connector/source.json":Data(body.utf8)]
+        return LocalImport(source:try TaskBasis.fingerprint(files),files:files)
     }
 
     private func exerciseAgent(_ peer: Peer, trial: String) async throws {
@@ -95,13 +139,16 @@ extension GmailMCPTests {
             state.devices?.profiles = [profile]
             state.app.areas.append(area)
             try registry.install(archive,state:&state)
-            let id = try #require(state.installed?.values.first?.installation)
+            var installed = try #require(state.installed?.values.first)
+            GmailInstallation.markFixtureTrusted(&installed)
+            state.installed?[installed.storageKey] = installed
+            let id = try #require(installed.installation)
             state.components.areaMembers = [area.id:[id.uuidString]]
             return id
         }
         let initial = await store.snapshot(), workspace = try #require(initial.workspaceID)
         let writing = Self.writeTrials.contains(trial)
-        let routes = Trial.routes.filter { writing || !$0.scopes.contains("mail.draft") }
+        let routes = GmailAgentService.routes.filter { writing || !$0.scopes.contains("mail.draft") }
         let permissions = Set(routes.flatMap(\.scopes)).union(["mail.cloud"])
         let start = try await gateway.manage(.object(["action":.string("oauthBegin"),
             "workspaceID":.id(workspace),"revision":.int(initial.contextRevision ?? 0),
@@ -149,6 +196,9 @@ extension GmailMCPTests {
                         try await store.update { state in state.retireAccount(id); state.revise() }
                         return
                     }
+                    if trial == "changedAtPrompt", prompt.tool == "update_message_labels" {
+                        try Data().write(to:peer.root.appending(path:"changed"))
+                    }
                     let deny = trial == "decline" || (trial == "rejectWrite" && prompt.tool == "update_message_labels")
                     let answer = ServiceApprovalAnswer(id:prompt.id,operationID:prompt.operationID,
                                                        choice:deny ? "DENY_ONCE" : "ALLOW_ONCE")
@@ -158,7 +208,7 @@ extension GmailMCPTests {
                 Issue.record("Unexpected wait for service approval")
             }
             defer { responder.cancel() }
-            return try await ServiceHost.execute(request,adapters:[Trial.self],transport:peer.transport)
+            return try await ServiceHost.execute(request,transport:peer.transport)
         })
         if trial == "extract" {
             try await FastmailTests().verifyMailBoundary(service,registry:registry,source:source,
@@ -227,7 +277,7 @@ extension GmailMCPTests {
         }
         if ["decline","revoke"].contains(trial) {
             await #expect(throws:(any Error).self) { try await approve("find",search) }
-            #expect(peer.calls == 1)
+            #expect(peer.calls == (trial == "decline" ? 2 : 1))
             let state = await latest()
             if trial == "decline" {
                 #expect(state.agentReceipts(task).first?.1["serviceApprovals"]?["declined"] == .int(1))
@@ -240,23 +290,23 @@ extension GmailMCPTests {
         let item = try #require(await latest().context.mail[task]?.evidence.values.first?["items"]?.list.first)
         var target: [String:CJ] = ["id":try #require(item["id"]),"version":try #require(item["version"])]
         if trial != "trash" { target["change"] = .string("archive") }
-        if ["changed","unconfirmed","rejectWrite"].contains(trial) {
+        if ["changed","changedAtPrompt","unconfirmed","rejectWrite"].contains(trial) {
             try Data().write(to:peer.root.appending(path:trial))
             let arguments = CJ.object(target)
             await #expect(throws:(any Error).self) { try await approve("change",arguments) }
             let output = await latest()
             let row = try #require(output.agentReceipts(task).first { $0.1["operation"] == .string("change") }?.1)
             #expect(row["status"] == .string(trial == "unconfirmed" ? "unknown" : "failed"))
-            #expect(peer.calls == (trial == "changed" ? 4 : trial == "rejectWrite" ? 5 : 8))
+            #expect(peer.calls == (trial == "changed" ? 4 : trial == "rejectWrite" ? 8 : trial == "changedAtPrompt" ? 9 : 12))
             #expect(FileManager.default.fileExists(atPath:peer.root.appending(path:"archived").path) == (trial == "unconfirmed"))
             return
         }
         try await approve(trial == "archive" ? "change" : "trash",.object(target))
         let final = await latest()
-        #expect(peer.calls == 8)
+        #expect(peer.calls == 12)
         #expect(final.context.mail[task]?.evidence.values.contains(.object(["status":.string("verified")])) == true)
-        let triple = try #require(final.agentReceipts(task).first { $0.1["serviceApprovals"]?["accepted"] == .int(3) }?.1)
-        #expect(triple["serviceApprovers"]?.list == [.id(remote.id),.id(owner.id)])
+        let receipt = try #require(final.agentReceipts(task).first { $0.1["serviceApprovals"]?["accepted"] == .int(5) }?.1)
+        #expect(receipt["serviceApprovers"]?.list == [.id(remote.id),.id(owner.id)])
         let summary = try await service.operationDetails(task,device:owner.id,summaryOnly:true)
         #expect(summary.originDevice == remote.id && summary.approver == remote.id)
         #expect(summary.serviceApprover == owner.id && summary.executionDevice == owner.id)

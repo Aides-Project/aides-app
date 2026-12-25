@@ -8,7 +8,7 @@ struct GmailMCPCommandTests {
         let change = GmailMCPCommand.change(id:"a", change:.archive)
         #expect(change.name == "update_message_labels")
         #expect(try change.arguments() == .object(["messageId":.string("a"),"removeLabelIds":.array([.string("INBOX")])]))
-        try change.authorize(operation:"change", action:"update", scopes:["mail.agent","mail.organize"])
+        try change.authorize(operation:"change", action:"update", scopes:["mail.agent","mail.list","mail.organize"])
         for scope: Set<String> in [["mail.agent"], ["mail.organize"], ["mail.agent","mail.trash"]] {
             #expect(throws: ComponentAdapterError.denied) {
                 try change.authorize(operation:"change", action:"update", scopes:scope)
@@ -28,6 +28,35 @@ struct GmailMCPCommandTests {
         }
         #expect(throws:ComponentAdapterError.invalid) { try GmailMCPCommand.search(query:"hello", limit:6).arguments() }
         #expect(throws:ComponentAdapterError.invalid) { try GmailMCPCommand.trash(id:"a/b").arguments() }
+    }
+
+    @Test func reviewedCommandsRequireExactRouteAndEachPermission() throws {
+        let mail = GmailMCPMail(to:["demo@example.invalid"],cc:[],bcc:[],subject:"Demo",body:"Text")
+        let cases: [(String,GmailMCPCommand)] = [
+            ("find",.search(query:"in:inbox",limit:5)), ("extract",.message(id:"m",body:true)),
+            ("change",.change(id:"m",change:.archive)), ("change",.change(id:"m",change:.restore)),
+            ("trash",.trash(id:"m")), ("draft",.save(id:nil,mail:mail)), ("draft",.draft(id:"d")),
+            ("send",.send(mail:mail)), ("reply",.reply(id:"m",mail:mail)), ("forward",.forward(id:"m",mail:mail))
+        ]
+        #expect(Set(cases.map { $0.1.name }) == GmailAgentReview.tools)
+        for (operation, command) in cases {
+            let route = try #require(GmailAgentService.operations.first { $0.operation == operation })
+            try command.authorize(operation:operation,action:route.action,scopes:route.scopes)
+            for omitted in route.scopes {
+                #expect(throws:ComponentAdapterError.denied) {
+                    try command.authorize(operation:operation,action:route.action,scopes:route.scopes.subtracting([omitted]))
+                }
+            }
+            #expect(throws:ComponentAdapterError.denied) {
+                try command.authorize(operation:operation,action:"delete",scopes:GmailAgentOAuth.scopes)
+            }
+        }
+        #expect(throws:ComponentAdapterError.denied) {
+            try GmailMCPCommand.labels.authorize(operation:"find",action:"read",scopes:GmailAgentOAuth.scopes)
+        }
+        #expect(throws:ComponentAdapterError.denied) {
+            try GmailMCPCommand.save(id:"d",mail:mail).authorize(operation:"draft",action:"update",scopes:GmailAgentOAuth.scopes)
+        }
     }
 
     @Test func minimalProjection() throws {
