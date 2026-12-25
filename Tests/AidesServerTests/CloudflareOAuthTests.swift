@@ -258,5 +258,32 @@ struct CloudflareOAuthTests {
             }
         }
     }
+
+    @Test func withdrawnReviewStillAllowsCleanupOnlyForTheOriginalAccount() async throws {
+        try await CloudflareTests().loopback { root, transport in
+            let client = try await Client(root)
+            let provider = try #require(try CloudflareOAuth.profile(Self.registration()))
+            let auth = OAuthCoordinator(providers:[provider],transport:transport)
+            let account = try await OAuthCoordinator.$current.withValue(auth) { try await client.login() }
+            let f = client.f
+            let secret = try f.vault.read(account)
+            let disabled = OAuthCoordinator(providers:[],transport:transport)
+            try await OAuthCoordinator.$current.withValue(disabled) {
+                await #expect(throws:ComponentAdapterError.unavailable) {
+                    try await disabled.credential(account,host:f.service.host,store:f.service.store,check:{})
+                }
+                for key in ["subject","generation","workspace","installation","owner"] {
+                    var row = try #require(try CJ.encoding(account).objectValue)
+                    row[key] = key == "subject" ? .string(String(repeating:"d",count:32)) : .id(UUID())
+                    let changed = try HostAccount.decode(.object(row))
+                    #expect(!provider.accepts(secret,for:changed))
+                    #expect(await CloudflareOAuth.withdrawRetired(secret,for:changed,transport:transport) == "unconfirmed")
+                }
+                #expect(try client.events() == ["exchange","identity"])
+                #expect(await CloudflareOAuth.withdrawRetired(secret,for:account,transport:transport) == "accepted")
+                #expect(try client.events().last == "revoke-initial")
+            }
+        }
+    }
 }
 #endif
