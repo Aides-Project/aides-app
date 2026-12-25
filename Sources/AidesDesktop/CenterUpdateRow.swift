@@ -11,14 +11,15 @@ struct CenterCheckSummary {
     let checkedAt: Date?
     let failure: String?
     let checking: Bool
+    var verified = true
 
     var retry: Bool { failure != nil || rows.contains { $0.text("status") == "unavailable" } }
     var allCurrent: Bool {
-        guard supported, !checking, !retry, pending == 0, checkedAt != nil, !installations.isEmpty,
+        guard supported, verified, !checking, !retry, pending == 0, checkedAt != nil, !installations.isEmpty,
               installations.count == rows.count else { return false }
         let lookup = Dictionary(grouping: rows) { $0.text("installation") }
         return installations.allSatisfy { item in
-            guard !item.fieldID.isEmpty, let matches = lookup[item.fieldID], matches.count == 1,
+            guard item.canJoinArea, !item.fieldID.isEmpty, let matches = lookup[item.fieldID], matches.count == 1,
                   let row = matches.first, ["current", "installed"].contains(row.text("status")),
                   !row.text("version").isEmpty, row["version"] == item["manifest"]?["version"],
                   !row.text("digest").isEmpty, row["digest"] == item["digest"] else { return false }
@@ -91,7 +92,7 @@ struct CenterUpdateRow: View {
 
     var body: some View {
         let request = key
-        let review = item.update?.text("status") == "review"
+        let review = item.requiresUpdateReview
         let changes = CenterUpdateImpact.changes(package: item.installation, entry: item.entry)
         VStack(alignment: .leading, spacing: 0) {
             CenterRow(item: item, width: width, first: true, subtitle: subtitle, compact: true, small: width <= 600,
@@ -139,6 +140,14 @@ struct CenterUpdateRow: View {
             let timeline = CenterDetailRelease.timeline(entry: entry, installation: item.installation, detail: detail)
             release = (request, timeline.first(where: \.recommended))
         }
+    }
+}
+
+extension CenterItem {
+    /// A notice may predate the selection currently offered by the catalog.
+    var requiresUpdateReview: Bool {
+        guard needsUpdate, let entry, let update, update.text("status") == "review" else { return false }
+        return update["version"] == entry["version"] && update["digest"] == entry["digest"]
     }
 }
 

@@ -16,6 +16,9 @@ struct CenterWorkspaceTests {
                                checkedAt: checked ? Date() : nil, failure: failure, checking: checking)
         }
         #expect(summary([row]).allCurrent)
+        var stale = summary([row])
+        stale.verified = false
+        #expect(!stale.allCurrent)
         #expect(summary([row.updating("status", .string("installed"))]).allCurrent)
         #expect(!summary([]).allCurrent)
         #expect(!summary([row, row]).allCurrent)

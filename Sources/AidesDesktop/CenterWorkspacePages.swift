@@ -67,10 +67,7 @@ struct CenterWorkspacePages: View {
     private var updates: some View {
         let official = model.installed.filter { $0.installation?.isOfficial == true }
         let pending = model.updates
-        let outcomes = official.filter { item in
-            guard !item.needsUpdate, let row = item.update else { return false }
-            return row.text("status") != "current"
-        }
+        let outcomes = official.filter { !$0.needsUpdate && resultText($0) != nil }
         return LazyVStack(alignment: .leading, spacing: 0) {
             banner(official, count: pending.count)
                 .padding(.top, 5).padding(.bottom, 16)
@@ -79,12 +76,26 @@ struct CenterWorkspacePages: View {
             }
             ForEach(outcomes) { item in
                 CenterRow(item: item, width: width, first: item.id == outcomes.first?.id,
-                          subtitle: item.update?.updateDescription, small: width <= 600)
+                          subtitle: resultText(item), small: width <= 600)
             }
             if official.isEmpty {
                 Button(ccText("Browse all components", "浏览全部组件")) { model.navigate(.all) }.desktopLink()
             }
         }
+    }
+
+    private func resultText(_ item: CenterItem) -> String? {
+        if item.status == "repair" { return ccText("Needs repair", "需要修复") }
+        if !model.readOnly {
+            if item.status == "incompatible" { return ccText("Incompatible", "不兼容") }
+            if item.status == "blocked" { return ccText("Update blocked", "更新已阻止") }
+            if item.entry == nil { return ccText("No matching catalog entry", "当前目录无匹配条目") }
+        }
+        guard let row = item.update, row.text("status") != "current" else { return nil }
+        if ["available", "review"].contains(row.text("status")) {
+            return ccText("Previous result · ", "上次检查 · ") + row.updateDescription
+        }
+        return row.updateDescription
     }
 
     private func banner(_ official: [CenterItem], count: Int) -> some View {
@@ -95,7 +106,8 @@ struct CenterWorkspacePages: View {
         let status = CenterCheckSummary(installations: official.compactMap(\.installation),
                                         rows: official.compactMap(\.update), pending: count,
                                         supported: supported, checkedAt: model.checkedAt,
-                                        failure: model.checkFailure, checking: model.checking)
+                                        failure: model.checkFailure, checking: model.checking,
+                                        verified: !model.readOnly && official.allSatisfy { $0.status == "installed" })
         return layout {
             HStack(spacing: 15) {
                 Image(systemName: status.symbol).desktopUIFont(.title2).accessibilityHidden(true)
@@ -228,7 +240,7 @@ private struct CenterInstalledRow: View {
         if !package.isOfficial { labels.append(package.text("source") == "github" ? "GitHub" : ccText("Local", "本地")) }
         if package.flag("invalid") { labels.append(ccText("Needs repair", "需要修复")) }
         if package.flag("incompatible") { labels.append(ccText("Incompatible", "不兼容")) }
-        if item.update?.text("status") == "review" { labels.append(ccText("Review required", "待复核")) }
+        if item.requiresUpdateReview { labels.append(ccText("Review required", "待复核")) }
         if !membershipKnown {
             labels.append(ccText("Area membership unknown", "领域成员状态未知"))
         } else if package.items("memberAreas").isEmpty {
