@@ -247,7 +247,7 @@ final class ComponentClient {
                 throw ComponentAccountAccess.Failure.invalidService
             }
             if let profile, let mail = MailConsent(rawValue:fields["entry"]?.stringValue ?? ""),
-               !mail.verifies(url,profile:profile,fields:.object(fields)) {
+               !mail.verifies(url,profile:profile,response:response,fields:.object(fields)) {
                 throw ComponentAccountAccess.Failure.invalidService
             }
             try CloudflareConnection.verify(url:url,profile:profile,response:response,fields:fields)

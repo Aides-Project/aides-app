@@ -88,6 +88,7 @@ enum DriveMCPCommand: Sendable {
                   value["etag"] == nil || value["etag"] == .string(file.etag),
                   value["mimeType"] == nil || value["mimeType"] == .string(file.mime),
                   value["sharedDriveId"] == file.sharedDrive.map(CJ.string),
+                  value["parentId"] == nil || value["parentId"] == file.parent.map(CJ.string),
                   value["fileId"] == nil || value["fileId"] == .string(file.id),
                   value["commentThreads"] == nil || value["commentThreads"] == .array([]),
                   value["textFormattingNotSupported"] == nil || value["textFormattingNotSupported"] == .bool(false),
@@ -111,6 +112,13 @@ struct DriveMCPFile: Equatable, Sendable {
     let etag: String
     let mime: String
     let sharedDrive: String?
+    // Include location in the pre- and post-read metadata comparisons. A move
+    // inside the same shared drive invalidates the task-local file reference.
+    let parent: String?
+
+    private static func identifier(_ value: String) -> Bool {
+        value.lowercased() != "root" && value.wholeMatch(of:/[A-Za-z0-9_-]{1,256}/) != nil
+    }
 
     var folder: Bool { mime == "application/vnd.google-apps.folder" }
     var readable: Bool {
@@ -128,28 +136,31 @@ struct DriveMCPFile: Equatable, Sendable {
     }
 
     init?(_ row: CJ) throws {
-        guard let id = row["id"]?.stringValue, id.wholeMatch(of:/[A-Za-z0-9_-]{1,256}/) != nil,
+        guard let id = row["id"]?.stringValue, Self.identifier(id),
               let title = row["title"]?.stringValue, !title.isEmpty,
               let mime = row["mimeType"]?.stringValue, mime.wholeMatch(of:/[A-Za-z0-9.+_-]{1,64}\/[A-Za-z0-9.+_-]{1,128}/) != nil,
               let etag = row["etag"]?.stringValue, (1...512).contains(etag.utf8.count)
         else { throw ComponentAdapterError.invalid }
         let sharedDrive = row["sharedDriveId"]?.stringValue
-        if row["sharedDriveId"] != nil {
-            guard let sharedDrive, sharedDrive.wholeMatch(of:/[A-Za-z0-9_-]{1,256}/) != nil
-            else { throw ComponentAdapterError.invalid }
-        }
+        let parent = row["parentId"]?.stringValue
+        guard row["sharedDriveId"] == nil || sharedDrive.map(Self.identifier) == true,
+              row["parentId"] == nil || parent.map(Self.identifier) == true, parent != id
+        else { throw ComponentAdapterError.invalid }
+        guard GoogleDriveItem.supportedType(mime) else { return nil }
         guard Self.permitted(row) else { return nil }
         self.id = id
         self.title = try GmailMCPScreen.text(title, limit:512)
         self.etag = etag
         self.mime = mime
         self.sharedDrive = sharedDrive
+        self.parent = parent
     }
 
     /// A read response may narrow visibility after metadata was checked.
     static func permitted(_ row: CJ) -> Bool {
         guard row["trashed"] == nil || row["trashed"] == .bool(false),
-              row["shortcutDetails"] == nil, row["mimeType"] != .string("application/vnd.google-apps.shortcut"),
+              row["isAppAuthorized"] == nil || row["isAppAuthorized"] == .bool(true),
+              row["shortcutDetails"] == nil,
               row["downloadRestriction"]?.objectValue?.values.allSatisfy({ $0 == .bool(false) })
                 ?? (row["downloadRestriction"] == nil),
               row["capabilities"] == nil || row["capabilities"]?.objectValue != nil,

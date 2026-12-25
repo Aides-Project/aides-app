@@ -334,11 +334,18 @@ struct OAuthProvider: Sendable {
             throw refusal
         }
         if [400,401].contains(reply.status), body["error"] == .string("invalid_grant") {
+            // A Fastmail admin lock can make a grant temporarily invalid.
+            // Quarantine the claim for withdrawal, never for another refresh.
+            if id == "fastmail", case .refresh = grant,
+               !OAuthStandardService.isJSON(reply) || (body["temporary"] != nil && body["temporary"] != .bool(false)) {
+                throw ComponentAdapterError.unavailable
+            }
             throw ComponentAdapterError.denied
         }
         guard reply.status == 200 else { throw ComponentAdapterError.unavailable }
         do {
-            guard service == nil || OAuthStandardService.isJSON(reply) else { throw ComponentAdapterError.denied }
+            guard (service == nil && id != "fastmail") || OAuthStandardService.isJSON(reply)
+            else { throw ComponentAdapterError.denied }
             try await check()
             return try await verified(body,grant:grant,account:account,registration:registration,
                                       remote:remote,start:start,transport:transport,check:check)

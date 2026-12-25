@@ -5,6 +5,50 @@ import Testing
 @testable import AidesServer
 
 struct OAuthFastmailIdentityTests {
+    @Test(arguments:["locked","retired"])
+    func refreshRefusalSurvivesRestartWithoutReplay(_ mode: String) async throws {
+        let fixture = FastmailTests()
+        try await fixture.loopback { peer in
+            let coordinator = OAuthCoordinator(transport:peer.transport)
+            try await OAuthCoordinator.$current.withValue(coordinator) {
+                try await fixture.exercise(peer) { inbox in
+                    let store = inbox.service.store, host = inbox.service.host
+                    let initial = await store.snapshot()
+                    let id = try #require(initial.components.settings[inbox.source.id]?["connection"]?.uuid)
+                    let account = try HostAccount.decode(#require(initial.components.connections[id]))
+                    let vault = HostAccountVault(host:host)
+                    let current = try vault.read(account)
+                    let expiring = try HostAccountSecret(access:current.access, refresh:current.refresh,
+                        expiresAt:Int(Date.now.timeIntervalSince1970) + 45, oauth:current.oauth)
+                    try await vault.replace(expiring,for:account,expected:current.version,store:store)
+                    try peer.scenario(mode)
+                    await #expect(throws:(any Error).self) {
+                        try await coordinator.credential(account,host:host,store:store,check:{})
+                    }
+                    let reopened = try await AidesService(host:host)
+                    let fresh = OAuthCoordinator(transport:peer.transport)
+                    let latest = await reopened.store.snapshot()
+                    #expect(latest.accountState(id) == .reauthorizationRequired)
+                    await #expect(throws:(any Error).self) {
+                        try await fresh.credential(account,host:host,store:reopened.store,check:{})
+                    }
+                    if mode == "locked" {
+                        #expect(try vault.read(account).refreshPending == true)
+                        let result = try await fresh.disconnect(account,device:inbox.device,service:reopened,
+                                                                revision:latest.contextRevision ?? 0)
+                        #expect(result["local"] == .string("disconnected"))
+                        #expect(result["provider"] == .string("unconfirmed"))
+                        #expect(try String(contentsOf:peer.root.appending(path:"withdrawals"),encoding:.utf8) == "1")
+                    } else {
+                        #expect(latest.components.connections[id] == nil)
+                    }
+                    #expect(throws:ComponentAdapterError.self) { try vault.read(account) }
+                    #expect(try String(contentsOf:peer.root.appending(path:"renewals"),encoding:.utf8) == "11")
+                }
+            }
+        }
+    }
+
     @Test func withdrawnLeaseStopsIdentityBeforeWritingCredentials() async throws {
         try await FastmailTests().loopback { peer in
             try peer.scenario("compose")

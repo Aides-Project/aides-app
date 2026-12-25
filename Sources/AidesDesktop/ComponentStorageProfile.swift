@@ -120,15 +120,11 @@ enum ComponentStorageProfile: String, CaseIterable {
 enum ManualNetworkTarget {
     static func permitsLiteral(_ host: String, privateNetwork: Bool) -> Bool? {
         if let ip = IPv4Address(host) {
-            let b = ip.rawValue
-            guard b[0] != 0, b[0] != 127, b[0] < 224, !(b[0] == 169 && b[1] == 254) else { return false }
-            let lan = b[0] == 10 || (b[0] == 172 && (16...31).contains(b[1])) || (b[0] == 192 && b[1] == 168)
-            return lan == privateNetwork
+            let address = ip.rawValue.reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+            return ServiceAddressPolicy.permitsIPv4(address, privateNetwork: privateNetwork)
         }
         if host.hasPrefix("["), host.hasSuffix("]"), let ip = IPv6Address(String(host.dropFirst().dropLast())) {
-            let first = ip.rawValue[0]
-            if privateNetwork { return first & 0xfe == 0xfc && ip != IPv6Address("fd00:ec2::254") }
-            return first & 0xe0 == 0x20
+            return ServiceAddressPolicy.permitsIPv6(Array(ip.rawValue), privateNetwork: privateNetwork)
         }
         return nil
     }

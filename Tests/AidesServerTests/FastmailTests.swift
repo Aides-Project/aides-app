@@ -96,7 +96,13 @@ struct FastmailTests {
                 try await provider.exchange(.refresh(try #require(grant.refresh)), account: reader,
                                              registration: registration, transport: peer.transport)
             }
-            for scenario in ["foreign", "policy", "wider", "no-offline", "duplicate"] {
+            try peer.scenario("token-html")
+            await #expect(throws: ComponentAdapterError.denied) {
+                try await provider.exchange(.code("approved", callback), account: reader,
+                                             registration: registration, transport: peer.transport)
+            }
+            #expect(try String(contentsOf:peer.root.appending(path:"withdrawals"),encoding:.utf8) == "1")
+            for scenario in ["foreign", "policy", "wider", "no-offline", "duplicate", "invalid-dpop"] {
                 try peer.scenario(scenario)
                 await #expect(throws: ComponentAdapterError.denied) {
                     try await provider.begin(reader, callback: callback, transport: peer.transport)

@@ -91,7 +91,11 @@ private struct WeeklyWorkspace {
         let file = try #require(archives).appending(path:name + ".zip")
         let package = try ComponentArchive.unpack(Data(contentsOf:file))
         return try await service.store.update { state in
-            try registry.install(package,state:&state)
+            if ["email","onedrive"].contains(name) {
+                try registry.installReviewedFixture(package,id:name,state:&state)
+            } else {
+                try registry.install(package,state:&state)
+            }
             let item = try #require(state.installed?.values.first { $0.manifest.id == name })
             try registry.verifyContents(item)
             var members = state.components.areaMembers ?? [:]
