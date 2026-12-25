@@ -70,7 +70,7 @@ extension ServiceTransport {
         guard (0...Self.maximum).contains(limit), (body?.count ?? 0) <= Self.maximum else {
             throw ServiceTransportError.limit
         }
-        guard (endpoint.host == "drivemcp.googleapis.com") == (drivePermit != nil)
+        guard ["drivemcp.googleapis.com", "gmailmcp.googleapis.com"].contains(endpoint.host) == (drivePermit != nil)
         else { throw ServiceTransportError.request }
         let checked = try endpoint.validate(url.absoluteString)
         let path = checked.path(percentEncoded: true)
@@ -135,21 +135,19 @@ extension ServiceTransport {
             "range", "content-range", "prefer", "consistencylevel", "notion-version", "depth", "destination",
             "overwrite", "mcp-protocol-version", "mcp-session-id", "idempotency-key"
         ]
-        // Drive MCP is never a generic HTTP resource. Limit both the exact
+        // Workspace MCP is never a generic HTTP resource. Limit both the exact
         // endpoint and mirrored headers, even for callers outside the adapter.
         let drive = endpoint.host == "drivemcp.googleapis.com"
-        if drive {
-            guard url.absoluteString == "https://drivemcp.googleapis.com/mcp/v1",
+        if drive || endpoint.host == "gmailmcp.googleapis.com" {
+            let tools: Set<String> = drive
+                ? ["search_files", "get_file_metadata", "read_file_content"]
+                : GmailAgentReview.tools
+            guard url.absoluteString == "https://" + endpoint.host + "/mcp/v1",
                   method == "POST", !endpoint.privateNetwork,
                   headers["MCP-Protocol-Version"] == "2026-07-28",
                   let rpc = headers["Mcp-Method"], ["server/discover","tools/list","tools/call"].contains(rpc),
-                  rpc == "tools/call" ? ["search_files","get_file_metadata","read_file_content"].contains(headers["Mcp-Name"] ?? "")
+                  rpc == "tools/call" ? tools.contains(headers["Mcp-Name"] ?? "")
                                       : headers["Mcp-Name"] == nil else { throw ServiceTransportError.request }
-        }
-        if method == "POST", !endpoint.privateNetwork,
-           (drive || url.absoluteString == "https://gmailmcp.googleapis.com/mcp/v1"),
-           headers["MCP-Protocol-Version"] == "2026-07-28",
-           let rpc = headers["Mcp-Method"], ["server/discover", "tools/list", "tools/call"].contains(rpc) {
             allowed.insert("mcp-method")
             if rpc == "tools/call" { allowed.insert("mcp-name") }
         }
