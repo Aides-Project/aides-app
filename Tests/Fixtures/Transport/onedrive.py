@@ -82,6 +82,8 @@ class Peer(http.server.BaseHTTPRequestHandler):
 
     def reply(self, obj, status=200):
         data = json.dumps(obj).encode() if obj is not None else b""
+        if self.path.startswith("/v1.0/drives/") and pathlib.Path("scenario").read_text() == "duplicateParent":
+            data = b'{"parentReference":{"driveId":"D","id":"P"},' + data[1:]
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
@@ -99,6 +101,12 @@ class Peer(http.server.BaseHTTPRequestHandler):
             params = urllib.parse.parse_qs(raw.decode())
             mail = params["client_id"] == [mail_client]
             assert params["client_id"] in ([client], [mail_client]) and "client_secret" not in params
+            if not mail and "refresh_token" in params:
+                assert params["grant_type"] == ["refresh_token"]
+                modes = {"Files.Read User.Read offline_access openid": "read",
+                         "Files.ReadWrite User.Read offline_access openid": "write"}
+                assert len(params["scope"]) == 1
+                pathlib.Path("renewed-permission").write_text(modes[params["scope"][0]])
             if scenario == "tenantdeny":
                 return self.reply(dict(error="invalid_grant"), 400)
             if "code" in params:

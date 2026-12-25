@@ -102,6 +102,7 @@ struct OneDriveTests {
                 let refreshed = try await provider.exchange(.refresh(try #require(grant.refresh)),account:account,
                                                             registration:registration,transport:peer.transport)
                 #expect(refreshed.refresh == "updated")
+                #expect(try String(contentsOf:peer.root.appending(path:"renewed-permission"),encoding:.utf8) == "read")
                 for scenario in ["tenantdeny","bad","extra","account",subject == Self.subject ? "personal" : "normal"] {
                     try peer.scenario(scenario)
                     await #expect(throws:ComponentAdapterError.denied) {
@@ -267,6 +268,8 @@ struct OneDriveTests {
         #expect(try await call("details",target)["data"]?["items"]?.list.first == row)
         #expect(try await call("versions",target)["data"]?["items"]?.list.first?["title"] == .string("1.0"))
         #expect(try await call("browse",["folder":.string("S"),"query":.string("NoTe")])["data"]?["items"]?.list.first?["id"] == .string("N"))
+        try peer.scenario("duplicateParent")
+        await #expect(throws:ComponentAdapterError.invalid) { try await call("browse") }
         try peer.scenario("nested")
         let nested = try #require(try await call("browse",["folder":.string("S/G")])["data"])
         #expect(nested["status"] == .string("partial"))
