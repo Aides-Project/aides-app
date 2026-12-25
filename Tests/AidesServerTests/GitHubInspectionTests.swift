@@ -76,6 +76,18 @@ struct GitHubInspectionTests {
         }
         let slow = try await client.execute(operation:op,input:.object([:]))
         #expect(slow == .object(["code":.string("unavailable"),"data":fake]))
+        client.read = { name,_ in
+            if name == "checks" { return .string(String(repeating:"x",count:400_000)) }
+            return fake
+        }
+        let large = try await client.execute(operation:op,input:.object([:]))
+        #expect(large == .object(["code":.string("failed"),"data":fake]))
+        client.script = """
+        function main(input,sdk) {
+          try { sdk.operations.read('post',input) } catch (e) { return true }
+        }
+        """
+        await #expect(throws:ComponentAdapterError.denied) { try await client.execute(operation:op,input:.object([:])) }
     }
 
     @Test(.enabled(if:ProcessInfo.processInfo.environment["AIDES_GITHUB_INSPECTION_ZIP"] != nil))
@@ -135,7 +147,8 @@ struct GitHubInspectionTests {
             (["checks","comments"],403,200,"patChecks","ok"),
             (["checks","comments"],200,403,"ok","denied"),
             (["checks","comments"],404,429,"missing","limit"),
-            (["checks","comments"],503,401,"unavailable","expired")
+            (["checks","comments"],503,401,"unavailable","expired"),
+            (["checks","comments"],400,200,"failed","ok")
         ]
         for (grants,checks,comments,checkStatus,commentStatus) in cases {
             let (connector,view) = try await bind(["inspect"]+grants)
@@ -148,6 +161,15 @@ struct GitHubInspectionTests {
             let input = CJ.object(["number":.int(8),"resource":repo,"sha":.string(String(repeating:"a",count:40))])
             let proposal = common.merging(["action":.string("invoke"),"requestID":.id(UUID()),
                 "operation":.string("inspect"),"source":.string("inspect"),"readOnly":.bool(false),"input":input]) { _,v in v }
+            var forged = proposal
+            forged["operation"] = .string("post")
+            forged["source"] = .string("post")
+            forged["input"] = .object(["number":.int(8),"resource":repo,"body":.string("should not send"),
+                                       "sha":.string(String(repeating:"a",count:40))])
+            let write = CJ.object(forged)
+            await #expect(throws:ComponentAdapterError.denied) {
+                try await service.invokePage(write,device:user.id,delivery:delivery)
+            }
             let request = try await service.invokePage(.object(proposal),device:user.id,delivery:delivery)
             let id = try #require(request["approval"]?.uuid)
             #expect(await server.paths.isEmpty)
