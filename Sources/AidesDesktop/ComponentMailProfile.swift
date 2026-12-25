@@ -26,32 +26,24 @@ enum ComponentMailProfile: String, CaseIterable {
     }
 
     var permissions: [String] {
-        sending ? ["mail.send","mail.draft","mail.attachment"] :
-            ["mail.list","mail.body","mail.attachment","mail.organize","mail.trash",
-             "mail.draft","mail.sync","mail.agent","mail.local","mail.cloud"] + MailWidgetCounter.optionalScopes
+        sending ? ManualConnectionPolicy.outgoing : ManualConnectionPolicy.incoming + MailWidgetCounter.optionalScopes
     }
 
     func allows(_ scopes: [String]) -> Bool {
-        !scopes.isEmpty && MailWidgetCounter.validSelection(scopes) && Set(scopes).isSubset(of: permissions) && (!sending || scopes.contains("mail.send"))
-    }
-
-    private static let apple = ["icloud.com","me.com","mac.com"]
-    private static func restricted(_ name: String) -> Bool {
-        (apple + ["gmail.com","googlemail.com","google.com","googleapis.com","googleusercontent.com"])
-            .contains { name == $0 || name.hasSuffix("." + $0) }
+        Set(scopes).count == scopes.count && ManualConnectionPolicy.permitsMail(Set(scopes), sending:sending)
     }
 
     func acceptsLogin(_ login: String) -> Bool {
         guard !login.isEmpty, login.utf8.count <= 512,
               login.rangeOfCharacter(from: .controlCharacters) == nil else { return false }
-        if !login.contains("@") { return !sending }
+        if !login.contains("@") { return !sending && (preset || !ManualConnectionPolicy.reservedForMail(login)) }
         let parts = login.components(separatedBy:"@")
         guard parts.count == 2, login.utf8.count <= 254, parts[0].utf8.count <= 64,
               !parts[0].hasPrefix("."), !parts[0].hasSuffix("."), !parts[0].contains(".."),
               parts[0].wholeMatch(of: /[A-Za-z0-9.!#$%&'*+\-=?^_`{|}~]+/) != nil,
               Self.domain(parts[1]) else { return false }
         let domain = parts[1].lowercased()
-        return preset ? Self.apple.contains(domain) : !Self.restricted(domain)
+        return preset ? ManualConnectionPolicy.iCloudDomains.contains(domain) : !ManualConnectionPolicy.reservedForMail(domain)
     }
 
     private static func domain(_ name: String) -> Bool {
@@ -78,9 +70,11 @@ enum ComponentMailProfile: String, CaseIterable {
         guard sending || !server.startTLS, let port = UInt16(server.port),
               port > 0, String(port) == server.port else { return nil }
         var host = server.host.trimmed.lowercased()
-        guard !host.contains("%"), !Self.restricted(host) else { return nil }
-        if IPv6Address(host) != nil { host = "[" + host + "]" }
-        else if IPv4Address(host) == nil {
+        guard !host.contains("%"), !ManualConnectionPolicy.reservedForMail(host) else { return nil }
+        if IPv6Address(host) != nil || IPv4Address(host) != nil {
+            if IPv6Address(host) != nil { host = "[" + host + "]" }
+            guard ManualNetworkTarget.permitsLiteral(host, privateNetwork:privateNetwork) == true else { return nil }
+        } else {
             guard Self.domain(host), !host.hasSuffix(".localhost"),
                   host.split(separator: ".").last?.contains(where: \.isLetter) == true else { return nil }
         }

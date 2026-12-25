@@ -50,7 +50,7 @@ enum ComponentStorageProfile: String, CaseIterable {
         switch self {
         case .googledrive: GoogleDrivePurpose.view.required.sorted() + GoogleDrivePurpose.view.options
         case .onedrive: ["drive.read","drive.download","drive.write","drive.upload","drive.sync","drive.agent"]
-        case .webdav: ["dav.list","dav.read","dav.create","dav.replace","dav.move","dav.sync","dav.agent","dav.local","dav.cloud"]
+        case .webdav: ManualConnectionPolicy.webDAV
         }
     }
 
@@ -67,6 +67,7 @@ enum ComponentStorageProfile: String, CaseIterable {
     func allows(_ scopes: [String]) -> Bool {
         let selected = Set(scopes)
         if self == .googledrive { return selected.count == scopes.count && GoogleDrivePurpose.view.permits(selected) }
+        if self == .webdav { return selected.count == scopes.count && ManualConnectionPolicy.permitsWebDAV(selected) }
         return selected.count == scopes.count && selected.contains(required) &&
             selected.isSubset(of: permissions) && selected.allSatisfy { prerequisites($0).isSubset(of: selected) }
     }
@@ -103,6 +104,21 @@ enum ComponentStorageProfile: String, CaseIterable {
                   name.range(of: "%[0-9a-fA-F]{2}", options: .regularExpression) == nil,
                   !name.unicodeScalars.contains(where: { $0.properties.isBidiControl || $0.properties.isDefaultIgnorableCodePoint }) else { return false }
         }
+        if let permitted = ManualNetworkTarget.permitsLiteral(host, privateNetwork:privateNetwork) { return permitted }
+        let labels = host.components(separatedBy: ".")
+        return host.utf8.count <= 253 && host.lowercased() != "webdav.invalid" &&
+            !host.lowercased().hasSuffix(".localhost") && labels.count > 1 &&
+            labels.last?.contains(where: \.isLetter) == true && labels.allSatisfy {
+                (1...63).contains($0.count) && $0.first != "-" && $0.last != "-" &&
+                    $0.wholeMatch(of: /[a-zA-Z0-9-]+/) != nil
+            }
+    }
+}
+
+/// No DNS lookups from the UI. A hostname is checked on the host when
+/// connecting, while a numeric address can be checked before typing a secret.
+enum ManualNetworkTarget {
+    static func permitsLiteral(_ host: String, privateNetwork: Bool) -> Bool? {
         if let ip = IPv4Address(host) {
             let b = ip.rawValue
             guard b[0] != 0, b[0] != 127, b[0] < 224, !(b[0] == 169 && b[1] == 254) else { return false }
@@ -114,12 +130,6 @@ enum ComponentStorageProfile: String, CaseIterable {
             if privateNetwork { return first & 0xfe == 0xfc && ip != IPv6Address("fd00:ec2::254") }
             return first & 0xe0 == 0x20
         }
-        let labels = host.components(separatedBy: ".")
-        return host.utf8.count <= 253 && host.lowercased() != "webdav.invalid" &&
-            !host.lowercased().hasSuffix(".localhost") && labels.count > 1 &&
-            labels.last?.contains(where: \.isLetter) == true && labels.allSatisfy {
-                (1...63).contains($0.count) && $0.first != "-" && $0.last != "-" &&
-                    $0.wholeMatch(of: /[a-zA-Z0-9-]+/) != nil
-            }
+        return nil
     }
 }

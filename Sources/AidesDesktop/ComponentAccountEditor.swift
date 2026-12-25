@@ -103,6 +103,14 @@ struct ComponentAccountDraft {
         if standard {
             guard choices.count == 1, declaration == entry, scopes == ["read"], allowedOAuthScopes == scopes else { return nil }
         }
+        if replacing == nil {
+            if let mail = ComponentMailProfile(rawValue:entry) {
+                guard declaration == entry, ComponentMailProfile.connector(entry:entry, choices:choices) == mail else { return nil }
+            }
+            if entry == "webdav" {
+                guard declaration == entry, ComponentStorageProfile.connector(entry:entry, choices:choices) == .webdav else { return nil }
+            }
+        }
         if entry == NotionConnection.declaration || declaration == NotionConnection.declaration ||
             replacing?.text("declaration") == NotionConnection.declaration {
             guard NotionConnection.matches(entry: entry, choices: choices),
@@ -235,7 +243,13 @@ struct ComponentAccountEditor: View {
         NotionConnection.matches(entry: entry.fieldID, choices: choices) &&
             (replacing.map(NotionConnection.matches) ?? true)
     }
-    private var validSecret: Bool { cloudflare ? CloudflareConnection.validToken(secret) : notion ? NotionConnection.validToken(secret) : !secret.isEmpty }
+    private var validSecret: Bool {
+        if cloudflare { return CloudflareConnection.validToken(secret) }
+        if notion { return NotionConnection.validToken(secret) }
+        if let mail { return ManualConnectionPolicy.validSecret(secret, declaration:mail.rawValue, subject:draft.subject.trimmed) }
+        if storage == .webdav { return ManualConnectionPolicy.validSecret(secret, declaration:"webdav", subject:draft.subject.trimmed) }
+        return !secret.isEmpty
+    }
     private var dirty: Bool {
         if cloudflare && replacing == nil {
             return !secret.isEmpty || !draft.name.isEmpty || !draft.subject.isEmpty || draft.limited ||
@@ -287,7 +301,8 @@ struct ComponentAccountEditor: View {
         standard || (draft.method == "oauth" && profile?.flag("verifiesIdentity") == true)
     }
     private var blockedEndpoint: Bool {
-        let endpoint = replacing?.text("endpoint") ?? draft.endpoint.trimmed
+        let endpoint = replacing?.text("endpoint") ??
+            mail?.endpoint(draft.mailServer, privateNetwork:draft.privateNetwork) ?? draft.endpoint.trimmed
         return access?.reserves(endpoint) == true ||
             ComponentOAuthService.required(entry:"",declaration:"",origin:endpoint)
     }
@@ -306,6 +321,9 @@ struct ComponentAccountEditor: View {
         }
         if oauthMail != nil || vercel { return replacing != nil || oauthScopes.isEmpty }
         if standard || drive != nil { return profile == nil }
+        if ComponentMailProfile(rawValue:entry.fieldID) != nil && mail == nil { return true }
+        if entry.fieldID == "webdav" && storage != .webdav { return true }
+        if entry.fieldID == NotionConnection.declaration && !notion { return true }
         if replacing != nil { return browserRequired || blockedEndpoint }
         return browserRequired && choices.count == 1 && oauthScopes.isEmpty
     }
@@ -384,7 +402,8 @@ struct ComponentAccountEditor: View {
                 } else if vercel {
                     VercelConsent(scopes:oauthScopes,draft:$draft)
                 } else if let mail {
-                    ComponentMailForm(profile:mail,replacing:replacing,draft:$draft,secret:$secret,offered:offered)
+                    ComponentMailForm(profile:mail,replacing:replacing,draft:$draft,secret:$secret,offered:offered,
+                                      reservedEndpoint:blockedEndpoint)
                     expiration
                 } else if notion {
                     ComponentNotionAccount(replacing: replacing, draft: $draft, secret: $secret)
@@ -395,7 +414,7 @@ struct ComponentAccountEditor: View {
                     if draft.method == "token" { expiration }
                 } else if let storage {
                     ComponentStorageForm(profile:storage,replacing:replacing,oauthScopes:oauthScopes,draft:$draft,secret:$secret,
-                                         verifiesIdentity:verifiesIdentity)
+                                         verifiesIdentity:verifiesIdentity, reservedEndpoint:blockedEndpoint)
                     if storage == .webdav { expiration }
                 } else {
                     genericAccount
