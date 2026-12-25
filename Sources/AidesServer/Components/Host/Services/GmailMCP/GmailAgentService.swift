@@ -4,7 +4,8 @@ import Foundation
 enum GmailAgentService: ServiceAdapter {
     static var routes: [ServiceRoute] {
         guard let review = GmailAgentReview.installed, (try? review.validate()) != nil else { return [] }
-        return operations
+        let offered = review.ceiling.map(GmailAgentOAuth.offered) ?? GmailAgentOAuth.scopes
+        return operations.filter { $0.scopes.isSubset(of:offered) }
     }
 
     private static func route(_ name: String, _ extra: Set<String>, _ inputs: Set<String>,
@@ -29,10 +30,6 @@ enum GmailAgentService: ServiceAdapter {
 
     static func execute(_ session: ServiceSession) async throws -> CJ {
         guard let review = GmailAgentReview.installed else { throw ComponentAdapterError.unavailable }
-        return try await execute(session,review:review)
-    }
-
-    static func execute(_ session: ServiceSession, review: GmailAgentReview) async throws -> CJ {
         try review.validate()
         let request = session.request, account = try session.principal()
         let state = await request.store.snapshot()
@@ -42,10 +39,8 @@ enum GmailAgentService: ServiceAdapter {
               receipt["status"] == .string("dispatching"), let task = receipt["task"]?.uuid,
               state.context.mail[task]?.pending[request.id] != nil else { throw ComponentAdapterError.denied }
         let writing = Self.writing.contains { $0.operation == session.route.operation }
-        if writing {
-            guard state.context.mail[task]?.permits(request.binding.id,operation:session.route.operation,
-                                                   input:request.input) == true else { throw ComponentAdapterError.conflict }
-        }
+        guard state.context.mail[task]?.permits(request.binding.id,operation:session.route.operation,
+                                               input:request.input) == true else { throw ComponentAdapterError.conflict }
         let check: @Sendable () async throws -> Void = {
             try review.validate()
             try await session.check()
