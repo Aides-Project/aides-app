@@ -310,6 +310,22 @@ extension GmailMCPTests {
                 })
                 let models = ModelGateway(host:service.host,store:store,chatGPT:service.chatGPT,
                                           localModels:service.localModels,client:client)
+                // Withdraw the review after building a real request, then
+                // narrow the account in a copy of the same workspace. Neither
+                // case may reach a model or retain an active evidence lease.
+                let active = await latest()
+                let calls = active.context.calls.count
+                await GmailAgentReview.$installed.withValue(nil) {
+                    await #expect(throws:ApprovalExpired.self) { try await models.invoke(policy) }
+                    #expect(await latest().context.calls.count == calls)
+                }
+                var narrowed = active
+                var accountFields = try #require(narrowed.components.connections[id]?.objectValue)
+                accountFields["permissions"] = .array(account.scopes.subtracting(["mail.body"]).map(CJ.string))
+                narrowed.components.connections[id] = .object(accountFields)
+                #expect(throws:ApprovalExpired.self) { try policy.validate(narrowed) }
+                narrowed.revise()
+                #expect(narrowed.context.mail[task] == nil)
                 let result = try await models.invoke(policy)
                 #expect(result.output.text.contains("Safe message"))
                 try await store.update { next in
