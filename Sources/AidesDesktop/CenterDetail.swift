@@ -10,6 +10,10 @@ struct CenterDetail: View {
     @Environment(\.desktopTypography) private var type
     @Environment(\.desktopPalette) private var palette
     @ViewState private var loaded: (Request, ComponentJSON?)?
+    @FocusState private var focused: String?
+
+    private var actionFocus: String { "detail-action-" + item.id }
+    private func tabFocus(_ value: CenterTab) -> String { "detail-tab-\(value)-" + item.id }
 
     private struct Request: Equatable {
         let id, locale, workspace, digest, detailHash: String
@@ -48,6 +52,14 @@ struct CenterDetail: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .onChange(of: model.navigationID, initial: true) {
+            if let target = model.focus, target == actionFocus || target == tabFocus(selected) {
+                focused = target
+            }
+        }
+        .onChange(of: focused) {
+            if let focused { model.focus = focused }
+        }
         .task(id: key) {
             guard let entry = item.entry, item.copy != nil else { loaded = (key, nil); return }
             let response = await media.detail(for: entry)
@@ -116,6 +128,7 @@ struct CenterDetail: View {
     }
 
     private func performAction() {
+        model.focus = actionFocus
         if item.installation != nil && item.needsUpdate { model.navigate(.updates) }
         else { model.action(item) }
     }
@@ -126,6 +139,7 @@ struct CenterDetail: View {
                 .padding(.horizontal, 2).frame(minHeight: 32)
         }
         .buttonStyle(.desktopFlatProminent)
+        .focused($focused, equals: actionFocus)
         .onKeyPress(.return) { performAction(); return .handled }
         .fixedSize()
         .disabled(!item.actionable || model.loading || model.checking || model.client.busy ||
@@ -157,7 +171,11 @@ struct CenterDetail: View {
 
     private func tab(_ value: CenterTab, _ label: String) -> some View {
         let current = selected == value
-        return Button { model.tab = value } label: {
+        func select() {
+            model.tab = value
+            model.focus = tabFocus(value)
+        }
+        return Button(action: select) {
             Text(verbatim: label).desktopUIFont(.body, weight: current ? .semibold : .regular)
                 .foregroundStyle(current ? Color.primary : .secondary)
                 .padding(.top, 10).padding(.bottom, 14)
@@ -167,7 +185,8 @@ struct CenterDetail: View {
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .onKeyPress(.return) { model.tab = value; return .handled }
+        .focused($focused, equals: tabFocus(value))
+        .onKeyPress(.return) { select(); return .handled }
         .accessibilityAddTraits(current ? .isSelected : [])
         .accessibilityIdentifier("component-detail-tab-\(value)")
     }
