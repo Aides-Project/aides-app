@@ -1,0 +1,225 @@
+import AidesCore
+import Foundation
+import ImageIO
+import Testing
+@testable import AidesDesktop
+
+@MainActor private final class MediaFixture {
+    typealias Payload = ComponentClient.Payload
+    let media = CenterMedia()
+    let workspace = UUID().uuidString
+    let installation = UUID().uuidString
+    let generation = UUID().uuidString
+    let identity: ComponentJSON = .object([
+        "id": .string("calendar"), "version": .string("1.2.3"), "minAidesVersion": .string("0.8.0"),
+        "ownerID": .number(368857922), "repositoryID": .number(111),
+        "digest": .string(String(repeating:"a", count:64)), "commit": .string(String(repeating:"b", count:40))
+    ])
+    // Transparent 72×72 RGBA test bitmap, with only IHDR, IDAT and IEND chunks.
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAEgAAABICAYAAABV7bNHAAAAK0lEQVR4nO3BAQ0AAADCoPdPbQ43oAAAAAAAAAAAAAAAAAAAAAAAAAAAPgxRSAABHLYB8AAAAABJRU5ErkJggg=="
+    var requests = [Payload]()
+    var corrupt = false
+    var delay: Duration = .zero
+    var cancellations = 0
+    var active = 0
+    var peak = 0
+
+    var signed: ComponentJSON {
+        identity.updating("repository", .string("Aides-Project/comp-calendar"))
+    }
+    var package: ComponentJSON {
+        signed.updating("id", .string(installation)).updating("generation", .string(generation))
+            .updating("official", .bool(true)).updating("source", .string("github")).updating("manifest", identity)
+    }
+    var catalog: ComponentJSON {
+        let selection = ComponentJSON.object(["status": .string("installed"),
+            "installation": .string(installation), "generation": .string(generation)])
+        return .object(["entries": .array([signed]), "workspaceID": .string(workspace),
+                        "centerVersion": .number(1), "catalogRevision": .number(1),
+                        "selections": .object(["calendar": selection])])
+    }
+    var file: ComponentJSON {
+        let data = Data(base64Encoded: png)!
+        let hash = LocalImport.digest(data)
+        return .object(["path": .string("/component-center/v1/assets/" + hash + ".png"), "sha256": .string(hash),
+                        "bytes": .number(Double(data.count)), "width": .number(72), "height": .number(72), "scale": .number(1)])
+    }
+    var projected: ComponentJSON {
+        let key = String(repeating:"d", count:64)
+        let detail: ComponentJSON = .object(["path": .string("/component-center/v1/details/" + key + ".json"),
+                                              "sha256": .string(key), "bytes": .number(200)])
+        return identity.updating("detail", detail).updating("assets", .object(["color": .array([file])]))
+    }
+    lazy var index = ComponentJSON.object([
+        "schemaVersion": .number(1), "locale": .string("en"),
+        "entries": .array([projected, projected.updating("id", .string("pending"))]),
+        "daily": .array([.string("pending"), .string("calendar")]),
+        "features": .array([.object(["id": .string("pending")])]),
+        "topics": .array([.object(["members": .array([.string("calendar"), .string("pending")]),
+                                   "imageID": .string("pending")])])
+    ])
+    lazy var detail = identity.updating("schemaVersion", .number(1)).updating("locale", .string("en"))
+    lazy var client = ComponentClient(area: nil, project: nil) { [unowned self] payload in
+        try await self.receive(payload)
+    }
+
+    private func receive(_ payload: Payload) async throws -> ComponentJSON {
+        requests.append(payload)
+        #expect(payload["action"] == .string("center"))
+        let content: ComponentJSON
+        switch payload["kind"]?.stringValue {
+        case "index": content = index
+        case "detail": content = detail
+        case "asset": content = .string(corrupt ? "AAAA" + png.dropFirst(4) : png)
+        default: throw ServerError.invalidResponse
+        }
+        active += 1
+        peak = max(peak, active)
+        defer { active -= 1 }
+        if delay > .zero {
+            do { try await Task.sleep(for: delay) }
+            catch { cancellations += 1; throw error }
+        }
+        return .object(["content": content, "cached": .bool(true), "checkedAt": .string("2026-12-25T12:00:00Z"),
+                        "catalogRevision": .number(1), "workspaceID": .string(workspace)])
+    }
+
+    func load(_ override: ComponentJSON? = nil) async {
+        await media.load(client: client, catalog: override ?? catalog, locale: "en")
+    }
+
+    func waitFor(_ condition: () -> Bool) async throws {
+        for _ in 0..<200 {
+            if condition() { return }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        Issue.record("Media task did not reach expected state")
+    }
+}
+
+@MainActor struct CenterMediaTests {
+    @Test func legacyHostAndMismatchedEntriesDoNotRequestResources() async {
+        let f = MediaFixture()
+        await f.load(f.catalog.updating("centerVersion", nil))
+        await f.load(f.catalog.updating("centerVersion", .number(2)))
+        #expect(f.requests.isEmpty && f.media.index == nil && !f.media.failed)
+        await f.load()
+        #expect(f.media.cached && f.media.checkedAt == "2026-12-25T12:00:00Z")
+        #expect(f.media.index?.items("entries") == [f.projected])
+        #expect(f.media.index?.strings("daily") == ["calendar"])
+        #expect(f.media.index?.items("features") == [])
+        #expect(f.media.index?.items("topics").first?.strings("members") == ["calendar"])
+        #expect(f.media.index?.items("topics").first?.text("imageID") == "")
+        #expect(f.requests == [["action": .string("center"), "kind": .string("index"),
+                                "locale": .string("en"), "workspaceID": .string(f.workspace)]])
+        for key in ["id","ownerID","repositoryID","commit","digest","version","minAidesVersion"] {
+            let stale = f.signed.updating(key, .string("different"))
+            #expect(!f.media.hasArt(for: stale, kind: "color"))
+            #expect(await f.media.detail(for: stale) == nil)
+        }
+        #expect(f.requests.count == 1)
+        f.index = f.index.updating("locale", .string("zh"))
+        await f.load()
+        #expect(f.media.index == nil && f.media.failed)
+    }
+
+    @Test func onlyMatchedOfficialInstallationAndCurrentEpochMayDisplayArt() async {
+        let f = MediaFixture()
+        await f.load()
+        #expect(f.media.entry(for: f.package) == f.signed)
+        #expect(f.media.entry(forInstallation: f.installation) == f.signed)
+        #expect(f.media.entry(for: f.package.updating("official", .bool(false))) == nil)
+        #expect(f.media.entry(for: f.package.updating("invalid", .bool(true))) == nil)
+        #expect(f.media.entry(for: f.package.updating("repositoryID", .number(222))) == nil)
+        #expect(f.media.entry(for: f.package.updating("generation", .string(UUID().uuidString))) == nil)
+        f.client.invalidate()
+        #expect(f.media.index == nil && f.media.entry(for: f.package) == nil)
+        #expect(!f.media.hasArt(for: f.signed, kind: "color"))
+    }
+
+    @Test func detailBoundToLanguageReleaseAndOfficialLinks() async throws {
+        let f = MediaFixture()
+        await f.load()
+        let valid = f.detail
+        for key in ["id","locale","ownerID","repositoryID","commit","digest","version","minAidesVersion"] {
+            f.detail = valid.updating(key, .string("wrong"))
+            #expect(await f.media.detail(for: f.signed) == nil)
+        }
+        let url = "https://github.com/Aides-Project/comp-calendar/releases/tag/v1.2.3"
+        let releases: [ComponentJSON] = [.object(["version": .string("1.2.3"), "releaseURL": .string(url)]),
+                                         .object(["version": .string("1.2.2"), "releaseURL": .string(url)])]
+        f.detail = valid.updating("history", .array(releases))
+        let result = await f.media.detail(for: f.signed)
+        #expect(result?.items("history").map { $0.text("releaseURL") } == [url, ""])
+        let count = f.requests.count
+        #expect(await f.media.detail(for: f.signed) == result)
+        #expect(f.requests.count == count)
+    }
+
+    @Test func coalescedPNGReadCacheFallbackAndCorruption() async throws {
+        let f = MediaFixture()
+        await f.load()
+        let asset = try #require(f.media.asset(for: f.signed, kind: "color", scale: 2))
+        #expect(asset.scale == 1)
+        #expect(f.requests.count == 1)
+        f.delay = .milliseconds(30)
+        async let first = f.media.image(for: asset)
+        async let second = f.media.image(for: asset)
+        let pair = await (first, second)
+        #expect(pair.0?.width == 72 && pair.1?.height == 72)
+        #expect(await f.media.image(for: asset) != nil)
+        #expect(f.requests.count == 2)
+        #expect(f.requests.last?["sha256"] == f.file["sha256"])
+        #expect(f.requests.last?["path"] == nil && f.requests.last?["url"] == nil)
+        f.delay = .zero
+        f.corrupt = true
+        await f.load()
+        #expect(await f.media.image(for: asset) == nil)
+        let next = try #require(f.media.asset(for: f.signed, kind: "color", scale: 1))
+        #expect(await f.media.image(for: next) == nil)
+        #expect(!f.media.hasArt(for: f.signed, kind: "color"))
+        #expect(f.media.index != nil && !f.media.failed)
+        for file in [f.file.updating("path", .string("https://invalid.test/icon.png")),
+                     f.file.updating("bytes", .number(999999)), f.file.updating("height", .number(7000))] {
+            #expect(CenterAsset(file, kind: "color", component: "calendar", session: UUID()) == nil)
+        }
+    }
+
+    @Test func boundedRequestsAndRepeatedConsumers() async throws {
+        let f = MediaFixture()
+        let entries = (0..<9).map { f.signed.updating("id", .string("item" + String($0)))
+            .updating("repository", .string("Aides-Project/comp-item" + String($0))) }
+        let rows = entries.enumerated().map { i, entry -> ComponentJSON in
+            let key = String(repeating: String(i), count: 64)
+            let pointer = ComponentJSON.object(["sha256": .string(key), "bytes": .number(200),
+                "path": .string("/component-center/v1/details/" + key + ".json")])
+            return entry.updating("detail", pointer)
+        }
+        f.index = f.index.updating("entries", .array(rows))
+        await f.load(f.catalog.updating("entries", .array(entries)))
+        f.delay = .milliseconds(30)
+        let consumers = (entries + entries).map { entry in Task { await f.media.detail(for: entry) } }
+        for task in consumers { _ = await task.value }
+        #expect(f.peak == 4)
+        #expect(f.requests.count == 10)
+    }
+
+    @Test func disappearingConsumersCancelInFlightRequestsAndResetClearsState() async throws {
+        let f = MediaFixture()
+        await f.load()
+        let asset = try #require(f.media.asset(for: f.signed, kind: "color", scale: 1))
+        f.delay = .seconds(5)
+        let task = Task { await f.media.image(for: asset) }
+        try await f.waitFor { f.active == 1 }
+        task.cancel()
+        #expect(await task.value == nil)
+        try await f.waitFor { f.cancellations == 1 }
+        #expect(f.media.hasArt(for: f.signed, kind: "color"))
+        let pending = Task { await f.media.detail(for: f.signed) }
+        try await f.waitFor { f.active == 1 }
+        f.media.reset()
+        #expect(await pending.value == nil)
+        try await f.waitFor { f.cancellations == 2 }
+        #expect(f.media.index == nil)
+    }
+}

@@ -6,16 +6,19 @@ extension ComponentJSON {
     /// A catalog entry is flat. An installed component exposes the package
     /// manifest separately. Never infer an icon from an installation's name.
     var componentSymbol: String {
-        let value = (self["manifest"] ?? self).text("icon").trimmed
-        guard !value.isEmpty, value.utf8.count <= 128,
-              NSImage(systemSymbolName: value, accessibilityDescription: nil) != nil
-        else { return ComponentSymbol.fallback }
-        return value
+        ComponentSymbol.resolve((self["manifest"] ?? self).text("icon"))
     }
 }
 
 struct ComponentSymbol: View {
     nonisolated static let fallback = "shippingbox"
+    nonisolated static func resolve(_ symbol: String?) -> String {
+        guard let value = symbol?.trimmed, !value.isEmpty, value.utf8.count <= 128,
+              NSImage(systemSymbolName: value, accessibilityDescription: nil) != nil
+        else { return fallback }
+        return value
+    }
+
     let name: String
     let size: CGFloat
 
@@ -39,7 +42,7 @@ struct ComponentSectionHeader: View {
 
     var body: some View {
         HStack(spacing: 7) {
-            ComponentSymbol(item.componentSymbol, size: 16)
+            InstalledComponentIcon(item: item, size: 16)
             DesktopSectionHeader(title)
         }
     }
