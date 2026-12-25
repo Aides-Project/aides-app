@@ -137,6 +137,13 @@ actor OAuthCoordinator {
         row["issuer"] = provider.issuer.map(CJ.string)
         row["authorizationURL"] = .string(provider.authorizationURL)
         row["verifiesIdentity"] = .bool(provider.verifiesIdentity)
+        if provider.id == "outlook" || provider.id == "onedrive",
+           let service = TrustedOAuth.Service(rawValue:provider.id),
+           let registration = TrustedOAuth.registration(service) {
+            // The client can explain an unreviewed permission tier before
+            // opening a browser. The host still checks each grant separately.
+            row["externalScopes"] = .array(registration.scopes.sorted().map(CJ.string))
+        }
         if let purpose = GoogleDrivePurpose(rawValue:provider.id) {
             row["drivePurpose"] = .string(purpose.rawValue)
             row["externalScopes"] = .array(GoogleDrivePurpose.providerScopes.map(CJ.string))
