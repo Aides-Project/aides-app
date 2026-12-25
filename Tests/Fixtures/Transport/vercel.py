@@ -70,6 +70,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             assert fields.pop("token_type_hint") == ["access_token"]
             assert fields.pop("token") in (["synthetic-first"], ["synthetic-next"])
             assert not fields
+            if mode == "revokeError":
+                return self.respond(dict(error="invalid_request"))
             return self.respond({}, 401 if mode == "noRevoke" else 200)
         assert self.path == "/login/oauth/token"
         grant = fields.pop("grant_type")

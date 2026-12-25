@@ -45,13 +45,15 @@ struct VercelOAuthTests {
             try await call("oauthProfiles",["installation":.id(installation),"entry":.string("vercel")])
         }
 
-        func begin(subject: String = "oauth", scopes: [String] = ["project.read","domains.read"]) async throws -> [String:CJ] {
-            let fields: [String:CJ] = [
+        func begin(subject: String = "oauth", scopes: [String] = ["project.read","domains.read"],
+                   recovery: UUID? = nil) async throws -> [String:CJ] {
+            var fields: [String:CJ] = [
                 "installation":.id(installation),"entry":.string("vercel"),"declaration":.string("vercel"),
                 "origin":.string(VercelService.origin),"name":.string("Synthetic"),"method":.string("oauth"),
                 "hostCapabilities":HostCapability.advertisement,"subject":.string(subject),
                 "scopes":.array(scopes.map(CJ.string)),"port":.int(50123),
                 "revision":.int(await fixture.service.store.snapshot().contextRevision ?? 0)]
+            fields["reauthorizeConnection"] = recovery.map(CJ.id)
             let result = try await call("oauthBegin",fields)
             let url = try #require(URLComponents(string:result.field("authorization")))
             let params = Dictionary(uniqueKeysWithValues:(url.queryItems ?? []).map { ($0.name,$0.value ?? "") })
@@ -144,6 +146,57 @@ struct VercelOAuthTests {
             #expect(result["provider"] == .string(accepted ? "accepted" : "unconfirmed"))
             #expect(throws:(any Error).self) { try HostAccountVault(host:f.host).read(account) }
             await #expect(throws:(any Error).self) { try await client.credential(account) }
+        }
+    }
+
+    @Test(arguments:["normal","noRevoke","revokeError","interrupted","wrongSubject","wrongClient","wrongFingerprint"])
+    func retiredReviewAllowsOnlyPinnedWithdrawal(_ mode: String) async throws {
+        try await run { client in
+            let f = client.fixture
+            let account = try await client.connect()
+            let vault = HostAccountVault(host:f.host)
+            let original = try vault.read(account)
+            let pin = try #require(original.oauth)
+            let mismatched = mode.hasPrefix("wrong")
+            if mismatched {
+                let stale = OAuthRegistration(client:mode == "wrongClient" ? "cl_" + String(repeating:"z",count:32) : pin.client,
+                    profile:mode == "wrongFingerprint" ? String(repeating:"0",count:64) : pin.profile,standard:nil,
+                    verifiedSubject:mode == "wrongSubject" ? "other" : pin.verifiedSubject)
+                let altered = try HostAccountSecret(access:original.access,refresh:original.refresh,
+                                                     expiresAt:original.expiresAt,oauth:stale)
+                try await vault.replace(altered,for:account,expected:original.version,store:f.service.store)
+            } else if mode == "interrupted" {
+                try await vault.replace(original.claimingRefresh(),for:account,expected:original.version,store:f.service.store)
+            }
+            let before = try f.calls()
+            try f.mode(mode)
+            try await VercelOAuth.$reviewed.withValue(nil) {
+                let retired = OAuthCoordinator(transport:f.transport)
+                try await OAuthCoordinator.$current.withValue(retired) {
+                    #expect(try await client.discover()["availability"] == .string("missingReview"))
+                    await #expect(throws:ComponentAdapterError.denied) { try await client.begin(recovery:account.id) }
+                    await #expect(throws:ComponentAdapterError.unavailable) { try await client.credential(account) }
+                    #expect(try f.calls() == before)
+                    let state = await f.service.store.snapshot()
+                    let result = try await retired.disconnect(account,device:f.remote.id,
+                        service:f.service,revision:state.contextRevision ?? 0)
+                    #expect(result["local"] == .string("disconnected"))
+                    #expect(result["provider"] == .string(mode == "normal" ? "accepted" : "unconfirmed"))
+                    #expect(throws:ComponentAdapterError.self) { try vault.read(account) }
+                    #expect(try f.calls() == before + (mismatched ? [] : ["POST /login/oauth/token/revoke"]))
+                }
+            }
+            if mode == "noRevoke" {
+                // Local retirement is final even when the server refused
+                // withdrawal. Only a new reviewed browser grant can restore it.
+                try f.mode("normal")
+                let result = try await client.call("oauthPoll",client.begin(recovery:account.id))
+                #expect(result["connection"] == .id(account.id))
+                let state = await f.service.store.snapshot()
+                let fresh = try HostAccount.decode(#require(state.components.connections[account.id]))
+                #expect(fresh.generation != account.generation && fresh.subject == account.subject)
+                #expect(try vault.read(fresh).version != original.version)
+            }
         }
     }
 
