@@ -207,14 +207,14 @@ private extension OAuthLoopbackReceiver {
                 let fixed = ["scope":"https://www.googleapis.com/auth/drive.file",
                              "prompt":"consent","trigger_onepick":"true",
                              "allow_folder_selection":kind == .googleDriveAgentPicker ? "false" : "true"]
-                let optional = ["access_type":"online","include_granted_scopes":"false","allow_multiple":"false"]
+                let limits = ["access_type":"online","include_granted_scopes":"false","allow_multiple":"false"]
                 let keys: Set<String> = ["response_type","client_id","state","code_challenge","code_challenge_method","redirect_uri"]
                 guard path == nil, issuer == nil,
                       url.absoluteString.hasPrefix("https://accounts.google.com/o/oauth2/v2/auth?"),
                       fields["client_id"]?.wholeMatch(of:/[1-9][0-9]*-[a-z0-9]+\.apps\.googleusercontent\.com/) != nil,
                       fixed.allSatisfy({ fields[$0.key] == $0.value }),
-                      optional.allSatisfy({ (kind == .googleDrivePicker && fields[$0.key] == nil) || fields[$0.key] == $0.value }),
-                      Set(fields.keys).isSubset(of:keys.union(fixed.keys).union(optional.keys))
+                      limits.allSatisfy({ fields[$0.key] == $0.value }),
+                      Set(fields.keys).isSubset(of:keys.union(fixed.keys).union(limits.keys))
                 else { throw Failure.invalidRequest }
                 self.path = kind == .googleDriveAgentPicker ? "/oauth/googledriveagent-picker" : "/oauth/googledrive-picker"
                 self.issuer = "https://accounts.google.com"

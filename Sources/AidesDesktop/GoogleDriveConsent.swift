@@ -43,10 +43,16 @@ extension GoogleDrivePurpose {
 
     func verifies(_ response: ComponentJSON, query: [URLQueryItem]) -> Bool {
         let names = query.map(\.name)
-        guard Set(names).count == names.count, response.text("drivePurpose") == rawValue,
+        let required: Set<String> = ["scope","include_granted_scopes","access_type","prompt","code_challenge_method",
+                                     "code_challenge","state","response_type","client_id","redirect_uri"]
+        guard Set(names) == required, names.count == required.count, response.text("drivePurpose") == rawValue,
               response["externalScopes"] == .array(Self.providerScopes.map(ComponentJSON.string)) else { return false }
         let values = Dictionary(uniqueKeysWithValues:query.map { ($0.name,$0.value ?? "") })
-        return values["scope"] == Self.providerScopes.joined(separator:" ") &&
+        guard let client = values["client_id"],
+              client.wholeMatch(of:/[1-9][0-9]*-[a-z0-9]+\.apps\.googleusercontent\.com/) != nil,
+              response["pickerClientID"] == nil || response["pickerClientID"] == .string(client)
+        else { return false }
+        return values["response_type"] == "code" && values["scope"] == Self.providerScopes.joined(separator:" ") &&
             values["include_granted_scopes"] == "false" && values["access_type"] == "offline" &&
             values["prompt"] == "select_account consent" && values["code_challenge_method"] == "S256"
     }

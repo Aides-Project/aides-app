@@ -13,6 +13,18 @@ struct GoogleDriveReview: Sendable {
     let adminAccess: Bool
     var pickerEnabled = false
 
+    /// A file browser grant must never inherit the Agent's registration,
+    /// or obtain wider access even if the local selection is read-only.
+    static func approved(_ registration: TrustedOAuth.Registration?) -> Self? {
+        guard let registration, registration.review.service == .googledrive,
+              registration.valid(now:.now),
+              registration.scopes == Set(GoogleDrivePurpose.providerScopes)
+        else { return nil }
+        return Self(clientID:registration.clientID,standardTier:true,verifiedDeletion:true,
+                    publicDistribution:true,driveAPI:true,regionalAccess:true,adminAccess:true,
+                    pickerEnabled:registration.pickerEnabled)
+    }
+
     func validate() throws {
         try validate(excluding:GoogleDriveAgentReview.installed?.clientID)
     }
@@ -29,9 +41,9 @@ struct GoogleDriveReview: Sendable {
 
 enum GoogleDriveOAuth {
     #if DEBUG
-    @TaskLocal static var reviewed: GoogleDriveReview?
+    @TaskLocal static var reviewed: GoogleDriveReview? = GoogleDriveReview.approved(TrustedOAuth.registration(.googledrive))
     #else
-    static let reviewed: GoogleDriveReview? = nil
+    static let reviewed = GoogleDriveReview.approved(TrustedOAuth.registration(.googledrive))
     #endif
     static let origin = GoogleDrivePurpose.view.origin
     static let scopes = GoogleDrivePurpose.view.scopes
@@ -47,15 +59,16 @@ enum GoogleDriveOAuth {
     static func withdrawRetired(_ secret: HostAccountSecret, for account: HostAccount,
                                 transport: ServiceTransport) async -> String {
         guard let purpose = GoogleDrivePurpose(rawValue:account.entry),
-              let registration = secret.oauth, registration.verifiedSubject != nil,
+              let registration = secret.oauth, registration.verifiedSubject == account.subject,
               registration.client.wholeMatch(of:/[1-9][0-9]*-[a-z0-9]+\.apps\.googleusercontent\.com/) != nil,
-              let provider = try? adapter(purpose,client:registration.client,check:{}),
-              provider.accepts(secret,for:account) else { return "unconfirmed" }
+              let provider = try? adapter(purpose,client:registration.client,check:{}) else { return "unconfirmed" }
+        // withdraw checks the original fingerprint. accepts would also apply
+        // current admission rules, blocking cleanup after a review is retired.
         return await provider.withdraw(secret,for:account,transport:transport)
     }
 
     static func adapter(_ purpose: GoogleDrivePurpose, client: String,
-                                    check: @escaping @Sendable () throws -> Void) throws -> OAuthProvider {
+                        check: @escaping @Sendable () throws -> Void) throws -> OAuthProvider {
         try check()
         return try OAuthProvider(id:purpose.rawValue,origin:purpose.origin,declaration:purpose.rawValue,
             authorize:"https://accounts.google.com/o/oauth2/v2/auth",

@@ -26,7 +26,10 @@ struct DriveRefusal: Error {
 
     static func json(_ response: ServiceResponse) throws -> CJ {
         try check(response)
-        return try OutlookOAuth.json(response)
+        guard OAuthStandardService.isJSON(response),
+              let data = try? ComponentJSONDocument.decode(response.body,path:"drive"),
+              data.objectValue != nil, data["error"] == nil else { throw ComponentAdapterError.invalid }
+        return data
     }
 }
 
@@ -91,7 +94,16 @@ struct GoogleDriveCatalog: Sendable {
         var visited = Set<String>(), seen = Set<String>()
         for _ in 0..<10 {
             try Task.checkCancellation()
-            let value = try DriveRefusal.json(await read(Self.files,query + cursor,2 << 20))
+            let value: CJ
+            do {
+                value = try DriveRefusal.json(await read(Self.files,query + cursor,2 << 20))
+            } catch let refusal as DriveRefusal where !result.items.isEmpty &&
+                    ["unavailable","rateLimited"].contains(refusal.status) {
+                // A truncated listing is safe for browsing only. Never infer
+                // vacancy from it or reuse earlier rows after lost access.
+                result.partial = true
+                return result
+            }
             guard let rows = value["files"]?.arrayValue, rows.count <= 100 else { throw ComponentAdapterError.invalid }
             if value["incompleteSearch"] != nil && value["incompleteSearch"] != .bool(false) { result.partial = true }
             for row in rows {

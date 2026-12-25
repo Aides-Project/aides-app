@@ -24,13 +24,19 @@ struct GoogleDriveConsentTests {
         #expect(!purpose.validProfile(profile.updating("scopes",.array([.string("drive.cloud")]))))
         #expect(L10n.lookup("Google Drive · Local Agent",language:.simplifiedChinese) == "Google 云端硬盘 · 本地智能体")
 
+        let client = purpose == .view ? "123-human.apps.googleusercontent.com" : "456-agent.apps.googleusercontent.com"
         let authorization = base + "?scope=https://www.googleapis.com/auth/drive.file%20openid" +
+            "&response_type=code&client_id=" + client + "&redirect_uri=http://127.0.0.1:50123/oauth/" + id +
+            "&state=" + String(repeating:"s",count:43) + "&code_challenge=" + String(repeating:"a",count:43) +
             "&code_challenge_method=S256&include_granted_scopes=false&access_type=offline&prompt=select_account%20consent"
         func verify(_ url: String) throws -> URL {
-            try ComponentAccountAccess.verifiedAuthorization(profile.updating("authorization",.string(url)),profile:profile)
+            let challenge = profile.updating("authorization",.string(url)).updating("pickerClientID",.string(client))
+            return try ComponentAccountAccess.verifiedAuthorization(challenge,profile:profile)
         }
         #expect(try verify(authorization).host == "accounts.google.com")
-        for invalid in [authorization + "&scope=openid",authorization.replacingOccurrences(of:"drive.file",with:"drive"),
+        for invalid in [authorization + "&scope=openid",authorization + "&trigger_onepick=true",
+                        authorization.replacingOccurrences(of:client,with:"789-other.apps.googleusercontent.com"),
+                        authorization.replacingOccurrences(of:"drive.file",with:"drive"),
                         authorization.replacingOccurrences(of:"false",with:"true")] {
             #expect(throws:ComponentAccountAccess.Failure.self) { try verify(invalid) }
         }

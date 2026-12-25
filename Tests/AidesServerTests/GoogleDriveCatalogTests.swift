@@ -82,6 +82,45 @@ struct GoogleDriveCatalogTests {
         }
     }
 
+    @Test func deniedPagesInvalidateResultsAndIncompleteListsNeverProveVacancy() async throws {
+        for status in [403,429,502] {
+            let catalog = GoogleDriveCatalog(scope:"view") { path, query, _ in
+                if path.last == "Folder" {
+                    return try Self.response(Self.file("Folder",drive:"Team",mime:GoogleDriveItem.folder))
+                }
+                #expect(query.contains(.init(name:"driveId",value:"Team")))
+                if query.contains(.init(name:"pageToken",value:"after")) {
+                    return ServiceResponse(status:status,headers:[:],body:Data())
+                }
+                let file = Self.file("Visible",parent:"Folder",drive:"Team")
+                return try Self.response(.object(["files":.array([file]),"nextPageToken":.string("after")]))
+            }
+            let root = try await catalog.metadata("Folder")
+            if status == 403 {
+                await #expect(throws:DriveRefusal.self) { try await catalog.children(root) }
+            } else {
+                let listing = try await catalog.children(root)
+                #expect(listing.partial && listing.items.map(\.id) == ["Visible"])
+                #expect(try listing.page(0).status == "partial")
+                await #expect(throws:ComponentAdapterError.unavailable) {
+                    try await catalog.vacant(root:root.id,folder:"",name:"copy.txt",version:root.version)
+                }
+            }
+        }
+    }
+
+    @Test func untrustedMetadataAndShortcutTypesCannotBecomeFiles() throws {
+        for type in ["application/vnd.google-apps.shortcut","APPLICATION/VND.GOOGLE-APPS.SHORTCUT",
+                     "application/vnd.google-apps.shortcut; charset=utf-8","application/vnd.google-apps.drive-sdk"] {
+            #expect(throws:ComponentAdapterError.denied) {
+                try GoogleDriveItem(Self.file("Alias",mime:type),scope:"view")
+            }
+        }
+        let data = Data(#"{"id":"A","i\u0064":"B"}"#.utf8)
+        let duplicate = ServiceResponse(status:200,headers:["content-type":"application/json"],body:data)
+        #expect(throws:ComponentAdapterError.invalid) { try DriveRefusal.json(duplicate) }
+    }
+
     @Test func boundedChoices() async throws {
         let catalog = GoogleDriveCatalog(scope:"owner") { _, query, _ in
             #expect(query.contains(.init(name:"q",value:"trashed = false")))
