@@ -95,9 +95,15 @@ struct TrustedOAuthTests {
         #expect(!row(.outlook,outlookID,drive.registration.scopes,[.delegated]).registration.valid(now:now))
         #expect(!row(.onedrive,outlookID,required.union(["Files.Read.All"]),[.delegated]).registration.valid(now:now))
         let cfID = String(repeating:"a",count:32)
-        let cf = row(.cloudflare,cfID,["offline_access","account.read","zone.read"],[.scopeMapping],
-                     map:["account.read":["account.read"],"zone.read":["zone.read"]])
+        let cf = row(.cloudflare,cfID,["offline_access","account-settings.read","zone.read"],[.scopeMapping],
+                     map:["account.read":["account-settings.read"],"zone.read":["zone.read"]])
         #expect(cf.registration.valid(now:now))
+        let dns = row(.cloudflare,cfID,cf.registration.scopes.union(["dns.read"]),[.scopeMapping],
+                      map:["account.read":["account-settings.read"],"zone.read":["zone.read"],"dns.read":["dns.read"]])
+        #expect(dns.registration.valid(now:now))
+        let wrong = row(.cloudflare,cfID,["offline_access","account.read","zone.read"],[.scopeMapping],
+                        map:["account.read":["account.read"],"zone.read":["zone.read"]])
+        #expect(!wrong.registration.valid(now:now))
         var mismatch = cf.registration
         mismatch.remoteScopes["zone.read"] = ["dns.write"]
         #expect(!mismatch.valid(now:now))
