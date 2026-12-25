@@ -79,11 +79,11 @@ struct ComponentUpdateTests {
             .init(keys: ["test": remote.key.publicKey.rawRepresentation.base64EncodedString()], fetch: { try await remote.fetch($0) })
         }
 
-        init() async throws {
+        init(center: CenterStore = .init()) async throws {
             let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             let host = try Host(environment: ["AIDES_DATA_DIR": folder.appending(path: "workspace").path,
                                               "AIDES_MODEL_CACHE_DIR": folder.appending(path: "cache").path])
-            service = try await AidesService(host: host)
+            service = try await AidesService(host: host, center: center)
             gateway = OperationGateway(registry: ComponentRegistry(workspace: host.directory))
             try await service.store.update { [area,device] state in
                 state.app.devices.append(device)
