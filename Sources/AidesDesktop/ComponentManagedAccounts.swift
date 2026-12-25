@@ -143,7 +143,8 @@ struct ManagedAccountRow: View {
                             .desktopUIFont(.caption).foregroundStyle(.secondary)
                     }
                     if let testResult {
-                        Text(testResult.message).desktopUIFont(.callout).accessibilityIdentifier("account-test-result")
+                        Text(CloudflareConnection.testMessage(testResult,account:account))
+                            .desktopUIFont(.callout).accessibilityIdentifier("account-test-result")
                     }
                 } else if failed {
                     Text(L10n.text("Could not check account access. Reload to confirm the workspace and permissions."))

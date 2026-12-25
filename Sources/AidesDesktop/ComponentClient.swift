@@ -246,6 +246,7 @@ final class ComponentClient {
                !mail.verifies(url,profile:profile,fields:.object(fields)) {
                 throw ComponentAccountAccess.Failure.invalidService
             }
+            try CloudflareConnection.verify(url:url,profile:profile,response:response,fields:fields)
             try listener?.arm(authorizationURL:url,callbackPath:profile?.text("callbackPath"),
                               issuer:profile?["issuer"]?.stringValue)
             guard open(url) else { throw ComponentAccountAccess.Failure.browser }
