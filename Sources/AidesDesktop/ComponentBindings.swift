@@ -259,6 +259,9 @@ private struct ComponentBindingEditor: View {
     private var gmailAgent: Bool { kind == "connector" && entry.fieldID == GmailAgentPermissions.entry }
     private var gmailView: Bool { kind == "connector" && entry.fieldID == MailConsent.gmail.rawValue }
     private var gmail: Bool { gmailView || gmailAgent }
+    private var gmailSkill: Bool {
+        kind == "skill" && MailConsent.localSkill(entry,connector:dependencies.first { $0["id"] == draft.value["connector"] })
+    }
     private var driveAgent: Bool { kind == "connector" && entry.fieldID == GoogleDrivePurpose.agent.rawValue }
     private var allowsCloud: Bool {
         if driveAgent || gmail { return false }
@@ -415,7 +418,7 @@ private struct ComponentBindingEditor: View {
                             set: { put("expires", .number($0.timeIntervalSince1970.rounded())) })).desktopSelectionControl()
                     }
                     if kind == "skill" { Toggle(L10n.text("Manual only"), isOn: flag("manual")).toggleStyle(.switch) }
-                    if !gitOnly && !logs && !driveAgent && !gmail && (kind == "skill" || (kind == "connector" && !metricOnly && !systemAccess && standard == nil)) {
+                    if !gitOnly && !logs && !driveAgent && !gmail && !gmailSkill && (kind == "skill" || (kind == "connector" && !metricOnly && !systemAccess && standard == nil)) {
                         Toggle(L10n.text("Eligible for cloud approval"), isOn: flag("eligible")).toggleStyle(.switch)
                             .disabled(!allowsCloud && !draft.value.flag("eligible"))
                     }
@@ -723,6 +726,9 @@ private struct ComponentBindingEditor: View {
                 return
             }
             if key == "connector", value != draft.value.text(key) {
+                if kind == "skill", gmailSkill || MailConsent.localSkill(entry,connector:dependencies.first { $0.fieldID == value }) {
+                    put("eligible",.bool(false))
+                }
                 put("configuration", .object([:]))
             }
             put(key, value.isEmpty && optional ? nil : .string(value))
@@ -757,7 +763,7 @@ private struct ComponentBindingEditor: View {
                         return
                     }
                 }
-                var binding = (gitOnly || logs || driveAgent || gmail) ? fileBinding.updating("eligible", .bool(false)) : fileBinding
+                var binding = (gitOnly || logs || driveAgent || gmail || gmailSkill) ? fileBinding.updating("eligible", .bool(false)) : fileBinding
                 if driveAgent { binding = binding.updating("manual",.bool(true)) }
                 if let standard, binding["connection"] != nil {
                     binding = binding.updating("resources",.array([.string(standard.entry)]))

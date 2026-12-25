@@ -171,6 +171,17 @@ struct MailConsentTests {
         #expect(!editor.matchesSelection(send,state:selected.updating("from",primary["from"]),data:verified))
     }
 
+    @Test func onlyGmailSkillsAndActualGmailSelectionsAreLocalOnly() {
+        let shared = ComponentJSON.object(["optionalRequires":list(["connector:gmailagent","connector:fastmail"])])
+        let dedicated = ComponentJSON.object(["requires":list(["connector:gmailagent"])])
+        #expect(MailConsent.localSkill(dedicated,connector:nil))
+        #expect(!MailConsent.localSkill(shared,connector:nil))
+        for route in MailConsent.allCases {
+            let binding = ComponentJSON.object(["entry":.string(route.rawValue)])
+            #expect(MailConsent.localSkill(shared,connector:binding) == route.google)
+        }
+    }
+
     @Test func googleAndFastmailDescriptionsAreLocalizedWithoutRawScopeNames() {
         for key in ["Gmail · Manual access","Gmail · Local Agent","Previous cloud permission · unavailable",
                     "Sign in to the primary Fastmail mailbox. Aliases share its inbox. Choose a verified sender when writing a message."] {
