@@ -11,13 +11,15 @@ struct DriveAgentRegistrationTests {
     ]
 
     static func registration(service: TrustedOAuth.Service = .googledriveagent,
-                             checks: Set<TrustedOAuth.Check> = checks,
+                             checks: Set<TrustedOAuth.Check> = DriveAgentRegistrationTests.checks,
                              scopes: Set<String> = Set(GoogleDrivePurpose.providerScopes),
                              firstObtained: Date = .now, limit: Int = 5000,
                              pins: [String:String]? = nil, picker: Bool = true,
                              standard: Bool = true, deletion: Bool = true) throws -> TrustedOAuth.Registration {
         let descriptors = try pins ?? DriveMCPWireTests().configuration { _ in nil }.pins
-        return .init(review:.init(environment:.testing,service:service,reference:service.rawValue + ".testing.1",checks:checks,scopes:scopes),
+        let approvedChecks = picker ? checks : checks.subtracting([.picker])
+        return .init(review:.init(environment:.testing,service:service,reference:service.rawValue + ".testing.1",
+                                  checks:approvedChecks,scopes:scopes),
                      clientID:"456-agent.apps.googleusercontent.com",
                      agent:.init(firstObtained:firstObtained,pins:descriptors,dailyLimit:limit,
                                  standardTier:standard,verifiedDeletion:deletion),

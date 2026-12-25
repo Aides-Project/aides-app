@@ -37,6 +37,28 @@ struct DriveMCPCommandTests {
         #expect(throws:ComponentAdapterError.invalid) { try search.project(.object(["files":.string("not a list")])) }
     }
 
+    @Test func denyBroaderCapabilitiesBeforeToolCall() throws {
+        let file = try #require(try DriveMCPFile(row))
+        let search = DriveMCPCommand.search("Agenda",token:nil)
+        for name in ["drive.write","drive.cloud","drive.export","drive.upload","mail.agent"] {
+            var extra = route("find")
+            extra.scopes.insert(name)
+            #expect(throws:ComponentAdapterError.denied) { try search.arguments(for:extra) }
+            var optional = route("find")
+            optional.optionalScopes.insert(name)
+            #expect(throws:ComponentAdapterError.denied) { try search.arguments(for:optional) }
+        }
+        #expect(throws:ComponentAdapterError.denied) {
+            try DriveMCPCommand.metadata(file).arguments(for:route("extract",read:false))
+        }
+        for origin in [GoogleDrivePurpose.view.origin,"https://gmailmcp.googleapis.com"] {
+            let wrong = ServiceRoute(profile:"googledriveagent",operation:"find",action:"read",origin:origin,
+                endpoint:.specialized,methods:["oauth"],scopes:GoogleDrivePurpose.agent.required,
+                callers:["agent"],inputs:[],requiresResource:false)
+            #expect(throws:ComponentAdapterError.denied) { try search.arguments(for:wrong) }
+        }
+    }
+
     @Test func restrictedOrChanged() throws {
         let search = DriveMCPCommand.search("Agenda",token:nil)
         let file = try #require(try DriveMCPFile(row))
