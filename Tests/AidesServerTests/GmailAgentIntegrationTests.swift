@@ -7,10 +7,9 @@ import Testing
 
 extension GmailMCPTests {
     private enum Trial: ServiceAdapter {
-        @TaskLocal static var review: GmailAgentReview?
         static let routes = GmailAgentService.operations
         static func execute(_ session: ServiceSession) async throws -> CJ {
-            try await GmailAgentService.execute(session,review:#require(review))
+            try await GmailAgentService.execute(session)
         }
     }
 
@@ -49,7 +48,7 @@ extension GmailMCPTests {
             let provider = try GmailAgentOAuth.profile(review)
             try peer.scenario(Self.writeTrials.contains(trial) ? "compose" : "workspace")
             try await OAuthCoordinator.$current.withValue(OAuthCoordinator(providers:[provider],transport:peer.transport)) {
-                try await Trial.$review.withValue(review) {
+                try await GmailAgentReview.$installed.withValue(review) {
                     try await exerciseAgent(peer,trial:trial)
                 }
             }
@@ -61,7 +60,7 @@ extension GmailMCPTests {
             return try ComponentArchive.unpack(Data(contentsOf:URL(filePath:archive)))
         }
         let manifest = #"""
-        {"id":"demo","name":"Demo","schemaVersion":1,"minAidesVersion":"0.8.0","version":"1.0.0",
+        {"id":"email","name":"Demo","schemaVersion":1,"minAidesVersion":"0.8.0","version":"1.0.0",
         "connectors":[{"id":"gmailagent","name":"Agent","entry":"connector/source.json"}]}
         """#
         let operations = Trial.routes.map { route in
@@ -75,7 +74,8 @@ extension GmailMCPTests {
         let body = #"""
         {"connections":[{"id":"gmailagent","origin":"https://gmailmcp.googleapis.com"}],"operations":[\#(operations.joined(separator:","))]}
         """#
-        return LocalImport(source:"test",files:["component.json":Data(manifest.utf8),"connector/source.json":Data(body.utf8)])
+        let files = ["component.json":Data(manifest.utf8),"connector/source.json":Data(body.utf8)]
+        return LocalImport(source:try TaskBasis.fingerprint(files),files:files)
     }
 
     private func exerciseAgent(_ peer: Peer, trial: String) async throws {
@@ -95,7 +95,10 @@ extension GmailMCPTests {
             state.devices?.profiles = [profile]
             state.app.areas.append(area)
             try registry.install(archive,state:&state)
-            let id = try #require(state.installed?.values.first?.installation)
+            var installed = try #require(state.installed?.values.first)
+            GmailInstallation.markFixtureTrusted(&installed)
+            state.installed?[installed.storageKey] = installed
+            let id = try #require(installed.installation)
             state.components.areaMembers = [area.id:[id.uuidString]]
             return id
         }
