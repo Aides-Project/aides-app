@@ -181,9 +181,18 @@ struct GitHubAppAPI: Sendable, CustomReflectable, CustomStringConvertible {
         default: throw ComponentAdapterError.failed
         }
         guard OAuthStandardService.isJSON(response),
-              let value = try? ComponentJSONDocument.decode(response.body, path: "github"),
-              value["error"] == nil
+              let value = Self.decode(response.body, credential: access), value["error"] == nil
         else { throw ComponentAdapterError.invalid }
+        return value
+    }
+
+    /// Never let an echoed bearer reach the picker, an approval, or a runner.
+    /// Check both original bytes and JSON-decoded text, including escaped keys.
+    static func decode(_ bytes: Data, credential: String) -> CJ? {
+        guard !credential.isEmpty, !bytes.contains(Data(credential.utf8)),
+              let value = try? ComponentJSONDocument.decode(bytes, path: "github",
+                  unsignedNumberKeys: ["id", "app_id", "target_id", "number", "total_count"]),
+              !value.containsCredential(credential) else { return nil }
         return value
     }
 

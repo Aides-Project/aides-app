@@ -49,6 +49,6 @@ enum GitHubAppOAuth {
 
     static func validSubject(_ value: String) -> Bool {
         guard let id = Int(value) else { return false }
-        return id > 0 && String(id) == value
+        return id > 0 && id < 1 << 53 && String(id) == value
     }
 }
