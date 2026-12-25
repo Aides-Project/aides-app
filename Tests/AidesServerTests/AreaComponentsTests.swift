@@ -81,6 +81,8 @@ struct AreaComponentsTests {
         #expect(try !options().skills.isEmpty)
         #expect(try !options().resources.isEmpty)
         try toggle(false)
+        let paused = try f.state.componentCatalog(.object([:]))
+        #expect(paused["installations"]?.list.first?["pausedMemberAreas"]?.strings == [area.uuidString])
         #expect(try options().skills.isEmpty)
         #expect(try options().resources.isEmpty)
         let legacy = try gateway.inventory(f.state, device: f.pin.deviceID)
@@ -92,6 +94,8 @@ struct AreaComponentsTests {
             try gateway.apply(.init(0,.bind(rejected)), device: f.pin.deviceID, state: &attempted)
         }
         try toggle(true)
+        let resumed = try f.state.componentCatalog(.object([:]))
+        #expect(resumed["installations"]?.list.first?["pausedMemberAreas"]?.strings == [])
         #expect(try !options().skills.isEmpty)
         #expect(try !options().resources.isEmpty)
         let frozen = try gateway.runCatalog(for: f.pin, in: f.state, local: true, checking: nil).1

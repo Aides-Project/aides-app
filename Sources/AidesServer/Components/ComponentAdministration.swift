@@ -9,9 +9,12 @@ extension ServerState {
         else { throw Abort(.badRequest) }
         if let area { _ = try chatArea(area, projectID:project) }
         let members = componentMembership
-        var memberAreas = [String:[String]]()
+        var memberAreas = [String:[String]](), pausedMemberAreas = [String:[String]]()
         for (id,keys) in members {
-            for key in keys { memberAreas[key,default:[]].append(id.uuidString) }
+            for key in keys {
+                memberAreas[key,default:[]].append(id.uuidString)
+                if !componentsEnabled(id) { pausedMemberAreas[key,default:[]].append(id.uuidString) }
+            }
         }
         let counts = Dictionary(grouping: bindings ?? [], by: \.component).mapValues(\.count)
         var usage = [String:Set<UUID>]()
@@ -115,6 +118,9 @@ extension ServerState {
                 }
             }
             extra["memberAreas"] = .array((memberAreas[package.storageKey] ?? []).sorted().map(CJ.string))
+            if area == nil {
+                extra["pausedMemberAreas"] = .array((pausedMemberAreas[package.storageKey] ?? []).sorted().map(CJ.string))
+            }
             extra["bindingCount"] = .int(counts[package.storageKey] ?? 0)
             let incompatible = package.manifest.minAidesVersion.map { (try? PackageContract.supports($0)) != true } ?? false
             let requirements = package.hostRequirements
