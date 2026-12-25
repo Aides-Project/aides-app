@@ -154,9 +154,14 @@ extension ServiceTransport {
         guard methods.contains(method), size == nil || !["GET", "HEAD"].contains(method),
               headers.values.reduce(0, { $0 + $1.utf8.count }) <= 32_768 else { throw ServiceTransportError.request }
         var fields: HTTPHeaders = ["Host": endpoint.authority, "Accept-Encoding": "identity", "Connection": "close"]
-        // GitHub requires a product name for its authenticated user endpoint.
-        // Do not accept identity headers from the caller.
-        if method == "GET", url.absoluteString == "https://api.github.com/user" {
+        // Pin product and version at the transport boundary. OAuth token
+        // endpoints are not REST endpoints and do not take an API version.
+        if endpoint.authority == "api.github.com", !endpoint.privateNetwork {
+            fields.add(name: "User-Agent", value: "Aides")
+            fields.add(name: "X-GitHub-Api-Version", value: "2026-03-10")
+        } else if method == "POST", !endpoint.privateNetwork,
+                  ["https://github.com/login/device/code", "https://github.com/login/oauth/access_token"]
+                    .contains(url.absoluteString) {
             fields.add(name: "User-Agent", value: "Aides")
         }
         for (name, value) in headers {
@@ -188,7 +193,7 @@ extension ServiceTransport {
                     if options && key == "allow" {
                         fields[key] = [fields[key], value].compactMap { $0 }.joined(separator: ",")
                     } else if ["location", "etag", "retry-after", "content-encoding", "content-length", "content-range",
-                        "transfer-encoding", "content-type", "mcp-session-id"].contains(key) {
+                        "transfer-encoding", "content-type", "mcp-session-id", "x-ratelimit-remaining"].contains(key) {
                         guard fields.updateValue(value, forKey: key) == nil else { throw ServiceTransportError.response }
                     }
                 }
