@@ -1,3 +1,4 @@
+import AidesCore
 import Foundation
 import os
 
@@ -28,23 +29,21 @@ struct SMTPReceipt: Codable, Sendable {
 enum SMTPClient {
     static func endpoint(_ account: HostAccount) throws -> ServiceEndpoint {
         guard account.entry == account.declaration, account.method == "appPassword", !account.expired,
-              account.scopes.contains("mail.send") else { throw ComponentAdapterError.denied }
+              ManualConnectionPolicy.permitsMail(account.scopes, sending:true) else { throw ComponentAdapterError.denied }
         let address = try MailCompose.address(account.subject)
         let domain = String(address.split(separator:"@")[1]).lowercased()
         switch (account.declaration, account.origin) {
         case ("icloudsmtp", "https://smtp.mail.me.com"):
             let url = "smtp+starttls://smtp.mail.me.com:587"
             guard account.endpoint == nil || account.endpoint == url, !account.privateNetwork,
-                  ["icloud.com","me.com","mac.com"].contains(domain) else { throw ComponentAdapterError.denied }
+                  ManualConnectionPolicy.iCloudDomains.contains(domain) else { throw ComponentAdapterError.denied }
             return try ServiceEndpoint(official:url)
         case ("smtp", "https://smtp.invalid"):
             guard let value = account.endpoint else { throw ComponentAdapterError.denied }
             let peer = try ServiceEndpoint(bound:value, privateNetwork:account.privateNetwork)
-            let restricted = ["gmail.com","googlemail.com","google.com","googleapis.com","googleusercontent.com",
-                              "icloud.com","me.com","mac.com"]
             guard ["smtps", "smtp+starttls"].contains(peer.scheme),
-                  !restricted.contains(where: { peer.host == $0 || peer.host.hasSuffix("." + $0)
-                      || domain == $0 || domain.hasSuffix("." + $0) }) else { throw ComponentAdapterError.denied }
+                  !ManualConnectionPolicy.reservedForMail(peer.host),
+                  !ManualConnectionPolicy.reservedForMail(domain) else { throw ComponentAdapterError.denied }
             return peer
         default: throw ComponentAdapterError.denied
         }

@@ -32,28 +32,25 @@ struct IMAPClient: Sendable {
     }
 
     static func endpoint(_ account:HostAccount) throws -> ServiceEndpoint {
-        guard account.method == "appPassword", account.entry == account.declaration else {
+        guard account.method == "appPassword", account.entry == account.declaration,
+              ManualConnectionPolicy.permitsMail(account.scopes, sending:false) else {
             throw ComponentAdapterError.denied
         }
         if account.subject.contains("@") { _ = try MailCompose.address(account.subject) }
-        let domain = account.subject.split(separator: "@").last.map { String($0).lowercased() } ?? ""
-        let apple = ["icloud.com","me.com","mac.com"]
+        let domain = account.subject.split(separator: "@").last?.lowercased() ?? ""
         switch account.declaration {
         case "icloud":
             let preset = "imaps://imap.mail.me.com:993"
             guard account.origin == "https://imap.mail.me.com", !account.privateNetwork,
-                  !account.subject.contains("@") || apple.contains(domain),
+                  !account.subject.contains("@") || ManualConnectionPolicy.iCloudDomains.contains(domain),
                   account.endpoint == nil || account.endpoint == preset else { throw ComponentAdapterError.denied }
             return try ServiceEndpoint(official: preset)
         case "imap":
             guard account.origin == "https://imap.invalid", let address = account.endpoint
             else { throw ComponentAdapterError.denied }
             let endpoint = try ServiceEndpoint(bound: address, privateNetwork: account.privateNetwork)
-            let host = endpoint.host
-            let blocked = apple + ["gmail.com","googlemail.com","google.com","googleapis.com","googleusercontent.com"]
-            guard endpoint.scheme == "imaps", !blocked.contains(where: {
-                host == $0 || host.hasSuffix("." + $0) || domain == $0 || domain.hasSuffix("." + $0)
-            }) else { throw ComponentAdapterError.denied }
+            guard endpoint.scheme == "imaps", !ManualConnectionPolicy.reservedForMail(endpoint.host),
+                  !ManualConnectionPolicy.reservedForMail(domain) else { throw ComponentAdapterError.denied }
             return endpoint
         default: throw ComponentAdapterError.denied
         }

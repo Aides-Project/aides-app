@@ -595,7 +595,10 @@ extension OperationGateway {
         } else {
             approvedProvider = nil
             guard p["expiresAt"] == nil || p["expiresAt"]?.intValue != nil else { throw ComponentAdapterError.invalid }
-            secret = try HostAccountSecret(access:p.field("secret"),expiresAt:p["expiresAt"]?.intValue)
+            let value = try p.field("secret")
+            guard ManualConnectionPolicy.validSecret(value, declaration:account.declaration, subject:account.subject)
+            else { throw ComponentAdapterError.invalid }
+            secret = try HostAccountSecret(access:value,expiresAt:p["expiresAt"]?.intValue)
         }
         let vault = HostAccountVault(host:service.host)
         let expiry = ContinuousClock.now + .seconds(30)
