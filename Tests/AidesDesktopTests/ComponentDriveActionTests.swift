@@ -214,6 +214,11 @@ extension ComponentDriveActionTests {
     /// AIDES_STORAGE_PACKAGES/{googledrive,onedrive}. No real account or TCC.
     @Test(.enabled(if:ProcessInfo.processInfo.environment["AIDES_DRIVE_RENDER"] != nil))
     func actualDriveButtonsAndLanguage() async throws {
+        let app = AXUIElementCreateApplication(getpid())
+        var windows: CFTypeRef?
+        if AXUIElementCopyAttributeValue(app,kAXWindowsAttribute as CFString,&windows) != .success {
+            NSApplication.shared.finishLaunching()
+        }
         let dir = URL(fileURLWithPath:try #require(ProcessInfo.processInfo.environment["AIDES_DRIVE_RENDER"]))
         let root = URL(fileURLWithPath:try #require(ProcessInfo.processInfo.environment["AIDES_STORAGE_PACKAGES"]))
         try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
@@ -245,13 +250,17 @@ extension ComponentDriveActionTests {
                     #expect(PageColumn("title",in:.null,page:page,drive:access).display(.string("file")) == "file")
                     let size = CGSize(width:dark ? 420:660,height:1280)
                     let typography = DesktopTypography(ui:dark ? 18:14)
+                    let expected = google ? "exportpdf" : "download"
+                    var submitted = [String]()
                     var sent: J?
                     var form = ComponentActionForm()
                     form.fields = try #require(raw["state"])
                     let renderer = ComponentRenderer(page:page,data:data,state:.constant(form.fields),
                         perform:{ id, row in
-                            guard let action = page.action(id) else { return }
-                            sent = try? access.request(action,row:row,data:data,page:page,form:&form)
+                            submitted.append(id)
+                            guard let action = page.action(id) else { Issue.record("Missing drive action"); return }
+                            do { sent = try access.request(action,row:row,data:data,page:page,form:&form) }
+                            catch { Issue.record(error) }
                         },navigate:{ _ in },connector:.object(["name":.string("Studio Demo")]),
                         refresh:{},driveActions:access)
                     let body = ScrollView { renderer.padding(12) }
@@ -276,23 +285,32 @@ extension ComponentDriveActionTests {
                         let png = try #require(image.representation(using:.png,properties:[:]))
                         try png.write(to:dir.appending(path:profile.rawValue + "-" + language + suffix + ".png"))
                     }
-                    // Deliver synthetic events only to our own transparent test
-                    // window. Nothing is sent to the active application.
-                    @MainActor func click(_ y:CGFloat) throws {
-                        let point = NSPoint(x:72,y:host.bounds.height - y)
-                        for action in [NSEvent.EventType.leftMouseDown,.leftMouseUp] {
-                            let event = try #require(NSEvent.mouseEvent(with:action,location:point,modifierFlags:[],
-                                timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:window.windowNumber,
-                                context:nil,eventNumber:1,clickCount:1,pressure:1))
-                            window.sendEvent(event)
+                    // Help text wraps differently with language, font and width.
+                    // Press only controls in this test's own window.
+                    @MainActor func press(_ identifier: String) throws {
+                        try #require(AXUIElementCopyAttributeValue(app,kAXWindowsAttribute as CFString,&windows) == .success)
+                        _ = host.accessibilityHitTest(window.convertPoint(toScreen:.init(x:20,y:20)))
+                        var pending: [AnyObject] = [host]
+                        var seen = Set<ObjectIdentifier>()
+                        var matches = [AnyObject]()
+                        while let item = pending.popLast(), seen.count < 500 {
+                            guard seen.insert(ObjectIdentifier(item)).inserted else { continue }
+                            if item.accessibilityIdentifier?() == identifier, item.accessibilityRole?() == .button {
+                                matches.append(item)
+                            }
+                            pending += (item.accessibilityChildren?() ?? []).map { $0 as AnyObject }
                         }
+                        try #require(matches.count == 1, "Expected one \(identifier) in \(profile.rawValue) \(language)")
+                        try #require(matches[0].accessibilityPerformPress?() == true)
                     }
                     try await capture("-collapsed")
-                    try click(google ? (dark ? 302 : 199) : (dark ? 486 : 437))
+                    try press("component-record")
                     try await capture("-open")
                     #expect(sent == nil)
-                    try click(google ? (dark ? 526 : 400) : (dark ? 802 : 718))
+                    #expect(submitted.isEmpty)
+                    try press("component-action-" + expected)
                     try await Task.sleep(for:.milliseconds(120))
+                    #expect(submitted == [expected])
                     #expect(sent?["name"] == .string(google ? "Quarterly report.pdf":"Quarterly report.txt"))
                     #expect(sent?["directory"] == directory)
                 }
