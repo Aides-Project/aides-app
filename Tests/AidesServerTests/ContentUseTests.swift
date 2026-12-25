@@ -124,3 +124,91 @@ extension ContentUseTests {
         }
     }
 }
+
+#if DEBUG
+/// Exercised with real task, receipt, binding and model state from each
+/// synthetic OAuth/MCP integration suite, before the live test disconnects.
+enum PrivateAgentRetention {
+    static func verify(_ state: ServerState, task: UUID, connection: UUID) async throws {
+        let turn = try #require(state.context.mail[task])
+        let pin = try #require(state.context.requests[task])
+        let binding = try state.activeBinding(turn.binding)
+        let operation = try #require(state.agentReceipts(task).first?.0)
+        #expect(turn.active(task,in:state))
+        #expect(!turn.evidence.isEmpty)
+
+        func noReview() {
+            #expect(!turn.active(task,in:state))
+            var expired = state
+            expired.revise()
+            #expect(expired.context.mail.isEmpty)
+            #expect(expired.runs.first(where:{ $0.id == task })?.status == .cancelled)
+            #expect(expired.agentReceipts(task).allSatisfy { $0.1["evidence"] == nil })
+        }
+        if binding.entry == DriveUse.agent {
+            GoogleDriveAgentReview.$installed.withValue(nil) { noReview() }
+        } else {
+            #expect(binding.entry == "gmailagent")
+            GmailAgentReview.$installed.withValue(nil) { noReview() }
+        }
+        var paused = state
+        try paused.stopConnectionWork([connection])
+        #expect(paused.context.mail.isEmpty)
+        #expect(paused.runs.first(where:{ $0.id == task })?.status == .cancelled)
+        var removed = state
+        removed.uninstallComponent(binding.component)
+        #expect(removed.context.mail.isEmpty)
+        #expect(removed.context.requests[task]?.origin == pin.origin)
+
+        var restarted = try AppJSON.decoder().decode(ServerState.self,from:state.workspaceSnapshot())
+        try restarted.restoreRows(state.workspaceRows())
+        #expect(restarted.interruptedMailApprovals.contains(task))
+        restarted.recoverChatQueue()
+        #expect(restarted.runs.first(where:{ $0.id == task })?.status == .cancelled)
+        #expect(restarted.context.mail.isEmpty)
+        #expect(try restarted.claimReply() == nil)
+
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        var sample = state
+        var row = try #require(sample.components.receipts[operation]?.objectValue)
+        row["status"] = .string("dispatching")
+        sample.components.receipts[operation] = .object(row)
+        let store = try StateStore<ServerState>(directory:root,defaultState:sample)
+        let service = ServiceApprovals()
+        let address = ServiceApprovals.Address(store,task:task,device:pin.deviceID)
+        let prompt = ServiceApprovalPrompt(id:UUID(),operationID:operation,provider:"Synthetic",account:"Test",
+            tool:"read",message:"Preview",question:"Proceed?",choices:[],expiresAt:.now.addingTimeInterval(5))
+        let answer = Task { try await service.ask(prompt,at:address,check:{}) }
+        defer { answer.cancel() }
+        for _ in 0..<100 {
+            if await service.prompt(at:address) != nil { break }
+            try await Task.sleep(for:.milliseconds(10))
+        }
+        #expect(await service.prompt(at:address) == prompt)
+        // Simulate the effective deadline using a synthetic expired grant,
+        // with no additional UI polling or state changes after scheduling.
+        try await store.update { next in
+            var fields = try #require(next.components.connections[connection]?.objectValue)
+            fields["expiresAt"] = .int(Int(Date.now.timeIntervalSince1970))
+            next.components.connections[connection] = .object(fields)
+            let expired = try MailTurn(binding,request:pin,state:next)
+            #expect(expired.deadline <= .now)
+            next.context.mail[task] = expired
+        }
+        MailTurn.scheduleExpiry(task,store:store)
+        let started = ContinuousClock.now
+        #expect(try await answer.value == nil)
+        #expect(started.duration(to:.now) < .seconds(4))
+        for _ in 0..<100 {
+            if await store.snapshot().context.mail.isEmpty { break }
+            try await Task.sleep(for:.milliseconds(10))
+        }
+        let after = await store.snapshot()
+        #expect(after.context.mail.isEmpty)
+        #expect(after.components.receipts[operation]?["status"] == .string("unknown"))
+        #expect(after.runs.first(where:{ $0.id == task })?.error == "componentUnknown")
+        #expect(await service.prompt(at:address) == nil)
+    }
+}
+#endif

@@ -648,8 +648,8 @@ struct ComponentInvocation: Sendable {
             if let decision {
                 if decision["status"] == .string("waiting") {
                     if apple || privateView { AppleReview.scheduleExpiry(id,store:store) }
-                    if binding.entry == DriveUse.agent, case .agent(let request) = source {
-                        DriveTurn.scheduleExpiry(request.taskID,store:store)
+                    if case .agent(let request) = source, let execution = op["execution"], ContentUse.privateTurn(execution) {
+                        MailTurn.scheduleExpiry(request.taskID,store:store)
                     }
                 }
                 if ModelHost.supports(op), decision["status"] == .string("waiting") {
@@ -830,6 +830,7 @@ extension ServerState {
     mutating func recordOutcome(_ receipt: CJ, id: UUID) {
         var fields = receipt.objectValue ?? [:]
         if let previous = components.receipts[id] {
+            if previous["mail"] == .bool(true) { fields["mail"] = .bool(true) }
             for key in ["approver","executionDevice","decisionTime","serviceApprovals","serviceApprovers","pageGrant","apple","driveView","draftView","project","githubComment","githubStamp","githubMatch"] {
                 fields[key] = previous[key]
             }

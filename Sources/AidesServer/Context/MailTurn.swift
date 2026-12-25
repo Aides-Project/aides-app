@@ -13,7 +13,7 @@ struct MailTurn: Sendable {
     var gmailSubmission: UUID?
     let stamp: String
     let expires: Date
-    let deadline = ContinuousClock.now + .seconds(900)
+    let deadline: ContinuousClock.Instant
     let installationGeneration: UUID?
     var pending = [UUID:[String:CJ]]()
     var evidence = [UUID:CJ]()
@@ -27,10 +27,45 @@ struct MailTurn: Sendable {
         if binding.entry == DriveUse.agent { driveUse = DriveTurn() }
         installationGeneration = state.installed?[binding.component]?.generation
         stamp = try state.actionStamp(request)
-        expires = Date.now.addingTimeInterval(900)
+        // The first grant fixes the maximum lifetime. An approval, retry or
+        // later read cannot extend either the task or the reviewed tool lease.
+        let now = Date.now
+        var end = now.addingTimeInterval(900)
+        let review = gmailAgent ? GmailAgentReview.installed?.firstObtained :
+            driveUse != nil ? GoogleDriveAgentReview.installed?.firstObtained : nil
+        if let review { end = min(end,review.addingTimeInterval(30 * 86_400)) }
+        if let id = state.components.settings[binding.id]?["connection"]?.uuid,
+           let expiry = state.components.connections[id]?["expiresAt"]?.intValue {
+            end = min(end,Date(timeIntervalSince1970:Double(expiry)))
+        }
+        expires = end
+        deadline = .now + .seconds(max(0,end.timeIntervalSince(now)))
+    }
+
+    // The deadline is fixed before the first access. Pagination, approvals
+    // and retries cannot extend it. Capture no user data in the cleanup task.
+    static func scheduleExpiry(_ task: UUID, store: StateStore<ServerState>) {
+        Task { [weak store] in
+            guard let deadline = await store?.snapshot().context.mail[task]?.deadline else { return }
+            do { try await Task.sleep(until:deadline,clock:.continuous) } catch { return }
+            while let store, await store.snapshot().context.mail[task]?.deadline == deadline {
+                do {
+                    try await store.update { state in
+                        guard state.context.mail[task]?.deadline == deadline else { return }
+                        state.discardMail(task)
+                        state.revise()
+                    }
+                    return
+                } catch {
+                    do { try await Task.sleep(for:.seconds(30)) } catch { return }
+                }
+            }
+        }
     }
 
     func active(_ task: UUID, in state: ServerState) -> Bool {
+        if gmailAgent && !GmailAgentReview.available() { return false }
+        if driveUse != nil && !GoogleDriveAgentReview.available() { return false }
         guard expires > Date.now, deadline > .now, let pin = state.context.requests[task], let basis = pin.basis,
               let binding = try? state.activeBinding(binding), let package = state.installed?[binding.component],
               let settings = state.components.settings[binding.id],
@@ -53,7 +88,8 @@ struct MailTurn: Sendable {
         }
         guard let connection = settings["connection"]?.uuid,
               let row = state.components.connections[connection], let account = try? HostAccount.decode(row),
-              !account.expired, (try? account.validateOwner(in:state)) != nil else { return false }
+              account.id == connection, !account.expired, (try? account.validateOwner(in:state)) != nil,
+              (try? state.requireActiveConnection(connection)) != nil else { return false }
         return true
     }
 
@@ -121,25 +157,49 @@ extension ServerState {
         return Message(text,role:.assistant,now:message.createdAt,id:message.id)
     }
 
-    /// Volatile approval details must never be reconstructed from a digest.
-    /// Unknown effects are deliberately left for manual reconciliation.
+    /// A vanished private grant cannot be reconstructed from a receipt.
+    /// Preserve uncertain effects for manual reconciliation without replay.
+    mutating func discardMail(_ task: UUID) {
+        if context.mail.removeValue(forKey:task)?.reply != nil {
+            // Force sync clients to replace a previously displayed answer.
+            context.replyRevision = nil
+        }
+        guard let index = runs.firstIndex(where:{ $0.id == task && !$0.status.isTerminal }) else { return }
+        let uncertain = components.receipts.values.contains {
+            $0["task"]?.uuid == task && ["dispatching","unknown"].contains($0["status"]?.text)
+        }
+        if uncertain {
+            finishAgentReceipts(task)
+            transitionRun(at:index,to:.waiting)
+            runs[index].error = "componentUnknown"
+        } else {
+            transitionRun(at:index,to:.cancelled)
+            runs[index].error = "Private review expired. Start a new request."
+        }
+        runs[index].updatedAt = .now
+        discardChatAttachments(for:task)
+    }
+
     var interruptedMailApprovals: Set<UUID> {
-        let reviews = Set(components.receipts.values.compactMap { row -> UUID? in
-            guard row["mail"] == .bool(true), row["status"] == .string("waiting"),
-                  let task = row["task"]?.uuid, context.mail[task] == nil else { return nil }
+        let missing = Set(components.receipts.values.compactMap { row -> UUID? in
+            guard row["mail"] == .bool(true), let task = row["task"]?.uuid,
+                  context.mail[task] == nil else { return nil }
             return task
         })
         return Set(runs.compactMap { run in
-            reviews.contains(run.id) && (run.status == .queued || run.status == .waiting && run.error == "componentApproval")
-                ? run.id : nil
+            guard !run.status.isTerminal, run.error != "componentUnknown", missing.contains(run.id) else { return nil }
+            return run.id
         })
     }
 
-    mutating func pruneMail() {
-        for (task,turn) in context.mail where !turn.active(task,in:self) { context.mail[task] = nil }
+    mutating func pruneMail(restarting: Bool = false) {
+        if restarting {
+            for task in interruptedMailApprovals { discardMail(task) }
+        }
+        for (task,turn) in context.mail where !turn.active(task,in:self) { discardMail(task) }
         if context.mail.count > 32 {
             for (id,_) in context.mail.sorted(by: { $0.value.expires < $1.value.expires }).prefix(context.mail.count - 32) {
-                context.mail[id] = nil
+                discardMail(id)
             }
         }
     }
