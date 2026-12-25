@@ -106,7 +106,7 @@ struct HostAccount: Codable, Equatable, Sendable {
               let connector = package.manifest.connectors?.first(where:{ $0.id == entry }),
               let body = package.definitions?[connector.entry],
               body["connections"]?.list.filter({ $0["id"] == .string(declaration) }).map({ $0["origin"] }) == [.string(origin)],
-              body["operations"]?.list.contains(where: {
+              (oauth && origin == GitHubAppOAuth.origin) || body["operations"]?.list.contains(where: {
                   $0["execution"]?["adapter"] == .string("host") && $0["connection"] == .string(declaration)
               }) == true
         else { throw ComponentAdapterError.denied }
@@ -131,6 +131,9 @@ struct HostAccount: Codable, Equatable, Sendable {
         guard let package = state.installed?[installation.uuidString],
               let connector = package.manifest.connectors?.first(where:{ $0.id == entry }),
               let body = package.definitions?[connector.entry] else { throw ComponentAdapterError.denied }
+        if origin == GitHubAppOAuth.origin {
+            try GitHubAppOAuth.validate(self,package:package)
+        }
         if let purpose = GoogleDrivePurpose(rawValue:entry) {
             guard GoogleDriveContract.trusted(package,installation:installation),
                   method == "oauth", endpoint == nil, !privateNetwork, declaration == entry,
