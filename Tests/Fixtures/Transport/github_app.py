@@ -116,7 +116,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             assert self.headers.get_all("User-Agent") == ["Aides"]
             assert self.headers.get_all("X-GitHub-Api-Version") == ["2026-03-10"]
             assert self.headers.get_all("Accept") == ["application/vnd.github+json"]
-            assert self.headers["Authorization"] in ("Bearer fixture", "Bearer fixture-secret")
+            assert self.headers["Authorization"] in ("Bearer fixture", "Bearer fixture-secret", "Bearer ghu_fixture-secret")
             mode = Path("scenario").read_text()
             data = Path("responses.json")
             key = self.command + " " + self.path
