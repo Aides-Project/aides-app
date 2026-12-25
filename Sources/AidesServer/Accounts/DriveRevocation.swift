@@ -5,7 +5,8 @@ extension ServerState {
     /// Commit the exact residue with the local revocation. A failed unlink
     /// or a crash before cleanup is recoverable through the Accounts API.
     mutating func journalRevokedDrive(_ account: HostAccount) throws -> UUID? {
-        guard [DriveUse.view,DriveUse.agent].contains(account.declaration) else { return nil }
+        // Gmail shares the Google grant cleanup protocol with Drive.
+        guard AccountRecovery.googleProfiles.contains(account.declaration) else { return nil }
         guard account.workspace == workspaceID, components.connections[account.id] == nil,
               accounts.links[account.id]?.recovery?["row"]?["generation"] == .id(account.generation)
         else { throw ComponentAdapterError.conflict }

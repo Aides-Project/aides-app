@@ -28,7 +28,8 @@ extension ServerState {
         if retired {
             try captureAccountRecovery(id)
             retireAccount(id)
-        } else if let row = components.connections[id], DriveUse.matches(.null,account:row) {
+        } else if let row = components.connections[id], DriveUse.matches(.null,account:row) ||
+                    AccountRecovery.googleProfiles.contains(row["declaration"]?.text ?? "") {
             // Uncertain rotation: keep the secret solely for withdrawal.
             // No provider-derived selections may remain usable or recoverable.
             purgeConnectionContent([id])
