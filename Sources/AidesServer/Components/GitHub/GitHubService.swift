@@ -16,13 +16,13 @@ private struct GitHubService: Sendable {
     static func open(_ call:ComponentInvocation, op:CJ, args:CJ, state:ServerState,
                      child:Bool, reviewing:Bool = false) async throws -> Self {
         let denied = ComponentAdapterError.denied
-        let action = try GitHubOperation(op)
+        guard let package = state.installed?[call.binding.component], package.manifest.id == "github" else { throw denied }
+        let action = try GitHubOperation(op,package:package)
         guard let scope = action.scope, let host = call.host,
               let id = call.settings["connection"]?.uuid,
               let row = state.components.connections[id], row["origin"] == .string(GitHubOperation.origin),
               let resource = args["resource"]?.stringValue,
               AppleSourceGrant.ordinaryResources(call.settings).contains(resource),
-              let package = state.installed?[call.binding.component], package.manifest.id == "github",
               let schema = op["input"], call.binding.entry == "repository"
         else { throw denied }
         try ComponentSchema.check(args,schema)
@@ -211,8 +211,9 @@ private struct GitHubService: Sendable {
         try await check()
         let state = await call.store.snapshot()
         guard call.settings["operations"]?.strings.contains("comments") == true,
-              let op = state.installed?[call.binding.component]?.definition(call.binding)?["operations"]?.list
-                .first(where:{ $0["id"] == .string("comments") }), try GitHubOperation(op) == .comments,
+              let package = state.installed?[call.binding.component],
+              let op = package.definition(call.binding)?["operations"]?.list.first(where:{ $0["id"] == .string("comments") }),
+              try GitHubOperation(op,package:package) == .comments,
               let id = call.settings["connection"]?.uuid, let row = state.components.connections[id]
         else { throw ComponentAdapterError.denied }
         if let repository {
@@ -250,7 +251,7 @@ extension ComponentInvocation {
 
     func performGitHub(_ op:CJ, args:CJ, state:ServerState, child:Bool) async throws -> CJ? {
         guard routesGitHub(op,in:state) else { return nil }
-        let action = try GitHubOperation(op)
+        let action = try GitHubOperation(op,package:state.installed?[binding.component])
         if action == .post {
             let service:GitHubService, review:GitHubCommentReview
             do {
