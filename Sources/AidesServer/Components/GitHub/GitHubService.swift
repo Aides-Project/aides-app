@@ -127,8 +127,15 @@ private struct GitHubService: Sendable {
             // GitHub explicitly rejected this create.
             throw CreateError.rejected
         } else if reply.status != 201 { throw ComponentAdapterError.unknown }
+        // The strict decoder accepts object roots only. GitHub also returns
+        // arrays for pull and comment pages. Retain duplicate-key/depth checks
+        // across the whole value without allowing extra top-level fields.
+        var document = Data(#"{"result":"#.utf8)
+        document.append(reply.body)
+        document.append(125)
         guard OAuthStandardService.isJSON(reply), !reply.body.contains(Data(access.utf8)),
-              let result = try? ComponentJSONDocument.decode(reply.body,path:"github"),
+              let envelope = try? ComponentJSONDocument.decode(document,path:"github"),
+              envelope.objectValue?.count == 1, let result = envelope["result"],
               !result.containsCredential(access) else { throw GitHubReadFailure.failed }
         return result
     }
