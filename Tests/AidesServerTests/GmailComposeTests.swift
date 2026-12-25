@@ -29,7 +29,16 @@ extension GmailTests {
                     #expect(summary.contains("final body"))
                     #expect(summary.contains("Reply-To: reply@example.net"))
                 }
-                return try #require(try await call("approve",key:key)["data"])
+                let state = await current.store.snapshot()
+                let row = try #require(state.components.receipts[key])
+                #expect(row["gmailView"] == .bool(true))
+                #expect(row["payload"] == nil && row["summary"] == nil && row["review"] == nil)
+                #expect(state.appleReview(row,id:key)["summary"] == response["summary"])
+                let result = try await call("approve",key:key)
+                let done = await current.store.snapshot()
+                #expect(done.context.appleReviews[key] == nil)
+                #expect(done.components.receipts[key]?["resultDigest"] == nil)
+                return try #require(result["data"])
             }
             return try #require(response["data"])
         }
@@ -99,6 +108,35 @@ extension GmailTests {
         let denied = UUID()
         _ = try await call("send",send,key:denied)
         #expect(try await call("approve",key:denied,allow:false)["status"] == .string("denied"))
+        // A host with no running chat must still retire a private View
+        // approval on restart. Include a pre-upgrade row with inline text.
+        let interrupted = UUID(), legacy = UUID(), inFlight = UUID()
+        let waiting = try await call("send",send,key:interrupted)
+        #expect(waiting["status"] == .string("waiting"))
+        let persisted = try #require(try StateStore<ServerState>.readExisting(directory:host.directory))
+        let ticket = try #require(persisted.components.receipts[interrupted])
+        #expect(ticket["gmailView"] == .bool(true))
+        #expect(ticket["payload"] == nil && ticket["review"] == nil && ticket["summary"] == nil)
+        #expect(persisted.context.appleReviews.isEmpty)
+        try await current.store.update { state in
+            var old = try #require(ticket.objectValue)
+            old["gmailView"] = nil
+            old["summary"] = .string("legacy-private-preview")
+            old["payload"] = .object(["input":.string("legacy-private-message")])
+            state.components.receipts[legacy] = .object(old)
+            old["status"] = .string("dispatching")
+            state.components.receipts[inFlight] = .object(old)
+        }
+        current = try await AidesService(host:host)
+        let recovered = await current.store.snapshot()
+        for key in [interrupted,legacy] {
+            #expect(recovered.components.receipts[key]?["status"] == .string("denied"))
+            await #expect(throws:(any Error).self) { try await call("approve",key:key) }
+        }
+        #expect(recovered.components.receipts[inFlight]?["status"] == .string("unknown"))
+        #expect(recovered.components.receipts[inFlight]?["digest"] == ticket["digest"])
+        #expect(!String(decoding:try recovered.workspaceSnapshot(),as:UTF8.self).contains("legacy-private-"))
+        #expect(try submissions() == 0)
         let changed = send.merging(["body":CJ.string("final body, edited")]) { _,v in v }
         await #expect(throws:ComponentAdapterError.conflict) { try await run("send",changed) }
         for scenario in ["body","identity","file","origin"] {

@@ -11,7 +11,7 @@ struct PageDecisionResult: Sendable {
     var privateDigest: CJ?
 
     func matches(_ receipt: CJ) throws -> Bool {
-        if receipt["driveView"] == .bool(true) {
+        if receipt["driveView"] == .bool(true) || receipt["gmailView"] == .bool(true) {
             return privateDigest == .string(LocalImport.digest(try JSONEncoder.sortedComponent(data)))
         }
         return receipt["resultDigest"] == .string(try TaskBasis.fingerprint(data))
@@ -91,7 +91,8 @@ extension ServerState {
               (try? requirePairedDevice(origin)) != nil, (try? requirePairedDevice(actor)) != nil else { return }
         context.pageResults = context.pageResults.filter { $0.value.expires > .now }
         guard context.pageResults.count < 16 else { return }
-        let digest = row["driveView"] == .bool(true) ? CJ.string(LocalImport.digest(bytes)) : nil
+        let ephemeral = row["driveView"] == .bool(true) || row["gmailView"] == .bool(true)
+        let digest = ephemeral ? CJ.string(LocalImport.digest(bytes)) : nil
         context.pageResults[id] = PageDecisionResult(data:result,device:origin,expires:.now.addingTimeInterval(300),
                                                      privateDigest:digest)
     }

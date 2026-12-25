@@ -449,7 +449,7 @@ struct ComponentInvocation: Sendable {
                 row["evidence"] = bytes.count <= 8192 ? result : .object(["truncated":.bool(true)])
             }
         }
-        if let result, ![DriveUse.view,DriveUse.agent,"gmailagent"].contains(binding.entry) {
+        if let result, ![DriveUse.view,DriveUse.agent,"gmailagent","gmail"].contains(binding.entry) {
             row["resultDigest"] = .string(try TaskBasis.fingerprint(result))
         }
         row["hostGrant"] = grant.map(CJ.string)
@@ -484,7 +484,10 @@ struct ComponentInvocation: Sendable {
         // draft storage only after approval, never in the receipt journal.
         let draftView = source.name == "view" && name == "localdraft" &&
             op["execution"]?["capability"] == .string("service") && ContentUse.mail(op["execution"] ?? .null)
-        let privateView = draftView || (source.name == "view" && binding.entry == DriveUse.view)
+        // Gmail View approvals include full addresses, quoted messages and
+        // attachment names. Keep even remote drafts and sends off disk.
+        let gmailView = source.name == "view" && binding.entry == "gmail"
+        let privateView = gmailView || draftView || (source.name == "view" && binding.entry == DriveUse.view)
         if !sensitive && approval != nil { throw Abort(.conflict) }
         if sensitive {
             let fileDetails = approval == nil && initial.components.receipts[id] == nil
@@ -639,7 +642,8 @@ struct ComponentInvocation: Sendable {
                     response["originDevice"] = .id(device)
                 }
                 if privateView {
-                    pending[draftView ? "draftView" : "driveView"] = .bool(true)
+                    let marker = gmailView ? "gmailView" : (draftView ? "draftView" : "driveView")
+                    pending[marker] = .bool(true)
                     try state.retainAppleReview(&pending,id:id)
                 }
                 state.components.receipts[id] = .object(pending)
@@ -831,7 +835,7 @@ extension ServerState {
         var fields = receipt.objectValue ?? [:]
         if let previous = components.receipts[id] {
             if previous["mail"] == .bool(true) { fields["mail"] = .bool(true) }
-            for key in ["approver","executionDevice","decisionTime","serviceApprovals","serviceApprovers","pageGrant","apple","driveView","draftView","project","githubComment","githubStamp","githubMatch"] {
+            for key in ["approver","executionDevice","decisionTime","serviceApprovals","serviceApprovers","pageGrant","apple","driveView","draftView","gmailView","project","githubComment","githubStamp","githubMatch"] {
                 fields[key] = previous[key]
             }
         }
