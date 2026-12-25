@@ -215,6 +215,22 @@ struct ComponentResourceChoiceTests {
         }
         let catalog = try snapshot.componentCatalog(.object(["area": .id(binding.area)]), device: f.peer)
         #expect(!String(decoding: try JSONEncoder().encode(catalog), as: UTF8.self).contains(f.root.path))
+        if !directory {
+            let query = CJ.object(["area": .id(binding.area)])
+            let expected = CJ.object([binding.id.uuidString: .object(["source": .id(f.owner)])])
+            #expect(catalog["fileTargets"] == expected)
+            #expect(try snapshot.componentCatalog(.object([:]), device: f.peer)["fileTargets"] == nil)
+            #expect(try snapshot.componentCatalog(query, device: UUID())["fileTargets"] == nil)
+            var other = snapshot
+            let area = Area(name: "Other", icon: .book, sortOrder: 1)
+            other.app.areas.append(area)
+            #expect(try other.componentCatalog(.object(["area": .id(area.id)]), device: f.peer)["fileTargets"] == .object([:]))
+            other.components.pausedAreas = [binding.area]
+            #expect(try other.componentCatalog(query, device: f.peer)["fileTargets"] == .object([:]))
+            other.components.pausedAreas = []
+            other.app.devices.removeAll { $0.id == f.owner }
+            #expect(try other.componentCatalog(query, device: f.peer)["fileTargets"] == .object([:]))
+        }
         var fields = fixture.start
         fields["op"] = .string("available")
         let available = try await f.chooseResource(fields)
@@ -237,6 +253,7 @@ struct ComponentResourceChoiceTests {
         try await f.service.store.update { state in state.devices?.host = f.peer }
         let changed = await f.service.store.snapshot()
         #expect(throws: (any Error).self) { try changed.activeBinding(binding.id) }
+        #expect(try changed.componentCatalog(.object(["area": .id(binding.area)]), device: f.peer)["fileTargets"] == .object([:]))
     }
 
     @Test func existingFileAndInstallationAreRecheckedBeforeSaving() async throws {

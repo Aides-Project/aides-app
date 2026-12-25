@@ -205,7 +205,7 @@ extension ServerState {
             if row["generation"] != nil { return try? HostAccount.decode(row).projection }
             return .object((row.objectValue ?? [:]).filter { ["id","name","entry","origin","installation"].contains($0.key) })
         }
-        return .object(["hostCapabilities":HostCapability.advertisement,
+        var catalog: [String:CJ] = ["hostCapabilities":HostCapability.advertisement,
                         "workspaceID":workspaceID.map(CJ.id) ?? .null, "memberships":.bool(true),"backgroundUpdates":.bool(true),
                         "areaEnabled":.bool(area.map(componentsEnabled) ?? true),
                         "revision":.int(contextRevision ?? 0),"installations":.array(packages),"bindings":.array(rows),
@@ -215,7 +215,27 @@ extension ServerState {
                         "unavailablePages":.array(unavailable),
                         "accountAccess":accountAccess(scopedAccounts.union(connections.compactMap { $0["id"]?.uuid })),
                         "rules":.array(components.rules.values.filter { $0["binding"]?.uuid.map(configured.contains) == true }.compactMap { automationProjection($0,device:device) }),
-                        "copies":.array(copies),"documents":.array(projected),"copyImportVersion":.int(1)])
+                        "copies":.array(copies),"documents":.array(projected),"copyImportVersion":.int(1)]
+        // A read-only management projection, separate from editable bindings
+        // and fileSelections. No bookmarks, selectors or paths leave the host.
+        if area != nil, project == nil, let device, (try? requirePairedDevice(device)) != nil {
+            var targets = [String:CJ]()
+            for binding in active where binding.kind == .connector {
+                guard let settings = components.settings[binding.id], settings["fileGrants"] != nil,
+                      (try? activeBinding(binding.id)) != nil,
+                      let files = try? HostFileSelection.grants(settings) else { continue }
+                var roles = [String:CJ]()
+                for (role,grant) in files where HostFileSelection.roles.contains(role) {
+                    guard grant.binding == binding.id, grant.installation == binding.component,
+                          grant.area == binding.area, grant.entry == binding.entry, let target = grant.target
+                    else { continue }
+                    roles[role] = .id(target)
+                }
+                if !roles.isEmpty { targets[binding.id.uuidString] = .object(roles) }
+            }
+            catalog["fileTargets"] = .object(targets)
+        }
+        return .object(catalog)
     }
 
     func bindingInTime(_ id: UUID, now: Date = .now) -> Bool {

@@ -100,6 +100,7 @@ struct CenterAreas: View {
         .task(id: key) { await readMembers(key) }
         .onDisappear { clear() }
         .onChange(of: scope) { change = nil; failure = nil }
+        .onChange(of: package["generation"]) { configuring = nil }
         .onChange(of: host) { clear(); change = nil; configuring = nil; creating = false }
         .sheet(isPresented: $creating) {
             NewAreaSheet(workspace: workspace) { id in
@@ -144,7 +145,7 @@ struct CenterAreas: View {
                 HStack(spacing: 10) {
                     areaName(area, joined: joined, status: status)
                     Spacer(minLength: 12)
-                    actions(area, joined: joined, status: status)
+                    actions(area, joined: joined, status: status).fixedSize()
                 }.fixedSize(horizontal: false, vertical: true)
                 VStack(alignment: .leading, spacing: 8) {
                     areaName(area, joined: joined, status: status)
@@ -194,7 +195,7 @@ struct CenterAreas: View {
     @ViewBuilder private func actions(_ area: Area, joined: Bool, status: CenterAreaStatus?) -> some View {
         if manage {
             if joined {
-                if target != nil, status != nil, status != .unknown {
+                if target != nil, status != nil, status != .notAdded {
                     Button(ccText("Configure…", "配置…")) { configuring = area }
                         .accessibilityIdentifier("center-configure-" + area.id.uuidString)
                 }

@@ -15,6 +15,7 @@ import Testing
     var joined = true
     var legacy = false
     var grants: [ComponentJSON] = []
+    var fileTargets: ComponentJSON?
     var pending: [ComponentJSON] = []
     var requests: [String] = []
     var digest = "frozen"
@@ -43,9 +44,10 @@ import Testing
             #expect(request["area"] == .string(area.uuidString))
             if action == "activity" { return .object(["items": .array(pending)]) }
             #expect(action == "catalog")
-            return .object(["workspaceID": .string(workspace.uuidString), "memberships": .bool(!legacy),
+            return ComponentJSON.object(["workspaceID": .string(workspace.uuidString), "memberships": .bool(!legacy),
                             "areaEnabled": .bool(enabled), "revision": .number(Double(revision)),
                             "bindings": .array(grants), "installations": .array([package]), "activity": .bool(true)])
+                .updating("fileTargets", fileTargets)
         }
     }
 }
@@ -148,5 +150,25 @@ struct CenterManageTests {
         #expect(!label.contains("/private") && !label.contains("SECRET") && !label.contains(host.device.uuidString))
         client.invalidate()
         #expect(CenterGrant.details(grant, package: host.package, client: client, workspace: workspace).isEmpty)
+    }
+
+    @Test func fileTargetIsReportedOnlyByTheAreaProjection() async {
+        let host = CenterAreaHost(), client = host.client()
+        let grant = host.grant.updating("fileSelections", .object(["source": .object([
+            "name": .string("private-filename"), "actions": .array([.string("read")])])]))
+        host.grants = [grant]
+        await client.refresh(force: true)
+        #expect(CenterAreaStatus.resolve(host.package, client: client) == .unknown)
+        host.fileTargets = .object([:])
+        await client.refresh(force: true)
+        #expect(CenterAreaStatus.resolve(host.package, client: client) == .resource)
+        host.fileTargets = .object([host.binding.uuidString: .object(["source": .string(host.device.uuidString)])])
+        await client.refresh(force: true)
+        #expect(CenterAreaStatus.resolve(host.package, client: client) == .available)
+        let workspace = Workspace(preview: true)
+        workspace.deviceID = host.device
+        let detail = CenterGrant.details(grant, package: host.package, client: client, workspace: workspace)
+        #expect(detail.contains(L10n.text("This Mac")))
+        #expect(!detail.contains("private-filename") && !detail.contains(host.device.uuidString))
     }
 }

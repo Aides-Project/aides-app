@@ -102,10 +102,10 @@ struct CenterManage: View {
                 Divider()
                 policy(scope).padding(.vertical, 12)
                 if item.needsUpdate || item.status == "repair" || package.flag("invalid") {
-                    Button(package.flag("invalid") ? L10n.text("Repair…") : L10n.text("Update…")) {
+                    Button(package.flag("invalid") || item.status == "repair" ? L10n.text("Repair…") : L10n.text("Update…")) {
                         model.review(item)
                     }
-                    .disabled(model.readOnly || item.entry == nil || !item.actionable)
+                    .disabled(model.readOnly || item.entry == nil || !["available", "repair"].contains(item.status))
                     .accessibilityIdentifier("center-review-update")
                 }
             } else {

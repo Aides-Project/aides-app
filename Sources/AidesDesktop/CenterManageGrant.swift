@@ -32,6 +32,12 @@ struct CenterGrant: View {
                 Text(ccText("Restricted to selected projects", "仅限所选项目"))
                     .desktopUIFont(.callout).foregroundStyle(.secondary)
             }
+            if grant.flag("eligible") {
+                Text(L10n.text("Eligible for cloud approval")).desktopUIFont(.callout).foregroundStyle(.secondary)
+            }
+            if grant.text("kind") == "skill" && grant.flag("manual") {
+                Text(L10n.text("Manual only")).desktopUIFont(.callout).foregroundStyle(.secondary)
+            }
         }
         .padding(.leading, 32)
         .accessibilityElement(children: .combine)
@@ -71,15 +77,30 @@ struct CenterGrant: View {
             lines.append(ccText("Datasets · ", "数据集 · ") + datasets.joined(separator: ", "))
         }
         let selected = grant.strings("resources").count
-        let selections = grant["fileSelections"]?.objectValue?.count ?? 0
-        if selected > 0 || selections > 0 || grant["directoryName"] != nil {
-            lines.append(ccText("Selected resources · ", "已选资源 · ") + String(max(selected, selections, 1)))
+        if selected > 0 {
+            lines.append(ccText("Selected resources · ", "已选资源 · ") + String(selected))
         }
+        let unknown = ccText("Not reported by the host", "主机未提供信息")
         let device = grant["apple"]?["device"] ?? grant["directoryTarget"]
         if let target = device?.stringValue.flatMap(UUID.init(uuidString:)) ?? client.systemTarget(for: grant)?.device {
             lines.append(ccText("Target device · ", "目标设备 · ") + workspace.deviceLabel(target))
-        } else if selections > 0 || grant["directoryName"] != nil {
-            lines.append(ccText("Target device · Not reported by the host", "目标设备 · 主机未提供信息"))
+        } else if grant["directoryName"] != nil {
+            lines.append(ccText("Target device · ", "目标设备 · ") + unknown)
+        }
+        for role in ["source", "output"] {
+            guard let selected = grant["fileSelections"]?[role] else { continue }
+            let target = client.catalog?["fileTargets"]?[grant.fieldID]?[role]?.stringValue.flatMap(UUID.init(uuidString:))
+            let label = role == "source" ? ccText("Source device", "来源设备") : ccText("Output device", "保存设备")
+            let actions = selected.strings("actions").map { action in
+                switch action {
+                case "list": ccText("List", "列出")
+                case "move": ccText("Move", "移动")
+                case "metric": ccText("Read a metric", "读取指标")
+                case "transfer": ccText("Transfer", "传输")
+                default: ComponentImpact.labels([action]).joined()
+                }
+            }
+            lines.append(([label, target.map { workspace.deviceLabel($0) } ?? unknown] + actions).joined(separator: " · "))
         }
         if let seconds = grant["expires"]?.intValue {
             let date = Date(timeIntervalSince1970: Double(seconds))

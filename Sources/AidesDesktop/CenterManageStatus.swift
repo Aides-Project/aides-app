@@ -36,7 +36,9 @@ enum CenterAreaStatus: Equatable {
     static func current(_ package: ComponentJSON, in client: ComponentClient) -> ComponentJSON? {
         let rows = client.installations.filter { $0.fieldID == package.fieldID }
         guard rows.count == 1, let row = rows.first, UUID(uuidString: row.fieldID) != nil,
-              row["generation"] == package["generation"], row["digest"] == package["digest"],
+              ["generation","digest","source","ownerID","repositoryID","official","repository"].allSatisfy({
+                  row[$0] == package[$0]
+              }),
               row["manifest"]?["id"] == package["manifest"]?["id"],
               row["manifest"]?["version"] == package["manifest"]?["version"] else { return nil }
         return row
@@ -49,7 +51,7 @@ enum CenterAreaStatus: Equatable {
         guard client.isMember(row) else { return .notAdded }
         guard let enabled = client.catalog?["areaEnabled"]?.boolValue else { return .unknown }
         guard enabled else { return .paused }
-        guard row.canJoinArea else { return .unavailable }
+        guard package.canJoinArea, row.canJoinArea else { return .unavailable }
         guard client.catalog?["bindings"]?.arrayValue != nil else { return .unknown }
         let grants = client.bindings.filter { $0.text("installation") == row.fieldID }
         guard !grants.isEmpty else { return .unconfigured }
@@ -75,6 +77,12 @@ enum CenterAreaStatus: Equatable {
             return .resource
         }
         if row.text("kind") == "connector" {
+            if let files = row["fileSelections"]?.objectValue, !files.isEmpty {
+                guard let targets = client.catalog?["fileTargets"] else { return .unknown }
+                for role in files.keys where targets[row.fieldID]?[role]?.stringValue.flatMap(UUID.init(uuidString:)) == nil {
+                    return .resource
+                }
+            }
             let selected = Set(row.strings("operations"))
             let operations = package["connectors"]?[row.text("entry")]?.items("operations") ?? []
             if row["connection"]?.stringValue == nil &&
@@ -87,10 +95,13 @@ enum CenterAreaStatus: Equatable {
         guard row.flag("enabled") else { return .unavailable }
         guard row["version"]?.intValue != nil, UUID(uuidString: row.fieldID) != nil else { return .unknown }
         if ["view","widget"].contains(row.text("kind")) && client.pagePresentation(row).needsReview { return .review }
-        if pending.contains(where: {
-            $0.text("status") == "waiting" && $0["area"] == row["area"] && $0["binding"] == row["id"] &&
-            $0["version"] == row["version"] && Double($0["expires"]?.intValue ?? Int.max) > Date.now.timeIntervalSince1970
+        let receipts = pending.filter {
+            $0["area"] == row["area"] && $0["binding"] == row["id"] && $0["version"] == row["version"]
+        }
+        if receipts.contains(where: {
+            $0.text("status") == "waiting" && Double($0["expires"]?.intValue ?? Int.max) > Date.now.timeIntervalSince1970
         }) { return .pending }
+        if receipts.contains(where: { $0.text("status") == "unknown" }) { return .review }
         return .available
     }
 
