@@ -62,6 +62,16 @@ struct GmailTests {
         #expect(try GmailOAuth.requested(["mail.list"]) == ["openid",root+"gmail.readonly"])
         #expect(try GmailOAuth.requested(["mail.folderDelete"]) == ["openid",root+"gmail.labels"])
         #expect(try GmailOAuth.requested(GmailOAuth.permissions) == ["openid",root+"userinfo.email",root+"gmail.modify"])
+        let read = try GmailOAuth.profile(Self.client,ceiling:["openid",root+"gmail.readonly"])
+        #expect(read.scopes == ["mail.list","mail.body","mail.attachment"])
+        let compose = try GmailOAuth.profile(Self.client,ceiling:["openid",root+"userinfo.email",root+"gmail.compose"])
+        #expect(compose.scopes == ["mail.draft","mail.send"])
+        #expect(throws:ComponentAdapterError.unavailable) {
+            try GmailOAuth.profile(Self.client,ceiling:["openid",root+"gmail.compose"])
+        }
+        #expect(throws:ComponentAdapterError.unavailable) {
+            try GmailOAuth.profile(Self.client,ceiling:["openid",root+"gmail.messages.readonly"])
+        }
         for key in ["mail.agent","mail.cloud","mail.local","mail.sync"] {
             #expect(throws:ComponentAdapterError.denied) { try GmailOAuth.requested(["mail.list",key]) }
         }
@@ -105,7 +115,14 @@ struct GmailTests {
             let refreshed = try await provider.exchange(.refresh(try #require(grant.refresh)),account:account,
                                                        registration:registration,transport:peer.transport)
             #expect(refreshed.refresh == "initial")
-            #expect(await provider.withdraw(refreshed,for:account,transport:peer.transport) == "accepted")
+            #expect(await GmailOAuth.withdrawRetired(refreshed,for:account,transport:peer.transport) == "accepted")
+            var wrong = registration
+            wrong.verifiedSubject = "not-this-account"
+            let other = try HostAccountSecret(access:grant.access,refresh:grant.refresh,oauth:wrong)
+            #expect(await GmailOAuth.withdrawRetired(other,for:account,transport:peer.transport) == "unconfirmed")
+            let altered = OAuthRegistration(client:registration.client,profile:"wrong",standard:nil)
+            let forged = try HostAccountSecret(access:grant.access,refresh:grant.refresh,oauth:altered)
+            #expect(await GmailOAuth.withdrawRetired(forged,for:account,transport:peer.transport) == "unconfirmed")
             for scenario in ["denied","extra","account"] {
                 try peer.scenario(scenario)
                 await #expect(throws:ComponentAdapterError.denied) {
