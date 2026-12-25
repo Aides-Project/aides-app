@@ -7,6 +7,7 @@ extension OAuthProvider {
     // Test-scoped registrations must not become process-wide defaults.
     static var installed: [OAuthProvider] { builtins + [
         try? GoogleDriveOAuth.profile(GoogleDriveOAuth.reviewed),
+        VercelService.installed,
         try? GoogleDriveAgentOAuth.profile(GoogleDriveAgentReview.installed)
     ].compactMap { $0 } }
 
@@ -43,7 +44,7 @@ extension OAuthProvider {
 
     func requireCurrent(for account: HostAccount, in state: ServerState) throws {
         try account.validateOwner(in:state)
-        if GoogleDrivePurpose(rawValue:id) != nil {
+        if GoogleDrivePurpose(rawValue:id) != nil || id == "vercel" {
             try account.validateAuthorization(in:state)
         }
         if standard != nil {

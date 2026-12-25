@@ -138,6 +138,13 @@ struct HostAccount: Codable, Equatable, Sendable {
         } else if GoogleDriveContract.reserves(origin) || GoogleDriveContract.reserves(endpoint) {
             throw ComponentAdapterError.denied
         }
+        if entry == "vercel", method == "oauth" {
+            guard VercelOAuth.trusted(package,installation:installation),
+                  declaration == entry, origin == VercelService.origin, endpoint == nil, !privateNetwork,
+                  let provider = VercelService.installed, scopes.isSubset(of:provider.scopes),
+                  VercelOAuth.permits(scopes), subject == "oauth" || VercelOAuth.validUser(subject)
+            else { throw ComponentAdapterError.denied }
+        }
         if Self.referencesStandard(body) ||
            OAuthProvider.requiresStandard(entry:entry,declaration:declaration,origin:origin,endpoint:endpoint,in:state) {
             guard method == "oauth", endpoint == nil, !privateNetwork,

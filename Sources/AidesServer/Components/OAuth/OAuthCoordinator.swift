@@ -189,6 +189,18 @@ actor OAuthCoordinator {
                 } else {
                     availability = "missingReview"
                 }
+            } else if entry == "vercel" {
+                available.removeAll { $0.id == entry }
+                if !VercelOAuth.trusted(package,installation:id) {
+                    availability = "untrustedComponent"
+                } else if let provider = profile(origin:VercelService.origin,declaration:entry),
+                          provider.id == entry, identitiesFor?.origins == [.string(provider.origin)],
+                          VercelService.installed?.sameAuthorization(as:provider) == true {
+                    available.append(provider)
+                    availability = "available"
+                } else {
+                    availability = "missingReview"
+                }
             } else if let standard = OAuthProvider.standardProfile(installation:id,entry:entry,in:state) {
                 available.append(standard)
             }
@@ -291,6 +303,10 @@ actor OAuthCoordinator {
                   account.subject == "oauth", provider.driveReviewValid(purpose)
             else { throw ComponentAdapterError.denied }
         } else if p["drivePurpose"] != nil { throw ComponentAdapterError.denied }
+        if account.entry == "vercel" {
+            guard account.subject == "oauth", provider.verifiesIdentity,
+                  VercelService.installed?.sameAuthorization(as:provider) == true else { throw ComponentAdapterError.denied }
+        }
         if let standard = provider.standard {
             guard account.subject == "oauth", let epoch = provider.profileEpoch,
                   p["profileEpoch"]?.intValue == epoch,

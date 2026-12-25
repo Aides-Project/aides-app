@@ -5,6 +5,7 @@ import http.server
 import pathlib
 import ssl
 import subprocess
+import time
 
 
 def openssl(*args):
@@ -43,11 +44,55 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def respond(self, data, status=200):
         raw = json.dumps(data).encode()
         self.send_response(status)
+        self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(raw)))
         if status == 429:
             self.send_header("Retry-After", "17")
         self.end_headers()
         self.wfile.write(raw)
+
+    def do_POST(self):
+        assert self.headers["Host"] == "api.vercel.com"
+        assert self.headers["Content-Type"] == "application/x-www-form-urlencoded"
+        assert "Authorization" not in self.headers
+        fields = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
+        mode = pathlib.Path("mode").read_text() if pathlib.Path("mode").exists() else ""
+        client = "cl_" + "a"*32
+        with open("calls", "a") as f:
+            print(self.command, urlsplit(self.path).path, file=f)
+        if self.path == "/login/oauth/token/introspect":
+            assert set(fields) == {"token"} and fields["token"] in (["synthetic-first"], ["synthetic-next"])
+            return self.respond(dict(active=mode != "inactive", client_id="foreign" if mode=="client" else client,
+                iss="https://example.invalid" if mode=="issuer" else "https://vercel.com", token_type="bearer",
+                sub="userXYZ" if mode=="changed" else "userABC", exp=int(time.time()) + (-1 if mode=="stale" else 3600)))
+        assert fields.pop("client_id") == [client]
+        if self.path == "/login/oauth/token/revoke":
+            assert fields.pop("token_type_hint") == ["access_token"]
+            assert fields.pop("token") in (["synthetic-first"], ["synthetic-next"])
+            assert not fields
+            return self.respond({}, 401 if mode == "noRevoke" else 200)
+        assert self.path == "/login/oauth/token"
+        grant = fields.pop("grant_type")
+        if grant == ["authorization_code"]:
+            assert fields.pop("code") == ["approved"]
+            assert len(fields.pop("code_verifier")[0]) == 64
+            assert fields.pop("redirect_uri") == ["http://127.0.0.1:50123/oauth/vercel"]
+            assert not fields
+            suffix = "first"
+        else:
+            assert grant == ["refresh_token"] and fields == {"refresh_token":["rotation-first"]}
+            suffix = "next"
+        result = dict(token_type="Bearer", access_token="synthetic-" + suffix,
+                      refresh_token="rotation-" + ("first" if mode=="repeat" else suffix),
+                      expires_in=30 if suffix=="first" else 3600,
+                      scope="openid offline_access")
+        if mode == "scope":
+            result["scope"] += " email"
+        if mode == "missing":
+            del result["scope"]
+        if mode == "noRefresh":
+            del result["refresh_token"]
+        return self.respond(result)
 
     def do_GET(self):
         url = urlsplit(self.path)
