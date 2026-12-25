@@ -3,7 +3,10 @@ import SwiftUI
 
 extension AccountConnectionSummary {
     func scopeSummary(_ values: [String]) -> String {
-        ComponentStorageProfile.scopeSummary(values, entry:entry, declaration:declaration, method:method)
+        if entry == "repository", declaration == "account", method == "oauth" {
+            return values.map(GitHubPermissions.title).joined(separator:", ")
+        }
+        return ComponentStorageProfile.scopeSummary(values, entry:entry, declaration:declaration, method:method)
     }
 }
 
@@ -111,6 +114,9 @@ struct AccountDetails: View {
                 Text(L10n.text("Granted scopes · \(connection.scopeSummary(connection.scopes))"))
                     .desktopUIFont(.callout).textSelection(.enabled)
                     .help(connection.scopes.joined(separator: ", "))
+            }
+            if connection.entry == "repository", connection.method == "oauth", connection.declaration == "account" {
+                GitHubAuthorizationManagement()
             }
             if connection.bindings.isEmpty {
                 Text(L10n.text("No Area bindings.")).desktopUIFont(.callout).foregroundStyle(.secondary)
