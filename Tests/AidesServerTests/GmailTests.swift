@@ -392,6 +392,16 @@ struct GmailTests {
         await #expect(throws:ComponentAdapterError.conflict) { try await approve("folderdelete",pin(boxes[0])) }
         #expect(try await approve("folderdelete",pin(renamed))["status"] == .string("verified"))
 
+        try peer.scenario("forbidden")
+        let refused = try #require(try await call("folders")["data"])
+        #expect(refused == .object(["status":.string("restricted"),"items":.array([])]))
+        try peer.scenario("rate")
+        let limited = try #require(try await call("folders")["data"])
+        #expect(limited["status"] == .string("rateLimited") && limited["retryAfter"] == .int(60))
+        let recorded = try Data(contentsOf:peer.root.appending(path:"calls"))
+        try peer.scenario("normal")
+        #expect(try await call("inbox")["data"]?["status"] == .string("rateLimited"))
+        #expect(try Data(contentsOf:peer.root.appending(path:"calls")) == recorded)
         let pending = UUID()
         let last = current.merging(["change":CJ.string("star")]) { $1 }
         #expect(try await call("change",last,key:pending)["status"] == .string("waiting"))
