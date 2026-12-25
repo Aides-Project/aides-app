@@ -66,6 +66,14 @@ class Peer(http.server.BaseHTTPRequestHandler):
                 assert form["token"] == ["synthetic-refresh"]
                 return self.reply({})
             assert self.path == "/token"
+            scenario = pathlib.Path("scenario").read_text()
+            if not agent and form["grant_type"] == ["refresh_token"]:
+                assert form["refresh_token"] == ["synthetic-refresh"]
+                assert set(form) == {"grant_type", "client_id", "refresh_token"}
+                permission = "openid https://www.googleapis.com/auth/gmail.messages.readonly"
+                return self.reply({"access_token": "synthetic-mcp-access", "expires_in": 3600,
+                                   "scope": "openid" if scenario == "shrunk" else permission,
+                                   "token_type": "Bearer"})
             if agent and form["code"] == ["one-file"]:
                 assert form["redirect_uri"] == ["http://127.0.0.1:50123/oauth/googledriveagent-picker"]
                 assert form["code_verifier"] and "picked_file_ids" not in form
@@ -81,7 +89,8 @@ class Peer(http.server.BaseHTTPRequestHandler):
                                    "expires_in": 3600, "token_type": "Bearer"})
             assert form["redirect_uri"][0].endswith("/oauth/gmailagent")
             scopes = ["https://www.googleapis.com/auth/gmail.messages." + s for s in ("readonly", "modify", "delete")]
-            scenario = pathlib.Path("scenario").read_text()
+            if scenario == "readonly":
+                scopes = scopes[:1]
             if scenario in ("foreign", "overgrant", "compose"):
                 scopes = ["email", "https://www.googleapis.com/auth/gmail.modify"]
             if scenario == "overgrant":
@@ -119,6 +128,11 @@ class Peer(http.server.BaseHTTPRequestHandler):
             if mode == "drift":
                 for tool in tools:
                     tool["description"] = "different"
+            if mode == "missingTool":
+                tools = [tool for tool in tools if tool["name"] != "forward"]
+            if mode == "changedTool":
+                target = "read_file_content" if drive else "forward"
+                next(tool for tool in tools if tool["name"] == target)["description"] = "different"
             if mode == "duplicate":
                 tools.append(tools[0])
             result = {"tools": tools}
@@ -161,11 +175,15 @@ class Peer(http.server.BaseHTTPRequestHandler):
                 assert set(params) == initial | {"requestState", "inputResponses"}
                 assert {key: params[key] for key in initial} == original
                 assert params["requestState"] == state
-                if drive and mode in ("refuse", "dismiss"):
+                response = params["inputResponses"]["approval_choice"]
+                if response.get("action") == "cancel" or response.get("content", {}).get("approval_choice") == "DENY_ONCE":
                     expected = ({"action": "cancel"} if mode == "dismiss" else
                                 {"action": "accept", "content": {"approval_choice": "DENY_ONCE"}})
                     assert params["inputResponses"] == {"approval_choice": expected}
                     pathlib.Path("refused").touch()
+                    if not drive:
+                        return self.reply({"jsonrpc": "2.0", "id": request["id"],
+                                          "result": {"resultType": "complete", "structuredContent": {}}})
                     # Even a contradictory success must not reach the model.
                     return self.reply({"jsonrpc": "2.0", "id": request["id"],
                                        "result": self.complete(name, params["arguments"])})

@@ -23,11 +23,8 @@ struct GmailAgentReview: Sendable {
     }()
 
     static func review(_ registration: TrustedOAuth.Registration) -> Self? {
-        let checks = registration.review.checks
-        guard registration.review.service == .gmailagent,
-              checks.isSuperset(of:[.standardTier,.verifiedDeletion,.regionalAccess,.adminAccess,
-                                    .limitedUse,.agentClient,.mcpAPI]),
-              let agent = registration.agent, (1...5000).contains(agent.dailyLimit)
+        guard registration.review.service == .gmailagent, registration.valid(now:.now),
+              let agent = registration.agent
         else { return nil }
         let review = Self(clientID:registration.clientID, firstObtained:agent.firstObtained,
                           pins:agent.pins, quota:GmailProjectQuota(limit:agent.dailyLimit),

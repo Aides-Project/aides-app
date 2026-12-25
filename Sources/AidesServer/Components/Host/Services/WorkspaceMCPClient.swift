@@ -25,6 +25,9 @@ struct WorkspaceMCPClient: Sendable {
         guard case .specialized = route.endpoint, route.profile == "gmailagent", route.origin == Provider.gmail.rawValue,
               request.profile == route.profile, request.operation["id"] == .string(route.operation),
               request.caller == "agent", request.action == route.action, request.capability == "service",
+              request.selector == nil, request.binding.entry == route.profile, account.entry == route.profile,
+              configuration.lease != nil, configuration.quota != nil,
+              Set(configuration.pins.keys) == GmailAgentReview.tools,
               route.scopes.contains("mail.agent"), route.scopes.isSubset(of:account.scopes),
               account.origin == Provider.gmail.rawValue, account.method == "oauth", account.declaration == route.profile,
               !account.expired, !account.privateNetwork, account.endpoint == nil else {
@@ -76,7 +79,7 @@ struct WorkspaceMCPClient: Sendable {
               result["capabilities"]?["tools"]?.objectValue != nil else { throw ComponentAdapterError.unavailable }
     }
 
-    private func check() async throws {
+    func check() async throws {
         try Task.checkCancellation()
         try configuration.validate()
         if let lease = configuration.lease { try await lease() }
@@ -92,11 +95,17 @@ struct WorkspaceMCPClient: Sendable {
         else { throw ComponentAdapterError.unavailable }
         let names = tools.compactMap { $0["name"]?.stringValue }
         guard names.count == tools.count, Set(names).count == names.count,
-              let descriptor = tools.first(where:{ $0["name"] == .string(name) }),
-              let schema = descriptor["inputSchema"], schema["type"] == .string("object"),
-              !Self.mirrorsInput(schema),
-              try ComponentAdapterHost.digest(JSONEncoder.sortedComponent(descriptor)) == pin
+              Set(configuration.pins.keys).isSubset(of:names)
         else { throw ComponentAdapterError.conflict }
+        // Verify the entire reviewed surface before every call and resume.
+        // Additional server capabilities are inert and never become grants.
+        for descriptor in tools {
+            guard let key = descriptor["name"]?.stringValue, let expected = configuration.pins[key] else { continue }
+            guard let schema = descriptor["inputSchema"], schema["type"] == .string("object"),
+                  !Self.mirrorsInput(schema),
+                  try ComponentAdapterHost.digest(JSONEncoder.sortedComponent(descriptor)) == expected
+            else { throw ComponentAdapterError.conflict }
+        }
     }
 
     // Never mirror Workspace arguments into headers or trust custom MCP extensions.
@@ -166,6 +175,9 @@ struct WorkspaceMCPClient: Sendable {
             var result = try await rpc("tools/call", original)
             let prompted = result["resultType"] == .string("input_required")
             if prompted {
+                guard result["structuredContent"] == nil, result["content"] == nil,
+                      result["isError"] == nil, result["_meta"]?["google.com/error"] == nil
+                else { throw ComponentAdapterError.invalid }
                 paused = true
                 guard let state = result["requestState"]?.stringValue, (1...65_536).contains(state.utf8.count)
                 else { throw ComponentAdapterError.invalid }
@@ -175,7 +187,7 @@ struct WorkspaceMCPClient: Sendable {
                 try await check()
                 var continuation = original
                 continuation["requestState"] = .string(state)
-                if provider == .drive && (answer == "DENY_ONCE" || answer == nil) {
+                if answer == "DENY_ONCE" || answer == nil {
                     // Tell the service the user refused. Never consume any data
                     // returned after refusal, including contradictory success.
                     continuation["inputResponses"] = form.refusal(dismissed:answer == nil)
