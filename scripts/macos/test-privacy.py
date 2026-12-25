@@ -23,6 +23,21 @@ DIGEST = hashlib.sha256(b"fixture").hexdigest()
 
 PROBE = '''
 import Foundation
+import Security
+if let i = CommandLine.arguments.firstIndex(of: "--service-review") {
+    let claims = URL(fileURLWithPath: CommandLine.arguments[i + 1])
+    let profile = URL(fileURLWithPath: CommandLine.arguments[i + 2])
+    let info = try PropertyListSerialization.propertyList(from: Data(contentsOf: claims), format: nil) as! [String: Any]
+    if let rule = AppleServiceSigning.requirement(info: info, team: "ABC1234567") {
+        print("valid-rule")
+        var code: SecCode?
+        precondition(SecCodeCopySelf([], &code) == errSecSuccess)
+        precondition(SecCodeCheckValidity(code!, [], rule) != errSecSuccess)
+    }
+    if AppleServiceSigning.weatherExpiry(info: info, profile: profile) != nil { print("matching-profile") }
+    if AppleServiceSigning.enabled(info["AidesMusicKitEnabled"]) { print("requested-music") }
+    exit(0)
+}
 for profile in ["calendar", "reminders", "contacts", "photos", "pages", "numbers", "keynote", "notes", "music", "weather"] {
     if ApplePrivacy.permits(profile: "apple." + profile) { print(profile) }
 }
@@ -224,6 +239,33 @@ class DesktopSignature(unittest.TestCase):
                 self.assertTrue(descriptions[0].startswith(prefix))
                 self.assertEqual(descriptions[0], descriptions[1])
 
+            # The Security framework must parse both rules and reject this ad hoc process.
+            claims = folder / "review.plist"
+            fixture = folder / "fixture"
+            fixture.write_bytes(b"fixture")
+            link = folder / "profile-link"
+            link.symlink_to(fixture)
+
+            def inspect(values, profile=fixture):
+                claims.write_bytes(plistlib.dumps(values))
+                return probe(exe, "en", "--service-review", claims, profile)
+
+            for signing in ("development", "developerID"):
+                requested = {("MusicKit", signing): Review(TEAM, CHECKED),
+                             ("WeatherKit", signing): Review(TEAM, CHECKED, DIGEST)}
+                with patch.dict(reviews, requested):
+                    values = privacy["service_info"](True, True, signing == "development")
+                values["AidesWeatherKitProfileExpires"] = datetime.datetime(2099, 1, 1)
+                self.assertEqual(inspect(values), ["valid-rule", "matching-profile", "requested-music"])
+                self.assertNotIn("matching-profile", inspect(values, link))
+                self.assertNotIn("matching-profile", inspect(values, folder / "absent"))
+                self.assertNotIn("matching-profile", inspect({**values, "AidesWeatherKitProfileSHA256": "0" * 64}))
+                self.assertNotIn("matching-profile", inspect({**values, "AidesWeatherKitProfileExpires": datetime.datetime(2000, 1, 1)}))
+                self.assertNotIn("requested-music", inspect({**values, "AidesMusicKitEnabled": 1}))
+                self.assertNotIn("valid-rule", inspect({**values, "AidesAppleServiceTeam": "OTHER99999"}))
+                self.assertNotIn("valid-rule", inspect({**values, "AidesAppleServiceSigning": "unknown"}))
+                self.assertEqual("valid-rule" in inspect({**values, "SUFeedURL": "fixture"}), signing == "developerID")
+
             # Even an incorrectly entitled nested helper must fail the runtime identity check.
             sign(helper_path, True)
             sign(app, True)
@@ -248,10 +290,12 @@ class DesktopSignature(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "location"):
                         privacy["verify"](app)
 
-            metadata["AidesMusicKitEnabled"] = True
+            metadata.update({"AidesMusicKitEnabled": True, "AidesAppleServiceSigning": "developerID",
+                             "AidesAppleServiceTeam": TEAM, "AidesWeatherKitEnabled": True})
             info.write_bytes(plistlib.dumps(metadata))
             sign(app, True)
             self.assertNotIn("music", probe(exe))
+            self.assertNotIn("weather", probe(exe))
             with self.assertRaisesRegex(ValueError, "Developer ID"):
                 privacy["verify"](app)
 
