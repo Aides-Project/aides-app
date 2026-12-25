@@ -16,6 +16,15 @@ extension ServerState {
         return parts.joined(separator: " · ")
     }
 
+    /// Project only the reason for an inactive grant. The chat chooser and
+    /// component catalog never open the vault or contact a provider.
+    func credentialIssue(_ id: UUID, status: AccountConnectionStatus) -> AccountCredentialIssue? {
+        guard status == .reauthorizationRequired,
+              let expiry = components.connections[id]?["expiresAt"]?.intValue,
+              Double(expiry) <= Date.now.timeIntervalSince1970 else { return nil }
+        return .expired
+    }
+
     /// A separate catalog table keeps lifecycle state out of mutable binding
     /// settings and the credential projection used by pre-Accounts clients.
     func accountAccess(_ visible: Set<UUID>) -> CJ {
@@ -24,6 +33,7 @@ extension ServerState {
             guard let label = connectionLabel(id) else { continue }
             let status = accountState(id)
             var fields: [String:CJ] = ["label":.string(label),"status":.string(status.rawValue)]
+            if let issue = credentialIssue(id, status:status) { fields["credentialIssue"] = .string(issue.rawValue) }
             if status == .active {
                 fields["expiresAt"] = components.connections[id]?["expiresAt"]
                 if accounts.links[id]?.recovery?["replacement"] != nil { fields["pendingRecovery"] = .bool(true) }
@@ -81,7 +91,7 @@ extension ServerState {
                     (!binding.enabled && accounts.links[id]?.recovery?["replacement"] != nil) else { continue }
             let name = settings["name"]?.stringValue ?? package.manifest.name
             issues.append(.init(id:binding.id,workspace:workspaceID,connection:id,
-                                label:name + " · " + label,status:status))
+                                label:name + " · " + label,status:status,credentialIssue:credentialIssue(id,status:status)))
         }
         return issues
     }

@@ -68,9 +68,19 @@ extension ServerState {
                   let identity = accounts.identities[link.account] else { throw ComponentAdapterError.denied }
             let method = row["method"]?.text ?? "apiKey"
             var status = accountState(id)
+            var issue = credentialIssue(id, status:status)
             if status == .active {
                 let local = try accountStatus(id,host:host,device:device,provider:providers[id])
-                if local["status"] != .string("connected") { status = .reauthorizationRequired }
+                if local["status"] != .string("connected") {
+                    status = .reauthorizationRequired
+                    if local["status"] == .string("expired") {
+                        issue = .expired
+                    } else if method == "oauth", providers[id] == nil {
+                        issue = .notConfigured
+                    } else {
+                        issue = .credentialUnavailable
+                    }
+                }
             }
             let summary = AccountConnectionSummary(
                 id:id,installation:installation,component:installed?[installation.uuidString]?.manifest.name ?? entry,
@@ -78,7 +88,7 @@ extension ServerState {
                 scopes:row["permissions"]?.strings ?? [],owner:row["owner"]?.uuid ?? devices?.host,
                 paused:link.paused,status:status,bindings:byConnection[id] ?? [],
                 canReauthorize:method == "oauth" && identity.proof != nil,
-                pendingRecovery:link.recovery?["replacement"] != nil && status == .active)
+                pendingRecovery:link.recovery?["replacement"] != nil && status == .active,credentialIssue:issue)
             grouped[link.account,default:[]].append(summary)
         }
         let summaries = accounts.identities.values.sorted { $0.id.uuidString < $1.id.uuidString }.map { identity in

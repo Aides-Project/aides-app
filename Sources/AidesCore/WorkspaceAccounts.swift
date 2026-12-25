@@ -9,6 +9,12 @@ public enum AccountConnectionStatus: String, Codable, Sendable {
     case active, paused, reauthorizationRequired, disconnected
 }
 
+/// Optional presentation detail. Never used to infer authorization or expiry
+/// from a user-entered reminder date. Old peers only send the lifecycle status.
+public enum AccountCredentialIssue: String, Codable, Sendable {
+    case expired, notConfigured, credentialUnavailable
+}
+
 /// A management-only projection for the authenticated workspace. Deliberately
 /// excludes provider subject IDs, registration metadata and resource paths.
 public struct WorkspaceAccountDirectory: Codable, Hashable, Sendable {
@@ -62,11 +68,12 @@ public struct AccountConnectionSummary: Codable, Hashable, Sendable, Identifiabl
     public let bindings: [AccountBindingSummary]
     public let canReauthorize: Bool
     public let pendingRecovery: Bool
+    public let credentialIssue: AccountCredentialIssue?
 
     public init(id: UUID, installation: UUID, component: String, entry: String, declaration: String,
                 method: String, name: String, scopes: [String], owner: UUID?, paused: Bool,
                 status: AccountConnectionStatus, bindings: [AccountBindingSummary],
-                canReauthorize: Bool = false, pendingRecovery: Bool = false) {
+                canReauthorize: Bool = false, pendingRecovery: Bool = false, credentialIssue: AccountCredentialIssue? = nil) {
         self.id = id
         self.installation = installation
         self.component = component
@@ -81,6 +88,7 @@ public struct AccountConnectionSummary: Codable, Hashable, Sendable, Identifiabl
         self.bindings = bindings
         self.canReauthorize = canReauthorize
         self.pendingRecovery = pendingRecovery
+        self.credentialIssue = credentialIssue
     }
 }
 

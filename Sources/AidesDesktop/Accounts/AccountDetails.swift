@@ -98,7 +98,7 @@ struct AccountDetails: View {
             }
             let purpose = GoogleDrivePurpose(rawValue:connection.entry)
             Text(verbatim: [purpose?.title ?? connection.entry, connection.declaration == connection.entry ? "" : connection.declaration,
-                            connection.status.managementLabel].filter { !$0.isEmpty }.joined(separator: " · "))
+                            connection.accessLabel].filter { !$0.isEmpty }.joined(separator: " · "))
                 .desktopUIFont(.callout)
             if account.paused && connection.status == .paused {
                 Text(connection.paused ? L10n.text("Also paused individually.") : L10n.text("Paused by the account."))
@@ -108,7 +108,8 @@ struct AccountDetails: View {
                 Text(L10n.text("Managed on \(workspace.deviceLabel(owner))")).desktopUIFont(.callout).foregroundStyle(.secondary)
             }
             if !connection.scopes.isEmpty {
-                Text(L10n.text("Granted scopes · \(connection.scopeSummary(connection.scopes))"))
+                let scopes = connection.scopeSummary(connection.scopes)
+                Text(connection.status == .active ? L10n.text("Granted scopes · \(scopes)") : L10n.text("Previous scopes · \(scopes)"))
                     .desktopUIFont(.callout).textSelection(.enabled)
                     .help(connection.scopes.joined(separator: ", "))
             }

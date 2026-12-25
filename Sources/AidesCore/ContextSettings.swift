@@ -114,13 +114,16 @@ public struct AccountAccessIssue: Codable, Sendable, Identifiable, Equatable {
     public let connection: UUID
     public let label: String
     public let status: AccountConnectionStatus
+    public let credentialIssue: AccountCredentialIssue?
 
-    public init(id: UUID, workspace: UUID, connection: UUID, label: String, status: AccountConnectionStatus) {
+    public init(id: UUID, workspace: UUID, connection: UUID, label: String, status: AccountConnectionStatus,
+                credentialIssue: AccountCredentialIssue? = nil) {
         self.id = id
         self.workspace = workspace
         self.connection = connection
         self.label = label
         self.status = status
+        self.credentialIssue = credentialIssue
     }
 }
 

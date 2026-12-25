@@ -5,13 +5,16 @@ import Foundation
 /// These values never contain a secret, a provider reply or an endpoint override.
 struct ComponentAccountReview: Equatable {
     enum Status: String {
-        case connected, expired, unavailable
+        case connected, expired, unavailable, paused, reauthorizationRequired, disconnected
 
         var message: String {
             switch self {
             case .connected: L10n.text("Credential available on the workspace host.")
-            case .expired: L10n.text("This credential has expired.")
-            case .unavailable: L10n.text("Credential unavailable. Check the service registration or reconnect the account.")
+            case .expired: ExternalServiceState.expired.message
+            case .unavailable: ExternalServiceState.credentialUnavailable.message
+            case .paused: ExternalServiceState.paused.message
+            case .reauthorizationRequired: AccountConnectionStatus.reauthorizationRequired.managementLabel
+            case .disconnected: ExternalServiceState.disconnected.message
             }
         }
     }
@@ -41,7 +44,8 @@ struct ComponentAccountReview: Equatable {
     }
 
     var allowsReplacement: Bool {
-        canRotate && (legacyHTTP || account.allowsCredentialReplacement) &&
+        canRotate && ![.paused,.reauthorizationRequired,.disconnected].contains(status) &&
+            (legacyHTTP || account.allowsCredentialReplacement) &&
             !ComponentOAuthService.required(entry: account.text("entry"), declaration: account.text("declaration"),
                                             origin: account.text("origin"))
     }
@@ -69,8 +73,12 @@ extension ComponentClient {
         guard let status = ComponentAccountReview.Status(rawValue: reply.text("status")) else {
             throw ServerError.invalidResponse
         }
+        guard revision == expected, connections.contains(account),
+              catalog?["workspaceID"] == fields["workspaceID"] else { throw ServerError.invalidResponse }
+        let expired = status == .reauthorizationRequired && credentialIssue(account.fieldID) == .expired
         return ComponentAccountReview(account: account, workspace: workspace, revision: expected,
-                                      status: status, canRotate: reply.flag("canRotate"))
+                                      status: expired ? .expired : status,
+                                      canRotate: status != .reauthorizationRequired && reply.flag("canRotate"))
     }
 
     func testCredential(_ review: ComponentAccountReview) async throws -> ComponentAccountReview.Result {
