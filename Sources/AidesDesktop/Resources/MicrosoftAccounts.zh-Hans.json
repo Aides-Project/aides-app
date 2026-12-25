@@ -1,0 +1,6 @@
+{
+  "Microsoft permissions": "Microsoft 权限",
+  "This permission combination is unavailable. Aides won’t request broader access automatically.": "此权限组合不可用。Aides 不会自动申请更大的权限范围。",
+  "OneDrive and Outlook require separate sign-ins. Microsoft grants drive access. Aides limits each Area binding to one folder.": "OneDrive 和 Outlook 需要分别登录。Microsoft 授予云盘访问权限，Aides 将每个领域绑定限制在一个文件夹内。",
+  "For another folder, add a separate binding. Check the account and both IDs before granting access.": "其他文件夹需另建绑定。授权前请核对账户和两个 ID。"
+}

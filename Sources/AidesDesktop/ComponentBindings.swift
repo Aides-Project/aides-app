@@ -850,6 +850,7 @@ extension ComponentClient {
         }
         let folder = account.flatMap { account -> String? in
             guard let profile = ComponentStorageProfile.account(account), profile != .webdav else { return nil }
+            if profile == .onedrive { return row.strings("resources").joined(separator:", ") }
             return row.strings("resources").first
         }
         return [accountName, folder, names.isEmpty ? nil : names, row["directoryName"]?.stringValue]

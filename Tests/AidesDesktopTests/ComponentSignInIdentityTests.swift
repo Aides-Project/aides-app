@@ -15,6 +15,9 @@ struct ComponentSignInIdentityTests {
 
     private var profile: ComponentJSON {
         .object(["id":.string("onedrive"),"origin":.string(origin),"declaration":.string("onedrive"),
+            "callbackPath":.string("/oauth/onedrive"),
+            "authorizationURL":.string("https://login.microsoftonline.com/common/oauth2/v2.0/authorize"),
+            "externalScopes":.array(["openid","offline_access","User.Read","Files.Read"].map(ComponentJSON.string)),
             "verifiesIdentity":.bool(true),"scopes":.array([.string("drive.read"),.string("drive.download")]),
             "identities":.array([school,personal].map { id in
                 .object(["id":.string(id.uuidString),"name":.string("University")])
@@ -95,7 +98,10 @@ struct ComponentSignInIdentityTests {
         let workspace = Workspace(preview:true)
         let client = ComponentClient(area:nil) { _ in throw ServerError.invalidResponse }
         let service = ComponentJSON.object(["connections":.array([entry]),"operations":.array([
-            .object(["connection":.string("onedrive"),"execution":.object(["adapter":.string("host")])])])])
+            .object(["id":.string("browse"),"connection":.string("onedrive"),"availability":.array([.string("view")]),
+                     "execution":.object(["adapter":.string("host"),"version":.number(1),
+                         "capability":.string("service"),"action":.string("read"),
+                         "profile":.object(["id":.string("onedrive")])])])])])
         let item = ComponentJSON.object(["id":.string(UUID().uuidString),
             "manifest":.object(["id":.string("onedrive"),"name":.string("OneDrive"),"version":.string("1.0.0")]),
             "connectors":.object(["onedrive":service])])

@@ -283,6 +283,7 @@ struct ComponentAccountEditor: View {
             guard replacing == nil, item["manifest"]?.fieldID == "google-drive",
                   !drive.offered(profile,connector:item["connectors"]?[entry.fieldID]).isEmpty else { return nil }
         }
+        if entry.fieldID == "onedrive", storage != .onedrive || OneDriveConsent(profile) == nil { return nil }
         if let oauthMail {
             guard oauthMail.matches(choices), oauthMail.accepts(profile),
                   !oauthMail.google || (item.isOfficial && item["manifest"]?.fieldID == "email" &&
@@ -310,6 +311,7 @@ struct ComponentAccountEditor: View {
         if vercel { return VercelAccess.offered(profile,connector:item["connectors"]?[entry.fieldID]) }
         guard let profile else { return [] }
         if let drive { return drive.offered(profile,connector:item["connectors"]?[entry.fieldID]) }
+        if storage == .onedrive { return OneDriveConsent(profile)?.offered(by:item["connectors"]?[entry.fieldID]) ?? [] }
         if let oauthMail { return oauthMail.offered(profile,connector:item["connectors"]?[entry.fieldID]) }
         return profile.strings("scopes").filter { !MailWidgetCounter.optionalScopes.contains($0) }
     }
@@ -319,7 +321,7 @@ struct ComponentAccountEditor: View {
             if !CloudflareConnection.matches(choices) || standard { return true }
             if reauthorizeConnection != nil || browserRequired { return profile == nil || replacing != nil }
         }
-        if oauthMail != nil || vercel { return replacing != nil || oauthScopes.isEmpty }
+        if entry.fieldID == "onedrive" || oauthMail != nil || vercel { return replacing != nil || oauthScopes.isEmpty }
         if standard || drive != nil { return profile == nil }
         if ComponentMailProfile(rawValue:entry.fieldID) != nil && mail == nil { return true }
         if entry.fieldID == "webdav" && storage != .webdav { return true }
@@ -329,6 +331,7 @@ struct ComponentAccountEditor: View {
     }
     private var fields: [String:ComponentJSON]? {
         guard access != nil, !unavailable, !blockedEndpoint, !browserRequired || draft.method == "oauth" else { return nil }
+        if storage == .onedrive, OneDriveConsent(profile)?.allows(draft.scopes) != true { return nil }
         if let oauthMail, !oauthMail.valid(draft.scopes,profile:profile) { return nil }
         guard selectedIdentity.permits(identities),
               var result = draft.fields(installation:item.fieldID,entry:entry.fieldID,choices:choices,replacing:replacing,
@@ -414,6 +417,7 @@ struct ComponentAccountEditor: View {
                     if draft.method == "token" { expiration }
                 } else if let storage {
                     ComponentStorageForm(profile:storage,replacing:replacing,oauthScopes:oauthScopes,draft:$draft,secret:$secret,
+                                         oneDrive:OneDriveConsent(profile),
                                          verifiesIdentity:verifiesIdentity, reservedEndpoint:blockedEndpoint)
                     if storage == .webdav { expiration }
                 } else {
