@@ -67,12 +67,19 @@ final class CloudflareAccountFormTests: XCTestCase {
         XCTAssertFalse(CloudflareConnection.validProfile(profile.updating("externalScopes",.array([]))))
         var draft = ComponentAccountDraft(name:"Demo",declaration:"cloudflare",subject:subject)
         draft.selectCloudflareMethod("oauth")
-        func verify(_ query: String) throws {
-            let url = try XCTUnwrap(URL(string:CloudflareConnection.authorization + "?scope=" + query))
+        let params = "client_id=" + String(repeating:"b", count:32) + "&response_type=code" +
+            "&redirect_uri=http://127.0.0.1:50123/oauth/cloudflare&state=" + String(repeating:"a",count:32) +
+            "&code_challenge=" + String(repeating:"c",count:43) + "&code_challenge_method=S256"
+        func verify(_ query: String, extra: String? = nil) throws {
+            let url = try XCTUnwrap(URL(string:CloudflareConnection.authorization + "?" + (extra ?? params) + "&scope=" + query))
             try CloudflareConnection.verify(url:url,profile:profile,response:profile,fields:XCTUnwrap(fields(draft)))
         }
         let minimum = "account-settings.read%20offline_access%20zone.read"
         try verify(minimum)
+        XCTAssertThrowsError(try verify(minimum + "&audience=other"))
+        XCTAssertThrowsError(try verify(minimum,extra:params.replacingOccurrences(of:"S256",with:"plain")))
+        XCTAssertThrowsError(try verify(minimum,extra:params.replacingOccurrences(of:"client_id=",with:"client_id=X")))
+        XCTAssertFalse(CloudflareConnection.validProfile(profile.updating("issuer",.string("https://example.invalid"))))
         XCTAssertThrowsError(try verify("account.read%20offline_access%20zone.read"))
         XCTAssertThrowsError(try verify(minimum + "&scope=dns.read"))
         XCTAssertThrowsError(try verify(minimum + "%20dns.read"))
