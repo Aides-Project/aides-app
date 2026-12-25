@@ -46,6 +46,12 @@ enum MailConsent: String, CaseIterable {
         case .fastmail:
             return profile.text("issuer") == origin && profile.text("authorizationURL") == origin + "/oauth/authorize"
         case .outlook:
+            if profile["externalScopes"] != nil {
+                let mail: Set<String> = ["Mail.ReadBasic","Mail.Read","Mail.ReadWrite","Mail.Send"]
+                guard let ceiling = Self.values(profile,"externalScopes"),
+                      ceiling.isSuperset(of:Self.graphBase), !ceiling.isDisjoint(with:mail),
+                      ceiling.isSubset(of:Self.graphBase.union(mail)) else { return false }
+            }
             return profile["issuer"] == nil &&
                 profile.text("authorizationURL") == "https://login.microsoftonline.com/common/oauth2/v2.0/authorize"
         }
@@ -90,8 +96,7 @@ enum MailConsent: String, CaseIterable {
             if !google { choices.formUnion(MailWidgetCounter.offered(by:connector,provider:rawValue)) }
             choices.formIntersection(host)
             if self == .outlook, profile["externalScopes"] != nil {
-                guard let ceiling = Self.values(profile,"externalScopes"), ceiling.isSuperset(of: Self.graphBase)
-                else { return [] }
+                guard let ceiling = Self.values(profile,"externalScopes") else { return [] }
                 let writes = ["mail.organize","mail.trash","mail.draft"]
                 let reads = ["mail.body","mail.attachment"]
                 if !ceiling.contains("Mail.Send") { choices.remove("mail.send") }
@@ -157,7 +162,7 @@ enum MailConsent: String, CaseIterable {
 
     /// The browser request must match the permissions the user just saw.
     /// Pre-callback hosts did not return a profile to the initiating client.
-    func verifies(_ url: URL, profile: ComponentJSON, fields: ComponentJSON) -> Bool {
+    func verifies(_ url: URL, profile: ComponentJSON, response: ComponentJSON, fields: ComponentJSON) -> Bool {
         let selected = fields.strings("scopes")
         guard fields.text("entry") == rawValue, fields["scopes"]?.arrayValue?.count == selected.count,
               valid(selected,profile:profile),
@@ -167,6 +172,10 @@ enum MailConsent: String, CaseIterable {
         guard let request = query["scope"]?.components(separatedBy:" "),
               Set(request).count == request.count, query["code_challenge_method"] == "S256" else { return false }
         if google && (query["include_granted_scopes"] != "false" || query["access_type"] != "offline") { return false }
+        if self == .outlook {
+            guard response["id"] == profile["id"], response["externalScopes"] == profile["externalScopes"],
+                  query["prompt"] == "select_account" else { return false }
+        }
         let expected = requested(Set(selected))
         // Prior Fastmail builds requested only the two JMAP scopes (plus
         // submission if approved). This exception can never add a permission.

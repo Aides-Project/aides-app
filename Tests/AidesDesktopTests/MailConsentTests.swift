@@ -111,6 +111,31 @@ struct MailConsentTests {
         #expect(route.valid(["mail.list"],profile:profile(route)))
     }
 
+    @Test func outlookPinsReviewedMailGrantsAndInteractiveAccountSelection() throws {
+        let route = MailConsent.outlook
+        let scopes = ["openid","User.Read","offline_access","Mail.ReadBasic"]
+        let reviewed = profile(route,graph:scopes)
+        let fields = ComponentJSON.object(["scopes":list(["mail.list"]),"entry":.string("outlook")])
+        for extra in ["Files.Read","Mail.ReadBasic","Mail.Read.Shared","Mail.ReadWrite.All"] {
+            let invalid = profile(route,graph:scopes + [extra])
+            #expect(route.offered(invalid,connector:connector(route)).isEmpty)
+            #expect(!route.valid(["mail.list"],profile:invalid))
+        }
+        var endpoint = try #require(URLComponents(string:reviewed.text("authorizationURL")))
+        endpoint.queryItems = [.init(name:"scope",value:scopes.joined(separator:" ")),
+                               .init(name:"code_challenge_method",value:"S256")]
+        for prompt in ["none","consent","select_account"] {
+            var request = endpoint
+            request.queryItems?.append(.init(name:"prompt",value:prompt))
+            let url = try #require(request.url)
+            #expect(route.verifies(url,profile:reviewed,response:reviewed,fields:fields) == (prompt == "select_account"))
+            for changed in [profile(route),profile(route,graph:scopes + ["Mail.Read"]),
+                            reviewed.updating("id",.string("onedrive"))] {
+                #expect(!route.verifies(url,profile:reviewed,response:changed,fields:fields))
+            }
+        }
+    }
+
     @Test(arguments: MailConsent.allCases)
     func exactBrowserScopeAndDowngrade(_ route: MailConsent) throws {
         let selected = route == .gmailagent ? ["mail.agent","mail.list","mail.local"] : ["mail.list"]
@@ -120,15 +145,16 @@ struct MailConsentTests {
         var endpoint = try #require(URLComponents(string:host.text("authorizationURL")))
         endpoint.queryItems = [.init(name:"scope",value:approved),.init(name:"code_challenge_method",value:"S256"),
                                .init(name:"include_granted_scopes",value:"false"),.init(name:"access_type",value:"offline")]
+        if route == .outlook { endpoint.queryItems?.append(.init(name:"prompt",value:"select_account")) }
         let url = try #require(endpoint.url)
-        #expect(route.verifies(url,profile:host,fields:fields))
+        #expect(route.verifies(url,profile:host,response:host,fields:fields))
         // Fastmail uses the same JMAP grant for reading and draft storage.
         // Adding submission changes the provider request on all four routes.
         let broader = fields.updating("scopes",list(selected + ["mail.draft","mail.send"]))
-        #expect(!route.verifies(url,profile:host,fields:broader))
+        #expect(!route.verifies(url,profile:host,response:host,fields:broader))
         endpoint.queryItems?.append(.init(name:"scope",value:approved))
         let duplicate = try #require(endpoint.url)
-        #expect(!route.verifies(duplicate,profile:host,fields:fields))
+        #expect(!route.verifies(duplicate,profile:host,response:host,fields:fields))
         if route == .fastmail {
             #expect(!approved.contains("submission"))
             #expect(route.requested(["mail.draft","mail.send"]).contains("urn:ietf:params:jmap:submission"))

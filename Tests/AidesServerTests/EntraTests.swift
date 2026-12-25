@@ -179,6 +179,9 @@ struct EntraTests {
             (["mail.draft","mail.send"],["Mail.ReadWrite","Mail.Send"],"send")
         ]
         #expect(throws:ComponentAdapterError.denied) { try OutlookOAuth.requested(["drive.read","mail.list"]) }
+        for selected in [["mail.send"], ["mail.send","mail.list"], ["mail.send","mail.organize"]] {
+            #expect(throws:ComponentAdapterError.denied) { try OutlookOAuth.requested(Set(selected)) }
+        }
         #expect(throws:ComponentAdapterError.denied) {
             try OutlookOAuth.delegated(Self.mailID,service:"onedrive",permissions:OutlookOAuth.permissions,
                                        requested:OutlookOAuth.requested)
