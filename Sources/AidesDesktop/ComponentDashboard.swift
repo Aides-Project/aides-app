@@ -551,7 +551,8 @@ struct ComponentPanel: View {
                                   openDay:dayAction,
                                   clearReceipt:clearReceipt, scroll:scroll, git:gitPage(page,data:data), github:githubPulls(page),
                                   completedAppleWrite:completedAppleWrite, templates:templateControls, mailReplyMenu:mailReplyMenu,
-                                  driveActions:driveActions, storage:storage, webDAVOperations:client.webDAVOperations(binding),
+                                  driveActions:driveActions, storage:storage, driveLabels:client.driveWidgetLabels(binding),
+                                  webDAVOperations:client.webDAVOperations(binding),
                                   stagedMailRow:ComponentMailProfile(rawValue:binding.text("entry"))?.sending == true
                                     ? form.stagedMailRow(page) : nil, locationContext:locationContext)
                     .disabled(busy || waiting != nil || uncertain)
