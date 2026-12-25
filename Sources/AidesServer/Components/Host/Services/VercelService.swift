@@ -4,10 +4,18 @@ import Foundation
 /// The selected account and project IDs are the authorization boundary. Names,
 /// default teams and deployment URLs never participate in routing.
 enum VercelService: ServiceAdapter {
-    // No approved client or distribution grant. Never enable a manual token
-    // route via a package, workspace switch or environment variable.
-    static let installed: OAuthProvider? = nil
-    static let routes: [ServiceRoute] = installed == nil ? [] : readRoutes
+    static var installed: OAuthProvider? { try? VercelOAuth.profile(VercelOAuth.reviewed) }
+    static var routes: [ServiceRoute] {
+        guard let provider = installed else { return [] }
+        // Initial approval covers interactive reads only. The synthetic
+        // dispatch suite separately exercises broader, unapproved callers.
+        return readRoutes.compactMap { route in
+            guard route.callers.contains("view"), route.scopes.isSubset(of:provider.scopes) else { return nil }
+            return ServiceRoute(profile:route.profile, operation:route.operation, action:route.action,
+                origin:route.origin, endpoint:route.endpoint, methods:["oauth"], scopes:route.scopes,
+                callers:["view"], inputs:route.inputs.subtracting(route.operation == "domains" ? ["cursor"] : []))
+        }
+    }
 
     static let origin = ComponentOAuthService.vercel.origin
 

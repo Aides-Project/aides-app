@@ -210,7 +210,7 @@ struct OAuthProvider: Sendable {
 
     private func matchesSubject(_ stored: OAuthRegistration, account: HostAccount) -> Bool {
         // Pre-existing adapter accounts pin the verified subject in the vault envelope.
-        guard let subject = stored.verifiedSubject else { return service == nil }
+        guard let subject = stored.verifiedSubject else { return service == nil && id != "vercel" }
         return subject.utf8.elementsEqual(account.subject.utf8)
     }
 
@@ -388,14 +388,24 @@ struct OAuthProvider: Sendable {
         guard let revoke else { return "unsupported" }
         // Even a malformed success response can contain one usable token.
         let validRefresh = refresh.flatMap { (try? HostAccount.validate($0,limit:32768)) != nil ? $0 : nil }
-        guard let token = validRefresh ?? access,
+        // Revoking a Vercel access token also cancels its paired refresh
+        // token. The reverse is not documented for public clients.
+        let useAccess = id == "vercel" && access.map { (try? HostAccount.validate($0,limit:32768)) != nil } == true
+        guard let token = useAccess ? access : (validRefresh ?? access),
               (try? HostAccount.validate(token,limit:32768)) != nil else { return "unconfirmed" }
         let fields = ["client_id":registration.client,"token":token,
-                      "token_type_hint":validRefresh == nil ? "access_token" : "refresh_token"]
+                      "token_type_hint":useAccess || validRefresh == nil ? "access_token" : "refresh_token"]
         // Local cancellation must not suppress cleanup of an issued credential.
         return await Task {
             let response = try? await post(revoke,fields:fields,transport:transport)
             return response?.status == 200 ? "accepted" : "unconfirmed"
         }.value
+    }
+}
+
+extension OAuthProvider {
+    var registeredClientID: String? {
+        if case .registered(let value) = client { return value }
+        return nil
     }
 }
