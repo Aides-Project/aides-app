@@ -1,6 +1,28 @@
 import AidesCore
 import Foundation
 
+extension ComponentOAuthService {
+    /// A declaration or an API origin alone cannot borrow the desktop client's
+    /// reviewed registration. Recheck the installer-owned snapshot after upgrades.
+    func trusts(_ package: InstalledComponent, installation: UUID) -> Bool {
+        switch self {
+        case .fastmail, .outlook, .gmail, .gmailagent:
+            return GmailOAuth.trusted(package,installation:installation)
+        case .onedrive:
+            guard package.installation == installation, package.generation != nil,
+                  package.manifest.id == "onedrive", let source = package.github, source.official,
+                  source.repository == "Aides-Project/comp-onedrive", source.repositoryID == 1507976949,
+                  source.version == package.manifest.version,
+                  source.digest == package.digest, source.digest == package.source else { return false }
+            return true
+        case .googledrive, .googledriveagent:
+            return GoogleDriveContract.trusted(package,installation:installation)
+        case .vercel:
+            return VercelOAuth.trusted(package,installation:installation)
+        }
+    }
+}
+
 extension OAuthProvider {
     /// Services with additional protocol or eligibility checks remain host
     /// adapters. A signed standard profile cannot override their identity.
@@ -45,7 +67,9 @@ extension OAuthProvider {
 
     func requireCurrent(for account: HostAccount, in state: ServerState) throws {
         try account.validateOwner(in:state)
-        if id == "cloudflare" || GoogleDrivePurpose(rawValue:id) != nil || id == "gmail" || id == "gmailagent" || id == "vercel" {
+        if id == "cloudflare" || ComponentOAuthService(rawValue:id) != nil {
+            guard account.method == "oauth", account.entry == id, account.declaration == declaration,
+                  account.origin == origin else { throw ComponentAdapterError.denied }
             try account.validateAuthorization(in:state)
         }
         if let github {

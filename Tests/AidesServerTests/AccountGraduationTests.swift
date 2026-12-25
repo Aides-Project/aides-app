@@ -14,7 +14,7 @@ struct AccountGraduationTests {
             let mail = try OutlookOAuth.profile(UUID(uuidString:"33333333-3333-4333-8333-333333333333"))
             let drive = try OneDriveOAuth.profile(OneDriveTests.client)
             let host = OAuthCoordinator(providers:[drive,mail],transport:peer.transport)
-            let package = try OneDriveTests().fixture(OneDriveService.routes,component:"demoonedrive")
+            let package = try OneDriveTests().fixture(OneDriveService.routes)
             try await OAuthCoordinator.$current.withValue(host) {
                 try await body(Session(peer,drivePackage:package),package)
             }
@@ -205,7 +205,7 @@ struct AccountGraduationTests {
             let original = try HostAccount.decode(#require(before.components.connections[drive]))
             _ = try await f.manage("uninstall",["installation":.id(x.drive)],as:f.remote.id)
             let replacement = try await store.update { state in
-                try ComponentRegistry(workspace:f.service.host.directory).install(package,state:&state)
+                try ComponentRegistry(workspace:f.service.host.directory).installReviewedFixture(package,id:"onedrive",state:&state)
                 return try #require(state.installed?.values.first { $0.manifest.id == old.manifest.id })
             }
             let id = try #require(replacement.installation)
