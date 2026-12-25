@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { generateKeyPairSync, sign } from 'node:crypto'
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { bundle, base, oldBase, metadata, feed, repository, sha, version } from './artifacts.mjs'
@@ -46,6 +46,18 @@ const origin='https://'+account+'.r2.cloudflarestorage.com/aides-downloads/macos
 const json=(x,status=200)=>Response.json(x,{status})
 
 function environment(t,githubOnly=false,old=githubOnly?fixture(t,'0.8.0',17,true):fixture(t,'0.5.0',9,true)) {
+  const notesRoot=mkdtempSync(join(tmpdir(),'delivery-copy-'))
+  t.after(()=>rmSync(notesRoot,{recursive:true,force:true}))
+  const copy=version=>({version,
+    en:{added:['New in '+version],improved:[],fixed:[],upgrade:['Back up first.']},
+    zh:{added:['新增功能 '+version],improved:[],fixed:[],upgrade:['请先备份。']}
+  })
+  writeFileSync(join(notesRoot,'notes.json'),JSON.stringify([copy(githubOnly?'0.8.1':'0.5.0')]))
+  if (!githubOnly) {
+    mkdirSync(join(notesRoot,'upcoming'))
+    for (const v of ['0.6.0','0.7.0','0.8.0','0.8.1','0.8.2'])
+      writeFileSync(join(notesRoot,'upcoming',v+'.json'),JSON.stringify(copy(v)))
+  }
   const assets=new Map()
   function asset(name,bytes) {
     const id=assets.size+1
@@ -138,8 +150,9 @@ function environment(t,githubOnly=false,old=githubOnly?fixture(t,'0.8.0',17,true
   const store=downloads({CLOUDFLARE_ACCOUNT_ID:account,R2_ACCESS_KEY_ID:'test',R2_SECRET_ACCESS_KEY:'test'},request,async()=>{})
   const client=github('example',request,async()=>{},key)
   state.store=store
-  state.publishGitHub=input=>deliverGitHub(input,{github:client,commit})
-  state.run=input=>deliver(input,{store,github:client,key,commit,save:async(...x)=>state.saved.push(x)})
+  state.notesRoot=notesRoot
+  state.publishGitHub=input=>deliverGitHub(input,{github:client,commit,notesRoot})
+  state.run=input=>deliver(input,{store,github:client,key,commit,notesRoot,save:async(...x)=>state.saved.push(x)})
   return state
 }
 
@@ -164,6 +177,9 @@ test('both legacy clients discover a bridge, then subsequent releases preserve i
   const env=environment(t),first=fixture(t).input,next=fixture(t,'0.7.0',11).input
   const published=await env.run(first)
   assert.equal(published.bridge,first.tag)
+  assert.ok(env.live.body.includes('New in 0.6.0') && env.live.body.includes('新增功能 0.6.0'))
+  assert.ok(env.live.body.includes(first.m.releaseNotesURL))
+  assert.ok(env.live.body.endsWith('<!-- aides-bridge '+commit+' '+first.m.sha256+' -->'))
   assert.deepEqual(env.writes.slice(-3),['appcast.xml','latest.json','GitHub latest'])
   const saved=structuredClone(env.live)
   assert.equal((await env.run(first)).changed,false)
@@ -318,7 +334,9 @@ test('0.8.0 (17) updates from GitHub alone, retries preserve signed assets',asyn
     assert.equal(state.live.tag_name,tag)
     assert.ok(state.live.body.startsWith('## Aides '+input.m.version+' release notes'))
     assert.match(state.live.body, /^- [A-Za-z]/m)
-    assert.doesNotMatch(state.live.body, /\p{Script=Han}/u)
+    assert.match(state.live.body, /新增功能 0\.8\.1/u)
+    assert.doesNotMatch(state.live.body, /https:/)
+    assert.ok(state.live.body.endsWith('<!-- aides-bridge '+commit+' '+input.m.sha256+' -->'))
     assert.deepEqual(state.live.assets.map(a=>a.name),['Aides-0.8.1-arm64.dmg','appcast.xml','SHA256SUMS.txt'])
     assert.equal((await state.publishGitHub(input)).changed,false)
     await assert.rejects(state.publishGitHub(fixture(t,tag,19,true).input),/Conflicting/)
@@ -402,4 +420,29 @@ test('recover a half-promoted second update without replacing the first bridge o
   assert.equal((await env.run(bridge)).changed,false)
   assert.equal((await env.run(next)).changed,true)
   assert.deepEqual(env.live,savedGitHub)
+})
+
+test('missing source copy prevents writes on either channel even with a live preview',async t=>{
+  for (const githubOnly of [true,false]) {
+    const env=environment(t,githubOnly,fixture(t,'0.8.0',17,true))
+    const {input}=fixture(t,'0.8.1',18,githubOnly)
+    if (githubOnly) writeFileSync(join(env.notesRoot,'notes.json'),'[]')
+    else rmSync(join(env.notesRoot,'upcoming','0.8.1.json'))
+    await assert.rejects(githubOnly ? env.publishGitHub(input) : env.run(input),/Missing/)
+    assert.deepEqual(env.writes,[])
+    assert.equal(env.draft,null)
+    assert.equal(env.objects.size,0)
+  }
+})
+
+test('a modified draft is never overwritten or promoted by an interrupted release retry',async t=>{
+  const env=environment(t,true),{input}=fixture(t,'0.8.1',18,true)
+  env.interrupt=url=>url.includes('uploads.github.com')
+  await assert.rejects(env.publishGitHub(input),/interruption/)
+  env.interrupt=null
+  env.draft.body='hand-edited copy'
+  await assert.rejects(env.publishGitHub(input),/different release/)
+  assert.equal(env.draft.body,'hand-edited copy')
+  assert.deepEqual(env.writes,[])
+  assert.equal(env.live.tag_name,'0.8.0')
 })

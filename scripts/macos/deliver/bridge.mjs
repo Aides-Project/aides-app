@@ -91,8 +91,10 @@ export function github(token,request=fetch,pause=delay,key=publicKey) {
   }
   async function stage(bundle,commit,notes) {
     const {tag,m}=bundle
-    const githubOnly=notes!==undefined
-    const body=(notes??m.releaseNotesURL)+'\n\n<!-- aides-bridge '+commit+' '+m.sha256+' -->'
+    // Post-promotion checks follow the verified feed destination, never the body.
+    const githubOnly=m.releaseNotesURL===oldBase+'tag/'+tag
+    requireValid(typeof notes==='string' && notes.trim(),'Missing GitHub release body')
+    const body=notes+'\n\n<!-- aides-bridge '+commit+' '+m.sha256+' -->'
     const found=await drafts(bundle)
     requireValid(found.length<=1,'Ambiguous existing release')
     const draft=found[0]??await api(releases,'POST',{tag_name:tag,target_commitish:commit,
