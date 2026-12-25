@@ -417,8 +417,16 @@ struct OAuthProvider: Sendable {
                       "token_type_hint":useAccess || validRefresh == nil ? "access_token" : "refresh_token"]
         // Local cancellation must not suppress cleanup of an issued credential.
         return await Task {
-            let response = try? await post(revoke,fields:fields,transport:transport)
-            return response?.status == 200 ? "accepted" : "unconfirmed"
+            guard let response = try? await post(revoke,fields:fields,transport:transport),
+                  response.status == 200 else { return "unconfirmed" }
+            if id == "vercel" {
+                // A refresh-only receipt does not establish revocation of
+                // its access token. Never accept an error page as success.
+                guard useAccess, response.body.isEmpty || (OAuthStandardService.isJSON(response) &&
+                    (try? ComponentJSONDocument.decode(response.body,path:"withdraw")) == .object([:]))
+                else { return "unconfirmed" }
+            }
+            return "accepted"
         }.value
     }
 }

@@ -224,7 +224,9 @@ final class AppleMusicAdapter: AppleServiceAdapter {
         _ = try await send(.append(key, song), run)
         let fresh = try await item(key, run)
         guard fresh == playlist, let after = try await snapshot(key, run, limit: 251),
-              after.map(\.key) == before.map(\.key) + [song] else { throw AppleFailure.unknown }
+              after.map(\.key) == before.map(\.key) + [song],
+              after.last?.name == selection.title, after.last?.artist == selection.artist
+        else { throw AppleFailure.unknown }
         return .object(["item": fresh.row(selection.playlist), "verified": .bool(true)])
     }
 }

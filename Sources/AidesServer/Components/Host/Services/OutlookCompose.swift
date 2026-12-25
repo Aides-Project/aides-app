@@ -168,7 +168,7 @@ extension OutlookMail {
         let key = try draftKey(Self.remote(meta))
         guard let record = await session.request.store.snapshot().components.mail?.remote[key],
               record.scope == scope else { throw ComponentAdapterError.denied }
-        let row = try await selected(Self.draftFields)
+        let row = try await selected(Self.draftFields,textBody:true)
         guard try TaskBasis.fingerprint(row) == record.digest else { throw ComponentAdapterError.conflict }
         let letter = try await unpack(row,original:record.origin)
         return Draft(row:row,letter:letter,record:record,key:key)
@@ -211,7 +211,7 @@ extension OutlookMail {
         let id = try Self.remote(created)
         guard created["isDraft"] == .bool(true), created["parentFolderId"] == .string(folderID)
         else { throw ComponentAdapterError.unknown }
-        let row = try await message(id,fields:Self.draftFields,pinned:.string(version(created)))
+        let row = try await message(id,fields:Self.draftFields,pinned:.string(version(created)),textBody:true)
         let confirmed = try await unpack(row,original:source)
         guard try digest(mail) == digest(confirmed) else { throw ComponentAdapterError.unknown }
         let key = try draftKey(id)

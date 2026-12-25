@@ -55,9 +55,9 @@ final class AppleWeatherAdapter: AppleServiceAdapter {
     private let clock: () -> ContinuousClock.Instant
     private var session = UUID()
     private var active: Task<AppleWeatherForecast, Error>?
-    private var blockedUntil = Date.distantPast
-    private var attempts: [SHA256.Digest: Date] = [:]
-    private var reports: [String: AppleWeatherForecast] = [:]
+    private var blockedUntil: ContinuousClock.Instant?
+    private var attempts: [SHA256.Digest: ContinuousClock.Instant] = [:]
+    private var reports: [String: CachedReport] = [:]
     private var eviction: Task<Void, Never>?
 
     convenience init() { self.init(source: SystemWeatherSource(), quota: Self.processQuota) }
@@ -70,14 +70,26 @@ final class AppleWeatherAdapter: AppleServiceAdapter {
         self.now = now
     }
 
-    private var available: Bool { source.eligible && blockedUntil <= now() }
+    // Provider expiry uses calendar time. A clock adjustment must never extend
+    // the original lifetime or shorten a refusal or per-grant rate limit.
+    private struct CachedReport {
+        let report: AppleWeatherForecast
+        let received: Date
+        let deadline: ContinuousClock.Instant
+
+        func current(at date: Date, tick: ContinuousClock.Instant) -> Bool {
+            received <= date && date < report.expiry && tick < deadline
+        }
+    }
+
+    private var blocked: Bool { blockedUntil.map { clock() < $0 } ?? false }
 
     func status() async -> AppleServiceStatus {
         guard source.eligible else {
             clearReports()
             return AppleServiceStatus(profile: profile, access: .unavailable)
         }
-        guard blockedUntil <= now() else {
+        guard !blocked else {
             return AppleServiceStatus(profile: profile, access: .denied, operations: ["forecast"])
         }
         // A signed candidate can choose a point. WeatherKit has no permission
@@ -100,11 +112,13 @@ final class AppleWeatherAdapter: AppleServiceAdapter {
 
     private func expireReports() {
         eviction?.cancel()
-        let time = now()
-        reports = reports.filter { $0.value.expiry > time }
-        guard let expiry = reports.values.map(\.expiry).min() else { return }
+        let time = now(), tick = clock()
+        reports = reports.filter { $0.value.current(at: time, tick: tick) }
+        guard let delay = reports.values.map({
+            min(tick.duration(to: $0.deadline), .seconds($0.report.expiry.timeIntervalSince(time)))
+        }).min() else { return }
         eviction = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(expiry.timeIntervalSince(time))) }
+            do { try await Task.sleep(for: delay) }
             catch { return }
             self?.expireReports()
         }
@@ -113,7 +127,7 @@ final class AppleWeatherAdapter: AppleServiceAdapter {
     private func verify(_ current: UUID) throws {
         try Task.checkCancellation()
         guard session == current else { throw AppleFailure.revoked }
-        guard available else {
+        guard source.eligible, !blocked else {
             clearReports()
             throw AppleFailure.unavailable
         }
@@ -155,28 +169,33 @@ final class AppleWeatherAdapter: AppleServiceAdapter {
             let key = try await source.key(create: false)
             let place = try AppleWeatherLocation.open(call, key: key)
             try await check()
-            let time = now()
-            if let report = reports[call.resource], report.expiry > time {
-                return report.value(cached: true)
+            let tick = clock()
+            if let cached = reports[call.resource], cached.current(at: now(), tick: tick) {
+                return cached.report.value(cached: true)
             }
+            reports[call.resource] = nil
             // One on-demand request per grant per minute, including failures.
             // No timer-based refresh, retry, service fallback or paid upgrade.
-            attempts = attempts.filter { time.timeIntervalSince($0.value) < 60 }
+            attempts = attempts.filter { $0.value.duration(to: tick) < .seconds(60) }
             let grant = SHA256.hash(data: Data(call.resource.utf8))
-            guard active == nil, attempts[grant] == nil, quota.reserve(at: clock()) else { throw AppleFailure.busy }
-            attempts[grant] = time
+            guard active == nil, attempts[grant] == nil, quota.reserve(at: tick) else { throw AppleFailure.busy }
+            attempts[grant] = tick
             let task = Task { try await source.fetch(place, check: check) }
             active = task
             defer { active = nil }
             let report = try await withTaskCancellationHandler {
                 try await task.value
             } onCancel: { task.cancel() }
+            let received = now()
+            let lifetime = report.expiry.timeIntervalSince(received)
+            guard lifetime > 0, lifetime <= 300 else { throw AppleFailure.unavailable }
+            let cached = CachedReport(report: report, received: received, deadline: clock() + .seconds(lifetime))
             try await check()
-            guard report.expiry > now() else { throw AppleFailure.unavailable }
-            if reports.count >= 16, let oldest = reports.min(by: { $0.value.expiry < $1.value.expiry }) {
+            guard cached.current(at: now(), tick: clock()) else { throw AppleFailure.unavailable }
+            if reports.count >= 16, let oldest = reports.min(by: { $0.value.deadline < $1.value.deadline }) {
                 reports[oldest.key] = nil
             }
-            reports[call.resource] = report
+            reports[call.resource] = cached
             expireReports()
             return report.value(cached: false)
         } catch {
@@ -185,7 +204,7 @@ final class AppleWeatherAdapter: AppleServiceAdapter {
             if error is CancellationError || Task.isCancelled { throw AppleFailure.cancelled }
             if error as? WeatherError == .permissionDenied {
                 // Service refusal supersedes a qualifying local signature.
-                blockedUntil = now().addingTimeInterval(300)
+                blockedUntil = clock() + .seconds(300)
                 clearReports()
                 throw AppleFailure.unauthorized
             }

@@ -17,6 +17,7 @@ private final class SyntheticMusic: MusicLibraryService {
     var editable = true
     var isPublic = false
     var delayed = false
+    var changeArtistAfterAppend = false
     var drop = false
     var revokeAfterRead = false
     var revokeAfterWrite = false
@@ -43,7 +44,7 @@ private final class SyntheticMusic: MusicLibraryService {
         func row(_ kind: LibraryMusicKind, _ id: String) -> ComponentJSON {
             var attributes: [String: ComponentJSON] = [
                 "name": .string(kind == .playlist ? title : "Example " + kind.rawValue),
-                "artistName": .string("Artist")
+                "artistName": .string(changeArtistAfterAppend && writes > 0 && kind == .song ? "Changed" : "Artist")
             ]
             if kind == .playlist {
                 attributes["canEdit"] = .bool(editable)
@@ -270,6 +271,16 @@ struct AppleMusicAdapterTests {
         let result = try await h.operation("append", input)
         #expect(result["verified"] == .bool(true))
         #expect(result["item"]?["isPublic"] == .bool(true))
+    }
+
+    @Test func changedSongMetadataAfterAppendCannotVerifyTheApprovedSelection() async throws {
+        let h = MusicHarness()
+        try await h.bind()
+        let call = try await h.fixture.call("append", h.appendFields())
+        h.service.changeArtistAfterAppend = true
+        #expect(await h.invoke(call).failure == .unknown)
+        #expect(await h.invoke(call).failure == .conflict)
+        #expect(h.service.writes == 1)
     }
 
     @Test func uncertainMutationsHaveNoRetry() async throws {

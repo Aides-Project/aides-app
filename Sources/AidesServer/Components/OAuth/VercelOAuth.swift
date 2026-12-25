@@ -27,10 +27,28 @@ enum VercelOAuth {
 
     static func profile(_ registration: TrustedOAuth.Registration?) throws -> OAuthProvider? {
         guard let registration else { return nil }
-        let keys = Set(registration.remoteScopes.keys)
-        let client = registration.clientID
         guard registration.review.service == .vercel, registration.valid(now:.now)
         else { throw ComponentAdapterError.invalid }
+        return try adapter(client:registration.clientID,keys:Set(registration.remoteScopes.keys))
+    }
+
+    /// A retired registration can revoke only its own previously verified
+    /// grant. The temporary adapter never enters discovery, sign-in or dispatch.
+    static func withdrawRetired(_ secret: HostAccountSecret, for account: HostAccount,
+                                transport: ServiceTransport) async -> String {
+        guard let stored = secret.oauth, stored.standard == nil,
+              account.entry == "vercel", account.declaration == "vercel", account.origin == VercelService.origin,
+              validUser(account.subject), stored.verifiedSubject == account.subject,
+              stored.client.wholeMatch(of:/cl_[a-zA-Z0-9]{32}/) != nil,
+              account.scopes.isSubset(of:["project.read","domains.read","deployments.read","events.read"]),
+              let provider = try? adapter(client:stored.client,keys:account.scopes)
+        else { return "unconfirmed" }
+        // withdraw recomputes the original client, environment, workspace,
+        // owner, installation, generation, permissions and endpoint fingerprint.
+        return await provider.withdraw(secret,for:account,transport:transport)
+    }
+
+    private static func adapter(client: String, keys: Set<String>) throws -> OAuthProvider {
         return try OAuthProvider(
             id: "vercel", origin: VercelService.origin, declaration: "vercel",
             authorize: authorize, token: token, revoke: token + "/revoke",

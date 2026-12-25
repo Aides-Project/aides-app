@@ -229,6 +229,10 @@ class Peer(http.server.BaseHTTPRequestHandler):
                     parts = [dict(parts[0],contentBytes="c3dhcA==")]
                 return self.reply(dict(value=parts))
             result = selected(row)
+            # Graph defaults to HTML, even for drafts submitted as text.
+            if "body" in result and ('outlook.body-content-type="text"' not in self.headers["Prefer"]
+                                     or scenario == "compose-html"):
+                result.update(body=dict(content="<p>final body</p>",contentType="HTML"))
             if scenario == "compose-body" and "body" in result:
                 result.update(body=dict(content="changed",contentType="Text"))
             return self.reply(result)

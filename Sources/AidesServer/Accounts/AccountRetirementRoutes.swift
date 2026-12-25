@@ -131,6 +131,8 @@ extension OAuthCoordinator {
         let outcome: String
         if GoogleDrivePurpose(rawValue:account.entry) != nil {
             outcome = await GoogleDriveOAuth.withdrawRetired(prior,for:account,transport:transport)
+        } else if account.entry == "vercel" {
+            outcome = await VercelOAuth.withdrawRetired(prior,for:account,transport:transport)
         } else if account.entry == "cloudflare" {
             outcome = await CloudflareOAuth.withdrawRetired(prior,for:account,transport:transport)
         } else if account.entry == "gmail" {
