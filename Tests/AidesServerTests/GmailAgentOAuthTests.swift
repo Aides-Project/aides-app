@@ -52,6 +52,28 @@ struct GmailAgentOAuthTests {
         }
     }
 
+    @Test func partialApprovals() throws {
+        let base = "https://www.googleapis.com/auth/"
+        let read = ["openid",base + "gmail.messages.readonly"]
+        let local: Set<String> = ["mail.agent","mail.list","mail.local","mail.cloud","mail.body"]
+        #expect(GmailAgentOAuth.offered(["openid"]).isEmpty)
+        #expect(GmailAgentOAuth.offered(Set(read)) == local)
+        let write = Set(read + [base + "gmail.send",base + "userinfo.email"])
+        #expect(GmailAgentOAuth.offered(write) == local)
+        let draft = write.union([base + "gmail.drafts"])
+        #expect(GmailAgentOAuth.offered(draft) == local.union(["mail.send","mail.draft"]))
+        let broad = draft.union([base + "gmail.modify"])
+        #expect(GmailAgentOAuth.offered(broad) == local.union(["mail.send","mail.draft","mail.forward","mail.attachment"]))
+        var review = try Self.review()
+        review.ceiling = Set(read)
+        #expect(try GmailAgentOAuth.profile(review).scopes == local)
+        let expired = review.firstObtained.addingTimeInterval(30 * 86400)
+        GmailAgentReview.$installed.withValue(review) {
+            #expect(GmailAgentReview.available())
+            #expect(!GmailAgentReview.available(now:expired))
+        }
+    }
+
     @Test func rollingLimit() async throws {
         let quota = GmailProjectQuota(limit:2), start = ContinuousClock.now
         try await quota.reserve(now:start)
