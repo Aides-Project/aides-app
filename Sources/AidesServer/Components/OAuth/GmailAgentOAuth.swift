@@ -6,7 +6,36 @@ import Foundation
 /// Standard (unbilled) tier. No package, user preference or remote config
 /// can opt in. Do not ship a hardcoded copy of discovered tool descriptors.
 struct GmailAgentReview: Sendable {
-    static let installed: Self? = nil
+    #if DEBUG
+    @TaskLocal static var installed: Self? = registered
+    #else
+    static let installed: Self? = registered
+    #endif
+
+    static func available(now: Date = .now) -> Bool {
+        guard let installed else { return false }
+        return (try? installed.validate(now:now)) != nil
+    }
+
+    private static let registered: Self? = {
+        guard let registration = TrustedOAuth.registration(.gmailagent) else { return nil }
+        return Self.review(registration)
+    }()
+
+    static func review(_ registration: TrustedOAuth.Registration) -> Self? {
+        let checks = registration.review.checks
+        guard registration.review.service == .gmailagent,
+              checks.isSuperset(of:[.standardTier,.verifiedDeletion,.regionalAccess,.adminAccess,
+                                    .limitedUse,.agentClient,.mcpAPI]),
+              let agent = registration.agent, (1...5000).contains(agent.dailyLimit)
+        else { return nil }
+        let review = Self(clientID:registration.clientID, firstObtained:agent.firstObtained,
+                          pins:agent.pins, quota:GmailProjectQuota(limit:agent.dailyLimit),
+                          standardTier:agent.standardTier, verifiedDeletion:agent.verifiedDeletion)
+        guard (try? review.validate()) != nil else { return nil }
+        return review
+    }
+
     static let tools: Set<String> = ["search_threads","get_message","update_message_labels",
                                       "trash_message","untrash_message","create_draft","get_draft",
                                       "send_message","reply","forward"]
@@ -19,8 +48,8 @@ struct GmailAgentReview: Sendable {
 
     func validate(now: Date = .now) throws {
         let age = now.timeIntervalSince(firstObtained)
-        guard clientID.wholeMatch(of:/[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com/) != nil,
-              age >= 0, age < 30 * 86_400, standardTier, verifiedDeletion,
+        guard clientID.wholeMatch(of:/[1-9][0-9]*-[a-z0-9]+\.apps\.googleusercontent\.com/) != nil,
+              age >= 0, age < 30 * 86_400, quota.limit > 0, standardTier, verifiedDeletion,
               Set(pins.keys) == Self.tools,
               pins.values.allSatisfy({ $0.wholeMatch(of:/[a-f0-9]{64}/) != nil })
         else { throw ComponentAdapterError.unavailable }
@@ -30,19 +59,39 @@ struct GmailAgentReview: Sendable {
 /// One actor per reviewed project, not per connection, device or account.
 /// Local rolling limit supplements the provider's authoritative quota.
 actor GmailProjectQuota {
-    private let limit: Int
-    private var calls = [ContinuousClock.Instant]()
+    nonisolated let limit: Int
+    private let perMinute: Int
+    private var calls = [(time:ContinuousClock.Instant, daily:Int, minute:Int)]()
     private var blockedUntil: ContinuousClock.Instant?
     private(set) var throttles = 0
 
-    init(limit: Int) { self.limit = min(limit, 5000) }
+    init(limit: Int, perMinute: Int = 15_000) {
+        self.limit = min(limit, 5000)
+        self.perMinute = min(perMinute, 15_000)
+    }
 
-    func reserve(now: ContinuousClock.Instant = .now) throws {
-        calls.removeAll { $0.duration(to:now) >= .seconds(86_400) }
-        guard calls.count < limit, blockedUntil.map({ $0 <= now }) ?? true else {
-            throw GmailMCPError.rateLimited(nil)
+    // Apply the stricter per-user ceiling across the entire local project.
+    // Count both halves of elicitation and charge discovery conservatively.
+    // https://developers.google.com/workspace/gmail/api/reference/quota
+    func reserve(tool: String? = nil, now: ContinuousClock.Instant = .now) throws {
+        let daily = tool == "search_threads" ? 10 : 1
+        let minute: Int = switch tool {
+        case "search_threads": 700
+        case "reply", "forward": 160
+        case "send_message": 100
+        case "get_message": 60
+        case "get_draft": 45
+        case "trash_message": 20
+        case "create_draft": 10
+        case "untrash_message", "update_message_labels": 5
+        default: 1 // Drive and protocol requests
         }
-        calls.append(now)
+        calls.removeAll { $0.time.duration(to:now) >= .seconds(86_400) }
+        guard blockedUntil.map({ $0 <= now }) ?? true,
+              calls.reduce(daily, { $0 + $1.daily }) <= limit,
+              calls.reduce(minute, { $0 + ($1.time.duration(to:now) < .seconds(60) ? $1.minute : 0) }) <= perMinute
+        else { throw GmailMCPError.rateLimited(nil) }
+        calls.append((now,daily,minute))
     }
 
     func throttle(_ seconds: Int?, now: ContinuousClock.Instant = .now) {
