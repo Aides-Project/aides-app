@@ -2,12 +2,13 @@ import AidesCore
 import Foundation
 
 /// Approval input, human-readable details and agent evidence are ephemeral.
-/// Drive views and local mail drafts reuse the same installation/device-bound
+/// Drive and Gmail views and local drafts reuse the installation/device-bound
 /// approval, without acquiring Apple capabilities or using the Apple broker.
 /// A restart or expiry cannot recreate a user's decision or replay the action.
 struct AppleReview: Sendable {
     static func isPrivate(_ row: CJ) -> Bool {
-        row["apple"] == .bool(true) || row["driveView"] == .bool(true) || row["draftView"] == .bool(true)
+        row["apple"] == .bool(true) || row["driveView"] == .bool(true) ||
+            row["draftView"] == .bool(true) || row["gmailView"] == .bool(true)
     }
 
     func validSource(in state: ServerState) -> Bool {
@@ -41,20 +42,22 @@ struct AppleReview: Sendable {
 
 extension ServerState {
     private func appleReviewPin(_ row: CJ) throws -> String {
-        if row["draftView"] == .bool(true) {
+        let gmail = row["gmailView"] == .bool(true)
+        if row["draftView"] == .bool(true) || gmail {
             // Legacy mail installations do not require Apple provenance.
             // The existing page grant pins the host, package, account and
             // both binding generations even for a local-only workspace.
             guard let pageID = row["page"]?.uuid, let origin = row["device"]?.uuid,
                   let digest = row["digest"]?.stringValue, let hostGrant = row["hostGrant"]?.stringValue,
-                  row["operation"] == .string("localdraft"), row["source"] == .string("view"),
+                  row["source"] == .string("view"),
                   row["executionDevice"]?.uuid == devices?.host else { throw ComponentAdapterError.denied }
             try requirePairedDevice(origin)
             if let host = devices?.host { try requirePairedDevice(host) }
             let page = try activeBinding(pageID)
             let connector = try pageConnector(page)
             let grant = try pageGrant(page, connector)
-            guard row["binding"] == .id(connector.id), row["pageGrant"] == .string(grant)
+            guard gmail ? connector.entry == "gmail" : row["operation"] == .string("localdraft"),
+                  row["binding"] == .id(connector.id), row["pageGrant"] == .string(grant)
             else { throw ComponentAdapterError.denied }
             return try TaskBasis.fingerprint([origin.uuidString, digest, hostGrant, grant])
         }
@@ -133,7 +136,29 @@ extension ServerState {
         return nil
     }
 
+    // Older Gmail approvals persisted the pending message and its preview.
+    // Only retire human View requests, even when the same account has chat
+    // work in flight. Completed and uncertain receipts must stay terminal.
+    var interruptedGmailReviews: [UUID] {
+        let gmail = Set((bindings ?? []).filter { $0.kind == .connector && $0.entry == "gmail" }.map(\.id))
+        return components.receipts.compactMap { key,row in
+            guard row["source"] == .string("view"),
+                  row["status"] == .string("waiting") || row["status"] == .string("dispatching"),
+                  row["gmailView"] == .bool(true) || row["binding"]?.uuid.map(gmail.contains) == true
+            else { return nil }
+            return key
+        }
+    }
+
     mutating func pruneAppleReviews(restarting: Bool = false, expiring: UUID? = nil) {
+        if restarting {
+            for key in interruptedGmailReviews {
+                guard var fields = components.receipts[key]?.objectValue else { continue }
+                for name in ["payload","summary","review","evidence","resultDigest"] { fields[name] = nil }
+                fields["gmailView"] = .bool(true)
+                components.receipts[key] = .object(fields)
+            }
+        }
         let keys = restarting ? Array(components.receipts.keys) : Array(context.appleReviews.keys)
         for key in keys {
             guard let row = components.receipts[key], AppleReview.isPrivate(row),
