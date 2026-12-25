@@ -1,0 +1,147 @@
+import AidesCore
+import SwiftUI
+
+/// A live connection is available only to the interactive page. Keep old
+/// widget and skill bindings removable even when they cannot be enabled.
+struct VercelBinding {
+    let installation: String
+    let scopes: Set<String>
+
+    static func previewOnly(_ item: ComponentJSON, kind: String) -> Bool {
+        item["manifest"]?.fieldID == VercelAccess.entry && (kind == "skill" || kind == "widget")
+    }
+
+    func accepts(_ account: ComponentJSON) -> Bool {
+        let selected = account.strings("scopes")
+        return account.text("installation") == installation && account.text("entry") == VercelAccess.entry &&
+            account.text("declaration") == VercelAccess.entry && account.text("origin") == VercelAccess.origin &&
+            account.text("method") == "oauth" && selected.count == account.items("scopes").count &&
+            VercelAccess.valid(selected) && Set(selected).isSubset(of:scopes)
+    }
+
+    func permitted(_ binding: ComponentJSON, account: ComponentJSON?) -> Set<String> {
+        guard let account, accepts(account), account.fieldID == binding.text("connection"),
+              binding.text("installation") == installation, binding.text("entry") == VercelAccess.entry,
+              binding.text("kind") == "connector", let choice = VercelTarget.selection(binding) else { return [] }
+        var allowed: Set<String> = ["project"]
+        let grants = account.strings("scopes")
+        if choice.domain != nil {
+            guard grants.contains("domains.read") else { return [] }
+            allowed.insert("domains")
+        }
+        if grants.contains("deployments.read") { allowed.insert("deployments") }
+        if grants.contains("events.read") { allowed.insert("events") }
+        return allowed
+    }
+
+    func valid(_ binding: ComponentJSON, account: ComponentJSON?) -> Bool {
+        let operations = Set(binding.strings("operations"))
+        return !operations.isEmpty && operations.count == binding.items("operations").count &&
+            operations.isSubset(of:permitted(binding,account:account)) &&
+            (VercelTarget.selection(binding)?.domain == nil || operations.contains("domains"))
+    }
+
+    struct Request: Equatable {
+        let epoch: UUID
+        let channel: ComponentAccountChannel?
+    }
+
+    @MainActor
+    static func load(_ request: Request, client: ComponentClient, item: ComponentJSON,
+                     revision: Int) async throws -> Self {
+        guard let channel = request.channel, let workspace = client.catalog?["workspaceID"] else {
+            throw ComponentAccountAccess.Failure.offline
+        }
+        let access = try await ComponentAccountAccess.discover(client:client,installation:item.fieldID,
+            entry:VercelAccess.entry,workspace:workspace,local:channel == .local,standard:false)
+        try Task.checkCancellation()
+        guard client.epoch == request.epoch, client.revision == revision, client.installations.contains(item)
+        else { throw ComponentAccountAccess.Failure.expired }
+        let profile = VercelAccess.profile(access,item:item)
+        let scopes = VercelAccess.offered(profile,connector:item["connectors"]?[VercelAccess.entry])
+        guard !scopes.isEmpty else { throw Unavailable(message:VercelAccess.unavailable(access.availability)) }
+        return Self(installation:item.fieldID,scopes:Set(scopes))
+    }
+
+    struct Unavailable: Error { let message: String }
+}
+
+/// Keep partial input local. A slash typed into any one field must never turn
+/// into an implicit grant for a second field.
+struct VercelTarget {
+    var team = ""
+    var project = ""
+    var domain = ""
+
+    static func selection(_ binding: ComponentJSON) -> VercelSelection? {
+        guard binding.items("resources").count == 1, let resource = binding.strings("resources").first else { return nil }
+        return VercelSelection(resource)
+    }
+
+    init(_ binding: ComponentJSON) {
+        if let prior = Self.selection(binding) {
+            team = prior.team
+            project = prior.project
+            domain = prior.domain ?? ""
+        }
+    }
+
+    var resource: String? {
+        let value = team + "/" + project + (domain.isEmpty ? "" : "/" + domain)
+        guard let selected = VercelSelection(value), selected.team == team, selected.project == project,
+              (selected.domain ?? "") == domain else { return nil }
+        return value
+    }
+}
+
+extension BindingDraft {
+    mutating func selectVercelAccount(_ id: String) {
+        guard value.text("connection") != id else { return }
+        vercelTarget = nil
+        value = value.updating("connection",id.isEmpty ? nil : .string(id))
+            .updating("resources",.array([])).updating("configuration",.object([:]))
+            .updating("operations",.array([])).updating("eligible",.bool(false))
+    }
+
+    mutating func updateVercelTarget(_ key: WritableKeyPath<VercelTarget,String>, to input: String) {
+        var target = vercelTarget ?? VercelTarget(value)
+        guard target[keyPath:key] != input else { return }
+        target[keyPath:key] = input
+        if key == \.team { target.project = "" }
+        if key != \.domain { target.domain = "" }
+        vercelTarget = target
+        value = value.updating("resources",.array([target.resource].compactMap { $0 }.map(ComponentJSON.string)))
+            .updating("operations",.array([])).updating("eligible",.bool(false))
+    }
+}
+
+struct VercelResourcePicker: View {
+    @Binding var draft: BindingDraft
+    let account: ComponentJSON
+    private var target: VercelTarget { draft.vercelTarget ?? VercelTarget(draft.value) }
+
+    private func field(_ key: WritableKeyPath<VercelTarget,String>) -> Binding<String> {
+        Binding(get:{ target[keyPath:key] },set:{ draft.updateVercelTarget(key,to:$0) })
+    }
+
+    var body: some View {
+        TextField("",text:field(\.team),prompt:Text(verbatim:"team_…"))
+            .desktopInput(label:L10n.text("Vercel team ID"))
+        TextField("",text:field(\.project),prompt:Text(verbatim:"prj_…"))
+            .desktopInput(label:L10n.text("Vercel project ID"))
+        if account.strings("scopes").contains("domains.read") {
+            TextField("",text:field(\.domain),prompt:Text(verbatim:"app.example.com"))
+                .desktopInput(label:L10n.text("Exact domain (optional)"))
+            Text(L10n.text("To check a domain, enter its lowercase name without a URL or wildcard, then allow the domain check below."))
+                .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+        }
+        Text(L10n.text("Changing the account or target clears your operation choices. The host checks access on every read."))
+            .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+        if let resource = target.resource {
+            Text(verbatim:resource).desktopUIFont(.callout).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
+        } else {
+            Text(L10n.text("Use one team ID and one project ID. Check the format of each field."))
+                .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+        }
+    }
+}
