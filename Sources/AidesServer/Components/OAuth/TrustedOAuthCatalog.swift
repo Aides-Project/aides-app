@@ -7,10 +7,12 @@ import Foundation
 extension TrustedOAuth {
     // Source review only. Leave a service absent until its scoped review is complete.
     // Never add credentials or metadata fetched from a service here.
-    static let production: [Entry] = []
+    static let production: [Entry] = [
+    ]
 
     #if DEBUG && !AIDES_RELEASE_BUILD
-    static let testing: [Entry] = []
+    static let testing: [Entry] = [
+    ]
     #else
     static let testing: [Entry] = []
     #endif
