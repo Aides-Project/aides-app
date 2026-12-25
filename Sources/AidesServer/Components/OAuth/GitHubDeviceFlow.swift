@@ -4,6 +4,11 @@ import Synchronization
 
 /// Host-only, one-shot device grant for the registered GitHub App. The caller
 /// pins the reviewed client and initiating session. Neither code is Codable.
+/// A public client cannot authenticate GitHub's grant revocation endpoint.
+/// Disconnect must invalidate the workspace connection and report remote
+/// revocation as unsupported. The user can separately revoke the authorization
+/// in GitHub Settings → Applications → Authorized GitHub Apps. Suspending an
+/// installation changes its resource access, not that user's authorization.
 final class GitHubDeviceFlow: Sendable, CustomReflectable {
     static let verificationURL = "https://github.com/login/device"
     private static let deviceURL = "https://github.com/login/device/code"
@@ -66,11 +71,13 @@ final class GitHubDeviceFlow: Sendable, CustomReflectable {
                                   transport: transport, beforeWrite: check)
         try await check()
         try Task.checkCancellation()
+        // RFC 8628 section 3.2 defaults the optional interval to five seconds.
+        let interval = body["interval"] == nil ? 5 : body["interval"]?.intValue
         guard body["verification_uri"] == .string(verificationURL),
               let device = body["device_code"]?.stringValue, device.wholeMatch(of: /[A-Za-z0-9]{40}/) != nil,
               let user = body["user_code"]?.stringValue, user.wholeMatch(of: /[A-Z0-9]{4}-[A-Z0-9]{4}/) != nil,
               let life = body["expires_in"]?.intValue, (1...900).contains(life),
-              let interval = body["interval"]?.intValue, (1...life).contains(interval),
+              let interval, (1...life).contains(interval),
               body["access_token"] == nil, body["refresh_token"] == nil
         else { throw Failure.invalid }
         let expiry = start + .seconds(life)
@@ -201,11 +208,15 @@ final class GitHubDeviceFlow: Sendable, CustomReflectable {
             throw Failure.unavailable
         }
         // Never propagate provider text, parser diagnostics, codes or tokens.
-        if response.status == 429 { throw Failure.rateLimited }
+        if response.status == 429 || (response.status == 403 &&
+            (response.retryAfter != nil || response.headers["x-ratelimit-remaining"] == "0")) {
+            throw Failure.rateLimited
+        }
         guard [200, 400, 401, 403].contains(response.status) else { throw Failure.unavailable }
         guard OAuthStandardService.isJSON(response),
-              let body = try? ComponentJSONDocument.decode(response.body, path: "github", maxDepth: 8),
-              body.objectValue != nil else { throw Failure.invalid }
+              let body = try? ComponentJSONDocument.decode(response.body, path: "github", maxDepth: 8,
+                                                           unsignedIntegersOnly: true)
+        else { throw Failure.invalid }
         if let error = body["error"] {
             guard body["access_token"] == nil, body["refresh_token"] == nil else { throw Failure.invalid }
             switch error.stringValue {
