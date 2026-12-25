@@ -280,8 +280,12 @@ struct CloudflareOAuthTests {
                     #expect(await CloudflareOAuth.withdrawRetired(secret,for:changed,transport:transport) == "unconfirmed")
                 }
                 #expect(try client.events() == ["exchange","identity"])
-                #expect(await CloudflareOAuth.withdrawRetired(secret,for:account,transport:transport) == "accepted")
-                #expect(try client.events().last == "revoke-initial")
+                let result = try await f.manage("disconnect",["connection":.id(account.id),
+                    "workspaceID":.id(client.workspace)],as:f.remote.id)
+                #expect(result["provider"] == .string("accepted"))
+                #expect(result["local"] == .string("disconnected"))
+                #expect(throws:ComponentAdapterError.self) { try f.vault.read(account) }
+                #expect(try client.events() == ["exchange","identity","revoke-initial"])
             }
         }
     }
