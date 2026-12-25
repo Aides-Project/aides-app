@@ -162,6 +162,10 @@ class Peer(http.server.BaseHTTPRequestHandler):
         with open("calls","a") as log:
             print(self.command, path, file=log)
         if path == "labels":
+            if scenario == "rate":
+                return self.reply(dict(error=dict(errors=[dict(reason="userRateLimitExceeded")])), 403)
+            if scenario == "forbidden":
+                return self.reply(dict(error=dict(message="hidden-provider-message")), 403)
             return self.reply(dict(labels=self.labels))
         if path == "labels/INBOX":
             return self.reply(dict(id="INBOX",messagesUnread=1))
@@ -172,7 +176,7 @@ class Peer(http.server.BaseHTTPRequestHandler):
             if self.command == "DELETE":
                 assert row["id"] == "Label_2"
                 self.labels.remove(row)
-                return self.reply(None,204)
+                return self.reply({})
             return self.reply(row)
         if path == "drafts" and self.command == "POST":
             obj = json.loads(raw)
