@@ -27,7 +27,7 @@ extension OAuthIdentityChoice {
         let result = Self(selected:id,known:leases(provider.identityNamespace,in:state))
         if id != nil {
             guard fields["reauthorizeConnection"] == nil, account.subject == "oauth",
-                  account.entry == provider.id, provider.verifiesIdentity else { throw ComponentAdapterError.denied }
+                  account.entry == provider.connectorEntry, provider.verifiesIdentity else { throw ComponentAdapterError.denied }
             try result.check(state)
         }
         return result

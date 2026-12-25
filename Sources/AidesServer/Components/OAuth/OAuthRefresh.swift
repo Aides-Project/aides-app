@@ -28,6 +28,10 @@ extension OAuthCoordinator {
                 await invalidate(account,lease:lease,version:current.version,vault:vault,store:store,retired:false)
                 throw ComponentAdapterError.unavailable
             }
+            if provider.github != nil, (current.oauth?.refreshExpiresAt ?? 0) <= Int(Date.now.timeIntervalSince1970) {
+                await invalidate(account,lease:lease,version:current.version,vault:vault,store:store,retired:true)
+                throw ComponentAdapterError.unavailable
+            }
             if expiry > Int(Date.now.timeIntervalSince1970) + 60 || current.refresh == nil {
                 try await check()
                 let latest = await store.snapshot()
@@ -114,6 +118,10 @@ extension OAuthCoordinator {
             return .failed
         }
         do {
+            if provider.github != nil, fresh.access == current.access {
+                await invalidate(account,lease:lease,version:claimed.version,vault:vault,store:store,retired:true)
+                return .failed
+            }
             try await vault.replace(fresh,for:account,expected:claimed.version,store:store,validate:validate)
             return .success(fresh)
         } catch {
