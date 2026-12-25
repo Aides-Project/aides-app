@@ -137,7 +137,7 @@ extension ServerState {
         }
         if row["generation"] != nil, row["origin"] == .string(GitHubAppOAuth.origin) {
             let account = try HostAccount.decode(row)
-            let route = try GitHubOperation(operation)
+            let route = try GitHubOperation(operation,package:installed?[account.installation.uuidString])
             try account.validateOwner(in:self)
             try account.validateAuthorization(in:self)
             guard account.id == id, !account.expired, GitHubAppOAuth.validSubject(account.subject),
