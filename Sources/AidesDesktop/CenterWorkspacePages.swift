@@ -140,7 +140,10 @@ struct CenterWorkspacePages: View {
 
     private var catalogState: String {
         guard let catalog = model.catalog else { return ccText("Catalog unavailable", "目录不可用") }
-        let state = model.readOnly ? ccText("Read-only cache", "只读缓存") : ccText("Verified", "已核验")
+        let state: String
+        if catalog.flag("cached") { state = ccText("Read-only cache", "只读缓存") }
+        else if model.readOnly { state = ccText("Read only · Check server compatibility", "只读 · 请核对服务器兼容性") }
+        else { state = ccText("Verified", "已核验") }
         return state + " · " + sourceTime(catalog.text("checkedAt"))
     }
 
@@ -260,12 +263,17 @@ private struct CenterMembershipFact: View {
     let area: Area
     let width: CGFloat
     @Environment(CenterModel.self) private var model
+    @Environment(\.centerAreaClient) private var factory
     @ViewState private var client: ComponentClient?
     @ViewState private var pending: [ComponentJSON]?
 
+    private var scope: CenterManagementScope? {
+        CenterManagementScope(package, host: .current(model.workspace), client: model.client)
+    }
+
     private var status: String {
-        guard let client, client.catalog?["workspaceID"] == model.client.catalog?["workspaceID"],
-              model.connected, client.revision == model.client.revision, let pending else {
+        guard let client, model.connected, client.area == area.id,
+              scope?.matches(host: .current(model.workspace), client: client) == true, let pending else {
             return CenterAreaStatus.unknown.label
         }
         return CenterAreaStatus.resolve(package, client: client, pending: pending).label
@@ -275,13 +283,15 @@ private struct CenterMembershipFact: View {
         let inset: CGFloat = width > 450 ? 56 : 0
         CenterDetailFact(label: area.name, value: status, width: width - inset)
             .padding(.leading, inset)
-            .task(id: model.client.epoch) {
+            .task(id: scope) {
                 client?.invalidate()
                 pending = nil
-                let areaClient = ComponentClient(workspace: model.workspace, area: area.id)
+                guard let scope else { return }
+                let areaClient = factory?.make(area.id) ?? ComponentClient(workspace: model.workspace, area: area.id)
                 client = areaClient
                 await areaClient.refresh()
-                guard !Task.isCancelled, areaClient.catalog != nil else { return }
+                guard !Task.isCancelled, areaClient.area == area.id,
+                      scope.matches(host: .current(model.workspace), client: areaClient) else { return }
                 let rows = try? await CenterAreaStatus.pending(areaClient)
                 guard !Task.isCancelled, client === areaClient else { return }
                 pending = rows
