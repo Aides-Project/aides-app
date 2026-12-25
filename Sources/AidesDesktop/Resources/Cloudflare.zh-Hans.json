@@ -22,5 +22,10 @@
   "Cloudflare confirmed access to this account. Zone and DNS access are checked separately.": "Cloudflare 已确认账户访问权限。区域和 DNS 权限将分别核验。",
   "The API token is active. Account, zone and DNS access have not been verified.": "API 令牌有效。尚未核验账户、区域和 DNS 的访问权限。",
   "Check the API token, Account ID and Account Settings Read permission.": "请核对 API 令牌、账户 ID 和账户设置读取权限。",
-  "Cloudflare rejected the API token. Check its status and restrictions.": "Cloudflare 拒绝了该 API 令牌，请检查令牌状态和限制。"
+  "Cloudflare rejected the API token. Check its status and restrictions.": "Cloudflare 拒绝了该 API 令牌，请检查令牌状态和限制。",
+  "Cloudflare resource": "Cloudflare 资源",
+  "Enter Account ID to list zones or Account ID/Zone ID for one zone. Use 32 lowercase hexadecimal characters for each ID. The host checks ownership when reading the resource.": "填写账户 ID 可列出域名，填写“账户 ID/区域 ID”可访问指定区域。每个 ID 由 32 位小写十六进制字符组成。主机会在读取资源时核验归属。",
+  "Cloudflare OAuth is read-only. DNS records require DNS Read.": "Cloudflare OAuth 仅限读取。查看 DNS 记录需要 DNS 读取权限。",
+  "For a specific resource, use Account ID/worker/name, Account ID/pages/name or Account ID/r2/name.": "指定其他资源时，请使用“账户 ID/worker/名称”、“账户 ID/pages/名称”或“账户 ID/r2/名称”。",
+  "Choose one Cloudflare resource for this binding.": "请为此绑定选择一项 Cloudflare 资源。"
 }
