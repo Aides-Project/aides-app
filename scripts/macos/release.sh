@@ -45,6 +45,14 @@ if [[ -e "$AIDES_DIST_DIR" ]]; then
     exit 1
 fi
 
+# A release must never pick up a developer's local provisioning profile.
+if [[ -n "${AIDES_WEATHERKIT_PROFILE:-}" ||
+      ( "${AIDES_ENABLE_WEATHERKIT:-0}" != 1 && -n "${AIDES_WEATHERKIT_PROFILE_BASE64:-}" ) ]]; then
+    echo 'Unexpected release provisioning profile.' >&2
+    exit 1
+fi
+weather_profile="${AIDES_WEATHERKIT_PROFILE_BASE64:-}"
+unset AIDES_WEATHERKIT_PROFILE_BASE64
 sparkle_private="$AIDES_SPARKLE_PRIVATE_KEY"
 unset AIDES_SPARKLE_PRIVATE_KEY
 if [[ "${AIDES_RELEASE_CHANNEL:-production}" == production ]]; then
@@ -55,6 +63,16 @@ if [[ "${AIDES_RELEASE_CHANNEL:-production}" == production ]]; then
         rm -rf "$stage"
     }
     trap cleanup EXIT
+    if [[ "${AIDES_ENABLE_WEATHERKIT:-0}" == 1 ]]; then
+        [[ -n "$weather_profile" ]] || { echo 'Missing WeatherKit release profile.' >&2; exit 1; }
+        export AIDES_WEATHERKIT_PROFILE="$stage/weather.provisionprofile"
+        printf '%s' "$weather_profile" | base64 -D > "$AIDES_WEATHERKIT_PROFILE"
+    fi
+    unset weather_profile
+    (
+        unset AIDES_DEVELOPER_ID_P12 AIDES_DEVELOPER_ID_PASSWORD AIDES_NOTARY_P8
+        python3 -I "$script_dir/privacy.py" check
+    )
     printf '%s' "$AIDES_DEVELOPER_ID_P12" | base64 -D > "$stage/developer-id.p12"
     printf '%s' "$AIDES_NOTARY_P8" | base64 -D > "$stage/notary.p8"
     unset AIDES_DEVELOPER_ID_P12 AIDES_NOTARY_P8
