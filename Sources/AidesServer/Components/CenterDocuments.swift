@@ -14,7 +14,10 @@ enum CenterDocuments {
     static func decode(_ bytes: Data, locale: String) throws -> CJ {
         guard ["en","zh"].contains(locale), !bytes.starts(with: [0xef,0xbb,0xbf]),
               String(data: bytes, encoding: .utf8) != nil,
-              let json = try? PackageJSON.decode(bytes, path: "center", maxDepth: 10, unsignedIntegersOnly: true),
+              // Constrain every numeric field before Double conversion. An
+              // unknown Boolean extension must not suppress unrelated rows.
+              let json = try? PackageJSON.decode(bytes, path: "center", maxDepth: 10, unsignedNumberKeys:
+                ["schemaVersion","ownerID","repositoryID","bytes","width","height","scale"]),
               json["schemaVersion"] == .int(1), json["locale"] == .string(locale)
         else { throw failure }
         return json

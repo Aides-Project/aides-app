@@ -97,6 +97,7 @@ struct ComponentCenterTests {
         #expect(result["topics"]?.list.first?["members"] == .array([.string("writing")]))
         #expect(result["topics"]?.list.first?["imageID"] == .string(""))
         for invalid in [#"{"schemaVersion":1,"locale":"en","locale":"en"}"#,
+                        #"{"schemaVersion":1,"locale":"en","repositoryID":123.0000000000000001}"#,
                         #"{"schemaVersion":2,"locale":"en"}"#, #"{"schemaVersion":1,"locale":"zh"}"#] {
             #expect(throws:(any Error).self) { try CenterDocuments.decode(Data(invalid.utf8),locale:"en") }
         }
