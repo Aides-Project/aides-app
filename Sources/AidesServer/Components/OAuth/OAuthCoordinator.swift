@@ -42,6 +42,32 @@ actor OAuthCoordinator {
         }
     }
 
+    private enum ReturnChannel: Sendable {
+        case loopback(OAuthCallback)
+        case device(GitHubDeviceFlow)
+
+        var onClient: Bool {
+            switch self {
+            case .loopback(let callback): callback.onClient
+            case .device: true
+            }
+        }
+
+        func checkActive() throws {
+            switch self {
+            case .loopback(let callback): try callback.checkActive()
+            case .device(let flow): try flow.checkActive()
+            }
+        }
+
+        func close() {
+            switch self {
+            case .loopback(let callback): callback.close()
+            case .device(let flow): flow.close()
+            }
+        }
+    }
+
     private struct Pending: Sendable {
         let session: Session
         let account: HostAccount
@@ -51,7 +77,7 @@ actor OAuthCoordinator {
         let registration: OAuthRegistration
         let login: OAuthIdentityChoice
         let recovery: AccountReauthorization?
-        let callback: OAuthCallback
+        let callback: ReturnChannel
         var exchanging = false
 
         /// Changes to unrelated accounts, Areas or chats do not supersede
@@ -134,6 +160,10 @@ actor OAuthCoordinator {
 
     private func presentation(_ provider: OAuthProvider) -> [String:CJ] {
         var row: [String:CJ] = ["id":.string(provider.id),"callbackPath":.string(provider.callbackPath)]
+        if let github = provider.github {
+            row["callbackPath"] = nil
+            row.merge(github.presentation) { _,v in v }
+        }
         row["issuer"] = provider.issuer.map(CJ.string)
         row["authorizationURL"] = .string(provider.authorizationURL)
         row["verifiesIdentity"] = .bool(provider.verifiesIdentity)
@@ -191,6 +221,22 @@ actor OAuthCoordinator {
                 }
             } else if let standard = OAuthProvider.standardProfile(installation:id,entry:entry,in:state) {
                 available.append(standard)
+            }
+        }
+        // A PAT and an App account intentionally use the same declaration.
+        // Never advertise this client on unscoped or other connector pages.
+        available.removeAll { $0.github != nil }
+        if let id = p["installation"]?.uuid, p["entry"] == .string(GitHubAppOAuth.entry),
+           let package = state.installed?[id.uuidString], package.manifest.id == "github" {
+            if !GitHubAppOAuth.trusted(package,installation:id) {
+                availability = "untrustedComponent"
+            } else if let provider = profile(origin:GitHubAppOAuth.origin,declaration:GitHubAppOAuth.declaration),
+                      provider.github != nil {
+                available.append(provider)
+                availability = "available"
+                identitiesFor = (provider.id,[.string(provider.origin)])
+            } else {
+                availability = "missingReview"
             }
         }
         let rows: [CJ] = available.compactMap { provider in
@@ -256,8 +302,15 @@ actor OAuthCoordinator {
                 guard p["response"] == nil else { throw ComponentAdapterError.denied }
                 return waiting
             }
+            let callback: OAuthCallback
+            switch flow.callback {
+            case .device(let attempt):
+                guard p["response"] == nil else { throw ComponentAdapterError.denied }
+                return try await pollDevice(id,flow:flow,attempt:attempt,gateway:gateway,service:service)
+            case .loopback(let listener): callback = listener
+            }
             let target = try p["response"].map { _ in try p.field("response") }
-            guard let result = try flow.callback.consume(target) else { return waiting }
+            guard let result = try callback.consume(target) else { return waiting }
             defer { discard(id) }
             if case .entra(let refusal) = result { return refusal.reply }
             guard case .code(let code) = result else { return .object(["denied":.bool(true)]) }
@@ -269,13 +322,14 @@ actor OAuthCoordinator {
 
     private func begin(_ p: CJ, gateway: OperationGateway, device: UUID, service: AidesService,
                        state: ServerState) async throws -> CJ {
-        try p.fields("action revision workspaceID hostCapabilities installation entry name origin declaration method subject scopes port profileEpoch semanticDigest identity reauthorizeConnection drivePurpose","oauthBegin")
+        try p.fields("action revision workspaceID hostCapabilities installation entry name origin declaration method subject scopes port profileEpoch semanticDigest identity reauthorizeConnection drivePurpose deviceFlow","oauthBegin")
         let owner = try HostAccount.custodian(in:state)
         guard let revision = p["revision"]?.intValue, revision == state.contextRevision,
-              p["port"] == nil ? device == owner : p["port"]?.intValue != nil
+              p["port"] == nil ? (device == owner || p["deviceFlow"] == .bool(true)) : p["port"]?.intValue != nil
         else { throw ComponentAdapterError.denied }
         var fields = p.objectValue ?? [:]
         fields["port"] = nil
+        fields["deviceFlow"] = nil
         fields["identity"] = nil
         fields["drivePurpose"] = nil
         fields["reauthorizeConnection"] = nil
@@ -292,7 +346,13 @@ actor OAuthCoordinator {
                   account.subject == "oauth", provider.driveReviewValid(purpose)
             else { throw ComponentAdapterError.denied }
         } else if p["drivePurpose"] != nil { throw ComponentAdapterError.denied }
-        if let standard = provider.standard {
+        if let github = provider.github {
+            guard p["deviceFlow"] == .bool(true), p["profileEpoch"] == nil, p["port"] == nil,
+                  account.subject == "oauth", p["semanticDigest"] == .string(github.digest)
+            else { throw ComponentAdapterError.denied }
+        } else if p["deviceFlow"] != nil {
+            throw ComponentAdapterError.denied
+        } else if let standard = provider.standard {
             guard account.subject == "oauth", let epoch = provider.profileEpoch,
                   p["profileEpoch"]?.intValue == epoch,
                   p["semanticDigest"] == .string(standard.semanticDigest)
@@ -320,6 +380,41 @@ actor OAuthCoordinator {
         }
         starting[id] = Starting(session:session,revision:revision,login:login,recovery:recovery)
         defer { starting[id] = nil }
+        if provider.github != nil {
+            let grant = try provider.deviceRegistration(account)
+            let attempt: GitHubDeviceFlow
+            do {
+                attempt = try await GitHubDeviceFlow.begin(clientID:grant.client,transport:transport) {
+                    let latest = await service.store.snapshot()
+                    try session.check(latest)
+                    try login.check(latest)
+                    try recovery?.check(latest)
+                    try provider.requireCurrent(for:account,in:latest)
+                    guard latest.installed?[account.installation.uuidString]?.generation == generation,
+                          await self.isStarting(id) else { throw ComponentAdapterError.denied }
+                }
+            } catch let failure as GitHubDeviceFlow.Failure { return failure.payload }
+            let flow = Pending(session:session,account:account,fields:registration,generation:generation,
+                               profile:provider,registration:grant,login:login,recovery:recovery,callback:.device(attempt))
+            do {
+                try flow.check(await service.store.snapshot())
+                guard starting[id] != nil else { throw ComponentAdapterError.denied }
+                var result = presentation(provider)
+                result["flow"] = .id(id)
+                result["userCode"] = .string(attempt.userCode)
+                result["expiresIn"] = .int(max(1,Int(ContinuousClock.now.duration(to:attempt.expiry).components.seconds)))
+                pending[id] = flow
+                let deadline = attempt.expiry
+                Task { [weak self] in
+                    try? await Task.sleep(until:deadline,clock:.continuous)
+                    await self?.discard(id)
+                }
+                return .object(result)
+            } catch {
+                attempt.close()
+                throw error
+            }
+        }
         let expiry = ContinuousClock.now + .seconds(300)
         let callback: OAuthCallback
         if let port = p["port"]?.intValue {
@@ -334,7 +429,7 @@ actor OAuthCoordinator {
             starting[id]?.callback = callback
             let (url,client) = try await provider.begin(account,callback:callback,transport:transport)
             let flow = Pending(session:session,account:account,fields:registration,generation:generation,
-                               profile:provider,registration:client,login:login,recovery:recovery,callback:callback)
+                               profile:provider,registration:client,login:login,recovery:recovery,callback:.loopback(callback))
             try flow.check(await service.store.snapshot())
             guard starting[id] != nil else { throw ComponentAdapterError.denied }
             pending[id] = flow
@@ -352,6 +447,31 @@ actor OAuthCoordinator {
         }
     }
 
+    private func isStarting(_ id: UUID) -> Bool { starting[id] != nil }
+
+    private func pollDevice(_ id: UUID, flow: Pending, attempt: GitHubDeviceFlow, gateway: OperationGateway,
+                            service: AidesService) async throws -> CJ {
+        pending[id]?.exchanging = true
+        defer { pending[id]?.exchanging = false }
+        let check: @Sendable () async throws -> Void = { try flow.check(await service.store.snapshot()) }
+        do {
+            guard let pair = try await attempt.poll(check:check) else { return .object(["pending":.bool(true)]) }
+            defer { discard(id) }
+            try await check()
+            let secret = try await GitHubAppOAuth.verify(pair,registration:flow.registration,account:flow.account,
+                                                       transport:transport,check:check)
+            return try await publish(id,flow:flow,secret:secret,gateway:gateway,service:service)
+        } catch let failure as GitHubDeviceFlow.Failure {
+            discard(id)
+            return failure.payload
+        } catch {
+            discard(id)
+            if case ComponentAdapterError.limit = error { return GitHubDeviceFlow.Failure.rateLimited.payload }
+            if case ComponentAdapterError.denied = error { return GitHubDeviceFlow.Failure.denied.payload }
+            throw error
+        }
+    }
+
     private func finish(_ id: UUID, flow: Pending, code: String, gateway: OperationGateway,
                         service: AidesService) async throws -> CJ {
         let secret: HostAccountSecret
@@ -361,7 +481,8 @@ actor OAuthCoordinator {
             guard let package = state.installed?[flow.account.installation.uuidString]
             else { throw ComponentAdapterError.denied }
             try gateway.registry.verifyContents(package)
-            secret = try await flow.profile.exchange(.code(code,flow.callback),account:flow.account,
+            guard case .loopback(let callback) = flow.callback else { throw ComponentAdapterError.denied }
+            secret = try await flow.profile.exchange(.code(code,callback),account:flow.account,
                                                      registration:flow.registration,transport:transport) {
                 try flow.check(await service.store.snapshot())
             }
@@ -369,6 +490,11 @@ actor OAuthCoordinator {
             try flow.check(await service.store.snapshot())
             return refusal.reply
         } catch { throw ComponentAdapterError.unavailable }
+        return try await publish(id,flow:flow,secret:secret,gateway:gateway,service:service)
+    }
+
+    private func publish(_ id: UUID, flow: Pending, secret: HostAccountSecret, gateway: OperationGateway,
+                         service: AidesService) async throws -> CJ {
         let result: CJ
         do {
             try flow.check(await service.store.snapshot())
