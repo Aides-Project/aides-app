@@ -137,7 +137,7 @@ extension OAuthTests {
         let line = String(decoding:pipe.fileHandleForReading.availableData,as:UTF8.self)
         let port = try #require(Int(line.trimmingCharacters(in:.whitespacesAndNewlines)))
         let anchor = try Data(contentsOf:root.appending(path:"ca.der"))
-        let p = try provider(client:.dynamic { callback,_ in
+        let p = try provider(client:.dynamic(offlineAccess:false) { callback,_,_ in
             #expect(callback.hasPrefix("http://127.0.0.1:") && callback.hasSuffix("/oauth/demo"))
             return "sample"
         })
@@ -234,7 +234,7 @@ extension OAuthTests {
         try await fixture { x in
             let account = try await x.authorize()
             let old = try x.f.vault.read(account)
-            let offline = OAuthCoordinator(providers:[try provider(client:.dynamic { _,_ in "sample" })],
+            let offline = OAuthCoordinator(providers:[try provider(client:.dynamic(offlineAccess:false) { _,_,_ in "sample" })],
                 transport:ServiceTransport(loopbackTestAnchor:try Data(contentsOf:x.root.appending(path:"ca.der")),port:1))
             await #expect(throws:(any Error).self) {
                 try await offline.credential(account,host:x.f.service.host,store:x.f.service.store,check:{})

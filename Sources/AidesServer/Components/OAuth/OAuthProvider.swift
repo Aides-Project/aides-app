@@ -4,7 +4,7 @@ import Foundation
 
 enum OAuthClient: Sendable {
     case registered(String)
-    case dynamic(@Sendable (String, ServiceTransport) async throws -> String)
+    case dynamic(offlineAccess: Bool, register: @Sendable (String, ServiceTransport, Set<String>) async throws -> String)
 }
 
 /// Data for a *trusted* provider adapter only. Never return this to the caller.
@@ -187,15 +187,23 @@ struct OAuthProvider: Sendable {
         guard service == nil || account.subject == "oauth" else { throw ComponentAdapterError.denied }
         let remote = try permissions(account)
         let value: String
+        var requestedScopes = remote
+        var fields = parameters
         switch client {
         case .registered(let fixed): value = fixed
-        case .dynamic(let register): value = try await register(callback.redirect,transport)
+        case let .dynamic(offlineAccess, register):
+            // Open public clients register only the scopes this login will
+            // request. Offline consent adds no resource access to the vault pin.
+            if offlineAccess {
+                requestedScopes.insert("offline_access")
+                fields["prompt"] = "consent"
+            }
+            value = try await register(callback.redirect,transport,requestedScopes)
         }
         let registration = try registration(value,account:account)
-        var fields = parameters
         fields["client_id"] = value
         fields["response_type"] = "code"
-        fields["scope"] = remote.sorted().joined(separator:" ")
+        fields["scope"] = requestedScopes.sorted().joined(separator:" ")
         fields["redirect_uri"] = callback.redirect
         fields["state"] = callback.state
         fields["code_challenge"] = Self.challenge(callback.verifier)

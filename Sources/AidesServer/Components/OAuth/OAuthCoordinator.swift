@@ -158,7 +158,9 @@ actor OAuthCoordinator {
         try p.fields("action workspaceID installation entry","oauthProfiles")
         var availability: String?
         var identitiesFor: (entry: String, origins: [CJ])?
+        let fastmailReady = FastmailOAuth.allowsRegistration(transport)
         var available = providers.filter {
+            ($0.id != "fastmail" || fastmailReady) &&
             GoogleDrivePurpose(rawValue:$0.id) == nil && profile(origin:$0.origin,declaration:$0.declaration) != nil
         }
         if p["installation"] != nil || p["entry"] != nil {
@@ -178,6 +180,9 @@ actor OAuthCoordinator {
                 identitiesFor = (entry,origins)
             }
             availability = state.oauthAvailability(installation:id,entry:entry)
+            if entry == "fastmail" {
+                availability = available.contains { $0.id == entry } ? "available" : "missingReview"
+            }
             if let purpose = GoogleDrivePurpose(rawValue:entry) {
                 if !GoogleDriveContract.trusted(package,installation:id) {
                     availability = "untrustedComponent"

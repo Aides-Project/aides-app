@@ -7,6 +7,7 @@ import Testing
 struct OAuthPairedFastmailTests {
     @Test func firstLoginUsesThePrimaryJMAPAccount() async throws {
         try await FastmailTests().loopback { peer in
+            try peer.scenario("paired")
             let coordinator = OAuthCoordinator(transport:peer.transport)
             try await OAuthCoordinator.$current.withValue(coordinator) {
                 let fixture = try await AccountFixture(peer.root.appending(path:"workspace"))
@@ -37,6 +38,11 @@ struct OAuthPairedFastmailTests {
                     payload["workspaceID"] = .id(workspace)
                     return try await gateway.manage(.object(payload),device:fixture.remote.id,service:service)
                 }
+                let blocked = try await OAuthCoordinator.$current.withValue(OAuthCoordinator()) {
+                    try await request("oauthProfiles",["installation":.id(installation),"entry":.string("fastmail")])
+                }
+                #expect(blocked["availability"] == .string("missingReview"))
+                #expect(blocked["profiles"]?.list.contains { $0["id"] == .string("fastmail") } == false)
                 let catalog = try await request("oauthProfiles",["installation":.id(installation),"entry":.string("fastmail")])
                 let profile = try #require(catalog["profiles"]?.list.first { $0["id"] == .string("fastmail") })
                 #expect(profile["verifiesIdentity"] == .bool(true))
@@ -48,7 +54,21 @@ struct OAuthPairedFastmailTests {
                 let items = try #require(URLComponents(string:start.field("authorization"))?.queryItems)
                 let nonce = try #require(items.first { $0.name == "state" }?.value)
                 let target = "/oauth/fastmail?code=approved&state=" + nonce + "&iss=" + JMAPSession.origin
-                let result = try await request("oauthPoll",["flow":try #require(start["flow"]),"response":.string(target)])
+                #expect(items.first { $0.name == "redirect_uri" }?.value == "http://127.0.0.1:50000/oauth/fastmail")
+                let flow = try #require(start["flow"])
+                for invalid in [target + "&state=other", target + ".example", target.replacingOccurrences(of:"/fastmail", with:"/gmail")] {
+                    await #expect(throws:ComponentAdapterError.denied) {
+                        try await request("oauthPoll",["flow":flow,"response":.string(invalid)])
+                    }
+                }
+                await #expect(throws:ComponentAdapterError.denied) {
+                    try await gateway.manage(.object(["action":.string("oauthPoll"), "workspaceID":.id(workspace),
+                        "flow":flow, "response":.string(target)]), device:fixture.owner.id, service:service)
+                }
+                let result = try await request("oauthPoll",["flow":flow,"response":.string(target)])
+                await #expect(throws:ComponentAdapterError.denied) {
+                    try await request("oauthPoll",["flow":flow,"response":.string(target)])
+                }
                 let id = try result.identifier("connection")
                 let account = try HostAccount.decode(#require(await service.store.snapshot().components.connections[id]))
                 #expect(account.subject == "A" && account.authorizedBy == fixture.remote.id && account.owner == fixture.owner.id)

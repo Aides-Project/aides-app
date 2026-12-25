@@ -212,7 +212,7 @@ struct OAuthPairedFlowTests {
             let gate = RegistrationGate()
             let provider = try OAuthProvider(id:"demo",origin:"https://example.org",declaration:"main",
                 authorize:"https://origin.test/authorize",token:"https://origin.test/token",
-                client:.dynamic { redirect,_ in try await gate.register(redirect) },
+                client:.dynamic(offlineAccess:false) { redirect,_,_ in try await gate.register(redirect) },
                 scopes:["list","details"]) { _ in "unused" }
             let coordinator = OAuthCoordinator(providers:[provider])
             try await OAuthCoordinator.$current.withValue(coordinator) {
