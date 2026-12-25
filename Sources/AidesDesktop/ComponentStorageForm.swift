@@ -45,6 +45,7 @@ struct ComponentStorageForm: View {
     let oauthScopes: [String]
     @Binding var draft: ComponentAccountDraft
     @Binding var secret: String
+    var oneDrive: OneDriveConsent?
     var verifiesIdentity = false
 
     var body: some View {
@@ -63,15 +64,26 @@ struct ComponentStorageForm: View {
             }
         }
         Section {
-            ForEach(profile.permissions.filter { replacing?.strings("scopes").contains($0) ?? true },id:\.self) { scope in
+            let offered = profile == .onedrive ? oauthScopes : profile.permissions
+            ForEach(offered.filter { replacing?.strings("scopes").contains($0) ?? true },id:\.self) { scope in
                 Toggle(profile.label(scope),isOn:Binding(get:{ draft.scopes.contains(scope) },set:{ enabled in
                     var selected = Set(draft.scopes)
                     if enabled { selected.insert(scope) } else { selected.remove(scope) }
-                    draft.scopeText = profile.permissions.filter { selected.contains($0) &&
+                    draft.scopeText = offered.filter { selected.contains($0) &&
                         profile.prerequisites($0).isSubset(of:selected) }.joined(separator:", ")
                 })).toggleStyle(.switch).help(scope)
-                    .disabled(scope == profile.required || !profile.prerequisites(scope).isSubset(of:draft.scopes) ||
-                        (profile == .onedrive && !oauthScopes.contains(scope)))
+                    .disabled(scope == profile.required || !profile.prerequisites(scope).isSubset(of:draft.scopes))
+            }
+            if profile == .onedrive, let oneDrive {
+                if oneDrive.allows(draft.scopes) {
+                    LabeledContent(L10n.text("Microsoft permissions")) {
+                        Text(verbatim:OneDriveConsent.requested(draft.scopes).sorted().joined(separator:", "))
+                            .fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
+                    }.desktopUIFont(.callout)
+                } else {
+                    Text(L10n.text("This permission combination is unavailable. Aides won’t request broader access automatically."))
+                        .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                }
             }
         } header: {
             DesktopSectionHeader(L10n.text("Account permissions"))
@@ -79,7 +91,7 @@ struct ComponentStorageForm: View {
     }
 
     @ViewBuilder private var microsoft: some View {
-        Text(L10n.text("Sign in separately from Outlook. Microsoft grants drive access. Select a single folder when binding this account to an Area."))
+        Text(L10n.text("OneDrive and Outlook require separate sign-ins. Microsoft grants drive access. Aides limits each Area binding to one folder."))
             .desktopUIFont(.callout)
         if !oauthScopes.contains(profile.required) {
             Text(L10n.text("OneDrive sign-in is unavailable on this host. A registered Microsoft client is required."))

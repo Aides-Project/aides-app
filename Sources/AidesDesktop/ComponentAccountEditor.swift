@@ -234,6 +234,7 @@ struct ComponentAccountEditor: View {
     private var profile: ComponentJSON? {
         guard (!standard && drive == nil) || item.isOfficial else { return nil }
         guard let profile = access?.profile(entry:entry.fieldID,choice:choice,standard:standard) else { return nil }
+        if entry.fieldID == "onedrive", storage != .onedrive || OneDriveConsent(profile) == nil { return nil }
         if let oauthMail {
             guard oauthMail.matches(choices), oauthMail.accepts(profile),
                   !oauthMail.google || (item.isOfficial && item["manifest"]?.fieldID == "email" &&
@@ -258,18 +259,20 @@ struct ComponentAccountEditor: View {
     }
     private var oauthScopes: [String] {
         guard let profile else { return [] }
+        if storage == .onedrive { return OneDriveConsent(profile)?.offered(by:item["connectors"]?[entry.fieldID]) ?? [] }
         if let oauthMail { return oauthMail.offered(profile,connector:item["connectors"]?[entry.fieldID]) }
         return profile.strings("scopes").filter { !MailWidgetCounter.optionalScopes.contains($0) }
     }
     private var unavailable: Bool {
         guard access != nil else { return false }
-        if oauthMail != nil { return replacing != nil || oauthScopes.isEmpty }
+        if entry.fieldID == "onedrive" || oauthMail != nil { return replacing != nil || oauthScopes.isEmpty }
         if standard || drive != nil { return profile == nil }
         if replacing != nil { return browserRequired || blockedEndpoint }
         return browserRequired && choices.count == 1 && oauthScopes.isEmpty
     }
     private var fields: [String:ComponentJSON]? {
         guard access != nil, !unavailable, !blockedEndpoint, !browserRequired || draft.method == "oauth" else { return nil }
+        if storage == .onedrive, OneDriveConsent(profile)?.allows(draft.scopes) != true { return nil }
         if let oauthMail, !oauthMail.valid(draft.scopes,profile:profile) { return nil }
         guard selectedIdentity.permits(identities),
               var result = draft.fields(installation:item.fieldID,entry:entry.fieldID,choices:choices,replacing:replacing,
@@ -342,6 +345,7 @@ struct ComponentAccountEditor: View {
                     expiration
                 } else if let storage {
                     ComponentStorageForm(profile:storage,replacing:replacing,oauthScopes:oauthScopes,draft:$draft,secret:$secret,
+                                         oneDrive:OneDriveConsent(profile),
                                          verifiesIdentity:verifiesIdentity)
                     if storage == .webdav { expiration }
                 } else {

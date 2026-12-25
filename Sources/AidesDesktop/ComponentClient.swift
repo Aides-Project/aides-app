@@ -242,6 +242,10 @@ final class ComponentClient {
             try Task.checkCancellation()
             try session?.check()
             let url = try ComponentAccountAccess.verifiedAuthorization(response,profile:profile)
+            if let profile, fields["entry"] == .string("onedrive"),
+               !OneDriveConsent.verifies(url,profile:profile,response:response,fields:.object(fields)) {
+                throw ComponentAccountAccess.Failure.invalidService
+            }
             if let profile, let mail = MailConsent(rawValue:fields["entry"]?.stringValue ?? ""),
                !mail.verifies(url,profile:profile,fields:.object(fields)) {
                 throw ComponentAccountAccess.Failure.invalidService

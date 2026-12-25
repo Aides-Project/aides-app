@@ -125,6 +125,9 @@ extension BindingDraft {
               ComponentStorageProfile.account(account) == profile, value.text("entry") == profile.rawValue,
               profile.acceptsResources(value.strings("resources")),
               !value.flag("eligible") || profile.allowsCloud(account) else { return false }
+        if profile == .onedrive {
+            guard value.items("resources").count == 1, profile.allows(account.strings("scopes")) else { return false }
+        }
         let roles = profile.fileRoles(account)
         guard files.roles.isSubset(of:roles),
               !files.roles.contains("source") || (!files.actions.isEmpty && files.actions.isSubset(of:["list","read"])) else {
@@ -159,8 +162,12 @@ struct ComponentStorageResources: View {
                     Text(L10n.text("Enter the drive ID and folder item ID separated by a single slash."))
                         .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
                 }
-                Text(L10n.text("Uploads create new files only. A name conflict stops the upload."))
-                    .desktopUIFont(.callout)
+                Text(L10n.text("For another folder, add a separate binding. Check the account and both IDs before granting access."))
+                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+                if profile.fileRoles(account).contains("source") {
+                    Text(L10n.text("Uploads create new files only. A name conflict stops the upload."))
+                        .desktopUIFont(.callout)
+                }
             } else {
                 Text(L10n.text("Only the WebDAV folder registered with this account is available. Replacement requires a matching version and approval."))
                     .desktopUIFont(.callout)
