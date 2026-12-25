@@ -131,6 +131,9 @@ struct HostAccount: Codable, Equatable, Sendable {
         guard let package = state.installed?[installation.uuidString],
               let connector = package.manifest.connectors?.first(where:{ $0.id == entry }),
               let body = package.definitions?[connector.entry] else { throw ComponentAdapterError.denied }
+        if declaration == "cloudflare" || origin == CloudflareService.origin {
+            try CloudflareOAuth.validateAccount(self, in:state)
+        }
         if let purpose = GoogleDrivePurpose(rawValue:entry) {
             guard GoogleDriveContract.trusted(package,installation:installation),
                   method == "oauth", endpoint == nil, !privateNetwork, declaration == entry,

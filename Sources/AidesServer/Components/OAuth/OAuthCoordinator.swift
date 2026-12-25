@@ -146,6 +146,9 @@ actor OAuthCoordinator {
                 row["pickerClientID"] = .string(client)
             }
         }
+        if provider.id == "cloudflare" {
+            row["externalScopes"] = .array(CloudflareOAuth.externalScopes(provider.scopes).map(CJ.string))
+        }
         if let service = provider.standard {
             // The UI reviews the exact provider scope, not only the local
             // permission name. The signed v1 contract has one read mapping.
@@ -159,7 +162,7 @@ actor OAuthCoordinator {
         var availability: String?
         var identitiesFor: (entry: String, origins: [CJ])?
         var available = providers.filter {
-            GoogleDrivePurpose(rawValue:$0.id) == nil && profile(origin:$0.origin,declaration:$0.declaration) != nil
+            $0.id != "cloudflare" && GoogleDrivePurpose(rawValue:$0.id) == nil && profile(origin:$0.origin,declaration:$0.declaration) != nil
         }
         if p["installation"] != nil || p["entry"] != nil {
             let id = try p.identifier("installation")
@@ -184,6 +187,16 @@ actor OAuthCoordinator {
                 } else if let provider = profile(origin:purpose.origin,declaration:entry),
                           provider.id == entry, identitiesFor?.origins == [.string(purpose.origin)],
                           provider.driveReviewValid(purpose) {
+                    available.append(provider)
+                    availability = "available"
+                } else {
+                    availability = "missingReview"
+                }
+            } else if entry == "cloudflare" {
+                if !CloudflareOAuth.trusted(package, installation:id) {
+                    availability = "untrustedComponent"
+                } else if let provider = profile(origin:CloudflareService.origin, declaration:entry),
+                          provider.id == entry, identitiesFor?.origins == [.string(provider.origin)] {
                     available.append(provider)
                     availability = "available"
                 } else {

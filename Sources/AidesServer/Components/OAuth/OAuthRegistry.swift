@@ -43,7 +43,7 @@ extension OAuthProvider {
 
     func requireCurrent(for account: HostAccount, in state: ServerState) throws {
         try account.validateOwner(in:state)
-        if GoogleDrivePurpose(rawValue:id) != nil {
+        if id == "cloudflare" || GoogleDrivePurpose(rawValue:id) != nil {
             try account.validateAuthorization(in:state)
         }
         if standard != nil {

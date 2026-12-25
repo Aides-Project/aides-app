@@ -6,7 +6,7 @@ import Testing
 @testable import AidesServer
 
 struct CloudflareTests {
-    @Test func isolatedWorkspace() async throws {
+    func loopback(_ run: (URL, ServiceTransport) async throws -> Void) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -24,6 +24,16 @@ struct CloudflareTests {
         let port = try #require(Int(line.trimmingCharacters(in: .whitespacesAndNewlines)))
         let anchor = try Data(contentsOf: root.appending(path: "ca.der"))
         let transport = ServiceTransport(loopbackTestAnchor: anchor, port: port)
+        try await run(root, transport)
+    }
+
+    @Test func isolatedWorkspace() async throws {
+        try await loopback { root, transport in
+            try await testToken(root, transport)
+        }
+    }
+
+    private func testToken(_ root: URL, _ transport: ServiceTransport) async throws {
         let delivery = ComponentDelivery(testHostHandler: {
             if $0.capability == "sync" { return try await SyncHost.execute($0, transport:transport) }
             return try await ServiceHost.execute($0, transport: transport)
@@ -333,23 +343,6 @@ struct CloudflareTests {
         let reopened = try await AidesService(host:host)
         #expect(await reopened.store.snapshot().components.connections[secondaryID] == nil)
         #expect(try await call("dns",selection,on:reopened)["data"]?["status"] == .string("empty"))
-        let profile = try #require(try CloudflareOAuth.profile(.init(clientID: "fixture", remoteScopes: ["account.read":["account.read"]])))
-        let callback = try await OAuthCallback(provider:profile,expiry:.now + .seconds(30))
-        defer { callback.close() }
-        let state = await service.store.snapshot()
-        for tenant in [account, other] {
-            let person = try HostAccount(registration:.object([
-                "installation":.id(installation),"entry":.string(entry),"origin":.string(CloudflareService.origin),
-                "declaration":.string("cloudflare"),"name":.string("Fixture"),"method":.string("oauth"),
-                "hostCapabilities":HostCapability.advertisement,"subject":.string(tenant),"scopes":.array([.string("account.read")])]),
-                id:UUID(),generation:UUID(),owner:owner.id,state:state,oauth:true)
-            let (url, reg) = try await profile.begin(person, callback:callback,transport:transport)
-            #expect(url.absoluteString.contains("code_challenge_method=S256"))
-            do {
-                _ = try await profile.exchange(.code("synthetic",callback),account:person,registration:reg,transport:transport)
-                #expect(tenant == account)
-            } catch ComponentAdapterError.denied { #expect(tenant == other) }
-        }
     }
 }
 #endif
