@@ -1,4 +1,5 @@
 """No network access, TCC requests or Launch Services registration."""
+import base64
 import datetime
 import hashlib
 import os
@@ -146,6 +147,49 @@ class ServiceConfiguration(unittest.TestCase):
             profile.write_bytes(b"fixture")
             with self.assertRaises(subprocess.CalledProcessError):
                 privacy["load_profile"](profile, DIGEST)
+
+    def test_release_stages_only_requested_profile_and_cleans_on_rejection(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            scripts = root / "scripts" / "macos"
+            scripts.mkdir(parents=True)
+            shutil.copy(here / "release.sh", scripts)
+            for name in ("security", "AidesServer"):
+                (root / name).write_text("#!/bin/sh\nexit 88\n")
+                (root / name).chmod(0o700)
+            # End before any keychain, signing or package operation.
+            (scripts / "privacy.py").write_text("""
+import os
+from pathlib import Path
+import sys
+assert sys.argv[1:] == ["check"]
+assert not set(os.environ).intersection({"AIDES_WEATHERKIT_PROFILE_BASE64", "AIDES_DEVELOPER_ID_P12",
+    "AIDES_DEVELOPER_ID_PASSWORD", "AIDES_NOTARY_P8", "AIDES_SPARKLE_PRIVATE_KEY"})
+assert os.environ.get("AIDES_ENABLE_MUSICKIT") == "1"
+if os.environ.get("AIDES_ENABLE_WEATHERKIT") == "1":
+    path = Path(os.environ["AIDES_WEATHERKIT_PROFILE"])
+    assert path.read_bytes() == b"synthetic profile"
+    assert path.stat().st_mode & 0o077 == 0
+else:
+    assert "AIDES_WEATHERKIT_PROFILE" not in os.environ
+sys.exit(72)
+""")
+            env = {"PATH": f"{root}:/usr/bin:/bin", "RUNNER_TEMP": str(root),
+                   "AIDES_CODESIGN_IDENTITY": "Developer ID Application: Example",
+                   "AIDES_NOTARIZE": "1", "AIDES_ENABLE_MUSICKIT": "1",
+                   "AIDES_UPDATE_PUBLIC_KEY": "coNeb5xea8czBpJQH8QKpH24RrR60wJlcLfPEjySKss="}
+            for name in ("SPARKLE_PRIVATE_KEY", "DEVELOPER_ID_P12", "DEVELOPER_ID_PASSWORD",
+                         "NOTARY_P8", "NOTARY_KEY_ID", "NOTARY_ISSUER"):
+                env["AIDES_" + name] = "synthetic"
+            profile = {"AIDES_WEATHERKIT_PROFILE_BASE64": base64.b64encode(b"synthetic profile").decode()}
+            weather = {"AIDES_ENABLE_WEATHERKIT": "1"}
+            for changes, status in (({}, 72), ({**weather, **profile}, 72), (weather, 1), (profile, 1),
+                                    ({"AIDES_WEATHERKIT_PROFILE": "local"}, 1)):
+                result = subprocess.run(["bash", scripts / "release.sh", "Aides-Project/aides-app",
+                                         "0.8.1", "18", root], env={**env, **changes}, capture_output=True)
+                self.assertEqual(result.returncode, status)
+                self.assertNotIn(b"synthetic", result.stdout + result.stderr)
+                self.assertFalse(list(root.glob("aides-sign.*")))
 
     def test_staged_service_claims(self):
         for signing, authority in (("development", "Apple Development"), ("developerID", "Developer ID Application")):
