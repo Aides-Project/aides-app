@@ -139,6 +139,45 @@ struct MailConsentTests {
             let path = URL(filePath:folder).appending(path:route.rawValue + ".json")
             let connector = try JSONDecoder().decode(ComponentJSON.self,from:Data(contentsOf:path))
             #expect(route.offered(profile(route),connector:connector) == route.scopes)
+            if route == .gmail {
+                let row = profile(route).updating("method",.string("oauth")).updating("entry",.string("gmail"))
+                let allowed = route.humanOperations(connector,account:row)
+                #expect(allowed == Set(connector.items("operations").map(\.fieldID)))
+                let listOnly = row.updating("scopes",list(["mail.list"]))
+                #expect(route.humanOperations(connector,account:listOnly) == ["status","inbox","folders","thread","history"])
+                let wrong = row.updating("scopes",list(["mail.list","mail.agent"]))
+                #expect(route.humanOperations(connector,account:wrong).isEmpty)
+            }
         }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_MAIL_CONNECTORS"] != nil))
+    func fastmailAliasRequiresTheSameVerifiedIdentityAtSend() throws {
+        let folder = try #require(ProcessInfo.processInfo.environment["AIDES_MAIL_CONNECTORS"])
+        let path = URL(filePath:folder,directoryHint:.isDirectory).deletingLastPathComponent()
+            .appending(path:"views/fastmail.json")
+        let view = try JSONDecoder().decode(ComponentJSON.self,from:Data(contentsOf:path))
+        let editor = try #require(try PresentationEditor(view))
+        let send = try #require(view.items("actions").first { $0.fieldID == "send" })
+        let initial = try #require(view["state"])
+        let primary = ComponentJSON.object(["identity":.string("primary"),"from":.string("one@example.test")])
+        let alias = ComponentJSON.object(["identity":.string("alias"),"from":.string("two@example.test")])
+        let verified = ["identities":ComponentJSON.array([primary,alias])]
+        let selected = editor.edit(initial.updating("identity",.string("alias")),after:initial,data:verified)
+        #expect(selected.text("from") == "two@example.test")
+        #expect(editor.matchesSelection(send,state:selected,data:verified))
+        #expect(!editor.matchesSelection(send,state:selected,data:["identities":.array([primary])]))
+        #expect(!editor.matchesSelection(send,state:selected,data:["identities":.array([alias,alias])]))
+        #expect(!editor.matchesSelection(send,state:selected.updating("from",primary["from"]),data:verified))
+    }
+
+    @Test func googleAndFastmailDescriptionsAreLocalizedWithoutRawScopeNames() {
+        for key in ["Gmail · Manual access","Gmail · Local Agent","Previous cloud permission · unavailable",
+                    "Sign in to the primary Fastmail mailbox. Aliases share its inbox. Choose a verified sender when writing a message."] {
+            #expect(L10n.lookup(key,language:.simplifiedChinese) != key)
+        }
+        let old = MailConsent.gmailagent.summary(["mail.cloud"])
+        #expect(!old.contains("mail.cloud"))
+        #expect(MailConsent.gmail.title != MailConsent.gmailagent.title)
     }
 }

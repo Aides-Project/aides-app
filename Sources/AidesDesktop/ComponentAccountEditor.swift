@@ -12,6 +12,9 @@ extension ComponentJSON {
         if text("entry") == "repository", text("origin") == GitHubSignIn.origin {
             return text("method") == "oauth" ? "GitHub App" : L10n.text("GitHub access token")
         }
+        if let mail = MailConsent(rawValue:text("entry")), mail.matches(self) {
+            return mail.summary(strings("scopes"))
+        }
         let title = NotionConnection.matches(self) ? "Notion" : ComponentMailProfile.account(self)?.title ?? ComponentStorageProfile.account(self)?.title
         let purpose = GoogleDrivePurpose(rawValue:text("entry"))
         let service = (purpose?.title ?? title).map { [$0] } ?? [text("origin"), text("declaration")]
@@ -332,8 +335,13 @@ struct ComponentAccountEditor: View {
                         ProgressView(L10n.text("Checking account options…")).controlSize(.small)
                     }
                 } else if unavailable {
-                    Text(verbatim:choice?.text("origin") ?? entry.fieldID).desktopUIFont(.callout)
-                    signInUnavailable
+                    Text(verbatim:oauthMail?.title ?? choice?.text("origin") ?? entry.fieldID).desktopUIFont(.callout)
+                    if oauthMail != nil, profile != nil, oauthScopes.isEmpty {
+                        Text(L10n.text("This installation and the host have no compatible mail permissions. Check for updates and reload."))
+                            .desktopUIFont(.callout).foregroundStyle(DesktopWarning()).fixedSize(horizontal:false,vertical:true)
+                    } else {
+                        signInUnavailable
+                    }
                 } else if let mail {
                     ComponentMailForm(profile:mail,replacing:replacing,draft:$draft,secret:$secret,offered:offered)
                     expiration
@@ -524,10 +532,9 @@ struct ComponentAccountEditor: View {
                 .desktopUIFont(.callout)
             if let drive {
                 GoogleDriveConsent(purpose:drive,draft:$draft)
-            } else if oauthMail != nil {
-                MailAccountPermissions(profile:nil,scopes:oauthScopes,draft:$draft)
-            } else if entry.fieldID == GmailAgentPermissions.entry {
-                GmailAgentAccountPermissions(scopes:oauthScopes,draft:$draft)
+            } else if let oauthMail, let profile {
+                MailConsentForm(route:oauthMail,host:profile,scopes:oauthScopes,
+                                recovery:reauthorizeConnection != nil,draft:$draft)
             } else {
                 ForEach(oauthScopes,id:\.self) { scope in
                     Toggle(isOn:Binding(get:{ draft.scopes.contains(scope) },set:{ enabled in

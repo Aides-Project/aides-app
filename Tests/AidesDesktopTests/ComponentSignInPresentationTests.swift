@@ -65,10 +65,13 @@ struct ComponentSignInPresentationTests {
             "name":.string("Atlas"),"nameZh":.string("图册")])
         let mail = ComponentJSON.object(["id":.string("fastmail"),"origin":.string(MailOAuthProvider.fastmail.origin)])
         let mailProfile = mail.updating("declaration",mail["id"]).updating("verifiesIdentity",.bool(true))
+            .updating("callbackPath",.string("/oauth/fastmail"))
+            .updating("authorizationURL",.string("https://api.fastmail.com/oauth/authorize"))
             .updating("issuer",mail["origin"]).updating("scopes",.array([.string("mail.list"),.string("mail.body")]))
         let mailConnector = ComponentJSON.object(["connections":.array([mail]),"operations":.array([
-            .object(["connection":.string("fastmail"),"execution":.object(["adapter":.string("host"),
-                "profile":.object(["id":.string("fastmail")])])])])])
+            .object(["id":.string("inbox"),"connection":.string("fastmail"),"availability":.array([.string("view")]),
+                "execution":.object(["adapter":.string("host"),"capability":.string("service"),
+                "version":.number(1),"action":.string("read"),"profile":.object(["id":.string("fastmail")])])])])])
         let mailItem = item.updating("connectors",.object(["fastmail":mailConnector]))
         try await DesktopLocalization.$shared.withValue(local) {
             for dark in [false,true] {

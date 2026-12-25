@@ -215,3 +215,36 @@ enum MailConsent: String, CaseIterable {
         }
     }
 }
+
+extension MailConsent {
+    /// The human Gmail route cannot inherit a model, widget, automation
+    /// or script operation just because a connector reused a familiar ID.
+    func humanOperations(_ connector: ComponentJSON?, account: ComponentJSON) -> Set<String> {
+        guard self == .gmail, matches(account), matches(ComponentAccountDraft.declarations(connector)) else { return [] }
+        let grants = Set(account.strings("scopes"))
+        guard grants.isSubset(of:scopes) else { return [] }
+        return Set((connector?.items("operations") ?? []).compactMap { row in
+            guard row.strings("availability") == ["view"], let execution = row["execution"],
+                  execution.text("adapter") == "host", execution["version"]?.intValue == 1 else { return nil }
+            let id = row.fieldID
+            switch execution.text("capability") {
+            case "file":
+                guard grants.contains("mail.attachment"), row["connection"] == nil, row.strings("resources") == ["attachments"],
+                      (id == "filelist" && execution.text("action") == "list") ||
+                      (id == "fileinspect" && execution.text("action") == "read") else { return nil }
+            case "account":
+                guard id == "status", row.text("connection") == rawValue, execution.text("action") == "status" else { return nil }
+            case "service":
+                if MailWidgetCounter.isService(row,provider:rawValue,action:"read",caller:"view"),
+                   ["identities","reconcile"].contains(id) {
+                    guard grants.contains("mail.send") else { return nil }
+                } else {
+                    guard let permission = viewPermission(row), grants.contains(permission) else { return nil }
+                }
+                if ["send","reconcile"].contains(id), !grants.contains("mail.draft") { return nil }
+            default: return nil
+            }
+            return id
+        })
+    }
+}
