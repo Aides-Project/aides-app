@@ -27,6 +27,10 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
       - id: changes
         env:
           BASE: ${{ github.event.before || github.event.pull_request.base.sha }}
@@ -35,15 +39,10 @@ jobs:
           echo "changes=$result" >> "$GITHUB_OUTPUT"
       - name: Test CI routing and artifact validation
         run: python3 -I scripts/macos/test-studio.py
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
-        if: steps.changes.outputs.changes == 'code'
-        with:
-          node-version: '24'
-          package-manager-cache: false
       - name: Check release recovery and publishing on Linux with isolated fixtures
         if: steps.changes.outputs.changes == 'code'
         run: |
-          node --test scripts/macos/deliver/publish.test.mjs
+          node --test scripts/macos/deliver/{notes,publish}.test.mjs
           node --test --test-name-pattern='a delivery-only retry' scripts/macos/deliver/packaging.test.mjs
       - id: builder
         name: Request verified Studio build or hosted fallback

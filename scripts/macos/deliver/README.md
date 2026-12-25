@@ -12,22 +12,79 @@ them back again through the public latest URLs after promotion. Keep the
 four-file workflow artifact for retries. Only the DMG, appcast and checksum
 are public. Publishing the binaries needs no Apple credentials, R2 access or website deployment.
 
-### Website changelog after a GitHub release
+## Write the release notes once
 
-The site reads [bilingual notes](../../../distribution/notes.json) from the default
-branch. Uploading a DMG or editing the GitHub release description alone does
-not update the changelog. Prepare English and Simplified Chinese copy with
-the release. Once the release is public, verify the final tag, the commit
-it resolves to and the GitHub release's UTC `published_at`. Append one entry
-with these values to the notes file and remove its matching upcoming
-preview in the same follow-up commit. Keep the tag and
-historical entries intact. Never publish a draft date or substitute a build
-timestamp.
+Prepare English and Simplified Chinese together in the application repository
+before tagging. Use **one** source for each version.
 
-After the site reconciles, check both `/changelog/<version>` and
-`/zh/changelog/<version>`, the version history on both download pages
-and the original GitHub release link. Updating historical notes does not
-enable a different download or component installation channel.
+- For a release authorized for the GitHub channel, append one object to
+  [distribution/notes.json](../../../distribution/notes.json).
+- For production delivery, commit the same object as
+  `distribution/upcoming/<version>.json` and retain it there after release.
+  The public preview must be reviewed and live in both languages before signing.
+
+An example for an illustrative version follows.
+
+```json
+{
+  "version": "1.2.3",
+  "en": {
+    "added": [],
+    "improved": [],
+    "fixed": ["Keep the selected folder when reopening a project."],
+    "upgrade": ["Back up your workspace before updating."]
+  },
+  "zh": {
+    "added": [],
+    "improved": [],
+    "fixed": ["重新打开项目时保留已选文件夹。"],
+    "upgrade": ["更新前请备份工作区。"]
+  }
+}
+```
+
+Use unprefixed versions and matching plain-text bullets in the four arrays.
+Leave unused categories empty. Production previews require upgrade
+instructions. Include changes to compatibility, approvals and migration,
+and mention any signing or service restrictions that affect users. Keep
+existing historical records with their verified tag, commit and UTC date.
+Omit those fields from new copy. Do not maintain a separate Markdown file.
+
+Run these checks at the repository root. The second command previews the
+GitHub body for an existing version. Substitute the proposed tag and the
+configured channel (`github` or `production`) to review new copy.
+
+```sh
+node scripts/macos/deliver/notes.mjs
+node scripts/macos/deliver/notes.mjs 0.8.1 github
+node --test scripts/macos/deliver/notes.test.mjs scripts/macos/deliver/publish.test.mjs
+```
+
+CI checks both sources, including notes-only changes. Planning and delivery
+select copy from the tagged checkout. The publisher generates both languages
+on GitHub and adds its draft recovery marker. The first production transition
+also links to the two website pages. Subsequent production releases keep the
+original GitHub bridge intact. Writing copy never changes the permitted
+channel, version or build number.
+
+### Website reconciliation
+
+After either delivery succeeds, a separate job sends only the
+`macos-published` event to `Aides-Project/website`. Keep the optional
+`WEBSITE_DISPATCH_TOKEN` scoped to that repository in the protected
+`macos-release` environment. The notification job checks out no code and
+has no repository token permissions. If dispatch fails or is unconfigured,
+wait for the twice-hourly scan or run the website workflow manually.
+Do not repeat the release for a missed notification.
+
+The website checks public stable releases and resolves tags to commits.
+GitHub supplies the publication timestamp. The website also checks
+production releases against the verified download channel after transition.
+An unpublished note, draft or prerelease does not establish publication.
+No post-release edit is required. Verify both `/changelog/<version>` and
+`/zh/changelog/<version>`, the download history and the original GitHub
+link where applicable. A mismatch needs investigation before editing history.
+Keep old tags and signed assets intact.
 
 ## Production channel
 
@@ -40,11 +97,9 @@ key pair, and the download domain and bucket before tagging. Missing
 credentials or unavailable infrastructure stop the release. Keep 0.8.0
 available while those checks are pending.
 
-1. Prepare `distribution/upcoming/<version>.json` with `version`, `en` and `zh`.
-   Follow the section names in [release history](../../../distribution/notes.json).
-   Omit the tag, SHA and publication date until observed. Merge reviewed
-   copy into the application default branch and reconcile the website's
-   corresponding preview using its normal protected workflow.
+1. Prepare the [single production preview](#write-the-release-notes-once).
+   Merge reviewed copy into the application default branch and reconcile
+   the corresponding preview through the website's protected workflow.
 2. Run this read-only check from the repository root. The workflow checks
    both languages before signing and again before writing any release
    objects. Each URL must serve HTML directly with the matching language,
@@ -55,9 +110,8 @@ available while those checks are pending.
    ```
 
 3. After a successful first promotion, verify the GitHub transition release
-   and both public feeds. Verify the tags and UTC timestamp as above, move
-   the copy into release history and remove the upcoming entry together.
-   Check the English and Chinese pages again after reconciliation. The
+   and both public feeds. Retain the versioned source as the copy for the
+   verified history. Check both languages again after reconciliation. The
    production download channel and website history have separate controls.
 
 ### Protected delivery

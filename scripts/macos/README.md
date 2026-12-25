@@ -161,10 +161,11 @@ Only `0.8.1` and `v0.8.1` select `AIDES_RELEASE_CHANNEL=github`. Push one tag
 after the exact default-branch commit passes CI. The workflow checks the
 signed 0.8.0 (17) predecessor, assigns a build of at least 18 and uses
 the existing Sparkle key pair in `macos-release`. The app uses ad hoc signing.
-Publish the DMG, signed appcast and checksum with
-[English notes](deliver/0.8.1.md). Keep the release record in the workflow
-artifact for delivery retries. After publication, move the bilingual preview
-to [website history](deliver/README.md#website-changelog-after-a-github-release).
+Keep the release record in the workflow artifact for delivery retries.
+The original [0.8.1 English notes](deliver/0.8.1.md) are archival. For new
+releases, [write bilingual copy once](deliver/README.md#write-the-release-notes-once).
+The publisher generates the GitHub body and requests a
+[website rescan](deliver/README.md#website-reconciliation) after delivery.
 
 ## Future production releases
 
@@ -176,7 +177,7 @@ A local development image, including one with Sparkle linked for testing,
 does not qualify for publication.
 
 Only trusted tags from the default branch of `Aides-Project/aides-app` can
-run the production workflow. Protect release tags and both jobs with the
+run the production workflow. Protect release tags and release jobs with the
 `macos-release` environment. Keep default-branch builds and pull requests
 free of release credentials. Preserve the installed Sparkle key pair and
 the bundle identifier `org.typogalaxy.aides`.
@@ -201,8 +202,8 @@ the bundle identifier `org.typogalaxy.aides`.
 1. Set the compiled product version in
    [AidesVersion.swift](../../Sources/AidesCore/AidesVersion.swift).
    Prepare the [bilingual preview](deliver/README.md) and confirm both
-   public changelog pages before tagging. Append verified history only
-   after publication.
+   public changelog pages before tagging. Keep the same source for
+   automatic reconciliation after publication.
    Wait for **macOS CI** to pass on the exact commit.
 2. Push one stable tag, either `X.Y.Z` or `vX.Y.Z`. Both names identify
    the same version. The serialized workflow verifies the tag, both old

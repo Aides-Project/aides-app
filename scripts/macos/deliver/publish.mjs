@@ -1,7 +1,8 @@
-import { readFileSync, mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { bundle, metadata, feed, verifyPair, publicKey, compare, requireValid, repository, sha } from './artifacts.mjs'
 import { downloads } from './downloads.mjs'
+import { releaseBody } from './notes.mjs'
 import { github } from './bridge.mjs'
 import { checkPredecessor } from './plan.mjs'
 
@@ -33,7 +34,7 @@ function checkLegacy(legacy,input) {
 
 // The workflow verifies the tag and Developer ID, notarization, stapling, and
 // Sparkle signatures before this step. Keep the exact same inputs on retry.
-export async function deliver(input,{store,github,commit,save,key=publicKey}) {
+export async function deliver(input,{store,github,commit,save,key=publicKey,notesRoot}) {
   const {m,xml,record,sums,dmg}=input
   await github.validateTag(input.tag,commit)
   const legacy=await github.latest()
@@ -60,6 +61,7 @@ export async function deliver(input,{store,github,commit,save,key=publicKey}) {
         'The same bridge version has different bytes on GitHub and the current channel')
     } else checkAdvance(prior,legacy)
   }
+  const copy=releaseBody(input.tag,'production',notesRoot)
   await store.notes(m.releaseNotesURL)
   const paths = [[m.filename,dmg],['SHA256SUMS.txt',sums],['release.json',record]]
   for (const [name,bytes] of paths) {
@@ -69,7 +71,7 @@ export async function deliver(input,{store,github,commit,save,key=publicKey}) {
     await confirmWrite(store,path,bytes,before)
   }
 
-  const finishBridge=legacy.bridge ? undefined : await github.stage(input,commit)
+  const finishBridge=legacy.bridge ? undefined : await github.stage(input,commit,copy)
   await save(oldFeed,oldRecord)
   await github.validateTag(input.tag,commit)
   if (finishBridge) {
@@ -94,7 +96,7 @@ export async function deliver(input,{store,github,commit,save,key=publicKey}) {
     bridge:finishBridge?input.tag:legacy.tag,changed:Boolean(finishBridge||!complete)}
 }
 
-export async function deliverGitHub(input,{github,commit}) {
+export async function deliverGitHub(input,{github,commit,notesRoot}) {
   const {m,tag,xml}=input
   requireValid(m.version==='0.8.1' && m.build>17,'GitHub delivery is limited to 0.8.1 after build 17')
   await github.validateTag(tag,commit)
@@ -105,7 +107,7 @@ export async function deliverGitHub(input,{github,commit}) {
     return {...summary,changed:false}
   }
   checkPredecessor(m.version,old)
-  const notes=readFileSync(new URL('./0.8.1.md',import.meta.url),'utf8').trim()
+  const notes=releaseBody(tag,'github',notesRoot)
   const publish=await github.stage(input,commit,notes)
   await github.validateTag(tag,commit)
   const current=await github.latest(true)

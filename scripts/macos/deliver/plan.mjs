@@ -1,5 +1,6 @@
 import { appendFileSync } from 'node:fs'
 import { base, compare, feed, metadata, requireValid, verifyPair, version } from './artifacts.mjs'
+import { releaseBody } from './notes.mjs'
 import { github } from './bridge.mjs'
 import { checkNotes, read } from './downloads.mjs'
 
@@ -35,6 +36,7 @@ export async function nextBuild(tag,run,old,request=fetch,key) {
 
 if (import.meta.main) {
   const env=process.env
+  releaseBody(env.GITHUB_REF_NAME,env.AIDES_RELEASE_CHANNEL)
   const client=github(env.GH_TOKEN)
   await client.validateTag(env.GITHUB_REF_NAME,env.GITHUB_SHA)
   const githubOnly=env.AIDES_RELEASE_CHANNEL==='github'

@@ -186,12 +186,22 @@ jobs:
           path: ${{ runner.temp }}/aides-macos-recovery/
           if-no-files-found: ignore
           retention-days: 30
-      - name: Request an independent website rescan when authorized
-        if: env.AIDES_RELEASE_CHANNEL == 'production'
+
+  notify-website:
+    needs: deliver
+    if: needs.deliver.result == 'success' && github.repository_id == '1467282281'
+    permissions: {}
+    environment: macos-release
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    continue-on-error: true
+    steps:
+      - name: Request an independent website rescan
         env:
           GH_TOKEN: ${{ secrets.WEBSITE_DISPATCH_TOKEN }}
         run: |
-          if [[ -n "$GH_TOKEN" ]]; then
-            gh api repos/Aides-Project/website/dispatches -X POST -f event_type=macos-published ||
-              echo "::warning::Website sync notification failed. Retry the website job."
+          if [[ -z "$GH_TOKEN" ]]; then
+            echo "::notice::Website dispatch is not configured. The scheduled scan will reconcile the release."
+          elif ! gh api repos/Aides-Project/website/dispatches -X POST -f event_type=macos-published; then
+            echo "::warning::Website notification failed. Run the website rescan or wait for its scheduled scan."
           fi
