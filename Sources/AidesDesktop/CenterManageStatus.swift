@@ -1,0 +1,101 @@
+import AidesCore
+import Foundation
+
+/// Only the Area projection knows effective grants. Neither a dataset owner nor
+/// an online catalog entry establishes access to an installation.
+@MainActor
+enum CenterAreaStatus: Equatable {
+    case unknown, notAdded, paused, unconfigured, account, resource, pending, review, available, unavailable, disabled
+
+    var label: String {
+        switch self {
+        case .unknown: L10n.text("Unknown")
+        case .notAdded: ccText("Not added", "未加入")
+        case .paused: ccText("Area paused", "领域已暂停")
+        case .unconfigured: ccText("Added · Set up required", "已加入 · 尚未配置")
+        case .account: ccText("Check account access", "需检查账户授权")
+        case .resource: ccText("Check resource access", "需检查资源授权")
+        case .pending: ccText("Awaiting approval", "待审批")
+        case .review: L10n.text("Review required")
+        case .available: ccText("Available", "可使用")
+        case .unavailable: L10n.text("Unavailable")
+        case .disabled: ccText("Disabled", "已停用")
+        }
+    }
+
+    static func pending(_ client: ComponentClient) async throws -> [ComponentJSON] {
+        guard let area = client.area, client.catalog?.flag("activity") == true else { return [] }
+        let response = try await client.request("activity", ["area": .string(area.uuidString)])
+        guard let items = response["items"]?.arrayValue else { throw ServerError.invalidResponse }
+        // Never retain the operation payload or approval text in the center.
+        return items.map { row in
+            .object((row.objectValue ?? [:]).filter { ["area","binding","version","status","expires"].contains($0.key) })
+        }
+    }
+
+    static func current(_ package: ComponentJSON, in client: ComponentClient) -> ComponentJSON? {
+        let rows = client.installations.filter { $0.fieldID == package.fieldID }
+        guard rows.count == 1, let row = rows.first, UUID(uuidString: row.fieldID) != nil,
+              row["generation"] == package["generation"], row["digest"] == package["digest"],
+              row["manifest"]?["id"] == package["manifest"]?["id"],
+              row["manifest"]?["version"] == package["manifest"]?["version"] else { return nil }
+        return row
+    }
+
+    static func resolve(_ package: ComponentJSON, client: ComponentClient,
+                        pending: [ComponentJSON] = []) -> Self {
+        guard let row = current(package, in: client), client.area != nil, client.project == nil,
+              client.supportsMembership, row["memberAreas"]?.arrayValue != nil else { return .unknown }
+        guard client.isMember(row) else { return .notAdded }
+        guard let enabled = client.catalog?["areaEnabled"]?.boolValue else { return .unknown }
+        guard enabled else { return .paused }
+        guard row.canJoinArea else { return .unavailable }
+        guard client.catalog?["bindings"]?.arrayValue != nil else { return .unknown }
+        let grants = client.bindings.filter { $0.text("installation") == row.fieldID }
+        guard !grants.isEmpty else { return .unconfigured }
+        let statuses = grants.map { bindingStatus($0, package: row, client: client, pending: pending) }
+        // A working connector is no evidence that a dependent view is ready.
+        for state in [Self.pending, .account, .resource, .review, .unknown, .unavailable, .available] {
+            if statuses.contains(state) { return state }
+        }
+        return .disabled
+    }
+
+    static func bindingStatus(_ row: ComponentJSON, package: ComponentJSON, client: ComponentClient,
+                              pending: [ComponentJSON]) -> Self {
+        if client.accountIssue(for: row) != nil { return .account }
+        if row["configuredEnabled"] == .bool(false) { return .disabled }
+        if let id = row["connection"]?.stringValue {
+            guard client.connections.contains(where: {
+                $0.fieldID == id && $0["installation"] == row["installation"] && $0["entry"] == row["entry"]
+            }), client.accountStatus(id) == .active else { return .account }
+        }
+        let sources = datasets(row)
+        if !sources.isEmpty && !sources.isSubset(of: Set(client.datasets.filter { !$0.flag("quarantined") }.map(\.fieldID))) {
+            return .resource
+        }
+        if row.text("kind") == "connector" {
+            let selected = Set(row.strings("operations"))
+            let operations = package["connectors"]?[row.text("entry")]?.items("operations") ?? []
+            if row["connection"]?.stringValue == nil &&
+               operations.contains(where: { selected.contains($0.fieldID) && !$0.text("connection").isEmpty }) {
+                return .account
+            }
+            if let allowed = row["availableOperations"]?.arrayValue,
+               !selected.isSubset(of: Set(allowed.compactMap(\.stringValue))) { return .review }
+        }
+        guard row.flag("enabled") else { return .unavailable }
+        guard row["version"]?.intValue != nil, UUID(uuidString: row.fieldID) != nil else { return .unknown }
+        if ["view","widget"].contains(row.text("kind")) && client.pagePresentation(row).needsReview { return .review }
+        if pending.contains(where: {
+            $0.text("status") == "waiting" && $0["area"] == row["area"] && $0["binding"] == row["id"] &&
+            $0["version"] == row["version"] && Double($0["expires"]?.intValue ?? Int.max) > Date.now.timeIntervalSince1970
+        }) { return .pending }
+        return .available
+    }
+
+    static func datasets(_ grant: ComponentJSON) -> Set<String> {
+        let slots = grant["slots"]?.objectValue ?? [:]
+        return Set((Array(slots.values) + [grant]).compactMap { $0["dataset"]?.stringValue })
+    }
+}

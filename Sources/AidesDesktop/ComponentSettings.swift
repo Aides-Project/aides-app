@@ -7,13 +7,16 @@ struct ComponentSettings: View {
     @ViewState private var client: ComponentClient
     @ViewState private var selected = ""
     private let setup: ComponentSetupTarget?
+    private let accountsFor: ComponentJSON?
     private let open: ((WorkspacePage) -> Void)?
     @ViewState private var error: String?
     @ViewState private var confirmation: ComponentConfirmation?
 
     init(workspace: Workspace, areaID: UUID? = nil, projectID: UUID? = nil, installationID: String? = nil,
-         setup: ComponentSetupTarget? = nil, client: ComponentClient? = nil, open: ((WorkspacePage) -> Void)? = nil) {
+         setup: ComponentSetupTarget? = nil, accountsFor: ComponentJSON? = nil,
+         client: ComponentClient? = nil, open: ((WorkspacePage) -> Void)? = nil) {
         self.setup = setup
+        self.accountsFor = accountsFor
         self.open = open
         self.workspace = workspace
         _selected = ViewState(initialValue: installationID ?? "")
@@ -26,7 +29,14 @@ struct ComponentSettings: View {
                 Text(warning).foregroundStyle(DesktopWarning()).textSelection(.enabled)
             }
             if let revision = client.revision {
-                if client.area == nil {
+                if let accountsFor {
+                    if CenterAreaStatus.current(accountsFor, in: client) != nil {
+                        ComponentAccountSections(workspace: workspace, client: client, revision: revision,
+                                                 confirmation: $confirmation, error: $error, installationID: accountsFor.fieldID)
+                    } else {
+                        Text(L10n.text("This installation changed. Reopen the component to continue."))
+                    }
+                } else if client.area == nil {
                     ComponentSources(workspace: workspace, client: client, revision: revision, confirmation: $confirmation, error: $error)
                 } else if let setup, let open {
                     if setup.valid(in: workspace), let item = client.installations.first(where: setup.matches) {
@@ -58,6 +68,7 @@ struct ComponentSettings: View {
             }
         }
         .formStyle(.grouped)
+        .componentArtwork(client: client)
         .disabled(client.busy)
         .task(id: workspace.state.revision) {
             guard workspace.isConnected, workspace.connectionError == nil else { client.invalidate(); return }
@@ -105,7 +116,7 @@ struct ComponentSettings: View {
                 Picker(L10n.text("Components"), selection: $selected) {
                     Text(L10n.text("All added components")).tag("")
                     ForEach(members, id: \.fieldID) { item in
-                        Label(item.packageLabel, systemImage: item.componentSymbol).tag(item.fieldID)
+                        ComponentLabel(item: item).tag(item.fieldID)
                     }
                 }.desktopSelectionControl()
             }
@@ -168,7 +179,6 @@ struct ComponentSources: View {
     @Environment(\.reviewOfficialComponent) private var reviewOfficialComponent
     @Environment(\.componentSetupNavigation) private var setupNavigation
     @ViewState private var setup: ComponentSetupTarget?
-    @ViewState private var disconnectedMail: MailDisconnectReceipt?
     @ViewState private var notices: [ComponentJSON] = []
     @Environment(DesktopUpdates.self) private var updates: DesktopUpdates?
 
@@ -287,6 +297,21 @@ struct ComponentSources: View {
                 ComponentSectionHeader(item: item, title: item.componentName)
             }
         }
+        ComponentAccountSections(workspace: workspace, client: client, revision: revision,
+                                 confirmation: $confirmation, error: $error)
+    }
+}
+
+struct ComponentAccountSections: View {
+    let workspace: Workspace
+    let client: ComponentClient
+    let revision: Int
+    @Binding var confirmation: ComponentConfirmation?
+    @Binding var error: String?
+    var installationID: String?
+    @ViewState private var disconnectedMail: MailDisconnectReceipt?
+
+    var body: some View {
         if let receipt = disconnectedMail {
             Section {
                 Text(verbatim:receipt.label)
@@ -299,9 +324,9 @@ struct ComponentSources: View {
                 Button(L10n.text("Done")) { disconnectedMail = nil }
             }
         }
-        if !client.connections.isEmpty {
+        if client.connections.contains(where: { installationID == nil || $0.text("installation") == installationID }) {
             ComponentManagedAccounts(workspace: workspace, client: client, revision: revision,
-                                     confirmation: $confirmation, receipt: $disconnectedMail, error: $error)
+                                     confirmation: $confirmation, receipt: $disconnectedMail, error: $error, installationID: installationID)
                 .id(client.epoch)
         }
     }

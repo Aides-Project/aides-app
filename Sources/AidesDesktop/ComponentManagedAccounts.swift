@@ -8,6 +8,7 @@ struct ComponentManagedAccounts: View {
     @Binding var confirmation: ComponentConfirmation?
     @Binding var receipt: MailDisconnectReceipt?
     @Binding var error: String?
+    var installationID: String?
 
     enum Access: Equatable {
         case loading, legacy, workspace(UUID), unavailable
@@ -49,7 +50,7 @@ struct ComponentManagedAccounts: View {
                         Button(L10n.text("Manage accounts…")) { navigation?.open(workspaceID, nil) }
                             .disabled(navigation == nil)
                     }
-                    ForEach(client.connections, id: \.fieldID) { account in
+                    ForEach(client.connections.filter { installationID == nil || $0.text("installation") == installationID }, id: \.fieldID) { account in
                         ManagedAccountRow(workspace: workspace, client: client, account: account, revision: revision,
                                           access: access, directoryVersion: directoryVersion) { requestDisconnect(account) }
                     }
@@ -133,7 +134,7 @@ struct ManagedAccountRow: View {
         DisclosureGroup(isExpanded: $expanded) {
             VStack(alignment: .leading, spacing: 8) {
                 if let installation {
-                    Label(installation.packageLabel, systemImage: installation.componentSymbol).desktopUIFont(.callout)
+                    ComponentLabel(item: installation).desktopUIFont(.callout)
                 }
                 Text(verbatim: account.accountDetail).desktopUIFont(.callout).foregroundStyle(.secondary)
                 if let review {
