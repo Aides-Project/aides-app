@@ -122,7 +122,10 @@ struct MailConsentTests {
                                .init(name:"include_granted_scopes",value:"false"),.init(name:"access_type",value:"offline")]
         let url = try #require(endpoint.url)
         #expect(route.verifies(url,profile:host,fields:fields))
-        #expect(!route.verifies(url,profile:host,fields:fields.updating("scopes",list(selected + ["mail.draft"]))))
+        // Fastmail uses the same JMAP grant for reading and draft storage.
+        // Adding submission changes the provider request on all four routes.
+        let broader = fields.updating("scopes",list(selected + ["mail.draft","mail.send"]))
+        #expect(!route.verifies(url,profile:host,fields:broader))
         endpoint.queryItems?.append(.init(name:"scope",value:approved))
         let duplicate = try #require(endpoint.url)
         #expect(!route.verifies(duplicate,profile:host,fields:fields))
