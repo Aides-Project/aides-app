@@ -59,6 +59,9 @@ enum AppleSourceAvailability {
               !local || actions.allSatisfy({ ApplePrivacy.permits(profile: profile, operation: $0) })
         else { return .unavailable }
         if service.access == .denied || service.access == .restricted { return .unauthorized }
+        if profile == WeatherSession.profile, service.access != .unknown && service.access != .authorized {
+            return .unavailable
+        }
         if !Set(actions).isSubset(of: service.operations) { return .unsupported }
         return nil
     }
@@ -77,6 +80,12 @@ enum AppleSourceAvailability {
         case .revoked, .conflict: L10n.text("The selection expired or changed. Review the resource and choose again.")
         default: L10n.text("Selection failed. Check access on the chosen Mac and try again.")
         }
+    }
+
+    static func message(_ issue: AppleFailure, profile: String, selecting: Bool) -> String {
+        if profile == "apple.music", let text = AppleMusicSetup.message(issue, selecting: selecting) { return text }
+        if profile == WeatherSession.profile, let text = WeatherSetup.message(issue) { return text }
+        return message(issue)
     }
 
     static func status(_ access: AppleAccess) -> String {
@@ -144,6 +153,13 @@ struct AppleSourcePicker: View {
         Section {
             Label(AppleSourceCopy.title(profile), systemImage: "desktopcomputer")
                 .accessibilityLabel(L10n.text("System service") + " · " + AppleSourceCopy.title(profile))
+            if profile == "apple.music" {
+                Text(verbatim: AppleMusicSetup.requirements)
+                    .desktopUIFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            } else if profile == WeatherSession.profile {
+                Text(verbatim: WeatherSetup.requirements)
+                    .desktopUIFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             if let source = draft.value["apple"] {
                 let target = UUID(uuidString: source.text("device"))
                 let name = workspace.state.devices.contains(where: { $0.id == target }) ?
@@ -251,7 +267,7 @@ struct AppleSourcePicker: View {
                 Text(verbatim: blocked.joined(separator: " · ")).desktopUIFont(.caption)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if local && problem == .unauthorized && service?.access != .restricted {
+            if local && problem == .unauthorized && service?.access != .restricted && profile != WeatherSession.profile {
                 Button(L10n.text("Open System Settings…")) {
                     if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.systempreferences") {
                         NSWorkspace.shared.openApplication(at: url, configuration: .init())
@@ -259,7 +275,8 @@ struct AppleSourcePicker: View {
                 }
             }
         } else if let service, let status {
-            Text(verbatim: [status.capabilities.os, service.version, AppleSourceAvailability.status(service.access)]
+            let access = profile == WeatherSession.profile ? WeatherSetup.candidate : AppleSourceAvailability.status(service.access)
+            Text(verbatim: [status.capabilities.os, service.version, access]
                 .compactMap { $0 }.joined(separator: " · ")).desktopUIFont(.callout).foregroundStyle(.secondary)
         }
     }
@@ -267,7 +284,7 @@ struct AppleSourcePicker: View {
     private func issueText(_ problem: AppleFailure) -> String {
         if problem == .revoked { return L10n.text("Device no longer paired") }
         if service?.access == .restricted { return AppleSourceAvailability.status(.restricted) }
-        return AppleSourceAvailability.message(problem)
+        return AppleSourceAvailability.message(problem, profile: profile, selecting: false)
     }
 
     private func discover() async {
@@ -329,7 +346,7 @@ struct AppleSourcePicker: View {
             guard pending == request else { return }
             cancelPending()
             switch error {
-            case let issue as AppleFailure: failure = AppleSourceAvailability.message(issue)
+            case let issue as AppleFailure: failure = AppleSourceAvailability.message(issue, profile: profile, selecting: true)
             case ServerError.response(409, _): failure = AppleSourceAvailability.message(.conflict)
             case ServerError.response(429, _): failure = AppleSourceAvailability.message(.busy)
             case is URLError, is CancellationError: failure = ResourceNotice.message(error)

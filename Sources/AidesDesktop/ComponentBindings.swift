@@ -429,7 +429,10 @@ private struct ComponentBindingEditor: View {
                         }
                     }
                 }
-                if kind == "connector", let connector { access(connector) }
+                if kind == "connector", let connector {
+                    if WeatherSetup.usesOpenMeteo(connector) { OpenMeteoTerms() }
+                    access(connector)
+                }
                 if let profile = appleProfile, let connector {
                     AppleSourcePicker(workspace: workspace, client: client, revision: revision,
                                       installation: item, connector: connector, profile: profile, draft: $draft)

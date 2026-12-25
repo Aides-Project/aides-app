@@ -67,6 +67,9 @@ struct WeatherSession: Equatable {
             "readOnly": .bool(true), "requestID": .string(UUID().uuidString)
         ])
         try check()
+        if let issue = AppleFailure(rawValue: result.text("appleFailure")), let message = WeatherSetup.message(issue) {
+            throw ServerError.response(status: 400, message: message)
+        }
         if let message = result.appleGatewayNotice {
             throw ServerError.response(status: 400, message: message)
         }

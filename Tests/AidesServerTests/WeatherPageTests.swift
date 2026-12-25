@@ -86,7 +86,7 @@ struct WeatherPageTests {
                 capabilities:capabilities, ticket:ticket?.ticket, lease:ticket?.lease, result:result),
                 from:target.id, in:service.store)
         }
-        let profile = AppleServiceStatus(profile:"apple.weather", access:.authorized, operations:["forecast"])
+        let profile = AppleServiceStatus(profile:"apple.weather", access:.unknown, operations:["forecast"])
         let capabilities = AppleCapabilities(os:"fixture", version:"0.8.1", session:.interactive, services:[profile])
         _ = try await bridge(.register, capabilities:capabilities)
         for page in pages.prefix(2) {
