@@ -55,6 +55,16 @@ import Testing
             }
             #expect(selection.isSubset(of: Set(scenes.map(\.name))))
             for scene in scenes where selection.isEmpty || selection.contains(scene.name) {
+                // AppKit layout passes can run outside the Swift Testing task.
+                // Keep their fallback language process-local and never write a
+                // persistent preference. Run evidence in its own test process.
+                let defaults = UserDefaults.standard
+                let domain = UserDefaults.argumentDomain
+                let original = defaults.volatileDomain(forName: domain)
+                var options = original
+                options["aides.language"] = scene.language.rawValue
+                defaults.setVolatileDomain(options, forName: domain)
+                defer { defaults.setVolatileDomain(original, forName: domain) }
                 local.language = scene.language
                 let host = try CenterEvidenceHost(snapshot: registry, feed: feed, mode: scene.mode)
                 let client = host.client()
