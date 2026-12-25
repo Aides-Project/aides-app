@@ -67,12 +67,13 @@ struct OneDrive: Sendable {
     init(_ session: ServiceSession) throws {
         let request = session.request, account = try session.principal()
         let identity = account.subject.components(separatedBy:":")
-        guard account.declaration == "onedrive", account.method == "oauth", account.origin == OutlookOAuth.origin,
+        guard account.entry == "onedrive", account.declaration == account.entry,
+              request.binding.entry == account.entry, account.method == "oauth", account.origin == OutlookOAuth.origin,
               request.profile == "onedrive", request.operation["connection"] == .string("onedrive"),
               identity.count == 2, UUID(uuidString:identity[0])?.uuidString.lowercased() == identity[0],
               identity[1].wholeMatch(of:/[A-Za-z0-9-]{1,128}/) != nil,
               request.caller != "agent" || account.scopes.contains("drive.agent"),
-              let selector = request.selector,
+              let selector = request.selector, request.settings["resources"]?.strings.contains(selector) == true,
               request.input["resource"] == .string(selector) ||
                 request.input["resource"] == nil && ["read","refresh"].contains(request.action)
         else { throw ComponentAdapterError.denied }
