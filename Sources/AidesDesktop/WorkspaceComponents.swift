@@ -145,6 +145,7 @@ struct WorkspaceComponents: View {
                 navigation?.open(area, .dashboard)
             }.environment(model.media)
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("workspace-component-manager")
     }
 

@@ -112,7 +112,19 @@ struct CenterSidebar: View {
                     .fixedSize()
             }
         }
+        .accessibilityIdentifier("center-nav-" + navigationKey(page))
         .id(page)
+    }
+
+    private func navigationKey(_ page: CenterPage) -> String {
+        switch page {
+        case .category(let name): name
+        case .discover: "discover"
+        case .all: "all"
+        case .installed: "installed"
+        case .updates: "updates"
+        case .search, .topic, .sources: "other"
+        }
     }
 
     private var host: some View {
