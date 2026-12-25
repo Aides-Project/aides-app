@@ -46,6 +46,7 @@ struct ComponentStorageForm: View {
     @Binding var draft: ComponentAccountDraft
     @Binding var secret: String
     var verifiesIdentity = false
+    var reservedEndpoint = false
 
     var body: some View {
         Section {
@@ -59,7 +60,14 @@ struct ComponentStorageForm: View {
                 if profile == .onedrive { microsoft } else { webDAV }
             }
             if profile == .webdav {
+                Text(L10n.text("Use a revocable app password restricted to this folder. Test the connection to verify access to the root."))
+                    .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                 SecureField("",text:$secret).desktopInput(label:L10n.text("App-specific password"))
+                    .disabled(reservedEndpoint || (replacing == nil && !profile.accepts(draft)))
+                if !secret.isEmpty && !ManualConnectionPolicy.validSecret(secret, declaration:"webdav", subject:draft.subject.trimmed) {
+                    Text(L10n.text("Check the password length and remove any surrounding spaces or line breaks."))
+                        .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
+                }
             }
         }
         Section {
@@ -107,7 +115,10 @@ struct ComponentStorageForm: View {
         Toggle(L10n.text("Allow this private network endpoint"),isOn:$draft.privateNetwork)
             .toggleStyle(.switch).disabled(draft.endpoint.trimmed.isEmpty).onChange(of:draft.privateNetwork) { secret = "" }
         if !draft.endpoint.trimmed.isEmpty {
-            if ComponentStorageProfile.validDAVRoot(draft.endpoint.trimmed,privateNetwork:draft.privateNetwork) {
+            if reservedEndpoint {
+                Text(L10n.text("This service requires its own sign-in. Enter a WebDAV folder address instead."))
+                    .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
+            } else if ComponentStorageProfile.validDAVRoot(draft.endpoint.trimmed,privateNetwork:draft.privateNetwork) {
                 Text(verbatim:draft.endpoint.trimmed).desktopUIFont(.callout).textSelection(.enabled)
                     .fixedSize(horizontal:false,vertical:true)
             } else {

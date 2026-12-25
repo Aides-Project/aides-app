@@ -30,7 +30,7 @@ enum NotionConnection {
     }
 
     static func validToken(_ value: String) -> Bool {
-        (1...32768).contains(value.utf8.count) && value.utf8.allSatisfy { (33...126).contains($0) }
+        ManualConnectionPolicy.validSecret(value, declaration:declaration, subject:"")
     }
 
     static func label(_ scope: String) -> String {
@@ -57,8 +57,13 @@ struct ComponentNotionAccount: View {
                 Text(L10n.text("Use the same account and keep or reduce its scopes. Review bindings in every Area before using them again."))
                     .desktopUIFont(.callout)
             } else {
-                Text(L10n.text("Use a dedicated internal connection. In Notion, share only the page or database you need with it."))
-                    .desktopUIFont(.callout)
+                Text(L10n.text("Ask a workspace owner to create an internal connection with Read content. Aides rejects personal tokens."))
+                    .desktopUIFont(.callout).fixedSize(horizontal:false,vertical:true)
+                if let url = URL(string:"https://app.notion.com/developers/connections") {
+                    Link(L10n.text("Manage Notion connections"), destination:url).desktopLink()
+                }
+                Text(L10n.text("In Content access, share only the page or database you need. Notion also shares its child pages. Each Area still needs a separate selection."))
+                    .desktopUIFont(.callout).fixedSize(horizontal:false,vertical:true)
                 TextField("", text: $draft.name).desktopInput(label: L10n.text("Account name"))
                 TextField("", text: $draft.subject)
                     .desktopInput(label: L10n.text("Notion workspace ID"))
@@ -82,7 +87,7 @@ struct ComponentNotionAccount: View {
                     draft.scopeText = NotionConnection.permissions.filter(selected.contains).joined(separator: ", ")
                 })).toggleStyle(.switch).disabled(scope == NotionConnection.required).help(scope)
             }
-            Text(L10n.text("Select one page or data source and its operations separately in each Area."))
+            Text(L10n.text("Enable Insert content in Notion to create items, or Update content to edit them. Aides cannot expand the connection’s permissions."))
                 .desktopUIFont(.caption).foregroundStyle(.secondary)
         } header: {
             DesktopSectionHeader(L10n.text("Account permissions"))

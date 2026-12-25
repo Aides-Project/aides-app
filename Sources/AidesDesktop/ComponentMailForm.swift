@@ -34,9 +34,14 @@ struct ComponentMailForm: View {
     @Binding var draft: ComponentAccountDraft
     @Binding var secret: String
     let offered: [String]
+    var reservedEndpoint = false
 
     private var endpoint: String? {
         profile.endpoint(draft.mailServer, privateNetwork:draft.privateNetwork)
+    }
+
+    private var passwordReady: Bool {
+        !reservedEndpoint && (replacing != nil || (endpoint != nil && profile.acceptsLogin(draft.subject.trimmed)))
     }
 
     var body: some View {
@@ -55,25 +60,42 @@ struct ComponentMailForm: View {
                     Text(L10n.text("Check the login and choose the matching mail provider."))
                         .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
                 }
-                if !profile.preset { customServer }
+                if !profile.preset {
+                    customServer
+                    Text(L10n.text("For Gmail, Outlook, Fastmail or iCloud, use the dedicated connection. Enter only the server and encrypted port supplied by another provider."))
+                        .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                }
+                if !profile.sending {
+                    Text(L10n.text("For replies and forwards, use the same full email address for IMAP and SMTP. A username alone works for receiving only."))
+                        .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                }
             }
             if let endpoint {
                 Text(verbatim:endpoint).desktopUIFont(.callout).textSelection(.enabled)
             }
             if profile.preset {
-                Text(L10n.text("Enable two-factor authentication for your Apple Account and create a separate app-specific password for this connection."))
-                    .desktopUIFont(.callout)
+                Text(L10n.text("With two-factor authentication on, open Sign-In & Security in your Apple Account. Generate a different app-specific password for each connection. Never enter your Apple Account password here."))
+                    .desktopUIFont(.callout).fixedSize(horizontal:false,vertical:true)
                 profile.managePassword
             } else {
                 Text(L10n.text("Use two-factor authentication and a separate app-specific password for each connection."))
                     .desktopUIFont(.callout)
             }
+            if reservedEndpoint {
+                Text(L10n.text("This service requires its own sign-in. Choose its dedicated connection."))
+                    .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
+            }
             SecureField("",text:$secret).desktopInput(label:L10n.text("App-specific password"))
+                .disabled(!passwordReady)
+            if !secret.isEmpty && !ManualConnectionPolicy.validSecret(secret, declaration:profile.rawValue, subject:draft.subject.trimmed) {
+                Text(L10n.text("Check the password length and remove any surrounding spaces or line breaks."))
+                    .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
+            }
         }
         Section {
             Text(profile.sending ?
                  L10n.text("Allow both staging and sending. Review the draft before each send.") :
-                 L10n.text("To send a reply, open a separate SMTP account and enter the recipients and text you approve. Attach files again."))
+                 L10n.text("Start with message headers. To send, add a separate SMTP connection in the same Area and review the message and attachments."))
                 .desktopUIFont(.callout)
             MailAccountPermissions(profile:profile, scopes:profile.permissions.filter {
                 if let replacing { return replacing.strings("scopes").contains($0) }
@@ -82,6 +104,9 @@ struct ComponentMailForm: View {
             if profile.sending && !draft.scopes.contains("mail.send") {
                 Text(L10n.text("An SMTP connection requires permission to send."))
                     .desktopUIFont(.caption).foregroundStyle(.secondary)
+            } else if profile.sending && !draft.scopes.contains("mail.draft") {
+                Text(L10n.text("You can check sending identities and receipts. Enable draft staging to submit a message."))
+                    .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             }
         } header: {
             DesktopSectionHeader(L10n.text("Account permissions"))
@@ -109,10 +134,10 @@ struct ComponentMailForm: View {
             } else { Text(verbatim:"TLS") }
         }
         if !draft.mailServer.host.isEmpty && endpoint == nil {
-            Text(L10n.text("Check the server name, provider and port (1–65535)."))
+            Text(L10n.text("Check the provider, server, encrypted port and private network setting."))
                 .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
         }
         Toggle(L10n.text("Allow this private network endpoint"),isOn:$draft.privateNetwork)
-            .toggleStyle(.switch).disabled(endpoint == nil).onChange(of:draft.privateNetwork) { secret = "" }
+            .toggleStyle(.switch).disabled(draft.mailServer.host.trimmed.isEmpty).onChange(of:draft.privateNetwork) { secret = "" }
     }
 }

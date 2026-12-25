@@ -1,0 +1,16 @@
+{
+  "Ask a workspace owner to create an internal connection with Read content. Aides rejects personal tokens.": "请让工作区所有者创建内部连接，先授予读取内容权限。Aides 不接受个人令牌。",
+  "Manage Notion connections": "管理 Notion 连接",
+  "In Content access, share only the page or database you need. Notion also shares its child pages. Each Area still needs a separate selection.": "在「内容访问」中仅共享所需的页面或数据库。Notion 会一并共享子页面。每个领域仍需单独选择资源。",
+  "Enable Insert content in Notion to create items, or Update content to edit them. Aides cannot expand the connection’s permissions.": "创建内容需在 Notion 中开启插入权限，编辑需开启更新权限。Aides 无法扩大连接权限。",
+  "For Gmail, Outlook, Fastmail or iCloud, use the dedicated connection. Enter only the server and encrypted port supplied by another provider.": "Gmail、Outlook、Fastmail 和 iCloud 请使用专用连接。此处仅填写其他服务商提供的服务器和加密端口。",
+  "For replies and forwards, use the same full email address for IMAP and SMTP. A username alone works for receiving only.": "若要回复或转发邮件，请为 IMAP 和 SMTP 填写同一完整邮箱地址。仅填写用户名时只能收信。",
+  "With two-factor authentication on, open Sign-In & Security in your Apple Account. Generate a different app-specific password for each connection. Never enter your Apple Account password here.": "启用双重认证后，打开 Apple 账户的「登录与安全」，为每个连接单独生成 App 专用密码。请勿在此输入 Apple 账户密码。",
+  "Check the password length and remove any surrounding spaces or line breaks.": "请检查密码长度，去除首尾空格和换行符。",
+  "Start with message headers. To send, add a separate SMTP connection in the same Area and review the message and attachments.": "建议先授权查看邮件头。若要发信，请在同一领域中另加 SMTP 连接，并核对邮件和附件。",
+  "You can check sending identities and receipts. Enable draft staging to submit a message.": "当前可查看发件身份和回执。若要提交邮件，请开启暂存草稿权限。",
+  "Check the provider, server, encrypted port and private network setting.": "请检查服务商、服务器、加密端口和私有网络设置。",
+  "Use a revocable app password restricted to this folder. Test the connection to verify access to the root.": "请使用仅限此文件夹且可撤销的应用密码。测试连接可验证根目录的访问权限。",
+  "This service requires its own sign-in. Choose its dedicated connection.": "此服务需单独登录。请使用专用连接。",
+  "This service requires its own sign-in. Enter a WebDAV folder address instead.": "此服务需单独登录。请在此输入 WebDAV 文件夹地址。"
+}
