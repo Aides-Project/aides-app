@@ -55,7 +55,7 @@ extension OutlookMail {
             guard meta["isDraft"] == .bool(false), meta["parentFolderId"] == .string(receipt.sent)
             else { return receipt.result }
             let sent = try await message(receipt.email,fields:Self.draftFields + ",sentDateTime,internetMessageId",
-                                         pinned:.string(version(meta)))
+                                         pinned:.string(version(meta)),textBody:true)
             guard let timestamp = sent["sentDateTime"]?.stringValue, let date = ISO8601DateFormatter().date(from:timestamp),
                   date.timeIntervalSince1970 > 0, date <= Date.now.addingTimeInterval(300),
                   sent["internetMessageId"]?.stringValue?.isEmpty == false,

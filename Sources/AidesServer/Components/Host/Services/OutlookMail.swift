@@ -62,24 +62,28 @@ struct OutlookMail: Sendable {
         return Data(HMAC<SHA256>.authenticationCode(for:data,using:key)).base64EncodedString()
     }
 
-    func get(_ path: [String], _ fields: String, limit: Int = 2 << 20) async throws -> CJ {
+    func get(_ path: [String], _ fields: String, limit: Int = 2 << 20, textBody: Bool = false) async throws -> CJ {
+        // Graph defaults to HTML. Draft and sent-item verification compares
+        // the approved plain text, while original messages keep their format.
+        var headers = Self.prefer
+        if textBody { headers["Prefer"]?.append(#", outlook.body-content-type="text""#) }
         let response = try await session.send(.get,path:["me"] + path,query:[.init(name:"$select",value:fields)],
-                                              headers:Self.prefer,limit:limit)
+                                              headers:headers,limit:limit)
         if response.status == 404 { throw ComponentAdapterError.conflict }
         return try OutlookOAuth.json(response)
     }
 
-    func message(_ id: String, fields: String = revision, pinned: CJ? = nil) async throws -> CJ {
-        let row = try await get(["messages",id],fields)
+    func message(_ id: String, fields: String = revision, pinned: CJ? = nil, textBody: Bool = false) async throws -> CJ {
+        let row = try await get(["messages",id],fields,textBody:textBody)
         guard try Self.remote(row) == id, try pinned == nil || pinned == .string(version(row))
         else { throw ComponentAdapterError.conflict }
         return row
     }
 
-    func selected(_ fields: String = revision) async throws -> CJ {
+    func selected(_ fields: String = revision, textBody: Bool = false) async throws -> CJ {
         let id: String = try resolve("message",input.field("id"))
         let pin = try input.field("version")
-        return try await message(id,fields:fields,pinned:.string(pin))
+        return try await message(id,fields:fields,pinned:.string(pin),textBody:textBody)
     }
 
     /// Next pages must retain the exact resource and the entire original
