@@ -95,7 +95,7 @@ struct ComponentAccountAccess {
         guard let profile else { return url } // Local pre-callback server.
         var endpoint = URLComponents(url:url,resolvingAgainstBaseURL:false)
         if let purpose = GoogleDrivePurpose(rawValue:profile.fieldID) {
-            guard purpose.validProfile(profile), purpose.verifies(response,query:endpoint?.queryItems ?? [])
+            guard purpose.validProfile(profile), purpose.verifies(response,profile:profile,query:endpoint?.queryItems ?? [])
             else { throw Failure.invalidService }
         }
         if profile.flag("standard") {

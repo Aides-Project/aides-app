@@ -245,6 +245,10 @@ struct ComponentAccountEditor: View {
         if vercel { return VercelAccess.profile(access,item:item) }
         guard (!standard && drive == nil) || item.isOfficial else { return nil }
         guard let profile = access?.profile(entry:entry.fieldID,choice:choice,standard:standard) else { return nil }
+        if let drive {
+            guard replacing == nil, item["manifest"]?.fieldID == "google-drive",
+                  !drive.offered(profile,connector:item["connectors"]?[entry.fieldID]).isEmpty else { return nil }
+        }
         if let oauthMail {
             guard oauthMail.matches(choices), oauthMail.accepts(profile),
                   !oauthMail.google || (item.isOfficial && item["manifest"]?.fieldID == "email" &&
@@ -270,6 +274,7 @@ struct ComponentAccountEditor: View {
     private var oauthScopes: [String] {
         if vercel { return VercelAccess.offered(profile,connector:item["connectors"]?[entry.fieldID]) }
         guard let profile else { return [] }
+        if let drive { return drive.offered(profile,connector:item["connectors"]?[entry.fieldID]) }
         if let oauthMail { return oauthMail.offered(profile,connector:item["connectors"]?[entry.fieldID]) }
         return profile.strings("scopes").filter { !MailWidgetCounter.optionalScopes.contains($0) }
     }
@@ -545,7 +550,7 @@ struct ComponentAccountEditor: View {
             Text(L10n.text("Choose permissions, then sign in using the browser on this Mac."))
                 .desktopUIFont(.callout)
             if let drive {
-                GoogleDriveConsent(purpose:drive,draft:$draft)
+                GoogleDriveConsent(purpose:drive,offered:oauthScopes,draft:$draft)
             } else if let oauthMail, let profile {
                 MailConsentForm(route:oauthMail,host:profile,scopes:oauthScopes,
                                 recovery:reauthorizeConnection != nil,draft:$draft)
