@@ -1,0 +1,310 @@
+import AidesCore
+import Foundation
+import Observation
+
+enum CenterPage: Hashable {
+    case discover, all, installed, updates, sources, category(String), topic(String), search(String)
+
+    var stable: Bool {
+        switch self {
+        case .discover, .all, .installed, .updates, .category: true
+        default: false
+        }
+    }
+}
+
+enum CenterTab: Hashable { case overview, permissions, history, manage }
+
+private struct CenterDestination: Equatable {
+    var page = CenterPage.discover
+    var detailID: String?
+    var tab = CenterTab.overview
+    var scroll: CGFloat = 0
+    var focus: String?
+}
+
+@MainActor @Observable
+final class CenterModel {
+    let workspace: Workspace
+    let client: ComponentClient
+    let media = CenterMedia()
+    var sourceArea: UUID?
+    private(set) var catalog: ComponentJSON?
+    private(set) var notices: [ComponentJSON] = []
+    private(set) var failure: String?
+    private(set) var loading = false
+    private(set) var checking = false
+    private(set) var checkFailure: String?
+    private(set) var checkedAt: Date?
+    private var loadID = UUID()
+    private var session = UUID()
+    private var location = CenterDestination()
+    private var previous: [CenterDestination] = []
+    private var next: [CenterDestination] = []
+    private(set) var lastPage = CenterPage.discover
+    private(set) var navigationID = UUID()
+    @ObservationIgnored var offset: CGFloat = 0
+    @ObservationIgnored var focus: String?
+    @ObservationIgnored var presentReview: ((OfficialInstallRequest) -> Void)?
+    var draft: ((String) -> Void)?
+
+    init(workspace: Workspace, client: ComponentClient) {
+        self.workspace = workspace
+        self.client = client
+    }
+
+    var locale: String { ccText("en", "zh") }
+    var hostName: String {
+        if workspace.isLocalMode { return ccText("This Mac", "这台 Mac") }
+        if let host = workspace.files.board.host { return workspace.deviceLabel(host, includeHost: false) }
+        return ccText("Remote Mac", "远程 Mac")
+    }
+    var connected: Bool {
+        ComponentUpdateHost.current(workspace) != nil && !workspace.isConnectionBusy
+    }
+    var readOnly: Bool {
+        !connected || catalog == nil || catalog?.flag("cached") == true ||
+            catalog?["registryVersion"]?.intValue != 2 || !client.supportsMembership
+    }
+    var canDraft: Bool { draft != nil && connected }
+    func sendToDraft(_ example: String) {
+        guard canDraft, !example.trimmed.isEmpty else { return }
+        draft?(example)
+    }
+
+    var title: String {
+        if location.detailID != nil { return ccText("Component Details", "组件详情") }
+        switch page {
+        case .discover: return ccText("Discover", "发现")
+        case .all: return ccText("All Components", "全部组件")
+        case .installed: return ccText("Installed", "已安装")
+        case .updates: return ccText("Available Updates", "可用更新")
+        case .sources: return ccText("Workspace and Sources", "工作区与数据来源")
+        case .category(let name): return ccCategory(name)
+        case .topic(let id): return topics.first { $0.fieldID == id }?.text("title") ?? ccText("Collection", "专题")
+        case .search: return ccText("Search Results", "搜索结果")
+        }
+    }
+
+    var page: CenterPage {
+        get { location.page }
+        set { navigate(newValue) }
+    }
+    var tab: CenterTab {
+        get { location.tab }
+        set {
+            guard location.tab != newValue else { return }
+            location.tab = newValue
+            location.scroll = 0
+            restore()
+        }
+    }
+    var current: CenterItem? { resolve(location.detailID) }
+    private func resolve(_ key: String?) -> CenterItem? {
+        guard let key else { return nil }
+        return (key.hasPrefix("installed-") ? installed : entries).first { $0.id == key }
+    }
+    var canBack: Bool { !previous.isEmpty }
+    var canForward: Bool { !next.isEmpty }
+    var searchText: String {
+        if case let .search(query) = page { return query }
+        return ""
+    }
+
+    private var snapshot: CenterDestination {
+        var value = location
+        value.scroll = offset
+        value.focus = focus
+        return value
+    }
+
+    private func restore() {
+        offset = location.scroll
+        focus = location.focus
+        navigationID = UUID()
+        if page.stable { lastPage = page }
+    }
+
+    func start(on page: CenterPage) {
+        guard page.stable else { return }
+        location = CenterDestination(page: page)
+        restore()
+    }
+
+    private func visit(_ target: CenterDestination, replace: Bool = false) {
+        if !replace {
+            previous.append(snapshot)
+            if previous.count > 80 { previous.removeFirst() }
+        }
+        next.removeAll()
+        location = target
+        restore()
+    }
+
+    func navigate(_ page: CenterPage) {
+        visit(CenterDestination(page: page), replace: location.detailID == nil && self.page == page)
+    }
+
+    func search(_ text: String) {
+        let editing = !searchText.isEmpty && location.detailID == nil
+        if text.isEmpty {
+            if !searchText.isEmpty {
+                while !searchText.isEmpty && canBack { back() }
+                if !searchText.isEmpty { start(on: lastPage) }
+                next.removeAll()
+            }
+        } else {
+            visit(CenterDestination(page: .search(text)), replace: editing)
+        }
+    }
+
+    func open(_ item: CenterItem, tab: CenterTab = .overview) {
+        guard resolve(item.id) != nil else { return }
+        visit(CenterDestination(page: page, detailID: item.id, tab: tab), replace: location.detailID == item.id)
+    }
+
+    func resume() {
+        location = snapshot
+        restore()
+    }
+
+    func back() {
+        guard let prior = previous.popLast() else { return }
+        next.append(snapshot)
+        location = prior
+        reconcile()
+        restore()
+    }
+
+    func forward() {
+        guard let later = next.popLast() else { return }
+        previous.append(snapshot)
+        location = later
+        reconcile()
+        restore()
+    }
+
+    private func reconcile() {
+        if let id = location.detailID, resolve(id) == nil {
+            location = CenterDestination(page: id.hasPrefix("installed-") ? .installed : .all)
+        }
+        if case .category(let key) = page, catalog != nil, !categories.contains(key) {
+            location = CenterDestination(page: .all)
+        }
+        if case .topic(let key) = page, !topics.contains(where: { $0.fieldID == key }) {
+            location = CenterDestination()
+        }
+    }
+
+    func action(_ item: CenterItem) {
+        if item.installation != nil && !item.needsUpdate { open(item, tab: .manage) }
+        else if item.actionable && !readOnly { review(item) }
+        else { open(item) }
+    }
+
+    func review(_ item: CenterItem) {
+        guard !loading, !checking, !readOnly, let catalog, let entry = item.entry,
+              let fresh = resolve(item.id), fresh.entry == entry,
+              fresh.installation?["generation"] == item.installation?["generation"],
+              ["available","installable","repair"].contains(fresh.status),
+              let target = OfficialInstallRequest.pinned(entry: entry, index: catalog, installation: fresh.installation)
+        else { return }
+        presentReview?(target)
+    }
+
+    func reset() {
+        session = UUID()
+        loadID = UUID()
+        previous.removeAll()
+        next.removeAll()
+        start(on: .discover)
+        sourceArea = nil
+        catalog = nil
+        notices = []
+        failure = nil
+        checkFailure = nil
+        checkedAt = nil
+        checking = false
+        loading = false
+        media.reset()
+        client.invalidate()
+    }
+
+    func load() async {
+        guard connected, !checking else { return }
+        await refresh(fresh: nil)
+    }
+
+    func checkUpdates() async {
+        guard !checking, !loading, let host = ComponentUpdateHost.current(workspace) else { return }
+        let token = session
+        checking = true
+        var target = host
+        #if DEBUG
+        if workspace.isPreview, let id = UUID(uuidString: client.catalog?.text("workspaceID") ?? "") {
+            target = ComponentUpdateHost(workspace: id, device: host.device, address: host.address, reset: host.reset)
+        }
+        #endif
+        let result = await ComponentUpdateResult.fresh(target, client: client)
+        guard token == session else { return }
+        defer { checking = false }
+        guard ComponentUpdateHost.current(workspace) == host, !Task.isCancelled else { return }
+        switch result {
+        case .checked(let rows): await refresh(fresh: rows)
+        case .unsupported: checkFailure = ccText("Update the App Server to check all components.", "请更新工作区服务器以检查全部组件。")
+        default: checkFailure = ccText("Could not check for updates. Try again.", "无法检查更新，请重试。")
+        }
+    }
+
+    private func refresh(fresh: [ComponentJSON]?) async {
+        guard connected, let host = ComponentUpdateHost.current(workspace) else { return }
+        let token = UUID()
+        loadID = token
+        loading = true
+        defer { if loadID == token { loading = false } }
+        func valid() -> Bool {
+            token == loadID && !Task.isCancelled && host == ComponentUpdateHost.current(workspace) && connected
+        }
+        failure = nil
+        checkFailure = nil
+        await client.refresh(force: true)
+        guard valid() else { return }
+        do {
+            guard client.revision != nil else { throw ServerError.invalidResponse }
+            if let fresh {
+                notices = fresh
+                checkedAt = Date()
+            } else {
+                do {
+                    let rows = try await ComponentUpdateResult.cached(client, includeManual: true)
+                    guard valid() else { return }
+                    notices = rows
+                    checkedAt = ComponentUpdateResult.checkedAt(rows)
+                } catch {
+                    guard valid() else { return }
+                    notices = []
+                    checkedAt = nil
+                    checkFailure = ccText("Update history unavailable.", "无法读取更新检查记录。")
+                }
+            }
+            let index = try await client.request("index")
+            guard valid() else { return }
+            guard let revision = client.revision, index["revision"]?.intValue == revision,
+                  index["workspaceID"] == client.catalog?["workspaceID"],
+                  UUID(uuidString: index.text("workspaceID")) != nil,
+                  index.text("deviceID") == host.device.uuidString,
+                  index["catalogRevision"]?.intValue != nil, index["cached"]?.boolValue != nil,
+                  let entries = index["entries"]?.arrayValue,
+                  Set(entries.map(\.fieldID)).count == entries.count else { throw ServerError.invalidResponse }
+            catalog = index
+            loading = false
+            await media.load(client: client, catalog: index, locale: locale)
+        } catch {
+            guard valid() else { return }
+            media.reset()
+            catalog = nil
+            failure = client.message ?? L10n.error(error.localizedDescription)
+        }
+        if valid() { reconcile() }
+    }
+}
