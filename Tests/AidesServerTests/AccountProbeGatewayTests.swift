@@ -12,7 +12,7 @@ extension AccountProbeTests {
         let request: [String:CJ]
         let transport: ServiceTransport
 
-        init(_ profile: String, peer: Peer, scope: String? = nil) async throws {
+        init(_ profile: String, peer: Peer, scope: String? = nil, overrides: [String:CJ] = [:]) async throws {
             let f = try await AccountFixture(peer.root.appending(path:UUID().uuidString))
             fixture = f
             let registry = ComponentRegistry(workspace:f.service.host.directory)
@@ -92,6 +92,7 @@ extension AccountProbeTests {
                 fields["scopes"] = .array([.string(scope ?? permission)])
                 fields["endpoint"] = endpoint.map(CJ.string)
             }
+            fields.merge(overrides) { _, replacement in replacement }
             id = try await f.manage("connect",fields,as:f.remote.id).identifier("connection")
             let state = await f.service.store.snapshot()
             request = ["action":.string("probeAccount"),"connection":.id(id),"workspaceID":.id(workspace),
@@ -101,6 +102,45 @@ extension AccountProbeTests {
         func run(_ changes: [String:CJ] = [:], device: UUID? = nil) async throws -> CJ {
             try await gateway.probeAccount(.object(request.merging(changes) { _,v in v }),
                 device:device ?? fixture.remote.id,service:fixture.service,transport:transport)
+        }
+    }
+
+    @Test func manualConnectionsRejectReservedRoutesAndCrossPurposeScopesBeforeNetwork() async throws {
+        try await isolated { peer in
+            for profile in ["imap", "smtp"] {
+                let scheme = profile == "imap" ? "imaps" : "smtps"
+                for host in ["outlook.office365.com", "smtp-mail.outlook.com", "imap.fastmail.com", "smtp.gmail.com"] {
+                    await #expect(throws: (any Error).self) {
+                        try await Registered(profile, peer: peer, overrides: ["endpoint":.string("\(scheme)://\(host):993")])
+                    }
+                }
+                await #expect(throws: (any Error).self) {
+                    try await Registered(profile, peer: peer, overrides: ["subject":.string("test@Outlook.com")])
+                }
+            }
+            for profile in ["imap", "icloud", "smtp", "icloudsmtp"] {
+                await #expect(throws: (any Error).self) {
+                    try await Registered(profile, peer: peer, overrides: ["scopes":.array([.string("mail.list"), .string("mail.send")])])
+                }
+            }
+            for scopes in [["dav.list", "dav.cloud"], ["dav.list", "dav.replace"], ["dav.list", "mail.list"]] {
+                await #expect(throws: (any Error).self) {
+                    try await Registered("webdav", peer: peer, overrides: ["scopes":.array(scopes.map(CJ.string))])
+                }
+            }
+            await #expect(throws: (any Error).self) {
+                try await Registered("notion", peer: peer, overrides: ["secret":.string("synthetic invalid")])
+            }
+            let receiver = try await Registered("icloud", peer: peer)
+            let fields: [String:CJ] = ["connection":.id(receiver.id), "workspaceID":try #require(receiver.request["workspaceID"]),
+                "secret":.string(String(repeating:"x", count:1025)), "scopes":.array([.string("mail.list")])]
+            await #expect(throws: (any Error).self) {
+                try await receiver.fixture.manage("rotateAccount",fields,as:receiver.fixture.remote.id)
+            }
+            #expect(peer.events.isEmpty)
+            // Rotation failed before replacing the original credential or retiring the grant.
+            try peer.mode("icloud")
+            #expect(try await receiver.run() == .object(["status":.string("verified")]))
         }
     }
 

@@ -27,7 +27,7 @@ enum WebDAVService: ServiceAdapter {
 
     static func endpoint(_ account: HostAccount) throws -> ServiceEndpoint {
         guard account.declaration == "webdav", account.origin == origin, account.method == "appPassword",
-              !account.subject.contains(":"), account.scopes.contains("dav.list"),
+              !account.subject.contains(":"), ManualConnectionPolicy.permitsWebDAV(account.scopes),
               let address = account.endpoint else { throw ComponentAdapterError.denied }
         let target = try ServiceEndpoint(bound: address, privateNetwork: account.privateNetwork)
         let root = try target.url().path(percentEncoded:false)
