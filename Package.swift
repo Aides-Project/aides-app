@@ -68,7 +68,8 @@ let package = Package(
                 .product(name: "NIOSSL", package: "swift-nio-ssl"),
                 .product(name: "Vapor", package: "vapor"),
                 .product(name: "AsyncHTTPClient", package: "async-http-client")
-            ]
+            ],
+            swiftSettings: [.define("AIDES_RELEASE_BUILD", .when(configuration: .release))]
         ),
         .executableTarget(name: "AidesDesktop", dependencies: desktopDependencies, resources: [.process("Resources")]),
         .testTarget(name: "AidesDesktopTests", dependencies: ["AidesDesktop"]),
