@@ -34,7 +34,10 @@ struct GitHubAppRepository: Codable, Sendable, Equatable {
 
 /// Only the GitHub App *user* token is accepted by the two installation
 /// endpoints below. Public visibility and GET /repos are not membership tests.
-struct GitHubAppAPI: Sendable {
+struct GitHubAppAPI: Sendable, CustomReflectable, CustomStringConvertible {
+    var description: String { "GitHubAppAPI(redacted)" }
+    var customMirror: Mirror { Mirror(self, children: [:]) }
+
     enum Failure: Error { case permission }
 
     let access: String
