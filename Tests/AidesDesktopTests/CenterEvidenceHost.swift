@@ -5,11 +5,11 @@ import Foundation
 import Testing
 @testable import AidesDesktop
 
-/// Read-only playback of a signed v2 snapshot. The snapshot can be historical,
-/// so it is never used for installation or as a live freshness check.
+/// Playback of a signed v2 snapshot. The snapshot can be historical, so it
+/// never installs software or serves as a live freshness check.
 @MainActor final class CenterEvidenceHost {
     typealias Payload = ComponentClient.Payload
-    enum Mode { case normal, cached, legacy, missingImages, unavailable, empty }
+    enum Mode { case normal, cached, legacy, missingImages, unavailable, empty, updatesUnavailable, noUpdates }
     let workspace = Workspace(preview: true)
     private let device = UUID()
     private let workspaceID = UUID()
@@ -19,10 +19,12 @@ import Testing
     private var selections = Payload()
     private var packages = [ComponentJSON]()
     private var updates = [ComponentJSON]()
+    private var revision = 10
     private(set) var requests = [Payload]()
-    var mode = Mode.normal
+    let mode: Mode
 
-    init(snapshot: URL, feed: URL?) throws {
+    init(snapshot: URL, feed: URL?, mode: Mode = .normal) throws {
+        self.mode = mode
         let decoder = JSONDecoder()
         let envelope = try decoder.decode(ComponentJSON.self, from: Data(contentsOf: snapshot))
         // Fixture verification only. OfficialCatalog remains the authority in production.
@@ -60,25 +62,24 @@ import Testing
             }
             let installation = ComponentJSON.string(UUID().uuidString)
             let generation = ComponentJSON.string(UUID().uuidString)
-            let upgrade = ["calendar", "github"].contains(id)
+            let upgrade = mode != .noUpdates && ["calendar", "github"].contains(id)
             let policy = id == "github" ? "notify" : id == "pdf" ? "manual" : "auto"
             selections[id] = .object([
                 "installation": installation, "generation": generation,
                 "status": .string(upgrade ? "available" : "installed")
             ])
-            if upgrade {
-                updates.append(.object([
-                    "installation": installation, "name": .string(entry.fieldName),
-                    "status": .string(policy == "auto" ? "review" : "available"),
-                    "version": .string(entry.text("version")), "digest": .string(entry.text("digest"))
-                ]))
-            }
+            let outcome = upgrade ? (policy == "auto" ? "review" : "available") : "current"
+            updates.append(.object([
+                "installation": installation, "name": .string(entry.fieldName), "status": .string(outcome),
+                "checkedAt": .string(registry.text("issuedAt")), "version": .string(entry.text("version")),
+                "digest": .string(entry.text("digest"))
+            ]))
             var package: Payload = [
                 "id": installation, "generation": generation, "source": .string("github"), "official": .bool(true),
                 "memberAreas": .array(areas.map { .string($0.id.uuidString) }), "updatePolicy": .string(policy),
                 "manifest": .object(["id": .string(id), "name": .string(entry.fieldName),
                     "description": .string(entry.text("description")),
-                    "version": .string(upgrade ? "1.2.0" : entry.text("version"))])
+                    "version": .string(upgrade ? "1.0.0" : entry.text("version"))])
             ]
             for field in ["repository", "repositoryID", "ownerID", "digest", "commit"] { package[field] = entry[field] }
             if upgrade {
@@ -89,16 +90,21 @@ import Testing
         }
     }
 
-    func client() -> ComponentClient {
-        ComponentClient(area: nil) { [self] payload in
+    func client(area: UUID? = nil, simulateConfirmationFor target: String? = nil) -> ComponentClient {
+        ComponentClient(area: area) { [self] payload in
             requests.append(payload)
-            var result: Payload = ["workspaceID": .string(workspaceID.uuidString), "revision": .number(10),
+            var result: Payload = ["workspaceID": .string(workspaceID.uuidString), "revision": .number(Double(revision)),
                                    "backgroundUpdates": .bool(mode != .legacy)]
             switch payload["action"]?.stringValue {
             case "revision": break
             case "catalog":
                 result["memberships"] = .bool(true)
                 result["installations"] = .array(mode == .empty ? [] : packages)
+                result["bindings"] = .array([])
+                if let area {
+                    try #require(payload["area"] == .string(area.uuidString))
+                    result["areaEnabled"] = .bool(area != workspace.state.areas.last?.id)
+                }
             case "index":
                 if mode == .unavailable { throw URLError(.notConnectedToInternet) }
                 result["deviceID"] = .string(device.uuidString)
@@ -106,6 +112,7 @@ import Testing
                 result["registryVersion"] = .number(2)
                 result["catalogRevision"] = registry["revision"]
                 result["issuedAt"] = registry["issuedAt"]
+                result["checkedAt"] = registry["issuedAt"]
                 result["entries"] = mode == .empty ? .array([]) : registry["entries"]
                 result["selections"] = .object(mode == .empty ? [:] : selections)
                 result["cached"] = .bool(mode == .cached)
@@ -113,18 +120,48 @@ import Testing
             case "updates":
                 try #require(payload["cachedOnly"] == .bool(true))
                 try #require(payload["fresh"] == nil)
+                if mode == .updatesUnavailable { throw URLError(.timedOut) }
                 result["updates"] = .array(mode == .empty ? [] : updates)
             case "center":
                 try #require(mode != .legacy)
                 result["content"] = try content(payload)
                 result["cached"] = .bool(mode == .cached)
                 result["checkedAt"] = registry["issuedAt"]
+            case "install":
+                return try simulateInstall(payload, target: try #require(target))
             default:
                 Issue.record("Unexpected operation while browsing: \(payload["action"]?.stringValue ?? "unknown")")
                 throw ServerError.invalidResponse
             }
             return .object(result)
         }
+    }
+
+    private func simulateInstall(_ request: Payload, target: String) throws -> ComponentJSON {
+        let entry = try #require(registry.items("entries").first { $0.fieldID == target })
+        let original = try #require(selections[target])
+        try #require(mode == .normal && ["installable", "available"].contains(original.text("status")))
+        try #require(request["catalogEntry"] == entry && request["delivery"] == .string("registry"))
+        try #require(request["revision"] == .number(Double(revision)) && request["catalogRevision"] == registry["revision"])
+        try #require(request["workspaceID"] == .string(workspaceID.uuidString))
+        try #require(request["deviceID"] == .string(device.uuidString))
+        try #require(request["installation"] == original["installation"] && request["generation"] == original["generation"])
+        let previous = packages.first { $0["id"] == original["installation"] }
+        let installation = original["installation"] ?? .string(UUID().uuidString)
+        let generation = ComponentJSON.string(UUID().uuidString)
+        var row: Payload = [
+            "id": installation, "generation": generation, "source": .string("github"), "official": .bool(true),
+            "memberAreas": previous?["memberAreas"] ?? .array([]), "updatePolicy": previous?["updatePolicy"] ?? .string("auto"),
+            "manifest": .object(["id": .string(target), "name": .string(entry.fieldName),
+                                 "version": .string(entry.text("version")), "description": .string(entry.text("description"))])
+        ]
+        for field in ["repository", "repositoryID", "ownerID", "digest", "commit"] { row[field] = entry[field] }
+        packages.removeAll { $0["id"] == installation }
+        packages.append(.object(row))
+        selections[target] = .object(["installation": installation, "generation": generation, "status": .string("installed")])
+        updates.removeAll { $0["installation"] == installation }
+        revision += 1
+        return .object(["installation": installation, "generation": generation])
     }
 
     private func content(_ payload: Payload) throws -> ComponentJSON {

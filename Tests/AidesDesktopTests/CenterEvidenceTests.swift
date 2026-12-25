@@ -56,18 +56,21 @@ import Testing
             #expect(selection.isSubset(of: Set(scenes.map(\.name))))
             for scene in scenes where selection.isEmpty || selection.contains(scene.name) {
                 local.language = scene.language
-                let host = try CenterEvidenceHost(snapshot: registry, feed: feed)
-                host.mode = scene.mode
+                let host = try CenterEvidenceHost(snapshot: registry, feed: feed, mode: scene.mode)
                 let client = host.client()
                 let output = folder.appending(path: scene.name + ".png")
-                if scene.review {
-                    let review = OfficialInstallSheet(workspace: host.workspace, target: .init(id: "weather"),
-                                                      client: client) { _ in Issue.record("Unexpected navigation") }
-                    try await render(review, scene: scene, to: output)
-                    continue
-                }
                 let model = CenterModel(workspace: host.workspace, client: client)
                 await model.load()
+                if scene.review {
+                    let item = try #require(model.entries.first { $0.shortID == (scene.component ?? "weather") })
+                    var target: OfficialInstallRequest?
+                    model.presentReview = { target = $0 }
+                    model.action(item)
+                    let review = OfficialInstallSheet(workspace: host.workspace, target: try #require(target),
+                                                      client: host.client()) { _ in Issue.record("Unexpected navigation") }
+                    try await render(review.environment(model.media), scene: scene, to: output)
+                    continue
+                }
                 if scene.page != .discover { model.navigate(scene.page) }
                 if let id = scene.component {
                     let item = try #require(model.entries.first { $0.shortID == id })
@@ -75,6 +78,7 @@ import Testing
                 }
                 let center = WorkspaceComponents(workspace: host.workspace, review: .constant(nil),
                                                  client: client, model: model)
+                    .environment(\.centerAreaClient, CenterAreaClientProvider { host.client(area: $0) })
                 try await render(center, scene: scene, to: output)
                 if feed != nil && scene.name == "discover" {
                     let banners = host.requests.filter { $0["asset"] == .string("banner") }
@@ -92,16 +96,18 @@ import Testing
             Scene(name: "weather", component: "weather"),
             Scene(name: "permissions", component: "weather", tab: .permissions),
             Scene(name: "history", component: "weather", tab: .history),
-            Scene(name: "review", width: 610, height: 500, review: true),
+            Scene(name: "review", width: 480, height: 510, review: true),
+            Scene(name: "update-review", component: "calendar", width: 480, height: 510, review: true),
             Scene(name: "installed", page: .installed),
             Scene(name: "manage", page: .installed, component: "library", tab: .manage),
+            Scene(name: "manage-multiple", page: .installed, component: "calendar", tab: .manage),
             Scene(name: "join", page: .installed, component: "pdf", tab: .manage),
             Scene(name: "updates", page: .updates),
             Scene(name: "sources", page: .sources),
             Scene(name: "dark", dark: true, accent: .orange),
             Scene(name: "narrow", width: 550, height: 720, dark: true, accent: .orange),
             Scene(name: "narrow-weather", component: "weather", width: 550, height: 720),
-            Scene(name: "narrow-review", width: 500, height: 400, review: true),
+            Scene(name: "narrow-review", width: 360, height: 350, review: true),
             Scene(name: "narrow-manage", page: .installed, component: "pdf", tab: .manage, width: 550, height: 480),
             Scene(name: "short", width: 980, height: 420),
             Scene(name: "discover-en", language: .english, accent: .purple),
@@ -115,6 +121,8 @@ import Testing
             Scene(name: "missing-images", mode: .missingImages),
             Scene(name: "legacy", component: "weather", mode: .legacy),
             Scene(name: "legacy-updates", page: .updates, mode: .legacy),
+            Scene(name: "failed-updates", page: .updates, mode: .updatesUnavailable),
+            Scene(name: "current-updates", page: .updates, mode: .noUpdates),
             Scene(name: "cached", page: .all, mode: .cached),
             Scene(name: "unavailable", page: .all, mode: .unavailable),
             Scene(name: "empty", page: .installed, mode: .empty)
