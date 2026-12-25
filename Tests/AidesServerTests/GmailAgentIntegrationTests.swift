@@ -85,7 +85,7 @@ extension GmailMCPTests {
         try await gmailAgentWorkspace(trial)
     }
 
-    @Test(arguments:["extract","archive","trash","decline","revoke","changed","changedAtPrompt","unconfirmed","rejectWrite"])
+    @Test(arguments:["extract","archive","paired","trash","decline","revoke","changed","changedAtPrompt","unconfirmed","rejectWrite"])
     func gmailAgentWorkspace(_ trial: String) async throws {
         try await loopback { peer in
             let review = try GmailAgentOAuthTests.review()
@@ -150,21 +150,45 @@ extension GmailMCPTests {
         let writing = Self.writeTrials.contains(trial)
         let routes = GmailAgentService.routes.filter { writing || !$0.scopes.contains("mail.draft") }
         let permissions = Set(routes.flatMap(\.scopes)).union(["mail.local"])
-        let start = try await gateway.manage(.object(["action":.string("oauthBegin"),
+        let paired = trial == "paired"
+        let initiator = paired ? remote.id : owner.id
+        let discovery = try await gateway.manage(.object(["action":.string("oauthProfiles"),
+            "workspaceID":.id(workspace),"installation":.id(installation),"entry":.string("gmailagent")]),
+            device:initiator,service:service)
+        #expect(discovery["availability"] == .string("available"))
+        #expect(discovery["profiles"]?.list.contains { $0["id"] == .string("gmail") } == false)
+        var fields: [String:CJ] = ["action":.string("oauthBegin"),
             "workspaceID":.id(workspace),"revision":.int(initial.contextRevision ?? 0),
             "hostCapabilities":HostCapability.advertisement,"installation":.id(installation),
             "entry":.string("gmailagent"),"origin":.string(GmailAgentOAuth.origin),"declaration":.string("gmailagent"),
             "name":.string("Hidden mailbox alias"),"method":.string("oauth"),
-            "subject":.string("synthetic-user"),"scopes":.array(permissions.map(CJ.string))]),device:owner.id,service:service)
+            "subject":.string(paired ? "oauth" : "synthetic-user"),"scopes":.array(permissions.map(CJ.string))]
+        if paired { fields["port"] = .int(50139) }
+        let start = try await gateway.manage(.object(fields),device:initiator,service:service)
         let items = try #require(URLComponents(string:start.field("authorization"))?.queryItems)
         let redirect = try #require(items.first(where: { $0.name == "redirect_uri" })?.value)
         let nonce = try #require(items.first(where: { $0.name == "state" })?.value)
-        let callback = try #require(URL(string: redirect + "?code=synthetic&state=" + nonce
-            + "&iss=https%3A%2F%2Faccounts.google.com"))
-        let (_, response) = try await URLSession(configuration:.ephemeral).data(from:callback)
-        #expect((response as? HTTPURLResponse)?.statusCode == 200)
-        let linked = try await gateway.manage(.object(["action":.string("oauthPoll"),
-            "workspaceID":.id(workspace),"flow":try #require(start["flow"])]),device:owner.id,service:service)
+        let query = "?code=synthetic&state=" + nonce + "&iss=https%3A%2F%2Faccounts.google.com"
+        let poll: CJ
+        if paired {
+            #expect(redirect == "http://127.0.0.1:50139/oauth/gmailagent")
+            poll = .object(["action":.string("oauthPoll"),"workspaceID":.id(workspace),
+                            "flow":try #require(start["flow"]),"response":.string("/oauth/gmailagent" + query)])
+            await #expect(throws:ComponentAdapterError.denied) {
+                try await gateway.manage(poll,device:owner.id,service:service)
+            }
+        } else {
+            let callback = try #require(URL(string: redirect + query))
+            let (_, response) = try await URLSession(configuration:.ephemeral).data(from:callback)
+            #expect((response as? HTTPURLResponse)?.statusCode == 200)
+            poll = .object(["action":.string("oauthPoll"),"workspaceID":.id(workspace),"flow":try #require(start["flow"])])
+        }
+        let linked = try await gateway.manage(poll,device:initiator,service:service)
+        if paired {
+            await #expect(throws:ComponentAdapterError.denied) {
+                try await gateway.manage(poll,device:initiator,service:service)
+            }
+        }
         let id = try linked.identifier("connection")
         let source = try await store.update { state in
             try state.saveBinding(.object(["installation":.id(installation),"area":.id(area.id),"kind":.string("connector"),
@@ -173,6 +197,9 @@ extension GmailMCPTests {
             return try #require(state.bindings?.last)
         }
         let account = try HostAccount.decode(#require(await store.snapshot().components.connections[id]))
+        if paired {
+            #expect(account.owner == owner.id && account.authorizedBy == remote.id && account.subject == "synthetic-user")
+        }
         let delivery = ComponentDelivery(testHostHandler:{ request in
             let state = await store.snapshot()
             let task = try #require(state.components.receipts[request.id]?["task"]?.uuid)
@@ -336,7 +363,7 @@ extension GmailMCPTests {
             #expect(FileManager.default.fileExists(atPath:peer.root.appending(path:"archived").path) == (trial == "unconfirmed"))
             return
         }
-        try await approve(trial == "archive" ? "change" : "trash",.object(target))
+        try await approve(trial == "trash" ? "trash" : "change",.object(target))
         let final = await latest()
         #expect(peer.calls == 12)
         #expect(final.context.mail[task]?.evidence.values.contains(.object(["status":.string("verified")])) == true)
