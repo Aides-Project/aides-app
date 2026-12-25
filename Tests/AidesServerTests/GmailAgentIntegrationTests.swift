@@ -214,6 +214,8 @@ extension GmailMCPTests {
             var turn = try await TurnSession(current,latest:latest,work:claim.run,model:model,registry:registry,
                 base:context,recovering:true,componentStore:store,componentHost:service.host,delivery:delivery)
             try await turn.continueActions(latest:latest)
+            let checkpoint = try turn.evidence().checked(for:current)
+            #expect(checkpoint.operations.allSatisfy { $0.target?.id != source.id })
             if name == "draft" {
                 let plan = try #require(try turn.planningItems().first?.text)
                 #expect(plan.contains("Gmail draft only.") && !plan.contains("Synthetic body"))

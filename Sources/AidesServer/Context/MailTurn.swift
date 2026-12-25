@@ -1,8 +1,8 @@
 import AidesCore
 import Foundation
 
-/// Never Codable. The durable receipt retains only the original commitments
-/// and effect state. Restart cannot silently re-fetch an approved mail item.
+/// Never Codable. Only local approval and effect state survive a restart.
+/// The workspace cannot silently re-fetch an approved item.
 struct MailTurn: Sendable {
     // The existing private receipt marker is shared with log excerpts.
     // This flag is set only by the gateway, never decoded from payloads.
@@ -91,6 +91,15 @@ struct MailTurn: Sendable {
               account.id == connection, !account.expired, (try? account.validateOwner(in:state)) != nil,
               (try? state.requireActiveConnection(connection)) != nil else { return false }
         return true
+    }
+
+    /// Recovery never needs a query, content-derived digest or provider
+    /// confirmation counters. Keep the operation UUID as an idempotency
+    /// tombstone and enough local metadata to reconcile uncertain effects.
+    static func durableReceipt(_ fields: [String:CJ]) -> CJ {
+        let permitted: Set<String> = ["mail","source","task","binding","status","timestamp",
+            "device","executionDevice","approver","decisionTime","serviceApprovers"]
+        return .object(fields.filter { permitted.contains($0.key) })
     }
 
     func permits(_ binding: UUID, operation: String, input: CJ) -> Bool {

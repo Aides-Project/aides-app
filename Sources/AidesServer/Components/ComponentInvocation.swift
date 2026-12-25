@@ -402,7 +402,7 @@ struct ComponentInvocation: Sendable {
                 row["evidence"] = bytes.count <= 8192 ? result : .object(["truncated":.bool(true)])
             }
         }
-        if let result, ![DriveUse.view,DriveUse.agent].contains(binding.entry) {
+        if let result, ![DriveUse.view,DriveUse.agent,"gmailagent"].contains(binding.entry) {
             row["resultDigest"] = .string(try TaskBasis.fingerprint(result))
         }
         row["hostGrant"] = grant.map(CJ.string)
