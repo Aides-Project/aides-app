@@ -252,6 +252,7 @@ private struct ComponentBindingEditor: View {
         guard kind == "connector" else { return nil }
         return StandardOAuthBinding(connector:connector,entry:entry.fieldID,installation:item.fieldID)
     }
+    private var cloudflare: Bool { kind == "connector" && entry.fieldID == CloudflareConnection.entry }
     private var mail: ComponentMailProfile? {
         guard kind == "connector" else { return nil }
         return ComponentMailProfile.connector(entry:entry.fieldID,choices:ComponentAccountDraft.declarations(connector))
@@ -289,6 +290,11 @@ private struct ComponentBindingEditor: View {
             }
         }
         if let standard { return client.availableAccounts.filter(standard.accepts) }
+        if cloudflare {
+            return client.availableAccounts.filter {
+                CloudflareConnection.account($0,installation:item.fieldID,official:item.isOfficial)
+            }
+        }
         if notion {
             return client.availableAccounts.filter { $0["installation"] == item["id"] && NotionConnection.matches($0) }
         }
@@ -315,6 +321,9 @@ private struct ComponentBindingEditor: View {
             return gitHubDirectory?.selection(draft.value,epoch:client.epoch)?.allowed(account:selectedAccount) ?? []
         }
         if let standard { return selectedAccount == nil ? [] : [standard.operation] }
+        if cloudflare {
+            return CloudflareBinding.permitted(connector,binding:draft.value,account:selectedAccount,official:item.isOfficial)
+        }
         if driveAgent { return GoogleDrivePurpose.agentActions(connector,selectedAccount,installation:item.fieldID) }
         if gmailView {
             guard let selectedAccount else { return [] }
@@ -347,6 +356,10 @@ private struct ComponentBindingEditor: View {
             return draft.value["githubRepository"] != nil
         }
         if let standard { return !standard.valid(draft.value,account:selectedAccount) }
+        if cloudflare {
+            let selected = Set(draft.value.strings("operations"))
+            return selected.isEmpty || !selected.isSubset(of:permitted ?? [])
+        }
         if storage == .googledrive {
             guard let choice = checkedDriveItem, choice.problem(draft.value,files:fileChoices) == nil else { return true }
         }
@@ -581,6 +594,10 @@ private struct ComponentBindingEditor: View {
                 ComponentSystemPicker(workspace: workspace, draft: $draft)
             } else if RSSBinding.matches(connector) {
                 RSSBindingPicker(draft:$draft)
+            } else if cloudflare {
+                if let selectedAccount {
+                    CloudflareResource(account:selectedAccount,draft:$draft).id(selectedAccount.fieldID)
+                }
             } else if (!gitHub || (selectedAccount != nil && !gitHubApp)) && standard == nil && !notion && storage == nil && !offersFilePicker && connector.items("resources").contains(where: { $0.text("type") != "documents" && (appleProfile == nil || $0.fieldID != "apple") }) {
                 TextField("", text: Binding(
                     get: { draft.value.strings("resources").filter { appleProfile == nil || $0 != "apple" }.joined(separator: "\n") },
@@ -709,6 +726,10 @@ private struct ComponentBindingEditor: View {
             }
             if key == "connection", let standard {
                 draft.value = standard.selecting(value,in:draft.value)
+                return
+            }
+            if key == "connection", cloudflare {
+                draft.selectCloudflareAccount(value)
                 return
             }
             if key == "connection", driveAgent {
