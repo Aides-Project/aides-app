@@ -56,7 +56,7 @@ struct CenterCheckSummary {
         else if pending > 0 { notes.append(ccText("Review changes before updating.", "先查看版本变化，再确认是否更新。")) }
         else if !allCurrent { notes.append(ccText("Check to refresh the results for every official component.", "点击检查更新，获取所有官方组件的最新结果。")) }
         if let checkedAt {
-            notes.append(ccText("Checked ", "检查时间 ") + checkedAt.formatted(date: .abbreviated, time: .shortened))
+            notes.append(ccText("Checked ", "检查时间 ") + checkedAt.formatted(.dateTime.year().month().day().hour().minute().locale(L10n.locale)))
         }
         return notes.joined(separator: " · ")
     }

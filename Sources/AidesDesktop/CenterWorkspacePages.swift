@@ -147,7 +147,7 @@ struct CenterWorkspacePages: View {
         guard let date = try? Date(stamp, strategy: .iso8601) else {
             return ccText("Last success unknown", "最近成功时间未知")
         }
-        return ccText("Last success ", "最近成功 ") + date.formatted(date: .abbreviated, time: .shortened)
+        return ccText("Last success ", "最近成功 ") + date.formatted(.dateTime.year().month().day().hour().minute().locale(L10n.locale))
     }
 
     private var catalogState: String {
