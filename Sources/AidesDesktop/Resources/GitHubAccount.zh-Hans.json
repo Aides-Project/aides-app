@@ -22,5 +22,21 @@
   "GitHub is unavailable. Check the network and try again.": "GitHub 暂时不可用。请检查网络后重试。",
   "The GitHub App is not enabled for device sign-in.": "此 GitHub App 未启用设备登录。",
   "GitHub limited requests. Wait and try again.": "GitHub 已限制请求频率。请稍后重试。",
-  "Aides could not verify this GitHub request. Reload and try again.": "Aides 无法验证此 GitHub 请求。请重新载入后重试。"
+  "Aides could not verify this GitHub request. Reload and try again.": "Aides 无法验证此 GitHub 请求。请重新载入后重试。",
+  "GitHub could not list every repository. Wait or limit the installation to fewer repositories.": "GitHub 未能列出所有仓库。请稍后重试，或缩小此安装的仓库范围。",
+  "Check the GitHub account, organization approval and app permissions.": "请检查 GitHub 账户、组织审批和应用权限。",
+  "Account or Area access changed. Close and reopen this binding.": "账户或领域权限已变更。请关闭后重新打开此绑定。",
+  "The repository list could not be verified. Try again.": "无法核实仓库列表，请重试。",
+  "List open pull requests": "列出未关闭的拉取请求",
+  "Read a pull request page": "读取一页拉取请求",
+  "Inspect pull request details": "查看拉取请求详情",
+  "Read discussion comments": "读取讨论评论",
+  "No accessible repositories. Check the installation and organization approval on GitHub.": "没有可访问的仓库。请在 GitHub 检查应用安装和组织审批。",
+  "Reload repositories": "重新载入仓库",
+  "App installation": "应用安装",
+  "Find a repository": "搜索仓库",
+  "This repository or its access changed. Select it again and review permissions.": "此仓库或其访问权限已变更。请重新选择并检查权限。",
+  "The account and installation have no permissions in common.": "此账户和应用安装没有共同可用的权限。",
+  "To list pull requests, allow both list and page reads. To inspect details, allow inspection and either checks or comments. Posting requires separate approval.": "列出拉取请求需要同时允许列表和分页读取。查看详情需要允许查看详情，并至少允许读取检查或评论其中一项。发表评论需要单独批准。",
+  "Select an accessible repository and review its allowed operations.": "请选取可访问的仓库并检查允许的操作。"
 }
