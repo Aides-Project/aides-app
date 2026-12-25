@@ -80,11 +80,13 @@ struct AccountReviewSheet: View {
                         }
                     }
                     if let review {
-                        ForEach(request.choices.filter { review.scope.connections?.contains($0.id) ?? true }) { row in
+                        let selected = request.choices.filter { review.scope.connections?.contains($0.id) ?? true }
+                        ForEach(selected) { row in
                             Text(verbatim: row.reviewLabel)
                         }
                         Divider()
                         AccountImpactSummary(impact: review.impact, remove: request.remove)
+                        if selected.contains(where: { MicrosoftGrant($0) != nil }) { MicrosoftAccountNotice() }
                     }
                     if failed {
                         Text(L10n.text("This action could not be confirmed. Close this window, reload and check recent receipts before trying again."))

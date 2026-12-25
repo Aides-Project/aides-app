@@ -46,6 +46,8 @@ extension ComponentJSON {
         let note: String
         if ComponentMailProfile.account(self) != nil {
             note = L10n.text("This removes only this connection across all Areas. Other connections stay active. Revoke its app-specific password separately with the provider.")
+        } else if MicrosoftGrant(self) != nil {
+            note = L10n.text("This connection will stop working in every Area.") + " " + MicrosoftGrant.notice
         } else if text("method") == "oauth" {
             note = L10n.text("This disconnects all Areas. Aides will also request revocation if the provider supports it.")
         } else {
@@ -91,10 +93,10 @@ struct MailDisconnectReceipt {
             case ("fastmail",MailOAuthProvider.fastmail.origin):
                 provider = "Fastmail"
                 destinations = [(L10n.text("Manage account access"),"https://app.fastmail.com/settings/security/general?sessionpicker=1")]
-            case ("outlook",MailOAuthProvider.outlook.origin):
-                provider = "Outlook"
-                destinations = [(L10n.text("Personal Microsoft account"),"https://account.microsoft.com/privacy/app-access"),
-                                (L10n.text("Work or school account"),"https://myapps.microsoft.com/")]
+            case ("outlook",_), ("onedrive",_):
+                guard let service = MicrosoftGrant(account) else { return nil }
+                provider = service.title
+                destinations = MicrosoftGrant.destinations
             case ("gmail","https://gmail.googleapis.com"), ("gmailagent","https://gmailmcp.googleapis.com"):
                 provider = "Gmail"
                 destinations = [(L10n.text("Manage account access"),"https://myaccount.google.com/connections")]

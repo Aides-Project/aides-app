@@ -2,5 +2,7 @@
   "Microsoft permissions": "Microsoft 权限",
   "This permission combination is unavailable. Aides won’t request broader access automatically.": "此权限组合不可用。Aides 不会自动申请更大的权限范围。",
   "OneDrive and Outlook require separate sign-ins. Microsoft grants drive access. Aides limits each Area binding to one folder.": "OneDrive 和 Outlook 需要分别登录。Microsoft 授予云盘访问权限，Aides 将每个领域绑定限制在一个文件夹内。",
-  "For another folder, add a separate binding. Check the account and both IDs before granting access.": "其他文件夹需另建绑定。授权前请核对账户和两个 ID。"
+  "For another folder, add a separate binding. Check the account and both IDs before granting access.": "其他文件夹需另建绑定。授权前请核对账户和两个 ID。",
+  "This connection will stop working in every Area.": "所有领域都会断开此连接。",
+  "Disconnecting in Aides stops workspace access. Review Outlook and OneDrive permissions separately at Microsoft. Ask your administrator to revoke any access they granted.": "在 Aides 中断开连接后，工作区会停止访问。请在 Microsoft 分别核对 Outlook 和 OneDrive 权限。管理员授予的权限需由管理员撤销。"
 }

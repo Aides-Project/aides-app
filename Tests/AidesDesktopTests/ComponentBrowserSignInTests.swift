@@ -20,12 +20,24 @@ struct ComponentBrowserSignInTests {
         let microsoft = mode == .adminConsent || mode == .organizationPolicy
         let provider = microsoft ? (mode == .adminConsent ? "outlook" : "onedrive") : "atlas"
         let path = "/oauth/" + provider
-        let profile = ComponentJSON.object(["id":.string(provider),"standard":.bool(!microsoft),"externalScopes":.array([.string("items.read")]),"profileEpoch":.number(2),
-            "semanticDigest":.string("fixture"),"issuer":.string(issuer),"callbackPath":.string(path),
-            "authorizationURL":.string(issuer + "/authorize"),"declaration":.string(provider),
-            "origin":.string("https://api.example")])
-        let fields: ComponentClient.Payload = ["method":.string("oauth"),"workspaceID":workspace,
+        let endpoint = microsoft ? "https://login.microsoftonline.com/common/oauth2/v2.0/authorize" : issuer + "/authorize"
+        let remote = microsoft ? ["openid","offline_access","User.Read",provider == "outlook" ? "Mail.ReadBasic" : "Files.Read"] : ["items.read"]
+        let local = provider == "outlook" ? "mail.list" : "drive.read"
+        let profile = ComponentJSON.object(["id":.string(provider),"standard":.bool(!microsoft),
+            "externalScopes":.array(remote.map(ComponentJSON.string)),"profileEpoch":.number(2),
+            "semanticDigest":.string("fixture"),"callbackPath":.string(path),
+            "authorizationURL":.string(endpoint),"declaration":.string(provider),
+            "origin":.string(microsoft ? "https://graph.microsoft.com" : "https://api.example")])
+            .updating("issuer",microsoft ? nil : .string(issuer))
+            .updating("verifiesIdentity",.bool(microsoft))
+            .updating("scopes",microsoft ? .array([.string(local)]) : nil)
+        var fields: ComponentClient.Payload = ["method":.string("oauth"),"workspaceID":workspace,
             "origin":profile["origin"]!,"declaration":profile["declaration"]!]
+        if microsoft {
+            fields["entry"] = .string(provider)
+            fields["subject"] = .string("oauth")
+            fields["scopes"] = profile["scopes"]
+        }
         var port = 0
         var calls = [String]()
         var progress = 0
@@ -48,14 +60,15 @@ struct ComponentBrowserSignInTests {
                 } else {
                     #expect(input["profileEpoch"] == .number(2) && input["semanticDigest"] == .string("fixture"))
                 }
-                var url = URLComponents(string:mode == .invalidDestination ? "https://attacker.example" : issuer + "/authorize")!
+                var url = URLComponents(string:mode == .invalidDestination ? "https://attacker.example" : endpoint)!
                 url.queryItems = [
                     .init(name:"redirect_uri",value:"http://127.0.0.1:\(port)" + path),
-                    .init(name:"scope",value:"items.read"),
+                    .init(name:"scope",value:remote.joined(separator:" ")),
                     .init(name:"state",value:state),.init(name:"client_id",value:"fixture"),
                     .init(name:"response_type",value:"code"),.init(name:"code_challenge_method",value:"S256"),
                     .init(name:"code_challenge",value:String(repeating:"a",count:43))
                 ]
+                if microsoft { url.queryItems?.append(.init(name:"prompt",value:"select_account")) }
                 return profile.updating("flow",flow).updating("authorization",.string(url.string!))
             }
             #expect(input["flow"] == flow && input["port"] == nil)
@@ -101,7 +114,8 @@ struct ComponentBrowserSignInTests {
                     .first { $0.name == "redirect_uri" }?.value
                 guard let redirect, redirect == "http://127.0.0.1:\(port)" + path else { return false }
                 let value = mode == .denied || microsoft ? "error=access_denied" : "code=synthetic"
-                let target = URL(string:redirect + "?state=" + state + "&iss=" + issuer + "&" + value)!
+                let issuerField = microsoft ? "" : "&iss=" + issuer
+                let target = URL(string:redirect + "?state=" + state + issuerField + "&" + value)!
                 returning = Task {
                     let session = URLSession(configuration:.ephemeral)
                     defer { session.invalidateAndCancel() }
