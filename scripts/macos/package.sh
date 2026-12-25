@@ -177,7 +177,7 @@ if [[ -n "$framework" ]]; then
     "${sign[@]}" "$framework"
 fi
 "${sign[@]}" --entitlements "$stage/desktop.plist" "$app"
-python3 -I "$script_dir/privacy.py" verify "$app"
+python3 -I "$script_dir/privacy.py" verify-configured "$app"
 if [[ -x "$contents/Helpers/AidesLinuxVM" ]]; then
     bash "$script_dir/verify-linux-vm.sh" "$contents"
 fi

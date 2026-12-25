@@ -1,5 +1,6 @@
 """No network access, TCC requests or Launch Services registration."""
 import datetime
+import hashlib
 import os
 from pathlib import Path
 import plistlib
@@ -14,6 +15,11 @@ here = Path(__file__).resolve().parent
 privacy = runpy.run_path(str(here / "privacy.py"))
 get_grants = privacy["profile_grants"]
 configuration = privacy["configuration"]
+reviews = privacy["SERVICE_REVIEWS"]
+Review = privacy["Review"]
+TEAM = "ABC1234567"
+CHECKED = "2025-01-01"
+DIGEST = hashlib.sha256(b"fixture").hexdigest()
 
 PROBE = '''
 import Foundation
@@ -65,7 +71,7 @@ class ServiceConfiguration(unittest.TestCase):
             get_grants(development, team, b"fixture")
         with self.assertRaises(ValueError):
             get_grants(data, team, b"fixture", development=True)
-        for changed in [{"Platform": ["iOS"]}, {"ProvisionsAllDevices": False},
+        for changed in [{"Platform": "OSX"}, {"DeveloperCertificates": b"fixture"}, {"Platform": ["iOS"]}, {"ProvisionsAllDevices": False},
                         {"ExpirationDate": datetime.datetime(2000, 1, 1)},
                         {"TeamIdentifier": ["DEF1234567"]}, {"DeveloperCertificates": [b"other"]},
                         {"Entitlements": {**grants, "com.apple.developer.weatherkit": False}},
@@ -73,6 +79,7 @@ class ServiceConfiguration(unittest.TestCase):
             with self.assertRaises(ValueError):
                 get_grants({**data, **changed}, team, b"fixture")
 
+    @patch.dict(reviews, {("WeatherKit", "development"): Review(TEAM, CHECKED, DIGEST)})
     def test_restricted_features_are_opt_in(self):
         for options in [{"AIDES_ENABLE_MUSICKIT": "1"}, {"AIDES_ENABLE_WEATHERKIT": "1"},
                         {"AIDES_ENABLE_WEATHERKIT": "1", "AIDES_WEATHERKIT_PROFILE": "demo"},
@@ -86,9 +93,84 @@ class ServiceConfiguration(unittest.TestCase):
         with patch.dict(os.environ, settings, clear=True):
             self.assertEqual(configuration(), (True, False, "fixture", True))
         for changed in ({"AIDES_NOTARIZE": "1"}, {"AIDES_UPDATE_FEED_URL": "test"},
-                        {"AIDES_UPDATE_PUBLIC_KEY": "fixture"}):
+                        {"AIDES_UPDATE_PUBLIC_KEY": "fixture"}, {"AIDES_RELEASE_CHANNEL": "production"}):
             with patch.dict(os.environ, {**settings, **changed}, clear=True), self.assertRaises(ValueError):
                 configuration()
+
+
+    @patch.dict(reviews, dict.fromkeys(reviews), clear=True)
+    def test_channel_review_and_service_isolation(self):
+        dev = {"AIDES_CODESIGN_IDENTITY": "Apple Development: Example"}
+        prod = {"AIDES_CODESIGN_IDENTITY": "Developer ID Application: Example"}
+        weather = {"AIDES_ENABLE_WEATHERKIT": "1", "AIDES_WEATHERKIT_PROFILE": "fixture"}
+        music = {"AIDES_ENABLE_MUSICKIT": "1"}
+        for identity in (dev, prod):
+            for service in (weather, music):
+                with patch.dict(os.environ, {**identity, **service}, clear=True), self.assertRaisesRegex(ValueError, "reviewed"):
+                    configuration()
+        reviews["MusicKit", "developerID"] = Review(TEAM, CHECKED)
+        reviews["WeatherKit", "development"] = Review(TEAM, CHECKED, DIGEST)
+        for settings in ({**dev, **music}, {**prod, **weather}, {**prod, **music, "AIDES_RELEASE_CHANNEL": "github"}):
+            with patch.dict(os.environ, settings, clear=True), self.assertRaises(ValueError):
+                configuration()
+        with patch.dict(os.environ, {**prod, **music}, clear=True):
+            self.assertEqual(configuration(), (False, True, "", False))
+        with patch.dict(os.environ, {**prod, **music, **weather}, clear=True):
+            for invalid in (Review(TEAM, CHECKED), Review(TEAM, "2999-12-31", DIGEST),
+                            Review("OTHER99999", CHECKED, DIGEST), Review("x", CHECKED, DIGEST)):
+                reviews["WeatherKit", "developerID"] = invalid
+                with self.assertRaises(ValueError):
+                    configuration()
+            reviews["WeatherKit", "developerID"] = Review(TEAM, CHECKED, DIGEST)
+            self.assertEqual(configuration(), (True, True, "fixture", False))
+        with tempfile.TemporaryDirectory() as temp:
+            profile = Path(temp) / "weather"
+            profile.write_bytes(b"wrong")
+            with self.assertRaisesRegex(ValueError, "reviewed file"):
+                privacy["load_profile"](profile, DIGEST)
+            profile.write_bytes(b"fixture")
+            with self.assertRaises(subprocess.CalledProcessError):
+                privacy["load_profile"](profile, DIGEST)
+
+    def test_staged_service_claims(self):
+        for signing, authority in (("development", "Apple Development"), ("developerID", "Developer ID Application")):
+            for weather, music in ((True, False), (False, True), (True, True)):
+                with self.subTest(signing=signing, weather=weather, music=music), tempfile.TemporaryDirectory() as tmp:
+                    app = Path(tmp) / "Aides.app"
+                    contents = app / "Contents"
+                    (contents / "Resources").mkdir(parents=True)
+                    shutil.copy(here / "Info.plist", contents)
+                    target = Path(tmp) / "entitlements"
+                    profile = Path(tmp) / "fixture"
+                    profile.write_bytes(b"fixture")
+                    settings = {"AIDES_CODESIGN_IDENTITY": authority + ": Example",
+                                "AIDES_ENABLE_WEATHERKIT": str(int(weather)),
+                                "AIDES_ENABLE_MUSICKIT": str(int(music)),
+                                "AIDES_WEATHERKIT_PROFILE": str(profile) if weather else ""}
+                    data = {"Platform": ["OSX"], "TeamIdentifier": [TEAM],
+                            "ExpirationDate": datetime.datetime(2099, 1, 1),
+                            "Entitlements": {privacy["WEATHER"]: True, privacy["TEAM"]: TEAM,
+                                             privacy["APPLICATION"]: TEAM + "." + privacy["BUNDLE"]}}
+                    if signing == "development":
+                        data["ProvisionedDevices"] = ["fixture"]
+                    else:
+                        data["ProvisionsAllDevices"] = True
+                    registered = {("WeatherKit", signing): Review(TEAM, CHECKED, DIGEST),
+                                  ("MusicKit", signing): Review(TEAM, CHECKED)}
+                    with patch.dict(os.environ, settings, clear=True), patch.dict(reviews, registered), \
+                            patch.dict(privacy["prepare"].__globals__, {"load_profile": lambda *_: data}):
+                        privacy["prepare"](app, target)
+                    claims = plistlib.loads((contents / "Info.plist").read_bytes())
+                    grants = plistlib.loads(target.read_bytes())
+                    self.assertEqual(claims["AidesAppleServiceSigning"], signing)
+                    self.assertEqual(claims["AidesAppleServiceTeam"], TEAM)
+                    self.assertEqual(claims.get("AidesMusicKitEnabled", False), music)
+                    self.assertEqual(claims.get("AidesWeatherKitEnabled", False), weather)
+                    self.assertEqual((contents / privacy["PROFILE"]).exists(), weather)
+                    self.assertEqual(grants, {**privacy["DESKTOP"], **(data["Entitlements"] if weather else {})})
+                    if weather:
+                        self.assertEqual(claims["AidesWeatherKitProfileExpires"], data["ExpirationDate"])
+                        self.assertEqual(claims["AidesWeatherKitProfileSHA256"], DIGEST)
 
 
 class DesktopSignature(unittest.TestCase):
@@ -104,7 +186,7 @@ class DesktopSignature(unittest.TestCase):
             for subdir in ("Resources", "MacOS", "Helpers"):
                 (contents / subdir).mkdir(parents=True)
             source.write_text(PROBE)
-            subprocess.run(["xcrun", "swiftc", "-swift-version", "6", source,
+            subprocess.run(["xcrun", "swiftc", "-swift-version", "6", "-module-cache-path", folder / "modules", source,
                             here.parents[1] / "Sources/AidesDesktop/AppleServices/ApplePrivacy.swift",
                             "-o", exe], check=True)
             shutil.copyfile(here / "Info.plist", info)
@@ -127,6 +209,11 @@ class DesktopSignature(unittest.TestCase):
                 sign(helper_path, False)
             sign(app, True)
             privacy["verify"](app)
+            requested = {"AIDES_ENABLE_MUSICKIT": "1", "AIDES_CODESIGN_IDENTITY": "Developer ID Application: Example"}
+            with patch.dict(os.environ, requested, clear=True), \
+                    patch.dict(reviews, {("MusicKit", "developerID"): Review(TEAM, CHECKED)}), \
+                    self.assertRaisesRegex(ValueError, "build request"):
+                privacy["verify"](app, configured=True)
             results = probe(exe)
             self.assertEqual(results[:-1], ["calendar", "reminders", "contacts", "photos",
                                             "pages", "numbers", "keynote", "notes", "locate"])

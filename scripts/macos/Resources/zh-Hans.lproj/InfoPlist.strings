@@ -6,6 +6,6 @@
 "NSPhotoLibraryUsageDescription" = "Aides 会浏览你选择的照片和相簿，按你的要求存入所选图片并整理相簿。";
 "NSLocationUsageDescription" = "当你在地图或路线中选择当前位置时，Aides 会使用这台 Mac 的位置。";
 "NSLocationWhenInUseUsageDescription" = "当你在地图或路线中选择当前位置时，Aides 会使用这台 Mac 的位置。";
-"NSAppleMusicUsageDescription" = "Aides 会显示你的音乐资料库，并可按你的选择创建播放列表或向列表添加歌曲。";
+"NSAppleMusicUsageDescription" = "Aides 会读取歌曲和播放列表信息，并可按你的要求创建播放列表或添加选定的歌曲，不会下载音频。";
 "NSAppleEventsUsageDescription" = "Aides 会控制 Pages 文稿、Numbers 表格、Keynote 讲演或备忘录，读取或编辑你选择的文稿和笔记。";
 "NSLocalNetworkUsageDescription" = "连接到你在本地网络中的 Aides 服务器。";
