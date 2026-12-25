@@ -93,7 +93,9 @@ extension ServiceTransport {
                 try await beforeWrite?()
                 try Task.checkCancellation()
                 try await Self.writeRequest(head, body: body) { try await output.write(contentsOf: $0) }
-                return try await Self.receive(input, options: method == "OPTIONS", limit: min(limit, grant?.bytes ?? limit))
+                return try await Self.receive(input, options: method == "OPTIONS",
+                                              github: endpoint.authority == "api.github.com" && !endpoint.privateNetwork,
+                                              limit: min(limit, grant?.bytes ?? limit))
             }
         } catch let error as ComponentAdapterError { throw error }
         catch let error as ServiceTransportError { throw error }
@@ -178,7 +180,7 @@ extension ServiceTransport {
     }
 
     private static func receive(_ input: NIOAsyncChannelInboundStream<HTTPClientResponsePart>,
-                                options: Bool, limit: Int) async throws -> ServiceResponse {
+                                options: Bool, github: Bool, limit: Int) async throws -> ServiceResponse {
         var status: Int?
         var fields = [String: String]()
         var bytes = Data()
@@ -193,7 +195,8 @@ extension ServiceTransport {
                     if options && key == "allow" {
                         fields[key] = [fields[key], value].compactMap { $0 }.joined(separator: ",")
                     } else if ["location", "etag", "retry-after", "content-encoding", "content-length", "content-range",
-                        "transfer-encoding", "content-type", "mcp-session-id", "x-ratelimit-remaining"].contains(key) {
+                        "transfer-encoding", "content-type", "mcp-session-id"].contains(key) ||
+                        (github && key == "x-ratelimit-remaining") {
                         guard fields.updateValue(value, forKey: key) == nil else { throw ServiceTransportError.response }
                     }
                 }
