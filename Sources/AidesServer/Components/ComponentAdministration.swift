@@ -148,6 +148,9 @@ extension ServerState {
             fields.merge(try CJ.encoding(binding).objectValue ?? [:]) { _,new in new }
             if binding.kind == .connector, let definition = installed?[binding.component]?.definition(binding),
                let settings = components.settings[binding.id] {
+                if binding.entry == "repository", installed?[binding.component]?.manifest.id == "github" {
+                    fields["availableOperations"] = .array(GitHubInspection.available(binding,in:self).sorted().map(CJ.string))
+                }
                 fields["selectionRestricted"] = .bool(!SelectionSourceGrant.mayRetain(binding,settings:settings,original:definition,in:self))
             }
             fields.removeValue(forKey:"generation")
@@ -263,7 +266,7 @@ extension ServerState {
         guard devices?.host == target else { throw Abort(.forbidden) }
     }
 
-    mutating func saveBinding(_ raw:CJ, registry:ComponentRegistry, device:UUID) throws {
+    mutating func saveBinding(_ raw:CJ, registry:ComponentRegistry, device:UUID, github:GitHubSelection? = nil) throws {
         try requirePairedDevice(device)
         let installation = try raw.identifier("installation")
         let area = try raw.identifier("area")
@@ -303,7 +306,11 @@ extension ServerState {
                 guard let owner = components.connections[connection], owner["installation"]?.uuid == installation,
                       owner["entry"]?.text == entry else { throw Abort(.forbidden) }
                 if b.enabled { try requireActiveConnection(connection) }
+                try bindGitHub(raw,binding:b,row:owner,proof:github,fields:&fields)
                 if b.enabled, let definition {
+                    if entry == "vercel", owner["method"] == .string("oauth") {
+                        try VercelService.validateBinding(raw, account:HostAccount.decode(owner))
+                    }
                     for op in definition["operations"]?.list ?? [] where raw["operations"]?.strings.contains(op["id"]?.text ?? "") == true {
                         try checkConnection(owner,id:connection,operation:op,definition:definition)
                     }

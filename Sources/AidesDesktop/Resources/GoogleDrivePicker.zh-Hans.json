@@ -1,4 +1,5 @@
 {
+  "You chose a different Google account. No item was linked. Check that account’s permissions at Google, then choose the account connected to Aides.": "浏览器中选择了其他 Google 账户，未关联任何项目。请先到 Google 检查该账户的授权，再选择已连接到 Aides 的账户。",
   "Files can copy between authorized locations. Copies to or from the workspace host require separate output or source access.": "“文件”可以在已授权的位置间复制。复制到工作区主机或从主机复制时，需要单独授权输出目录或来源。",
   "Browse authorized Google Drive items": "浏览已授权的 Google 云端硬盘项目",
   "Choose an active Google Drive connection for this Area.": "请为此领域选择有效的 Google 云端硬盘连接。",

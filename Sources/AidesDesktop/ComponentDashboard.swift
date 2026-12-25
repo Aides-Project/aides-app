@@ -536,7 +536,7 @@ struct ComponentPanel: View {
                                   inbox:inbox ?? standaloneWriter, received:received, saveReceipt:saveReceipt,
                                   resetReceived:{ clearReceived() }, selectMessages:selectMessages, highlightedRecord:highlight,
                                   openDay:dayAction,
-                                  clearReceipt:clearReceipt, scroll:scroll, git:gitPage(page,data:data),
+                                  clearReceipt:clearReceipt, scroll:scroll, git:gitPage(page,data:data), github:githubPulls(page),
                                   completedAppleWrite:completedAppleWrite, templates:templateControls, mailReplyMenu:mailReplyMenu,
                                   driveActions:driveActions, storage:storage, webDAVOperations:client.webDAVOperations(binding),
                                   stagedMailRow:ComponentMailProfile(rawValue:binding.text("entry"))?.sending == true
@@ -1200,7 +1200,10 @@ struct ComponentPanel: View {
                 }
             }
             if !uncertain && (!batch.failures.isEmpty || data.values.contains(where: { $0.flag("partial") })) {
-                let summary = data.isEmpty ? (page?.errorMessage ?? L10n.text("Could not load data.")) : L10n.text("Some results are incomplete.")
+                let listPartial = data["pulls"]?.flag("partial") == true && githubPulls(loaded)?.independent == true
+                    ? loaded.copy.message("ui.status.listPartial") : nil
+                let summary = data.isEmpty ? (page?.errorMessage ?? L10n.text("Could not load data.")) :
+                    (listPartial ?? L10n.text("Some results are incomplete."))
                 message = ([summary]+batch.failures).joined(separator:"\n")
             }
         } catch {
@@ -1243,6 +1246,13 @@ struct ComponentPanel: View {
     private func invoke(_ action: ComponentJSON, row: ComponentJSON, readOnly: Bool,
                         readInput: ComponentJSON? = nil) async throws -> ComponentJSON {
         var values = actionData
+        if !readOnly, let page, let pulls = githubPulls(page) {
+            guard online, pulls.allows(action.fieldID), action == page.action(action.fieldID),
+                  values["pulls"]?.items("items").contains(row) == true,
+                  form.fields["resource"] == binding["configuration"]?["resource"] else {
+                throw ComponentPage.Invalid.missingValue
+            }
+        }
         // A received attachment can be previewed without listing the host's
         // files. Obtain the output directory only on the user's Save command.
         if !readOnly, inbox != nil, InboxAttachmentAction.save.matches(action) {
@@ -1500,6 +1510,9 @@ struct ComponentPanel: View {
                    ComponentMailProfile(rawValue:binding.text("entry"))?.sending == true,
                    client.mailOperation("draft",action:"create",view:binding) != nil { return }
                 if let action, client.storageRead(action,page:binding) { return }
+                // A detail read cannot change the list. Re-reading it here could
+                // collapse the selected row and discard a successful sibling read.
+                if let page, action?.fieldID == "inspect", githubPulls(page) != nil { return }
                 let execution = action.flatMap { client.nativeDocumentExecution($0,page:binding) }
                 // A read/stage never changes the original. A committed write
                 // must refresh; its receipt outlives the invalidated row.

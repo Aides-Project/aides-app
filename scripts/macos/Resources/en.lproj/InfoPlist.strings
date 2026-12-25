@@ -6,6 +6,6 @@
 "NSPhotoLibraryUsageDescription" = "Aides browses the photos and albums you choose, saves selected images and organizes albums at your request.";
 "NSLocationUsageDescription" = "Aides uses this Mac’s location when you choose your current location on a map or for a route.";
 "NSLocationWhenInUseUsageDescription" = "Aides uses this Mac’s location when you choose your current location on a map or for a route.";
-"NSAppleMusicUsageDescription" = "Aides shows your music library and can create playlists or add songs you select.";
+"NSAppleMusicUsageDescription" = "Aides reads song and playlist details and can create playlists or add selected songs at your request. It does not download audio.";
 "NSAppleEventsUsageDescription" = "Aides controls Pages, Numbers, Keynote or Notes to read or edit the documents and notes you choose.";
 "NSLocalNetworkUsageDescription" = "Connect to your Aides server on your local network.";

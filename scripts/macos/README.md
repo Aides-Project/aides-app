@@ -186,6 +186,8 @@ the bundle identifier `org.typogalaxy.aides`.
 | `AIDES_UPDATE_PUBLIC_KEY` | Variable | The public key already embedded in 0.5.0 |
 | `AIDES_SPARKLE_PRIVATE_KEY` | Secret | Matching Sparkle EdDSA private key |
 | `AIDES_CODESIGN_IDENTITY` | Variable | Full Developer ID Application certificate name |
+| `AIDES_ENABLE_MUSICKIT`, `AIDES_ENABLE_WEATHERKIT` | Optional variables | Default `0`. Set `1` only after independent [service review](privacy.md). |
+| `AIDES_WEATHERKIT_PROFILE_BASE64` | Conditional secret | Only for authorized Developer ID WeatherKit distribution with a matching reviewed profile |
 | `AIDES_DEVELOPER_ID_P12` | Secret | Base64 PKCS#12 export of the certificate and private key |
 | `AIDES_DEVELOPER_ID_PASSWORD` | Secret | Password for that export |
 | `AIDES_NOTARIZE` | Variable | Required value `1` |

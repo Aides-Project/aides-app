@@ -160,7 +160,7 @@ struct OAuthServiceProfile: Equatable, Sendable {
     private static func validID(_ id: String) -> Bool {
         id.wholeMatch(of: /[a-z][a-z0-9-]{0,57}/) != nil &&
         !["fastmail", "outlook", "onedrive", "gmail", "gmailagent", "googledrive", "googledriveagent", "vercel", "cloudflare",
-          "github", "notion", "imap", "smtp", "icloud", "icloudsmtp", "webdav", "rss", "chatgpt"].contains(id)
+          "github", "githubapp", "notion", "imap", "smtp", "icloud", "icloudsmtp", "webdav", "rss", "chatgpt"].contains(id)
     }
 
     private static func validOrigin(_ origin: String) -> Bool {

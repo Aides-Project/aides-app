@@ -1,5 +1,6 @@
 """Stage and verify the privacy resources and signature of the macOS desktop host."""
 import datetime
+import hashlib
 import os
 from pathlib import Path
 import plistlib
@@ -8,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from typing import NamedTuple
 
 HERE = Path(__file__).resolve().parent
 BUNDLE = "org.typogalaxy.aides"
@@ -23,6 +25,25 @@ DESKTOP = {
 }
 LANGUAGES = ("en", "zh-Hans")
 PROFILE = "embedded.provisionprofile"
+SERVICE_KEYS = {"AidesAppleServiceSigning", "AidesAppleServiceTeam", "AidesMusicKitEnabled",
+                "AidesWeatherKitEnabled", "AidesWeatherKitProfileSHA256", "AidesWeatherKitProfileExpires"}
+
+
+class Review(NamedTuple):
+    team: str
+    checked: str
+    profile_sha256: str = ""
+
+
+# Repository review of registration for BUNDLE, independent for each service
+# and signing class. Never insert profile contents or signing secrets here.
+# Developer ID WeatherKit additionally requires Apple to support that channel.
+SERVICE_REVIEWS = {
+    ("MusicKit", "development"): None,
+    ("MusicKit", "developerID"): None,
+    ("WeatherKit", "development"): None,
+    ("WeatherKit", "developerID"): None,
+}
 
 
 def require(condition, message):
@@ -36,6 +57,27 @@ def enabled(name):
     return value == "1"
 
 
+def service_info(weather, music, development):
+    signing = "development" if development else "developerID"
+    info = {}
+    for name, active in (("WeatherKit", weather), ("MusicKit", music)):
+        if not active:
+            continue
+        review = SERVICE_REVIEWS[name, signing]
+        require(isinstance(review, Review) and re.fullmatch("[A-Z0-9]{10}", review.team)
+                and datetime.date.fromisoformat(review.checked) <= datetime.date.today(),
+                f"No reviewed {signing} registration for {name}")
+        require(info.setdefault("AidesAppleServiceTeam", review.team) == review.team,
+                "Apple services registered to different teams")
+        info["AidesAppleServiceSigning"] = signing
+        info[f"Aides{name}Enabled"] = True
+        if name == "WeatherKit":
+            require(re.fullmatch("[0-9a-f]{64}", review.profile_sha256),
+                    "Missing reviewed WeatherKit profile digest")
+            info["AidesWeatherKitProfileSHA256"] = review.profile_sha256
+    return info
+
+
 def configuration():
     weather = enabled("AIDES_ENABLE_WEATHERKIT")
     music = enabled("AIDES_ENABLE_MUSICKIT")
@@ -46,8 +88,12 @@ def configuration():
     if weather or music:
         require(development or identity.startswith("Developer ID Application: "),
                 "Apple services require an Apple Development or Developer ID signature")
+        require(os.getenv("AIDES_RELEASE_CHANNEL") != "github",
+                "The ad hoc GitHub channel cannot enable Apple services")
+        service_info(weather, music, development)
         if development:
-            require(not os.getenv("AIDES_UPDATE_FEED_URL") and not os.getenv("AIDES_UPDATE_PUBLIC_KEY")
+            require(not os.getenv("AIDES_RELEASE_CHANNEL") and not os.getenv("AIDES_UPDATE_FEED_URL")
+                    and not os.getenv("AIDES_UPDATE_PUBLIC_KEY")
                     and not enabled("AIDES_NOTARIZE"), "Apple Development is for local testing only")
     return weather, music, profile, development
 
@@ -62,7 +108,8 @@ def profile_grants(profile, team=None, certificate=None, *, development=False):
     require(isinstance(teams, list) and len(teams) == 1 and re.fullmatch("[A-Z0-9]{10}", teams[0]),
             "Expected one team in the WeatherKit profile")
     require(team is None or team == teams[0], "WeatherKit profile team mismatch")
-    require("OSX" in profile.get("Platform", []), "Expected a macOS profile")
+    platforms = profile.get("Platform")
+    require(isinstance(platforms, list) and "OSX" in platforms, "Expected a macOS profile")
     devices = profile.get("ProvisionedDevices")
     if development:
         # macOS checks this Mac's membership on launch. Don't collect hardware identifiers.
@@ -75,18 +122,22 @@ def profile_grants(profile, team=None, certificate=None, *, development=False):
     require(isinstance(expires, datetime.datetime) and expires > datetime.datetime.utcnow(),
             "Expired WeatherKit profile")
     if certificate is not None:
-        require(certificate in profile.get("DeveloperCertificates", []), "WeatherKit signing certificate mismatch")
+        certificates = profile.get("DeveloperCertificates")
+        require(isinstance(certificates, list) and certificate in certificates, "WeatherKit signing certificate mismatch")
     expected = {WEATHER: True, TEAM: teams[0], APPLICATION: teams[0] + "." + BUNDLE}
     grants = profile.get("Entitlements", {})
-    require(all(grants.get(k) == v for k, v in expected.items()) and grants.get(WEATHER) is True,
+    require(isinstance(grants, dict) and all(grants.get(k) == v for k, v in expected.items()) and grants.get(WEATHER) is True,
             "WeatherKit is missing or the profile belongs to a different App ID")
     # Never copy the profile's entire allowlist into the executable.
     return expected
 
 
-def load_profile(path):
+def load_profile(path, digest):
     require(path.is_file() and not path.is_symlink(), "Missing WeatherKit provisioning profile")
-    return plistlib.loads(output("/usr/bin/security", "cms", "-D", "-i", path))
+    data = path.read_bytes()
+    require(hashlib.sha256(data).hexdigest() == digest, "WeatherKit profile is not the reviewed file")
+    return plistlib.loads(subprocess.run(["/usr/bin/security", "cms", "-D"], input=data, check=True,
+                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout)
 
 
 def validate_info(info):
@@ -98,6 +149,8 @@ def validate_info(info):
     require(purposes == {"NSLocationUsageDescription", "NSLocationWhenInUseUsageDescription"}
             and all(isinstance(info[k], str) and info[k].strip() for k in purposes),
             "Expected only macOS and when-in-use location descriptions")
+    purpose = info.get("NSAppleMusicUsageDescription")
+    require(isinstance(purpose, str) and purpose.strip(), "Expected an Apple Music usage description")
     if info.get("CFBundleShortVersionString") == "0.8.1":
         require(int(info["CFBundleVersion"]) >= 18, "Aides 0.8.1 requires build 18 or later")
 
@@ -108,12 +161,17 @@ def prepare(app, target):
     plist = contents / "Info.plist"
     info = plistlib.loads(plist.read_bytes())
     validate_info(info)
+    require(not SERVICE_KEYS.intersection(info), "Unexpected preconfigured Apple services")
     grants = DESKTOP.copy()
+    info.update(service_info(weather, music, development))
     if weather:
-        shutil.copyfile(profile, contents / PROFILE)
-        grants.update(profile_grants(load_profile(contents / PROFILE), development=development))
-    if music:
-        info["AidesMusicKitEnabled"] = True
+        source = Path(profile)
+        require(source.is_file() and not source.is_symlink(), "Invalid WeatherKit profile path")
+        shutil.copyfile(source, contents / PROFILE)
+        data = load_profile(contents / PROFILE, info["AidesWeatherKitProfileSHA256"])
+        grants.update(profile_grants(data, info["AidesAppleServiceTeam"], development=development))
+        info["AidesWeatherKitProfileExpires"] = data["ExpirationDate"]
+    if weather or music:
         plist.write_bytes(plistlib.dumps(info))
     for locale in LANGUAGES:
         name = locale + ".lproj"
@@ -128,7 +186,7 @@ def entitlements(path):
     return plistlib.loads(data) if data else {}
 
 
-def verify(app):
+def verify(app, *, configured=False):
     contents = app / "Contents"
     output("/usr/bin/codesign", "--verify", "--deep", "--strict", app)
     info = plistlib.loads((contents / "Info.plist").read_bytes())
@@ -153,7 +211,15 @@ def verify(app):
     require(hardened or "Signature=adhoc" in signature.splitlines(), "Missing Hardened Runtime")
     profile = contents / PROFILE
     expected = DESKTOP.copy()
-    if profile.exists() or "AidesMusicKitEnabled" in info:
+    require(not profile.is_symlink(), "Invalid embedded profile")
+    if configured:
+        weather, music, _, development = configuration()
+        require((profile.exists(), "AidesMusicKitEnabled" in info) == (weather, music),
+                "Packaged Apple services differ from the build request")
+        if weather or music:
+            require(info.get("AidesAppleServiceSigning") == ("development" if development else "developerID"),
+                    "Unexpected Apple service signing class")
+    if profile.exists() or SERVICE_KEYS.intersection(info):
         development = bool(re.search(r"^Authority=Apple Development: ", signature, re.MULTILINE))
         distribution = bool(re.search(r"^Authority=Developer ID Application: ", signature, re.MULTILINE))
         require(hardened and (development or distribution),
@@ -161,15 +227,26 @@ def verify(app):
         if development:
             require("SUFeedURL" not in info and "SUPublicEDKey" not in info,
                     "Apple Development cannot sign an update-enabled app")
-        output("/usr/bin/codesign", "--verify", "-R=anchor apple generic", app)
-        require(info.get("AidesMusicKitEnabled", True) is True, "Invalid MusicKit configuration")
-        if profile.exists():
-            team = re.search(r"^TeamIdentifier=([A-Z0-9]{10})$", signature, re.MULTILINE)
-            require(team, "Missing Developer ID team")
+        weather = profile.exists()
+        music = "AidesMusicKitEnabled" in info
+        claims = service_info(weather, music, development)
+        team = re.search(r"^TeamIdentifier=([A-Z0-9]{10})$", signature, re.MULTILINE)
+        require(team and team[1] == claims.get("AidesAppleServiceTeam"), "Unreviewed Apple service team")
+        issuer, leaf_kind = ("1", "12") if development else ("6", "13")
+        requirement = (f'anchor apple generic and certificate leaf[subject.OU] = "{team[1]}" '
+                       f'and certificate 1[field.1.2.840.113635.100.6.2.{issuer}] exists '
+                       f'and certificate leaf[field.1.2.840.113635.100.6.1.{leaf_kind}] exists')
+        output("/usr/bin/codesign", "--verify", "-R=" + requirement, app)
+        if weather:
             with tempfile.TemporaryDirectory() as folder:
                 output("/usr/bin/codesign", "-d", "--extract-certificates=" + folder + "/cert", app)
                 leaf = (Path(folder) / "cert0").read_bytes()
-            expected.update(profile_grants(load_profile(profile), team[1], leaf, development=development))
+            data = load_profile(profile, claims["AidesWeatherKitProfileSHA256"])
+            expected.update(profile_grants(data, team[1], leaf, development=development))
+            claims["AidesWeatherKitProfileExpires"] = data["ExpirationDate"]
+        require(all(info.get(key) is True for key in claims if key.endswith("Enabled"))
+                and {k: info[k] for k in SERVICE_KEYS.intersection(info)} == claims,
+                "Signed Apple service configuration mismatch")
     require(entitlements(app) == expected, "Unexpected desktop entitlements")
     for helper in ("AidesServer", "AidesComponentRunner", "AidesFormatRunner", "AidesOffice", "AidesLinuxVM"):
         path = contents / "Helpers" / helper
@@ -182,13 +259,17 @@ def verify(app):
 if __name__ == "__main__":
     try:
         if len(sys.argv) == 2 and sys.argv[1] == "check":
-            configuration()
+            weather, music, profile, development = configuration()
+            if weather:
+                claims = service_info(weather, music, development)
+                data = load_profile(Path(profile), claims["AidesWeatherKitProfileSHA256"])
+                profile_grants(data, claims["AidesAppleServiceTeam"], development=development)
         elif len(sys.argv) == 4 and sys.argv[1] == "prepare":
             prepare(Path(sys.argv[2]), Path(sys.argv[3]))
-        elif len(sys.argv) == 3 and sys.argv[1] == "verify":
-            verify(Path(sys.argv[2]))
+        elif len(sys.argv) == 3 and sys.argv[1] in ("verify", "verify-configured"):
+            verify(Path(sys.argv[2]), configured=sys.argv[1] == "verify-configured")
         else:
-            sys.exit("Usage: privacy.py check | prepare <app> <entitlements> | verify <app>")
+            sys.exit("Usage: privacy.py check | prepare <app> <entitlements> | verify[-configured] <app>")
     except ValueError as error:
         sys.exit(str(error))
     except (OSError, KeyError, TypeError, subprocess.CalledProcessError, plistlib.InvalidFileException):

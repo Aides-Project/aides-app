@@ -10,6 +10,12 @@ struct GoogleDriveChoiceLease: Sendable {
     let directory: Bool
     let expires = ContinuousClock.now + .seconds(900)
 
+    /// Device IDs can survive re-pairing. A selection from an earlier
+    /// authenticated session must never authorize a later binding.
+    static func session(in state: ServerState, account: HostAccount, device: UUID) throws -> String {
+        try TaskBasis.fingerprint(state.tokenOwners.filter { $0.value == device || $0.value == account.owner })
+    }
+
     static func key(in state: ServerState, account: HostAccount, device: UUID, area: UUID, id: String) throws -> String {
         guard let generation = state.installed?[account.installation.uuidString]?.generation,
               GoogleDriveItem.valid(id) else { throw ComponentAdapterError.denied }
@@ -17,7 +23,8 @@ struct GoogleDriveChoiceLease: Sendable {
         return try TaskBasis.fingerprint([
             account.workspace.uuidString,account.installation.uuidString,generation.uuidString,
             device.uuidString,area.uuidString,state.components.areaEpochs?[area]?.uuidString ?? "",
-            account.id.uuidString,account.generation.uuidString,epoch.uuidString,id
+            account.id.uuidString,account.generation.uuidString,epoch.uuidString,
+            session(in:state,account:account,device:device),id
         ])
     }
 }

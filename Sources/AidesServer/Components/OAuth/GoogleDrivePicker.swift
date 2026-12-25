@@ -4,6 +4,8 @@ import Foundation
 /// The desktop Picker is a separate, online-only grant. The initiating
 /// desktop receives the authorization URL, never the verifier or either token.
 struct GoogleDrivePicker: Sendable {
+    struct AccountMismatch: Error {}
+
     enum Response: Equatable, Sendable {
         case denied
         case selected(code: String, id: String)
@@ -148,14 +150,15 @@ struct GoogleDrivePicker: Sendable {
         let actual = try await get(["about"],about,access)
         guard let subject = expected["user"]?["permissionId"]?.stringValue,
               subject.wholeMatch(of:/[A-Za-z0-9_-]{1,255}/) != nil,
-              actual["user"]?["permissionId"] == .string(subject) else { throw ComponentAdapterError.denied }
+              let other = actual["user"]?["permissionId"]?.stringValue,
+              other.wholeMatch(of:/[A-Za-z0-9_-]{1,255}/) != nil else { throw ComponentAdapterError.denied }
+        guard subject == other else { throw AccountMismatch() }
         let file = try await get(["files",id], [
             URLQueryItem(name:"fields",value:"id,mimeType,trashed,isAppAuthorized"),
             URLQueryItem(name:"supportsAllDrives",value:"true")
         ],access)
         guard file["id"] == .string(id), file["trashed"] == .bool(false), file["isAppAuthorized"] == .bool(true),
-              let mime = file["mimeType"]?.stringValue, !mime.isEmpty,
-              !["application/vnd.google-apps.shortcut","application/vnd.google-apps.drive-sdk"].contains(mime),
+              let mime = file["mimeType"]?.stringValue, GoogleDriveItem.supportedType(mime),
               file["shortcutDetails"] == nil else { throw ComponentAdapterError.denied }
         return id
     }

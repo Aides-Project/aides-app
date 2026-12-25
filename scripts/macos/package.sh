@@ -58,6 +58,7 @@ if [[ -n "$feed_url" || -n "$update_key" ]]; then
 fi
 
 python3 -I "$script_dir/privacy.py" check
+bash "$repo/scripts/check-oauth-registrations.sh"
 mkdir -p "$output_dir"
 output_dir="$(cd "$output_dir" && pwd -P)"
 stage="$(mktemp -d "$output_dir/.package.XXXXXX")"
@@ -176,7 +177,7 @@ if [[ -n "$framework" ]]; then
     "${sign[@]}" "$framework"
 fi
 "${sign[@]}" --entitlements "$stage/desktop.plist" "$app"
-python3 -I "$script_dir/privacy.py" verify "$app"
+python3 -I "$script_dir/privacy.py" verify-configured "$app"
 if [[ -x "$contents/Helpers/AidesLinuxVM" ]]; then
     bash "$script_dir/verify-linux-vm.sh" "$contents"
 fi

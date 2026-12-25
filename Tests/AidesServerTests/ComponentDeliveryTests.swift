@@ -8,11 +8,15 @@ private final class ComponentRunnerBundle {}
 private actor MockRepositories {
     private(set) var gets: [String] = []
     private(set) var writes = 0
+    private(set) var preflights = 0
+    private(set) var verified = 0
+    private var changed = false
+    func setChanged(_ value:Bool) { changed = value }
     let sha = String(repeating: "1", count: 40)
 
     func reply(_ request: URLRequest) throws -> (Data, HTTPURLResponse) {
         let url = try #require(request.url)
-        let account = try #require(url.pathComponents.dropFirst(2).first)
+        let account = url.path == "/user" ? "work" : try #require(url.pathComponents.dropFirst(2).first)
         #expect(url.host == "api.github.com")
         #expect(["work", "personal"].contains(account))
         #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer fixture-" + account)
@@ -20,6 +24,15 @@ private actor MockRepositories {
         func answer(_ json: CJ, status: Int = 200) throws -> (Data, HTTPURLResponse) {
             (try JSONEncoder().encode(json), try #require(HTTPURLResponse(url: url, statusCode: status,
                 httpVersion: "HTTP/1.1", headerFields: ["Content-Type":"application/json"])))
+        }
+        if url.path == "/user" {
+            preflights += 1
+            return try answer(.object(["id":.int(17),"login":.string("tester")]))
+        }
+        if url.path == "/repos/work/demo/pulls/1" {
+            let repo = CJ.object(["id":.int(45),"owner":.object(["id":.int(24)]),"full_name":.string("work/demo")])
+            return try answer(.object(["id":.int(41),"number":.int(1),"state":.string("open"),"base":.object(["repo":repo]),
+                "head":.object(["sha":.string(changed ? String(repeating:"2",count:40) : sha)])]))
         }
         if request.httpMethod == "POST" {
             writes += 1
@@ -29,7 +42,14 @@ private actor MockRepositories {
             #expect(input.objectValue?.count == 1)
             if input["body"]?.text == "lose" { throw URLError(.networkConnectionLost) }
             return try answer(.object(["id": .int(27), "body": .string("confirmed"),
-                "html_url": .string("https://example.test/27")]), status: 201)
+                "user":.object(["id":.int(17)]), "issue_url":.string("https://api.github.com/repos/work/demo/issues/1"),
+                "html_url": .string("https://github.com/work/demo/pull/1#issuecomment-27")]), status: 201)
+        }
+        if writes > 0, url.lastPathComponent == "comments" {
+            verified += 1
+            return try answer(.array([.object(["id":.int(28),"body":.string("lose"),"user":.object(["id":.int(17)]),
+                "issue_url":.string("https://api.github.com/repos/work/demo/issues/1"),
+                "html_url":.string("https://github.com/work/demo/pull/1#issuecomment-28")])]))
         }
         gets.append(url.absoluteString)
         switch url.lastPathComponent {
@@ -169,9 +189,23 @@ struct ComponentDeliveryTests {
         let inspection = try await approve(try #require(request["approval"]?.uuid), user.id)
         #expect(inspection["data"]?["items"]?.list.map { $0["detail"]?.text } == ["failure","No action"])
         #expect(await server.gets.count == 6)
+        let body = installed.installed?[work.component]?.definitions?["connector/repository.json"]
+        let requiresHead = body?["operations"]?.list.first(where:{ $0["id"] == .string("post") })?["input"]?["required"]?.strings.contains("sha") == true
+        func post(_ text:String) async throws -> CJ {
+            var fields:[String:CJ] = ["resource": .string("work/demo"),"number":.int(1),"body":.string(text)]
+            if requiresHead { fields["sha"] = .string(String(repeating:"1",count:40)) }
+            return try await invoke(0,"post",.object(fields))
+        }
+        let stale = try await post("changed")
+        #expect(stale["review"]?["account"] == .string("@tester · 17"))
+        #expect(stale["review"]?["target"]?.text.contains("work/demo/pull/1") == true)
+        await server.setChanged(true)
+        let staleKey = try #require(stale["approval"]?.uuid)
+        await #expect(throws:(any Error).self) { try await approve(staleKey,user.id) }
+        #expect(await server.writes == 0)
+        await server.setChanged(false)
         for body in ["confirmed", "lose", "mismatch"] {
-            let response = try await invoke(0, "post", .object(["resource": .string("work/demo"),
-                "number": .int(1), "body": .string(body)]))
+            let response = try await post(body)
             let key = try #require(response["approval"]?.uuid)
             if modern {
                 await #expect(throws: StorageError.self) {
@@ -197,6 +231,8 @@ struct ComponentDeliveryTests {
                 await #expect(throws: (any Error).self) { try await approve(key, user.id) }
                 let state = await service.store.snapshot()
                 #expect(state.components.receipts[key]?["status"]?.text == "unknown")
+                #expect((state.components.receipts[key]?["githubMatch"] == .bool(true)) == (body == "lose"))
+                await #expect(throws:(any Error).self) { try await post(body) }
             }
             await #expect(throws: (any Error).self) { try await approve(key, user.id) }
         }
@@ -219,6 +255,8 @@ struct ComponentDeliveryTests {
             }
         }
         #expect(await server.writes == 3)
+        #expect(await server.preflights == 10)
+        #expect(await server.verified == 2)
         try await service.store.update { state in
             let connector = try state.pageConnector(work)
             let id = try #require(state.components.settings[connector.id]?["connection"]?.uuid)

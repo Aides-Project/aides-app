@@ -148,7 +148,7 @@ final class ChatTurnSources {
         guard let target, target == loaded, let options, target.accepts(selection, in: options) else { return false }
         guard let message = selection.reference else { return true }
         return state.chats.contains { source in
-            source.archivedAt == nil && source.messages.contains { $0.id == message && $0.role != .system }
+            source.archivedAt == nil && source.messages.contains { $0.id == message && $0.role != .system && $0.privateReplyExpiry == nil }
         }
     }
 }

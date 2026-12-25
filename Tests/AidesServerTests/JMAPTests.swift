@@ -305,12 +305,26 @@ struct JMAPTests {
         }
     }
 
+    @Test func revocationDuringTLSStopsBeforeRequestHeaders() async throws {
+        try await loopback { peer in
+            let (_, record) = try await writer(peer)
+            let client = try await JMAPClient.fixture(subject: "A", action: "update", scopes: ["mail.organize"],
+                                                      transport: peer.transport, session: record) {
+                if record.possibleMutation { throw ComponentAdapterError.denied }
+            }
+            await #expect(throws: ComponentAdapterError.denied) {
+                try await client.updateEmail(id: "m", state: "S", patch: ["keywords/$seen": .bool(true)])
+            }
+            #expect(!record.possibleMutation && peer.posts == 0)
+        }
+    }
+
     @Test func lateRevocation() async throws {
         try await loopback { peer in
             let (_, record) = try await writer(peer)
             let client = try await JMAPClient.fixture(subject: "A", action: "update", scopes: ["mail.organize"],
                                                       transport: peer.transport, session: record) {
-                if record.possibleMutation { throw ComponentAdapterError.conflict }
+                if peer.posts > 0 { throw ComponentAdapterError.conflict }
             }
             await #expect(throws: ComponentAdapterError.unknown) {
                 try await client.updateEmail(id: "m", state: "S", patch: ["keywords/$seen": .bool(true)])

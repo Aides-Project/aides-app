@@ -6,19 +6,18 @@ import Testing
 @testable import AidesServer
 
 struct DriveMCPIntegrationTests {
-    @Test(arguments:["extract","refuse","revoke","rate","changed","restricted","picker-same","picker-other"])
+    @Test(arguments:["extract","refuse","revoke","rate","quota","details","changed","restricted","picker-same","picker-other"])
     func privateTurn(_ mode: String) async throws {
         #expect(GoogleDriveAgentService.routes.isEmpty)
-        let pins = try DriveMCPWireTests().configuration { _ in nil }.pins
-        let review = GoogleDriveAgentReview(clientID:"456-agent.apps.googleusercontent.com",firstObtained:.now,
-            pins:pins,quota:GmailProjectQuota(limit:64),standardTier:true,verifiedDeletion:true,
-            publicDistribution:true,driveAPI:true,mcpAPI:true,agentClient:true,regionalAccess:true,adminAccess:true,
-            pickerEnabled:mode.hasPrefix("picker-"))
+        let registration = try DriveAgentRegistrationTests.registration(
+            limit:mode == "quota" ? 2 : 64, picker:mode.hasPrefix("picker-"))
+        let catalog = TrustedOAuth.Catalog(testing:[.init(service:.googledriveagent,registration:registration)],
+                                           production:[])
+        let review = try #require(GoogleDriveAgentReview.approved(catalog.registration(.googledriveagent,in:.testing)))
         try await GmailMCPTests().loopback { peer in
             try peer.scenario(mode)
             try await GoogleDriveAgentReview.$installed.withValue(review) {
-                let provider = try GoogleDriveAgentOAuth.profile(review)
-                try await OAuthCoordinator.$current.withValue(.init(providers:[provider],transport:peer.transport)) {
+                try await OAuthCoordinator.$current.withValue(.init(transport:peer.transport)) {
                     try await exercise(peer, mode:mode)
                 }
             }
@@ -166,6 +165,12 @@ struct DriveMCPIntegrationTests {
         }
         _ = try await approve("find",search)
         let first = try #require(await latest().context.mail[task]?.evidence.values.first)
+        if mode == "quota" {
+            #expect(first == .object(["status":.string("rateLimited")]))
+            #expect(peer.hits == ["server/discover","tools/list"])
+            #expect(!FileManager.default.fileExists(atPath:peer.root.appending(path:"read").path))
+            return
+        }
         if mode == "rate" {
             #expect(first == .object(["status":.string("rateLimited")]))
             let quota = try #require(GoogleDriveAgentReview.installed?.quota)
@@ -184,6 +189,13 @@ struct DriveMCPIntegrationTests {
         let item = try #require(first["items"]?.list.first)
         #expect(item["id"] != .string("drive-native"))
         let target = try CJ.object(["id":#require(item["id"]), "version":#require(item["version"])])
+        if mode == "details" {
+            _ = try await approve("details",target)
+            let after = await latest()
+            #expect(after.context.mail[task]?.evidence.count == 2)
+            #expect(peer.calls == 4 && !FileManager.default.fileExists(atPath:peer.root.appending(path:"read").path))
+            return
+        }
         if mode == "changed" {
             await #expect(throws:(any Error).self) { try await approve("extract",target) }
             let after = await latest()

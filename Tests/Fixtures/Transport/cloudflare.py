@@ -49,6 +49,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         raw = json.dumps(data).encode()
         self.send_response(status)
         self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Content-Type", "application/json")
         if status == 429:
             self.send_header("Retry-After", "21")
         self.end_headers()
@@ -57,14 +58,78 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def ok(self, result, **fields):
         self.respond(200, dict(success=True, result=result, **fields))
 
+    def event(self, kind):
+        with open("oauth-events", "a") as log:
+            print(kind, file=log)
+
     def request(self):
         url = urlsplit(self.path)
         body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
-        if url.path == "/oauth2/token":
-            params = parse_qs(body.decode())
-            assert "code_verifier" in params and "client_secret" not in params
-            return self.respond(200, dict(access_token="fixture", token_type="Bearer", expires_in=3600,
-                                          scope="account.read offline_access"))
+        mode_file = pathlib.Path("oauth-mode")
+        mode = mode_file.read_text() if mode_file.exists() else "normal"
+        if url.path in {"/oauth2/token", "/oauth2/revoke"}:
+            assert self.headers["Host"] == "dash.cloudflare.com"
+            assert self.command == "POST" and not self.headers.get("Authorization")
+            params = parse_qs(body.decode(), strict_parsing=True)
+            assert params.pop("client_id") == ["e"*32]
+            if url.path == "/oauth2/revoke":
+                assert params in ({"token": ["start"], "token_type_hint": ["access_token"]},
+                                  {"token": ["first"], "token_type_hint": ["refresh_token"]},
+                                  {"token": ["next"], "token_type_hint": ["refresh_token"]})
+                self.event("revoke-" + ("rotated" if params["token"] == ["next"] else "initial"))
+                return self.respond(503 if mode == "revoke-fails" else 200, {})
+            refresh = params.get("grant_type") == ["refresh_token"]
+            if refresh:
+                assert params == {"grant_type": ["refresh_token"], "refresh_token": ["first"]}
+                self.event("rotate")
+            else:
+                assert set(params) == {"code", "code_verifier", "redirect_uri", "grant_type"}
+                assert params["code"] == ["synthetic"] and params["grant_type"] == ["authorization_code"]
+                assert params["redirect_uri"] == ["http://127.0.0.1:50123/oauth/cloudflare"]
+                import hashlib, base64
+                expected = hashlib.sha256(params["code_verifier"][0].encode()).digest()
+                assert base64.urlsafe_b64encode(expected).decode().rstrip("=") == pathlib.Path("challenge").read_text()
+                self.event("exchange")
+            scope = "zone.read offline_access account-settings.read"
+            if mode == "wrong-name":
+                scope = "zone.read offline_access account.read"
+            if mode == "dns":
+                scope += " dns.read"
+            if mode == "missing":
+                scope = "zone.read offline_access"
+            if mode == "extra":
+                scope += " dns.write"
+            if mode == "duplicate":
+                scope += " zone.read"
+            payload = dict(access_token="current" if refresh else "start", token_type="Bearer",
+                           expires_in=3600 if refresh else 45, scope=scope,
+                           refresh_token="next" if refresh and mode != "reuse" else "first")
+            if mode == "no-scope":
+                del payload["scope"]
+            if mode == "no-refresh":
+                del payload["refresh_token"]
+            return self.respond(200, payload)
+        if self.headers.get("Authorization") in {"Bearer start", "Bearer current"}:
+            assert self.headers["Host"] == "api.cloudflare.com" and self.command == "GET"
+            if url.path.startswith("/client/v4/accounts/"):
+                self.event("identity")
+                if mode == "forbidden":
+                    return self.respond(403, {})
+                return self.respond(200, dict(result=dict(id=("d"*32 if mode == "changed" else account)),
+                                              errors=[{}] if mode == "errors" else [], success=True))
+            assert self.headers.get("Authorization") == "Bearer current"
+            if url.path == "/client/v4/zones/" + zone:
+                self.event("zone")
+                if mode == "restricted":
+                    return self.respond(403, {})
+                return self.ok(site)
+            if url.path == "/client/v4/zones/" + "c"*32:
+                self.event("other-zone")
+                return self.ok(dict(site, id="c"*32, account=dict(id="d"*32)))
+            if url.path == "/client/v4/zones/" + zone + "/dns_records":
+                self.event("dns")
+                return self.ok([])
+            raise AssertionError("unexpected resource")
         if self.headers.get("Authorization") == "Bearer readonly":
             assert self.command == "GET"
             base = "/client/v4/zones/" + "c"*32

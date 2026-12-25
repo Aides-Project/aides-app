@@ -4,7 +4,7 @@ import Foundation
 
 enum OAuthClient: Sendable {
     case registered(String)
-    case dynamic(@Sendable (String, ServiceTransport) async throws -> String)
+    case dynamic(offlineAccess: Bool, register: @Sendable (String, ServiceTransport, Set<String>) async throws -> String)
 }
 
 /// Data for a *trusted* provider adapter only. Never return this to the caller.
@@ -31,6 +31,7 @@ struct OAuthRegistration: Codable, Equatable, Sendable {
     }
     let standard: Standard?
     var verifiedSubject: String?
+    var refreshExpiresAt: Int?
 }
 
 /// Public desktop clients only, from adapters or a signed workspace snapshot. Neither
@@ -42,6 +43,8 @@ struct OAuthProvider: Sendable {
     let scopes: Set<String>
     let issuer: String?
     let authorizationURL: String
+    let github: GitHubAppOAuth.Client?
+    var connectorEntry: String { github == nil ? id : GitHubAppOAuth.entry }
     private let service: OAuthStandardService?
     var standard: OAuthServiceProfile? { service?.profile }
     var profileEpoch: Int? { service?.epoch }
@@ -60,7 +63,7 @@ struct OAuthProvider: Sendable {
     init(id: String, origin: String, declaration: String, authorize: String, token: String,
          revoke: String? = nil, issuer: String? = nil, client: OAuthClient,
          scopes: Set<String>, rotating: Bool = true, parameters: [String:String] = [:],
-         service: OAuthStandardService? = nil,
+         service: OAuthStandardService? = nil, github: GitHubAppOAuth.Client? = nil,
          requested: @escaping @Sendable (Set<String>) throws -> Set<String> = { $0 },
          granted: @escaping @Sendable (CJ, Set<String>) throws -> Set<String> = Self.standardScopes,
          verify: @escaping @Sendable (OAuthProof) async throws -> String) throws {
@@ -76,6 +79,7 @@ struct OAuthProvider: Sendable {
         else { throw ComponentAdapterError.invalid }
         if let issuer { _ = try endpoint(issuer) }
         if case .registered(let value) = client { try HostAccount.validate(value,limit:1024) }
+        self.github = github
         self.service = service
         self.id = id
         self.origin = origin
@@ -173,6 +177,11 @@ struct OAuthProvider: Sendable {
             if let environment { fields.append(environment.rawValue) }
             if route == .cloudflare { fields.append(account.subject) }
         }
+        if let github {
+            guard account.entry == GitHubAppOAuth.entry, github.clientID == value else { throw ComponentAdapterError.denied }
+            fields += [github.digest,account.workspace.uuidString,account.installation.uuidString,
+                       account.owner.uuidString,account.generation.uuidString]
+        }
         var trusted: OAuthRegistration.Standard?
         if let service {
             let revision = prior?.standard?.revision ?? service.profile.revision
@@ -182,36 +191,56 @@ struct OAuthProvider: Sendable {
                        service.profile.semanticDigest,String(service.epoch)]
         }
         return try OAuthRegistration(client:value,profile:TaskBasis.fingerprint(fields),standard:trusted,
-                                     verifiedSubject:verifiesIdentity ? prior?.verifiedSubject : nil)
+                                     verifiedSubject:verifiesIdentity ? prior?.verifiedSubject : nil,
+                                     refreshExpiresAt:github == nil ? nil : prior?.refreshExpiresAt)
     }
 
     func accepts(_ secret: HostAccountSecret, for account: HostAccount) -> Bool {
         guard let stored = secret.oauth,
               let actual = try? registration(stored.client,account:account,preserving:stored), actual == stored
         else { return false }
+        if github != nil {
+            guard GitHubAppOAuth.validSubject(account.subject), stored.verifiedSubject != nil,
+                  let expiry = stored.refreshExpiresAt, let accessExpiry = secret.expiresAt,
+                  expiry > accessExpiry, secret.refresh?.hasPrefix("ghr_") == true,
+                  secret.access.hasPrefix("ghu_") else { return false }
+        }
         return matchesSubject(stored,account:account)
     }
 
     private func matchesSubject(_ stored: OAuthRegistration, account: HostAccount) -> Bool {
         // Pre-existing adapter accounts pin the verified subject in the vault envelope.
-        guard let subject = stored.verifiedSubject else { return service == nil }
+        guard let subject = stored.verifiedSubject else { return service == nil && id != "vercel" }
         return subject.utf8.elementsEqual(account.subject.utf8)
+    }
+
+    func deviceRegistration(_ account: HostAccount) throws -> OAuthRegistration {
+        guard let github, account.subject == "oauth" else { throw ComponentAdapterError.denied }
+        return try registration(github.clientID,account:account)
     }
 
     func begin(_ account: HostAccount, callback: OAuthCallback,
                transport: ServiceTransport) async throws -> (URL, OAuthRegistration) {
-        guard service == nil || account.subject == "oauth" else { throw ComponentAdapterError.denied }
+        guard github == nil, service == nil || account.subject == "oauth" else { throw ComponentAdapterError.denied }
         let remote = try permissions(account)
         let value: String
+        var requestedScopes = remote
+        var fields = parameters
         switch client {
         case .registered(let fixed): value = fixed
-        case .dynamic(let register): value = try await register(callback.redirect,transport)
+        case let .dynamic(offlineAccess, register):
+            // Open public clients register only the scopes this login will
+            // request. Offline consent adds no resource access to the vault pin.
+            if offlineAccess {
+                requestedScopes.insert("offline_access")
+                fields["prompt"] = "consent"
+            }
+            value = try await register(callback.redirect,transport,requestedScopes)
         }
         let registration = try registration(value,account:account)
-        var fields = parameters
         fields["client_id"] = value
         fields["response_type"] = "code"
-        fields["scope"] = remote.sorted().joined(separator:" ")
+        fields["scope"] = requestedScopes.sorted().joined(separator:" ")
         fields["redirect_uri"] = callback.redirect
         fields["state"] = callback.state
         fields["code_challenge"] = Self.challenge(callback.verifier)
@@ -259,6 +288,21 @@ struct OAuthProvider: Sendable {
         guard try self.registration(registration.client,account:account,preserving:registration) == registration else {
             throw ComponentAdapterError.denied
         }
+        // Device grants are neither authorization codes nor refreshable via
+        // the general token exchange path. Require the durable one-use claim.
+        if github != nil {
+            guard case .refresh(let old) = grant, let beforeRefreshWrite,
+                  registration.verifiedSubject == account.subject,
+                  (registration.refreshExpiresAt ?? 0) > Int(Date.now.timeIntervalSince1970)
+            else { throw ComponentAdapterError.denied }
+            do {
+                let pair = try await GitHubDeviceFlow.refresh(clientID:registration.client,previous:old,
+                    transport:transport,beforeWrite:beforeRefreshWrite,check:check)
+                return try await GitHubAppOAuth.verify(pair,registration:registration,account:account,
+                                                        transport:transport,check:check)
+            } catch GitHubDeviceFlow.Failure.denied { throw ComponentAdapterError.denied }
+            catch GitHubDeviceFlow.Failure.expired { throw ComponentAdapterError.denied }
+        }
         let remote = try permissions(account)
         var fields = ["client_id":registration.client]
         switch grant {
@@ -273,6 +317,11 @@ struct OAuthProvider: Sendable {
             guard matchesSubject(registration,account:account) else { throw ComponentAdapterError.denied }
             fields["grant_type"] = "refresh_token"
             fields["refresh_token"] = old
+            // Entra refresh tokens can cover earlier consents. Ask only for
+            // this connection's scopes and verify the returned set again.
+            if id == "outlook" || id == "onedrive" {
+                fields["scope"] = remote.sorted().joined(separator:" ")
+            }
         }
         try await check()
         let start = Int(Date.now.timeIntervalSince1970)
@@ -352,14 +401,24 @@ struct OAuthProvider: Sendable {
         guard let revoke else { return "unsupported" }
         // Even a malformed success response can contain one usable token.
         let validRefresh = refresh.flatMap { (try? HostAccount.validate($0,limit:32768)) != nil ? $0 : nil }
-        guard let token = validRefresh ?? access,
+        // Revoking a Vercel access token also cancels its paired refresh
+        // token. The reverse is not documented for public clients.
+        let useAccess = id == "vercel" && access.map { (try? HostAccount.validate($0,limit:32768)) != nil } == true
+        guard let token = useAccess ? access : (validRefresh ?? access),
               (try? HostAccount.validate(token,limit:32768)) != nil else { return "unconfirmed" }
         let fields = ["client_id":registration.client,"token":token,
-                      "token_type_hint":validRefresh == nil ? "access_token" : "refresh_token"]
+                      "token_type_hint":useAccess || validRefresh == nil ? "access_token" : "refresh_token"]
         // Local cancellation must not suppress cleanup of an issued credential.
         return await Task {
             let response = try? await post(revoke,fields:fields,transport:transport)
             return response?.status == 200 ? "accepted" : "unconfirmed"
         }.value
+    }
+}
+
+extension OAuthProvider {
+    var registeredClientID: String? {
+        if case .registered(let value) = client { return value }
+        return nil
     }
 }

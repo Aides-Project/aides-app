@@ -19,7 +19,7 @@ struct GmailAgentPermissionsTests {
                                 replacing: nil, allowedOAuthScopes: host)
         }
         let all = base + sending + forwarding
-        for accepted in [base, ["mail.agent", "mail.list", "mail.cloud"], base + ["mail.draft"], base + sending,
+        for accepted in [base, base + ["mail.draft"], base + sending,
                          base + sending + ["mail.body"], all, Agent.scopes] {
             let result = fields(accepted)
             #expect(result?["scopes"] == .array(accepted.map(ComponentJSON.string)))
@@ -29,6 +29,9 @@ struct GmailAgentPermissionsTests {
         for key in all {
             #expect(fields(all.filter { $0 != key }) == nil, "Missing \(key)")
         }
+        #expect(!Agent.scopes.contains("mail.cloud"))
+        #expect(fields(["mail.agent","mail.list","mail.cloud"],host:Agent.scopes + ["mail.cloud"]) == nil)
+        #expect(fields(base + ["mail.cloud"],host:Agent.scopes + ["mail.cloud"]) == nil)
         #expect(fields(base + ["mail.send"]) == nil)
         #expect(fields(base + ["mail.list"]) == nil)
         #expect(fields(base + ["mail.sync"]) == nil)

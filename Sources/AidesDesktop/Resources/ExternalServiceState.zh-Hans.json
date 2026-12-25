@@ -1,0 +1,17 @@
+{
+  "The connection is offline. Reconnect and reload.": "网络连接已断开。请重新连接并刷新。",
+  "Credential expired": "凭据已过期",
+  "Sign-in not configured": "尚未配置登录",
+  "The workspace host has no sign-in configuration for this service.": "工作区主机尚未配置这项服务的登录方式。",
+  "New sign-ins are disabled until platform access is approved for this service.": "这项服务的平台接入尚未获批，暂不开放新登录。",
+  "Sign in again in Settings → Accounts to restore access.": "请前往“设置 → 账户”重新登录以恢复访问。",
+  "This connection lacks the required permission. Review access in Settings → Accounts.": "当前连接缺少所需权限。请前往“设置 → 账户”检查授权。",
+  "Microsoft requires administrator consent. Ask your organization’s administrator to approve this app.": "Microsoft 要求管理员同意。请联系组织管理员批准此应用。",
+  "Your organization’s policy blocks Microsoft sign-in. Contact your administrator.": "组织策略阻止了 Microsoft 登录。请联系管理员。",
+  "No accessible resources. Check the account and the resources shared with it.": "没有可访问的资源。请核对账户以及已与它共享的资源。",
+  "The service is limiting requests. Wait before trying again.": "服务正在限制请求频率，请稍后再试。",
+  "Review the pending request before continuing.": "请先核对待处理的请求再继续。",
+  "This connection is paused. Review it in Settings → Accounts.": "此连接已暂停，请前往“设置 → 账户”查看。",
+  "This connection is disconnected. Review it in Settings → Accounts.": "此连接已断开，请前往“设置 → 账户”查看。",
+  "Install the official component before signing in to this service.": "请先安装官方组件，再登录这项服务。"
+}

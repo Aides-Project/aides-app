@@ -25,6 +25,17 @@ struct GoogleDriveItem: Sendable {
         id.lowercased() != "root" && id.wholeMatch(of:/[A-Za-z0-9_-]{1,200}/) != nil
     }
 
+    /// A malformed Google type must not be read as an ordinary blob.
+    static func supportedType(_ value: String) -> Bool {
+        guard value.utf8.count <= 256,
+              value.wholeMatch(of:#/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*/#) != nil
+        else { return false }
+        let normalized = value.lowercased()
+        guard normalized.hasPrefix("application/vnd.google-apps.") else { return true }
+        return normalized == value &&
+            !["application/vnd.google-apps.shortcut","application/vnd.google-apps.drive-sdk"].contains(normalized)
+    }
+
     static func leaf(_ name: String) throws -> String {
         guard ResolvedLocationItem.leaf(name), !name.hasSuffix("."),
               name == name.trimmingCharacters(in:.whitespacesAndNewlines),
@@ -42,12 +53,11 @@ struct GoogleDriveItem: Sendable {
         parent = parents.first
         let revision = try value.field("version")
         guard Self.valid(id), value["trashed"] == .bool(false), value["isAppAuthorized"] == .bool(true),
-              !["application/vnd.google-apps.shortcut","application/vnd.google-apps.drive-sdk"].contains(mime),
+              Self.supportedType(mime),
               value["shortcutDetails"] == nil, value["driveId"] == nil || drive.map(Self.valid) == true,
               value["parents"] == nil || value["parents"]?.arrayValue == parents.map(CJ.string),
               parents.count <= 1, parents.allSatisfy(Self.valid), parent != id,
-              revision.wholeMatch(of:/[0-9]{1,20}/) != nil, mime.utf8.count <= 256,
-              mime.rangeOfCharacter(from:.controlCharacters) == nil,
+              revision.wholeMatch(of:/[0-9]{1,20}/) != nil,
               (try? Date(modified,strategy:.iso8601)) != nil ||
                 (try? Date(modified,strategy:.iso8601.time(includingFractionalSeconds:true))) != nil
         else { throw ComponentAdapterError.denied }
