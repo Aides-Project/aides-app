@@ -52,6 +52,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/macos/deliver/plan.mjs
+      - name: Validate reviewed OAuth registrations
+        run: bash scripts/check-oauth-registrations.sh
       - name: Prepare Metal toolchain
         run: |
           if ! xcrun --sdk macosx metal --version >/dev/null 2>&1; then
