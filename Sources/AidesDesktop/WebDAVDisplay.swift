@@ -18,20 +18,6 @@ enum WebDAVDisplay {
         }
         return Set((service + saves).map(\.fieldID))
     }
-
-    static func preview(entry: String, files: [String:Data]) -> Set<String> {
-        let caller = entry.hasPrefix("widgets/") ? "widget" : "view"
-        guard let bytes = files["component.json"],
-              let manifest = try? ComponentJSONDocument.decode(bytes,path:"component.json"),
-              let page = manifest.items(caller + "s").first(where:{ $0.text("entry") == entry }) else { return [] }
-        let required = page.strings("requires").filter { $0.hasPrefix("connector:") }
-        let dependencies = required.isEmpty ? page.strings("optionalRequires").filter { $0.hasPrefix("connector:") } : required
-        guard dependencies.count == 1,
-              let connector = manifest.items("connectors").first(where:{ "connector:" + $0.fieldID == dependencies[0] }),
-              let path = connector["entry"]?.stringValue, let data = files[path],
-              let definition = try? ComponentJSONDocument.decode(data,path:path) else { return [] }
-        return operations(definition,caller:caller)
-    }
 }
 
 extension ComponentClient {

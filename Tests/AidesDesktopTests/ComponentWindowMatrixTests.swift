@@ -118,7 +118,7 @@ struct ComponentWindowMatrixTests {
         let form = ComponentRenderer(page: page, data: fixture.displayData, state: .constant(values),
                                      perform: { _, _ in Issue.record("Unexpected action") },
                                      navigate: { _ in Issue.record("Unexpected navigation") }, preview: true,
-                                     webDAVOperations:fixture.webDAVOperations)
+                                     driveLabels:fixture.driveLabels, webDAVOperations:fixture.webDAVOperations)
         try await capture(form.padding(24), scenario: scenario, width: width,
                           file: directory.appending(path: scenario.language.rawValue + "-expanded.png"))
     }
