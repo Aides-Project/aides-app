@@ -9,10 +9,19 @@ enum NotionService: ServiceAdapter {
     static let permissions: Set<String> = ["content.read", "content.insert", "content.update"]
 
     static func validateAccount(_ account: HostAccount) throws {
-        guard account.origin == origin, account.method == "token", account.endpoint == nil,
+        guard account.declaration == "notion", account.origin == origin, account.method == "token", account.endpoint == nil,
               !account.privateNetwork, NotionAPI.valid(account.subject),
               account.scopes.contains("content.read"), account.scopes.isSubset(of: permissions)
         else { throw ComponentAdapterError.denied }
+    }
+
+    // Personal access tokens also return a bot from /users/me. Such a bot
+    // inherits its user's access instead of requiring explicit page sharing.
+    static func internalBot(_ me: CJ, workspace: String) -> Bool {
+        guard me["object"] == .string("user"), me["type"] == .string("bot"),
+              let bot = me["bot"], bot["workspace_id"] == .string(workspace),
+              let owner = bot["owner"] else { return false }
+        return owner["type"] == .string("workspace") && owner["workspace"] == .bool(true) && owner["user"] == nil
     }
 
     static func route(_ id: String, _ inputs: Set<String> = [], action: String = "read",
@@ -144,8 +153,7 @@ struct NotionAPI: Sendable {
 
     func verify() async throws {
         let me = try await send(["users","me"])
-        guard me["object"] == .string("user"), me["type"] == .string("bot"),
-              me["bot"]?["workspace_id"] == .string(workspace) else { throw ComponentAdapterError.denied }
+        guard NotionService.internalBot(me, workspace: workspace) else { throw ComponentAdapterError.denied }
     }
 
     func result(_ rows: [CJ], status: String? = nil, path: String? = nil, version: String = "",

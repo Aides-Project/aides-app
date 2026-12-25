@@ -135,7 +135,7 @@ extension AccountProbeTests {
         try await isolated { peer in
             let scenarios = ["github-deny":"rejected","github-redirect":"failed","github-limit":"failed",
                              "github-invalid":"failed","notion-wrong":"rejected","cloudflare-expired":"rejected",
-                             "imap-deny":"rejected","smtp-deny":"rejected"]
+                             "notion-personal":"rejected","imap-deny":"rejected","smtp-deny":"rejected"]
             for (mode,expected) in scenarios {
                 let account = try await Registered(String(mode.prefix(while:{ $0 != "-" })),peer:peer)
                 try peer.mode(mode)

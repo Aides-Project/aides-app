@@ -107,6 +107,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             print(self.command, url.path, file=calls)
         if url.path == "/v1/users/me":
             bot = dict(workspace_id=other if case == "tenant" or auth == "Bearer second" else workspace)
+            if case != "no-owner":
+                bot["owner"] = dict(type="user", user={}) if case == "personal" else dict(type="workspace", workspace=True)
             return self.respond(200, dict(object="user", type="bot", bot=bot))
         if case in ("403", "404", "429"):
             return self.respond(int(case), {"message": "private"})

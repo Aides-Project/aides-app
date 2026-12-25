@@ -144,9 +144,11 @@ struct NotionTests {
         await #expect(throws: ComponentAdapterError.denied) { try await call("page", ["resource":.string(other)]) }
         await #expect(throws: ComponentAdapterError.denied) { try await call("page", records) }
         #expect(!FileManager.default.fileExists(atPath:calls.path))
-        try mode("tenant")
-        await #expect(throws: ComponentAdapterError.denied) { try await call("page", selected) }
-        #expect(try String(contentsOf:calls,encoding:.utf8) == "GET /v1/users/me\n")
+        for flag in ["tenant", "personal", "no-owner"] {
+            try mode(flag)
+            await #expect(throws: ComponentAdapterError.denied) { try await call("page", selected) }
+        }
+        #expect(try String(contentsOf:calls,encoding:.utf8) == String(repeating:"GET /v1/users/me\n", count:3))
         try mode("moved")
         await #expect(throws: ComponentAdapterError.denied) { try await call("schema", records) }
         for (flag, status) in [("403","restricted"),("404","restricted"),("429","rateLimited")] {

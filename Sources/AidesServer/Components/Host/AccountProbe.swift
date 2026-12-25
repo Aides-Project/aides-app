@@ -240,8 +240,7 @@ private struct AccountProbe: Sendable {
                 guard identity["result"]?["status"] == .string("active") else { return .rejected }
             }
         case .notion:
-            guard let account, identity["object"] == .string("user"), identity["type"] == .string("bot"),
-                  identity["bot"]?["workspace_id"] == .string(account.subject) else { return .rejected }
+            guard let account, NotionService.internalBot(identity, workspace:account.subject) else { return .rejected }
         default: return .failed
         }
         return .verified
