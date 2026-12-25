@@ -124,6 +124,7 @@ struct AccountDetails: View {
             if connection.entry == "repository", connection.method == "oauth", connection.declaration == "account" {
                 GitHubAuthorizationManagement()
             }
+            if MicrosoftGrant(connection) != nil { MicrosoftAccountNotice() }
             if connection.bindings.isEmpty {
                 Text(L10n.text("No Area bindings.")).desktopUIFont(.callout).foregroundStyle(.secondary)
             } else {
