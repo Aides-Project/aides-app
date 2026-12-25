@@ -507,7 +507,9 @@ private struct ComponentBindingEditor: View {
                         GitHubTokenNotice()
                     }
                 }
-                if driveAgent, let scope = DriveAgentPickerScope(client:client,installation:item.fieldID,revision:revision) {
+                if driveAgent && workspace.componentAccountChannel == nil {
+                    Text(ExternalServiceState.offline.message).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                } else if driveAgent, let scope = DriveAgentPickerScope(client:client,installation:item.fieldID,revision:revision) {
                     DriveAgentPicker(workspace:workspace,client:client,scope:scope).id(scope.epoch)
                 }
                 if let standard {
@@ -523,6 +525,8 @@ private struct ComponentBindingEditor: View {
                         GoogleDriveResourcePicker(workspace:workspace,client:client,scope:scope,
                             draft:$draft,files:$fileChoices,selection:$driveSelection,choosing:$choosingDrive)
                             .id(scope.connection + scope.epoch.uuidString)
+                    } else if workspace.componentAccountChannel == nil {
+                        Text(ExternalServiceState.offline.message).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
                     } else {
                         Text(L10n.text("Choose an active Google Drive connection for this Area."))
                             .desktopUIFont(.caption).foregroundStyle(.secondary)

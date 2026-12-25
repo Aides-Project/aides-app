@@ -9,7 +9,6 @@
   "Choose a host output folder and allow the list operation to save a new copy.": "如要保存新副本，请选择主机上的输出文件夹并允许列出操作。",
   "Only items authorized for Aides appear here. Choosing a folder does not grant access to all its contents.": "这里只显示已向 Aides 授权的项目。选择文件夹不会授予其中所有文件的访问权限。",
   "Choose one item in your browser with the same Google account.": "请在浏览器中使用同一个 Google 账户选择一项。",
-  "Google Drive requires a reviewed connection on the workspace host.": "工作区主机需要已通过审核的 Google 云端硬盘连接。",
   "Choose from authorized items…": "从已授权项目中选择…",
   "Authorize another Google Drive item…": "授权其他 Google 云端硬盘项目…",
   "Google Picker is unavailable on this host. You can still select previously authorized items.": "此主机无法使用 Google 选择器，仍可选择此前已授权的项目。",
