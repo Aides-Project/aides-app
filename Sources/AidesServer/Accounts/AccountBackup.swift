@@ -27,7 +27,8 @@ extension ServerState {
         for (id,link) in previous.accounts.links {
             let old = previous.components.connections[id], current = components.connections[id]
             if accounts.links[id] == nil || (old != nil && current == nil) ||
-                link.recovery?["row"]?["subject"] != accounts.links[id]?.recovery?["row"]?["subject"] ||
+                (link.recovery?["row"]?["declaration"] == .string("fastmail") &&
+                 link.recovery?["row"]?["subject"] != accounts.links[id]?.recovery?["row"]?["subject"]) ||
                 old?["generation"] != current?["generation"] || old?["httpGeneration"] != current?["httpGeneration"] ||
                 (link.status == .active && accounts.links[id]?.status == .reauthorizationRequired) {
                 retired.insert(id)

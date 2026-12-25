@@ -48,10 +48,13 @@ extension ServerState: WorkspaceCommit {
                 name:row["name"]?.stringValue ?? provider)
             accounts.links[id] = WorkspaceConnection(account:account)
         }
+        var retiredMail = Set<UUID>()
         for (id, link) in accounts.links {
             if let recovery = link.recovery,
-               let redacted = AccountRecovery.redactLegacyFastmail(recovery,connection:id,workspace:workspaceID) {
+               let redacted = AccountRecovery.redactLegacyFastmail(recovery,connection:id,workspace:workspaceID,
+                     proof:accounts.identities[link.account]?.proof) {
                 accounts.links[id]?.recovery = redacted
+                if components.connections[id] == nil { retiredMail.insert(id) }
             }
             guard components.connections[id] == nil else { continue }
             // Removing an installation can also remove a failed credential
@@ -61,6 +64,7 @@ extension ServerState: WorkspaceCommit {
                 accounts.links[id] = nil
             }
         }
+        purgeConnectionContent(retiredMail)
         let referenced = Set(accounts.links.values.map(\.account))
         for id in accounts.identities.keys where !referenced.contains(id) {
             accounts.identities[id] = nil
