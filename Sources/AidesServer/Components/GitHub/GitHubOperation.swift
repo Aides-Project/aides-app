@@ -21,9 +21,9 @@ enum GitHubOperation: String, Sendable {
         return !scopes.isDisjoint(with:["checks.read", "pulls.read"])
     }
 
-    init(_ op: CJ) throws {
+    init(_ op: CJ, package: InstalledComponent?) throws {
         let denied = ComponentAdapterError.denied
-        guard let name = op["id"]?.stringValue, let operation = Self(rawValue:name),
+        guard let package, let name = op["id"]?.stringValue, let operation = Self(rawValue:name),
               let e = op["execution"], op["connection"] == .string("account"),
               op["resources"]?.strings == ["repository"],
               Set(op["effects"]?.strings ?? []) == (operation == .post ? ["create","outbound"] : ["read","outbound"])
@@ -41,9 +41,13 @@ enum GitHubOperation: String, Sendable {
         case .comments, .post: path = "/issues/{number}/comments"
         default: throw denied
         }
+        // Match the existing HTTP decoder. Only pre-0.8 packages have an
+        // implicit owner/repo mapping. Always validate an explicit mapping.
+        let legacy = try PackageContract.precedes(package.manifest.minAidesVersion ?? "0.5.0","0.8.0")
         guard e["adapter"] == .string("http"), e["method"] == .string(self == .post ? "POST" : "GET"),
               e["url"] == .string(Self.origin + "/repos/{owner}/{repo}" + path),
-              e["resourceFields"]?.strings == ["owner","repo"], e["fixed"] == nil, e["bind"] == nil,
+              BoundService(e,legacy:legacy).fields == ["owner","repo"],
+              e["fixed"] == nil, e["bind"] == nil,
               e["refresh"] == nil, e["ifMatch"] == nil,
               (e["body"]?.strings ?? []) == (self == .post ? ["body"] : []) else { throw denied }
     }

@@ -79,10 +79,22 @@ struct GitHubServiceIntegrationTests {
     }
 
     private func exercise(_ f:AccountFixture,page:ComponentBinding,peer:GitHubAppAPITests.Peer) async throws {
-        let definition = await f.service.store.snapshot().installed?[page.component]?.definitions?["connector/repository.json"]
+        let package = try #require(await f.service.store.snapshot().installed?[page.component])
+        let version = try #require(package.definition(page)?["presentationVersion"])
+        let definition = package.definitions?["connector/repository.json"]
         let operations = try #require(definition?["operations"]?.list)
+        let post = try #require(operations.first { $0["id"] == .string("post") })
+        let isLegacy = try PackageContract.precedes(package.manifest.minAidesVersion ?? "0.5.0","0.8.0")
+        var descriptor = try #require(post.objectValue)
+        var execution = try #require(post["execution"]?.objectValue)
+        execution["resourceFields"] = .array([.string("repo"),.string("owner")])
+        descriptor["execution"] = .object(execution)
+        #expect(throws:ComponentAdapterError.denied) { try GitHubOperation(.object(descriptor),package:package) }
+        execution["resourceFields"] = nil
+        descriptor["execution"] = .object(execution)
+        #expect(((try? GitHubOperation(.object(descriptor),package:package)) == .post) == isLegacy)
         let split = operations.first(where:{ $0["id"] == .string("inspect") })?["input"]?["properties"]?["headSource"] != nil
-        let requiresHead = operations.first(where:{ $0["id"] == .string("post") })?["input"]?["required"]?.strings.contains("sha") == true
+        let requiresHead = post["input"]?["required"]?.strings.contains("sha") == true
         let runner = Bundle(for:GitHubTestBundle.self).bundleURL.deletingLastPathComponent().appending(path:"AidesComponentRunner")
         let delivery = ComponentDelivery(transport:{ _ in
             Issue.record("An App credential entered generic HTTP")
@@ -107,7 +119,7 @@ struct GitHubServiceIntegrationTests {
                 "expected":.object(["body":.string("Test approved.")])])]
         try JSONEncoder().encode(replies).write(to:peer.root.appending(path:"responses.json"))
         let common:[String:CJ] = ["area":.id(f.area.id),"binding":.id(page.id),"version":.int(page.version),
-                                  "presentationVersion":.int(4)]
+                                  "presentationVersion":version]
         func request(_ operation:String,resource:String = "org/demo") async throws -> CJ {
             let read = operation == "open-pulls"
             var args:[String:CJ] = ["resource":.string(resource)]
