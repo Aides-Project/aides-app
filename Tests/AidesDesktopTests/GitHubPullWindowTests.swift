@@ -22,7 +22,7 @@ struct GitHubPullWindowTests {
 
     private final class Recorder { var calls: [String] = [] }
 
-    private func panel(_ fixture: ComponentPreview.Fixture, write: Bool, recorder: Recorder) async throws -> AnyView {
+    private func panel(_ fixture: ComponentPreview.Fixture, mode: String, recorder: Recorder) async throws -> AnyView {
         let area = UUID()
         let descriptor = try #require(fixture.data["githubPreview"])
         let repo = "example/demo"
@@ -34,7 +34,15 @@ struct GitHubPullWindowTests {
             "presentations":.object(["view.pulls":.number(4)])])
         let common = ComponentJSON.object(["area":.string(area.uuidString),"installation":.string("installed"),
                                            "version":.number(1),"enabled":.bool(true)])
-        let operations = descriptor.items("operations") + (write ? [.string("post")] : [])
+        let limited = mode == "limited"
+        let operations = descriptor.items("operations") + (mode == "write" ? [.string("post")] : [])
+            + (limited ? [.string("checks")] : [])
+        let inspection = limited ? ComponentJSON.object([
+            "checksStatus":.string("ok"),"commentsStatus":.string("limit"),"partial":.bool(true),
+            "checksPages":.number(1),"commentsPages":.number(0),"items":.array([
+                .object(["kind":.string("Check"),"name":.string("Synthetic build"),"detail":.string("success")]),
+                .object(["kind":.string("Comments"),"name":.string(""),"detail":.string("limit")])
+            ])]) : descriptor["inspect"] ?? .null
         let connector = common.updating("id",.string("grant")).updating("entry",.string("repository"))
             .updating("kind",.string("connector")).updating("resources",.array([.string(repo)]))
             .updating("operations",.array(operations)).updating("availableOperations",.array(operations))
@@ -54,7 +62,7 @@ struct GitHubPullWindowTests {
                     let row = try #require(fixture.data["pulls"]?.items("items").first { $0["number"] == payload["input"]?["number"] })
                     #expect(row["sha"] == payload["input"]?["sha"])
                     #expect(row["headSource"] == payload["input"]?["headSource"])
-                    return .object(["status":.string("ok"),"data":descriptor["inspect"] ?? .null])
+                    return .object(["status":.string("ok"),"data":inspection])
                 }
                 try #require(op == "open-pulls" && payload["readOnly"] == .bool(true))
                 return .object(["status":.string("ok"),"data":fixture.data["pulls"] ?? .null])
@@ -71,7 +79,7 @@ struct GitHubPullWindowTests {
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_GITHUB_PULLS_PACKAGE"] != nil))
-    func inspectReadOnlyExample() async throws {
+    func inspectExampleWithIndependentGrantsAndOutcomes() async throws {
         let app = AXUIElementCreateApplication(getpid())
         var ownWindows: CFTypeRef?
         if AXUIElementCopyAttributeValue(app,kAXWindowsAttribute as CFString,&ownWindows) != .success {
@@ -87,7 +95,7 @@ struct GitHubPullWindowTests {
         let original = defaults.volatileDomain(forName:UserDefaults.argumentDomain)
         defer { defaults.setVolatileDomain(original,forName:UserDefaults.argumentDomain) }
         try await DesktopLocalization.$shared.withValue(settings) {
-            for (tag, mode) in [("en","preview"),("en","read"),("zh-Hans","read"),("zh-Hans","write")] {
+            for (tag, mode) in [("en","preview"),("en","read"),("zh-Hans","read"),("zh-Hans","write"),("en","limited")] {
                 let writable = mode == "write"
                 let dark = tag == "zh-Hans"
                 // SwiftUI can schedule body updates outside the task-local scope.
@@ -108,9 +116,9 @@ struct GitHubPullWindowTests {
                 let typography = DesktopTypography(ui:dark ? 18 : 14)
                 let recorder = Recorder()
                 let content = mode == "preview" ? AnyView(ComponentPreview(arguments:args)) :
-                    try await panel(fixture,write:writable,recorder:recorder)
+                    try await panel(fixture,mode:mode,recorder:recorder)
                 let body = content
-                    .frame(width:dark ? 480 : 650,height:1060)
+                    .frame(width:dark ? 480 : 650,height:writable ? 855 : 745)
                     .background(Color(nsColor:.windowBackgroundColor)).font(typography.uiFont(.body))
                     .environment(\.desktopTypography,typography).environment(\.colorScheme,dark ? .dark : .light)
                 let host = NSHostingView(rootView:body)
@@ -141,6 +149,13 @@ struct GitHubPullWindowTests {
                 try await settle()
                 #expect(find("github-checks") != nil && find("github-comments") != nil)
                 #expect(find("component-action-inspect")?.isAccessibilityEnabled?() == true)
+                let expectedNotice = mode == "limited" ? copy.message("ui.status.limit") : notice
+                let text = try #require(expectedNotice)
+                let notices = elements(host).compactMap { item -> String? in
+                    guard item.accessibilityRole?() == .staticText else { return nil }
+                    return item.accessibilityValue?()
+                }
+                #expect(notices.contains(text))
                 #expect((find("component-action-post") != nil) == writable)
                 #expect(!window.isVisible)
                 if mode != "preview" { #expect(recorder.calls == ["open-pulls","inspect"]) }
