@@ -1,0 +1,20 @@
+{
+  "Gmail · Manual access": "Gmail · 手动操作",
+  "Gmail · Local Agent": "Gmail · 本地智能体",
+  "Use Gmail in the Email view only. This connection cannot share messages with models or refresh in the background.": "仅在邮件视图中手动使用 Gmail。此连接不能向模型分享邮件，也不能在后台刷新。",
+  "Use a separate Google sign-in for private tasks through Gmail MCP. Google may ask for additional confirmation.": "请单独登录 Google，通过 Gmail MCP 处理私密任务。Google 可能会要求额外确认。",
+  "Sign in to the primary Fastmail mailbox. Aliases share its inbox. Choose a verified sender when writing a message.": "请登录 Fastmail 主邮箱。各个别名共用这个收件箱，写信时可选择已验证的发件地址。",
+  "Sign in to the Microsoft account that owns the mailbox. Outlook and OneDrive require separate permission.": "请登录此邮箱所属的 Microsoft 账户。Outlook 和 OneDrive 需要分别授权。",
+  "Previous cloud permission · unavailable": "原云端权限 · 已不可用",
+  "Rename Gmail labels": "重命名 Gmail 标签",
+  "Delete Gmail labels": "删除 Gmail 标签",
+  "Review each permission again. After reducing access, check the operations and schedules in each Area.": "请重新逐项确认权限。缩小授权范围后，请核对各领域的操作与定时任务。",
+  "Saving drafts and sending are separate permissions. Sending requires both and a review of each message.": "保存草稿和发送邮件需要分别授权。发送前须同时具备这两项权限，并逐封确认。",
+  "To use mail in Chat, allow headers or bodies and choose which models may receive approved excerpts.": "如需在聊天中使用邮件，请允许读取邮件头或正文，并选择可接收已批准摘录的模型。",
+  "Some selected permissions are no longer available. Clear the selection and review it again.": "部分已选权限不再可用，请清空后重新选择。",
+  "Clear mail permissions": "清空邮件权限选择",
+  "The provider may grant broader access. Aides uses only the actions you enable.": "服务商授予的权限范围可能更广。Aides 只会执行你启用的操作。",
+  "This combination requires a Microsoft permission that the host cannot request. Review the selected actions.": "主机无法申请当前组合所需的 Microsoft 权限，请检查所选操作。",
+  "Review the required mail permissions before signing in.": "请先核对所需的邮件权限，再登录。",
+  "This installation and the host have no compatible mail permissions. Check for updates and reload.": "此安装与主机没有共同支持的邮件权限。请检查更新后重新加载。"
+}

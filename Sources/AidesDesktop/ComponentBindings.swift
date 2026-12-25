@@ -257,10 +257,11 @@ private struct ComponentBindingEditor: View {
         return ComponentMailProfile.connector(entry:entry.fieldID,choices:ComponentAccountDraft.declarations(connector))
     }
     private var gmailAgent: Bool { kind == "connector" && entry.fieldID == GmailAgentPermissions.entry }
+    private var gmailView: Bool { kind == "connector" && entry.fieldID == MailConsent.gmail.rawValue }
+    private var gmail: Bool { gmailView || gmailAgent }
     private var driveAgent: Bool { kind == "connector" && entry.fieldID == GoogleDrivePurpose.agent.rawValue }
     private var allowsCloud: Bool {
-        if driveAgent { return false }
-        if gmailAgent { return selectedAccount?.strings("scopes").contains("mail.cloud") == true }
+        if driveAgent || gmail { return false }
         return storage?.allowsCloud(selectedAccount) != false
     }
     private var oauthMail: MailOAuthProvider? {
@@ -291,8 +292,13 @@ private struct ComponentBindingEditor: View {
         if driveAgent {
             return client.availableAccounts.filter { GoogleDrivePurpose.matchesAgent($0,installation:item.fieldID) }
         }
-        if gmailAgent {
-            return client.availableAccounts.filter { GmailAgentPermissions.matches($0, installation:item.fieldID) }
+        if gmail {
+            let route: MailConsent = gmailAgent ? .gmailagent : .gmail
+            guard item.isOfficial, item["manifest"]?.fieldID == "email",
+                  route.matches(ComponentAccountDraft.declarations(connector)) else { return [] }
+            return client.availableAccounts.filter {
+                $0.text("installation") == item.fieldID && route.matches($0) && route.valid($0.strings("scopes"))
+            }
         }
         if let storage { return storage.accounts(in:client.availableAccounts,installation:item.fieldID) }
         if let mail { return mail.accounts(in:client.availableAccounts,installation:item.fieldID) }
@@ -307,6 +313,10 @@ private struct ComponentBindingEditor: View {
         }
         if let standard { return selectedAccount == nil ? [] : [standard.operation] }
         if driveAgent { return GoogleDrivePurpose.agentActions(connector,selectedAccount,installation:item.fieldID) }
+        if gmailView {
+            guard let selectedAccount else { return [] }
+            return MailConsent.gmail.humanOperations(connector,account:selectedAccount)
+        }
         if gmailAgent {
             return GmailAgentPermissions.permitted(connector, account:selectedAccount, installation:item.fieldID)
         }
@@ -334,7 +344,6 @@ private struct ComponentBindingEditor: View {
             return draft.value["githubRepository"] != nil
         }
         if let standard { return !standard.valid(draft.value,account:selectedAccount) }
-        if gmailAgent && draft.value.flag("eligible") && !allowsCloud { return true }
         if storage == .googledrive {
             guard let choice = checkedDriveItem, choice.problem(draft.value,files:fileChoices) == nil else { return true }
         }
@@ -406,7 +415,7 @@ private struct ComponentBindingEditor: View {
                             set: { put("expires", .number($0.timeIntervalSince1970.rounded())) })).desktopSelectionControl()
                     }
                     if kind == "skill" { Toggle(L10n.text("Manual only"), isOn: flag("manual")).toggleStyle(.switch) }
-                    if !gitOnly && !logs && !driveAgent && (kind == "skill" || (kind == "connector" && !metricOnly && !systemAccess && standard == nil)) {
+                    if !gitOnly && !logs && !driveAgent && !gmail && (kind == "skill" || (kind == "connector" && !metricOnly && !systemAccess && standard == nil)) {
                         Toggle(L10n.text("Eligible for cloud approval"), isOn: flag("eligible")).toggleStyle(.switch)
                             .disabled(!allowsCloud && !draft.value.flag("eligible"))
                     }
@@ -518,7 +527,7 @@ private struct ComponentBindingEditor: View {
                 } else if let storage {
                     ComponentStorageResources(profile:storage,account:selectedAccount,draft:$draft,files:$fileChoices)
                 }
-                if mail != nil || oauthMail != nil || gmailAgent {
+                if mail != nil || oauthMail != nil || gmail {
                     if let mail { Text(mail.title).desktopUIFont(.headline) }
                     Text(L10n.text("Changing accounts clears operation, file and cloud approval choices for this binding."))
                         .desktopUIFont(.caption).foregroundStyle(.secondary)
@@ -555,7 +564,7 @@ private struct ComponentBindingEditor: View {
                 ComponentFilePicker(workspace:workspace, binding:fileBinding, metricOnly:metricOnly,
                                     current: storage == .googledrive && checkedDriveItem == nil ? .object([:]) :
                                         draft.value["fileSelections"] ?? .object([:]),
-                                    choices: $fileChoices, error: $error, attachmentOperations: mail == nil ? nil : permitted,
+                                    choices: $fileChoices, error: $error, attachmentOperations: mail == nil && oauthMail == nil && !gmail ? nil : permitted,
                                     storageRoles:storageRoles,
                                     logs: logs)
             }
@@ -618,7 +627,13 @@ private struct ComponentBindingEditor: View {
                 Text(L10n.text("Allow search first. Select this source explicitly for each local task. Cloud models cannot access these files."))
                     .desktopUIFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             }
+            if gmailView {
+                Text(verbatim:MailConsent.gmail.notice)
+                    .desktopUIFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            }
             if gmailAgent {
+                Text(verbatim:MailConsent.gmailagent.notice)
+                    .desktopUIFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                 Text(L10n.text("Enable each Gmail action separately. Sending uses a draft from this task. Replies and forwards also require the original message from this task."))
                     .desktopUIFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             }
@@ -706,7 +721,7 @@ private struct ComponentBindingEditor: View {
                 draft.selectStorage(storage,account:value,files:&fileChoices)
                 return
             }
-            if key == "connection", mail != nil || oauthMail != nil || gmailAgent {
+            if key == "connection", mail != nil || oauthMail != nil || gmail {
                 draft.selectMailAccount(value,files:&fileChoices)
                 return
             }
@@ -745,7 +760,7 @@ private struct ComponentBindingEditor: View {
                         return
                     }
                 }
-                var binding = (gitOnly || logs || driveAgent) ? fileBinding.updating("eligible", .bool(false)) : fileBinding
+                var binding = (gitOnly || logs || driveAgent || gmail) ? fileBinding.updating("eligible", .bool(false)) : fileBinding
                 if driveAgent { binding = binding.updating("manual",.bool(true)) }
                 if let standard, binding["connection"] != nil {
                     binding = binding.updating("resources",.array([.string(standard.entry)]))

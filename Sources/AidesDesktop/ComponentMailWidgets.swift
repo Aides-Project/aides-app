@@ -87,6 +87,17 @@ struct MailAccountPermissions: View {
     let profile: ComponentMailProfile?
     let scopes: [String]
     @Binding var draft: ComponentAccountDraft
+    var route: MailConsent? = nil
+
+    private func needsPermission(_ scope: String) -> Bool {
+        guard route != nil, !draft.scopes.contains(scope) else { return false }
+        switch scope {
+        case "mail.send": return !draft.scopes.contains("mail.draft")
+        case "mail.sync": return !draft.scopes.contains("mail.list")
+        case "mail.local","mail.cloud": return !draft.scopes.contains("mail.agent")
+        default: return false
+        }
+    }
 
     private func permission(_ scope: String, title: String) -> some View {
         Toggle(isOn:Binding(get:{ draft.scopes.contains(scope) },set:{ draft.setMailScope(scope,enabled:$0) })) {
@@ -96,7 +107,8 @@ struct MailAccountPermissions: View {
 
     var body: some View {
         ForEach(scopes.filter { !MailWidgetCounter.optionalScopes.contains($0) },id:\.self) { scope in
-            permission(scope,title:ComponentMailProfile.permissionLabel(scope,sending:profile?.sending == true))
+            permission(scope,title:route?.label(scope) ?? ComponentMailProfile.permissionLabel(scope,sending:profile?.sending == true))
+                .disabled(needsPermission(scope))
         }
         let options = MailWidgetCounter.allCases.filter { $0.scope.map(scopes.contains) ?? false }
         if !options.isEmpty {
