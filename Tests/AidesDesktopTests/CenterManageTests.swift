@@ -19,6 +19,10 @@ import Testing
     var pending: [ComponentJSON] = []
     var requests: [String] = []
     var digest = "frozen"
+    var policy = "manual"
+    var removed = false
+    var dropResponse = false
+    var writes: [String] = []
 
     var session: ComponentUpdateHost {
         .init(workspace: workspace, device: device, address: "synthetic", reset: 4)
@@ -27,6 +31,7 @@ import Testing
     var package: ComponentJSON {
         .object(["id": .string(installation.uuidString), "generation": .string(generation.uuidString),
                  "digest": .string(digest), "manifest": .object(["id": .string("sample"), "version": .string("1.0.0")]),
+                 "official": .bool(true), "source": .string("github"), "updatePolicy": .string(policy),
                  "areas": .array([.string(area.uuidString)]),
                  "memberAreas": .array(joined ? [.string(area.uuidString)] : [])])
     }
@@ -37,16 +42,36 @@ import Testing
                  "installation": .string(installation.uuidString), "operations": .array([.string("read")])])
     }
 
-    func client() -> ComponentClient {
-        ComponentClient(area: area) { [self] request in
+    func client(scoped: Bool = true) -> ComponentClient {
+        ComponentClient(area: scoped ? area : nil) { [self] request in
             let action = request["action"]?.stringValue ?? ""
             requests.append(action)
-            #expect(request["area"] == .string(area.uuidString))
+            if scoped { #expect(request["area"] == .string(area.uuidString)) }
+            else { #expect(request["area"] == nil) }
+            if ["join", "leave", "policy", "uninstall"].contains(action) {
+                try #require(request["revision"]?.intValue == revision)
+                try #require(request["installation"] == package["id"])
+                if scoped {
+                    try #require(request["generation"] == package["generation"])
+                    try #require(request["workspaceID"] == .string(workspace.uuidString))
+                    try #require(action == "join" || action == "leave")
+                    joined = action == "join"
+                } else if action == "policy" {
+                    policy = try #require(request["updatePolicy"]?.stringValue)
+                } else {
+                    try #require(action == "uninstall")
+                    removed = true
+                }
+                writes.append(action)
+                revision += 1
+                if dropResponse { throw URLError(.networkConnectionLost) }
+                return .object([:])
+            }
             if action == "activity" { return .object(["items": .array(pending)]) }
             #expect(action == "catalog")
             return ComponentJSON.object(["workspaceID": .string(workspace.uuidString), "memberships": .bool(!legacy),
                             "areaEnabled": .bool(enabled), "revision": .number(Double(revision)),
-                            "bindings": .array(grants), "installations": .array([package]), "activity": .bool(true)])
+                            "bindings": .array(grants), "installations": .array(removed ? [] : [package]), "activity": .bool(true)])
                 .updating("fileTargets", fileTargets)
         }
     }
@@ -54,6 +79,48 @@ import Testing
 
 @MainActor
 struct CenterManageTests {
+    @Test func confirmedWritesRequireTheOriginalTargetAndDoNotReplayLostReceipts() async throws {
+        let host = CenterAreaHost()
+        host.enabled = false
+        host.joined = false
+        let inventory = host.client(scoped: false), area = host.client()
+        func refresh() async throws -> CenterManagementScope {
+            await inventory.refresh(force: true)
+            await area.refresh(force: true)
+            return try #require(CenterManagementScope(host.package, host: host.session, client: inventory))
+        }
+        let add = try await refresh()
+        await #expect(throws: (any Error).self) {
+            try await add.setMembership(true, area: UUID(), host: host.session, inventory: inventory, scoped: area)
+        }
+        await #expect(throws: (any Error).self) {
+            _ = try await add.perform(.uninstall, host: nil, inventory: inventory)
+        }
+        #expect(host.writes.isEmpty)
+        try await add.setMembership(true, area: host.area, host: host.session, inventory: inventory, scoped: area)
+        #expect(host.joined && !host.enabled && host.grants.isEmpty)
+        let leave = try await refresh()
+        await #expect(throws: (any Error).self) {
+            _ = try await add.perform(.uninstall, host: host.session, inventory: inventory)
+        }
+        host.dropResponse = true
+        await #expect(throws: (any Error).self) {
+            try await leave.setMembership(false, area: host.area, host: host.session, inventory: inventory, scoped: area)
+        }
+        #expect(!host.joined && !host.enabled && !host.removed)
+        host.dropResponse = false
+        let update = try await refresh()
+        _ = try await update.perform(.policy("notify"), host: host.session, inventory: inventory)
+        #expect(host.policy == "notify")
+        let uninstall = try await refresh()
+        _ = try await uninstall.perform(.uninstall, host: host.session, inventory: inventory)
+        #expect(inventory.installations.isEmpty)
+        await #expect(throws: (any Error).self) {
+            _ = try await uninstall.perform(.uninstall, host: host.session, inventory: inventory)
+        }
+        #expect(host.writes == ["join", "leave", "policy", "uninstall"])
+    }
+
     @Test func membershipIsNotOwnershipOrAccess() async {
         let host = CenterAreaHost(), client = host.client()
         host.joined = false

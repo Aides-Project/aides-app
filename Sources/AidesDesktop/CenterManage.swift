@@ -27,6 +27,40 @@ struct CenterManagementScope: Equatable {
         session == host && client.revision == revision && client.catalog?["workspaceID"] == workspaceID &&
         CenterAreaStatus.current(package, in: client) != nil
     }
+
+    func setMembership(_ joined: Bool, area: UUID, host: ComponentUpdateHost?,
+                       inventory: ComponentClient, scoped: ComponentClient) async throws {
+        guard inventory.area == nil, inventory.project == nil, inventory.supportsMembership,
+              scoped.area == area, scoped.project == nil, scoped.supportsMembership,
+              matches(host: host, client: inventory), matches(host: host, client: scoped),
+              let row = CenterAreaStatus.current(package, in: scoped),
+              package["memberAreas"]?.arrayValue != nil, row["memberAreas"] == package["memberAreas"],
+              scoped.isMember(row) != joined, !joined || package.canJoinArea else {
+            throw ServerError.response(status: 409, message: "Reload before saving.")
+        }
+        try await scoped.setMembership(row, joined: joined, at: revision)
+    }
+
+    enum Change {
+        case policy(String)
+        case uninstall
+    }
+
+    func perform(_ change: Change, host: ComponentUpdateHost?, inventory: ComponentClient) async throws -> ComponentJSON {
+        guard inventory.area == nil, inventory.project == nil, matches(host: host, client: inventory) else {
+            throw ServerError.response(status: 409, message: "Reload before saving.")
+        }
+        var fields: ComponentClient.Payload = ["installation": .string(package.fieldID)]
+        switch change {
+        case .policy(let value):
+            guard package.isOfficial, ["manual", "notify", "auto"].contains(value), package.text("updatePolicy") != value
+            else { throw ServerError.invalidResponse }
+            fields["updatePolicy"] = .string(value)
+            return try await inventory.change("policy", fields, at: revision)
+        case .uninstall:
+            return try await inventory.change("uninstall", fields, at: revision)
+        }
+    }
 }
 
 struct CenterManage: View {
@@ -77,7 +111,7 @@ struct CenterManage: View {
         .alert(L10n.text("Uninstall component?"),
                isPresented: Binding(get: { removal != nil }, set: { if !$0 { removal = nil } }),
                presenting: removal) { scope in
-            Button(L10n.text("Uninstall"), role: .destructive) { write(scope, policy: nil) }
+            Button(L10n.text("Uninstall"), role: .destructive) { write(scope, .uninstall) }
             Button(L10n.text("Cancel"), role: .cancel) {}.keyboardShortcut(.defaultAction)
         } message: { scope in
             Text(verbatim: uninstallSummary(scope))
@@ -135,7 +169,7 @@ struct CenterManage: View {
         if let value = package["updatePolicy"]?.stringValue, ["manual","notify","auto"].contains(value) {
             VStack(alignment: .leading, spacing: 6) {
                 Picker(ccText("Update policy", "更新策略"), selection: Binding(get: { value }, set: { choice in
-                    if choice != value { write(scope, policy: choice) }
+                    if choice != value { write(scope, .policy(choice)) }
                 })) {
                     Text(L10n.text("Automatic")).tag("auto")
                     Text(L10n.text("Notify")).tag("notify")
@@ -169,7 +203,7 @@ struct CenterManage: View {
         return lines.joined(separator: "\n")
     }
 
-    private func write(_ scope: CenterManagementScope, policy: String?) {
+    private func write(_ scope: CenterManagementScope, _ change: CenterManagementScope.Change) {
         guard !busy, !model.client.busy, !model.loading, !model.checking else { return }
         busy = true
         failure = nil
@@ -178,11 +212,9 @@ struct CenterManage: View {
             guard scope.matches(host: host, client: model.client), model.current?.id == item.id,
                   item.installation?["generation"] == scope.package["generation"] else { reload(); return }
             do {
-                var fields: ComponentClient.Payload = ["installation": .string(scope.package.fieldID)]
-                if let policy { fields["updatePolicy"] = .string(policy) }
-                let result = try await model.client.change(policy == nil ? "uninstall" : "policy", fields, at: scope.revision)
+                let result = try await scope.perform(change, host: host, inventory: model.client)
                 guard scope.session == host else { return }
-                if policy == nil && result.flag("cleanupPending") {
+                if case .uninstall = change, result.flag("cleanupPending") {
                     model.workspace.error = ccText("Connection cleanup is pending. Check Settings → Accounts.",
                                                    "连接清理尚未完成。请查看设置 → 账户。")
                 }
@@ -193,7 +225,7 @@ struct CenterManage: View {
             }
             // Read back after success, revision conflicts and lost receipts. Never replay a write.
             await model.load()
-            if policy == nil, scope.session == host, model.current?.id == item.id,
+            if case .uninstall = change, scope.session == host, model.current?.id == item.id,
                model.client.revision != nil, !model.client.installations.contains(where: { $0.fieldID == scope.package.fieldID }) {
                 model.navigate(.installed)
             }

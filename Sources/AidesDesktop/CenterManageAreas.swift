@@ -289,18 +289,15 @@ struct CenterAreas: View {
             let client = makeClient(request.area.id)
             defer { client.invalidate() }
             await client.refresh(force: true)
-            guard expected.matches(host: host, client: model.client), expected.matches(host: host, client: client),
-                  model.current?.installation?["id"] == expected.package["id"], model.tab == .manage,
-                  workspace.state.areas.contains(where: { $0.id == request.area.id && $0.name == request.area.name }),
-                  let row = CenterAreaStatus.current(expected.package, in: client),
-                  client.area == request.area.id, client.project == nil, client.supportsMembership,
-                  client.isMember(row) != request.join else {
+            guard model.current?.installation?["id"] == expected.package["id"], model.tab == .manage,
+                  workspace.state.areas.contains(where: { $0.id == request.area.id && $0.name == request.area.name }) else {
                 failure = ccText("Access changed. Check the Area before continuing.", "访问状态已变化，请重新核对领域。")
                 reload()
                 return
             }
             do {
-                try await client.setMembership(row, joined: request.join, at: expected.revision)
+                try await expected.setMembership(request.join, area: request.area.id, host: host,
+                                                 inventory: model.client, scoped: client)
             } catch {
                 guard host == expected.session else { return }
                 failure = ccText("Could not confirm the change. Check the refreshed Area before trying again.",
