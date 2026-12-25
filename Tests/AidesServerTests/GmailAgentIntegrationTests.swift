@@ -1,6 +1,6 @@
 #if DEBUG
 import AidesCore
-import AidesExecution
+@testable import AidesExecution
 import Foundation
 import Testing
 @testable import AidesServer
@@ -149,7 +149,7 @@ extension GmailMCPTests {
         let initial = await store.snapshot(), workspace = try #require(initial.workspaceID)
         let writing = Self.writeTrials.contains(trial)
         let routes = GmailAgentService.routes.filter { writing || !$0.scopes.contains("mail.draft") }
-        let permissions = Set(routes.flatMap(\.scopes)).union(["mail.cloud"])
+        let permissions = Set(routes.flatMap(\.scopes)).union(["mail.local"])
         let start = try await gateway.manage(.object(["action":.string("oauthBegin"),
             "workspaceID":.id(workspace),"revision":.int(initial.contextRevision ?? 0),
             "hostCapabilities":HostCapability.advertisement,"installation":.id(installation),
@@ -210,32 +210,20 @@ extension GmailMCPTests {
             defer { responder.cancel() }
             return try await ServiceHost.execute(request,transport:peer.transport)
         })
-        if trial == "extract" {
-            try await FastmailTests().verifyMailBoundary(service,registry:registry,source:source,
-                device:remote.id,account:account,delivery:delivery,revoke:false)
-            #expect(peer.calls == 6)
-            return
-        }
-        let connection = CloudConnection(method:.openAIKey,isEnabled:true)
-        let model = ModelProfile(name:"Cloud",kind:.openAI,endpoint:"",model:"fixture",
-                                 hasCredential:true,connectionID:connection.id)
+        let model = ModelProfile(name:"Local",kind:.mock,endpoint:"",model:"context-fixture")
         let chat = Chat(title:"Synthetic",role:.area,areaID:source.area)
         try await store.update { state in
-            state.app.cloudConnections = [connection]
             state.app.models = [model]
             state.app.chats = [chat]
             state.contextRevision = state.contextRevision ?? 0
             state.revise()
         }
         let state = await store.snapshot()
-        try service.host.saveAPIKey("synthetic-model-token",for:state.keyFiles(for:connection).id(for:model))
         var selected = TurnSelection(revision:state.contextRevision ?? 0)
         selected.lookup = true
         selected.approved = [source.id]
         selected.modelID = model.id
-        selected.connectionID = connection.id
-        selected.credentialRevision = connection.credentialRevision
-        let message = NewMessage(text:writing ? "Please check Gmail and send the reviewed email?" : "Find agenda",modelID:model.id,approveCloud:true,
+        let message = NewMessage(text:writing ? "Please check Gmail and send the reviewed email?" : "Find agenda",modelID:model.id,approveCloud:false,
             cloudPreferenceRevision:nil,computerObservation:nil,attachments:nil,toolkitResourceID:nil,
             toolkitMailAccountID:nil,selection:selected)
         _ = try await service.message(in:chat.id,input:message,deviceID:remote.id)
@@ -261,6 +249,42 @@ extension GmailMCPTests {
             var turn = try await TurnSession(current,latest:latest,work:claim.run,model:model,registry:registry,
                 base:context,recovering:true,componentStore:store,componentHost:service.host,delivery:delivery)
             try await turn.continueActions(latest:latest)
+            let checkpoint = try turn.evidence().checked(for:current)
+            #expect(checkpoint.operations.allSatisfy { $0.target?.id != source.id })
+            if name == "extract" {
+                let plan = try turn.plan(.reply,model:model)
+                let body = try plan.input.reviewableText()
+                #expect(body.contains("Safe message"))
+                for marker in ["Agenda m0","Hidden mailbox alias","Preview**","synthetic-mcp-access"] {
+                    #expect(!body.contains(marker))
+                }
+                let policy = DispatchPolicy(claim:claim,model:model,plan:plan,registry:registry)
+                let client = ModelClient(exchange:{ _ in
+                    Issue.record("Private model input must not reach HTTP")
+                    throw ModelExecutionError.unavailable
+                }, exchangeLines:{ _,_ in
+                    Issue.record("Private model input must not reach streaming HTTP")
+                    throw ModelExecutionError.unavailable
+                })
+                let models = ModelGateway(host:service.host,store:store,chatGPT:service.chatGPT,
+                                          localModels:service.localModels,client:client)
+                let result = try await models.invoke(policy)
+                #expect(result.output.text.contains("Safe message"))
+                try await store.update { next in
+                    try next.completeReply(claim,model:model,result:result,trace:plan.trace)
+                }
+                let done = await latest()
+                #expect(done.context.traces[task]?.restricted == true)
+                #expect(done.context.traces[task]?.sources.isEmpty == true)
+                #expect(done.chatState.chats.first?.messages.last?.text == result.output.text)
+                #expect(done.context.notes[task] == nil && done.context.summaries[task] == nil)
+                let disk = try #require(try StateStore<ServerState>.readExisting(directory:service.host.directory))
+                for data in try [disk.workspaceSnapshot()] + Array(disk.workspaceRows().values) {
+                    #expect(!String(decoding:data,as:UTF8.self).contains("Safe message"))
+                }
+                try await store.update { next in next.retireAccount(id); next.revise() }
+                #expect(await latest().chatState.chats.first?.messages.last?.text != result.output.text)
+            }
             if name == "draft" {
                 let plan = try #require(try turn.planningItems().first?.text)
                 #expect(plan.contains("Gmail draft only.") && !plan.contains("Synthetic body"))
@@ -289,6 +313,17 @@ extension GmailMCPTests {
         try await approve("find",search)
         let item = try #require(await latest().context.mail[task]?.evidence.values.first?["items"]?.list.first)
         var target: [String:CJ] = ["id":try #require(item["id"]),"version":try #require(item["version"])]
+        if trial == "extract" {
+            let pin = try #require(await latest().context.requests[task])
+            await #expect(throws:ComponentAdapterError.denied) {
+                try await gateway.invokeAgent(store:store,request:pin,binding:source,operation:"extract",
+                    input:.object(["id":.string("forged"),"version":.string("1")]),host:service.host,delivery:delivery,
+                    requestKey:"forged")
+            }
+            try await approve("extract",.object(target))
+            #expect(peer.calls == 6)
+            return
+        }
         if trial != "trash" { target["change"] = .string("archive") }
         if ["changed","changedAtPrompt","unconfirmed","rejectWrite"].contains(trial) {
             try Data().write(to:peer.root.appending(path:trial))
@@ -315,6 +350,9 @@ extension GmailMCPTests {
             for marker in ["Agenda m0","Safe message","Preview**","ALLOW_ONCE","requestBinding","synthetic-mcp-access"] {
                 #expect(!text.contains(marker))
             }
+        }
+        if trial == "archive" {
+            try await PrivateAgentRetention.verify(final,task:task,connection:id)
         }
         let result = try await gateway.manage(.object(["action":.string("disconnect"),"connection":.id(id),
             "revision":.int(final.contextRevision ?? 0)]),device:owner.id,service:service)

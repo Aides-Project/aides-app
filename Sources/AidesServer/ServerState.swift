@@ -87,13 +87,7 @@ struct ServerState: Codable, Sendable {
 
     mutating func recoverChatQueue() {
         pruneAppleReviews(restarting:true)
-        let interrupted = interruptedMailApprovals
-        for index in runs.indices where interrupted.contains(runs[index].id) {
-            transitionRun(at:index,to:.cancelled)
-            runs[index].error = "Private review expired. Start a new request."
-            runs[index].updatedAt = .now
-            discardChatAttachments(for:runs[index].id)
-        }
+        pruneMail(restarting:true)
         for index in runs.indices where runs[index].status == .running {
             transitionRun(at: index, to: .waiting)
             let unknown = agentReceipts(runs[index].id).filter { ["unknown","dispatching"].contains($0.1["status"]?.text) }

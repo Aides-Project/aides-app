@@ -234,7 +234,7 @@ private struct AccountContent {
         state.context.fileLocationTickets.revoke(bindings)
         state.revokeCopyApprovals(bindings)
         for id in choices { state.context.resourceChoices[id] = nil }
-        for (task, turn) in state.context.mail where bindings.contains(turn.binding) { state.context.mail[task] = nil }
+        for (task, turn) in state.context.mail where bindings.contains(turn.binding) { state.discardMail(task) }
         for id in tickets {
             state.context.pageResults[id] = nil
             state.context.appleReviews[id] = nil

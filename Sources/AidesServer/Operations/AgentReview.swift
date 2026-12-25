@@ -30,7 +30,7 @@ extension ServerState {
             if row["status"] == .string("waiting") { fields["status"] = .string("denied") }
             if row["status"] == .string("dispatching") { fields["status"] = .string("unknown") }
             for name in ["evidence", "payload", "review", "summary", "approved"] { fields[name] = nil }
-            components.receipts[id] = .object(fields)
+            components.receipts[id] = row["mail"] == .bool(true) ? MailTurn.durableReceipt(fields) : .object(fields)
         }
     }
 }

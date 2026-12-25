@@ -5,6 +5,8 @@ import Foundation
 /// credential-free connection row and pin settings instead of duplicating
 /// configuration, resource paths, provider data, or credential envelopes.
 struct AccountRecovery: Codable, Sendable {
+    static let googleProfiles: Set<String> = ["gmail","gmailagent",DriveUse.view,DriveUse.agent]
+
     struct Choice: Codable, Sendable, Equatable {
         let id: UUID
         let area: UUID
@@ -57,7 +59,7 @@ struct AccountRecovery: Codable, Sendable {
         guard let source = state.components.connections[connection],
               source["id"]?.uuid == connection,
               let installation = source["installation"]?.uuid else { throw ComponentAdapterError.denied }
-        if [DriveUse.view,DriveUse.agent].contains(source["declaration"]?.stringValue),
+        if let declaration = source["declaration"]?.stringValue, Self.googleProfiles.contains(declaration),
            var fields = source.objectValue {
             // The retained workspace identity already has a non-reversible
             // proof. A disconnected Drive grant must not keep a raw subject.
@@ -77,7 +79,7 @@ struct AccountRecovery: Codable, Sendable {
     private static let detached = "[detached]"
 
     static func sameSubject(_ prior: HostAccount, _ account: HostAccount, proof: CJ?) -> Bool {
-        guard [DriveUse.view,DriveUse.agent].contains(prior.declaration), prior.subject == detached else {
+        guard googleProfiles.contains(prior.declaration), prior.subject == detached else {
             return account.subject.utf8.elementsEqual(prior.subject.utf8)
         }
         let namespace = OAuthIdentityNamespace(provider:"Google",domain:"google")

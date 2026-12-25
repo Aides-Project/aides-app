@@ -838,11 +838,13 @@ struct TurnSession: Sendable {
     }
 
     func evidence() throws -> VerifiedEvidence {
-        // continueActions always recovers private Drive evidence from the
-        // live grant. No content-derived point belongs in a disk checkpoint.
-        let drive = Set(catalog.operations.compactMap { $0.binding.entry == DriveUse.agent ? $0.binding.id : nil })
+        // Private evidence is replayable only from the live grant. Even a
+        // content-derived digest or an opaque lookup key stays out of SQLite.
+        let privateSources = mailSources.union(catalog.operations.compactMap { item in
+            item.descriptor["execution"].map(ContentUse.privateTurn) == true ? item.binding.id : nil
+        })
         return try VerifiedEvidence(request, consulted: consulted, operations: checked.filter {
-            $0.target.map { !drive.contains($0.id) } ?? true
+            $0.target.map { !privateSources.contains($0.id) } ?? true
         })
     }
 }
@@ -1031,8 +1033,8 @@ extension TurnSession {
                   let action = catalog.operations.first(where: { $0.binding.id == binding && $0.id == row["operation"]?.text }),
                   let evidence = row["evidence"] else { throw UnconfirmedEffect() }
             let digest: String
-            if action.binding.entry == DriveUse.agent {
-                guard let turn = fresh.context.mail[request.taskID], turn.driveUse != nil, turn.binding == binding,
+            if [DriveUse.agent,"gmailagent"].contains(action.binding.entry) {
+                guard let turn = fresh.context.mail[request.taskID], turn.binding == binding,
                       turn.active(request.taskID,in:fresh), turn.evidence[id] == evidence else { throw CheckpointError() }
                 digest = try TaskBasis.fingerprint(evidence)
             } else if let saved = row["resultDigest"]?.stringValue {

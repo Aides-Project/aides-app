@@ -147,6 +147,8 @@ struct DriveMCPIntegrationTests {
             var turn = try await TurnSession(current,latest:latest,work:claim.run,model:model,registry:registry,
                 base:context,recovering:true,componentStore:store,componentHost:service.host,delivery:delivery)
             try await turn.continueActions(latest:latest)
+            let checkpoint = try turn.evidence().checked(for:current)
+            #expect(checkpoint.operations.allSatisfy { $0.target?.id != source.id })
             return turn
         }
         let search = CJ.object(["query":.string("Agenda")])
@@ -205,6 +207,9 @@ struct DriveMCPIntegrationTests {
             for marker in ["Fixture excerpt","Preview**","ALLOW_ONCE","requestBinding","drive-native","synthetic-mcp-access"] {
                 #expect(!text.contains(marker))
             }
+        }
+        if mode == "extract" {
+            try await PrivateAgentRetention.verify(final,task:task,connection:id)
         }
         let result = try await gateway.manage(.object(["action":.string("disconnect"),"connection":.id(id),
             "revision":.int(final.contextRevision ?? 0)]),device:owner.id,service:service)

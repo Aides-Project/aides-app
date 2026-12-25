@@ -13,7 +13,7 @@ struct GoogleDriveOAuthTests {
                       enabled: Bool = true, mcp: Bool = true, deletion: Bool = true,
                       standard: Bool = true) -> GoogleDriveAgentReview {
         let pins = Dictionary(uniqueKeysWithValues:GoogleDriveAgentReview.tools.map {
-            ($0, String(repeating:"a",count:64))
+            ($0, ComponentAdapterHost.digest(Data($0.utf8)))
         })
         return .init(clientID:"\(project)-agent.apps.googleusercontent.com",firstObtained:.now.addingTimeInterval(-age),
                      pins:pins,quota:GmailProjectQuota(limit:5),standardTier:standard,
