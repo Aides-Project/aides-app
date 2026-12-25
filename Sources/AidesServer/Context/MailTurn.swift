@@ -77,6 +77,7 @@ struct MailTurn: Sendable {
               basis.bindings[binding.id.uuidString] == (try? TaskBasis.fingerprint(binding)),
               basis.operationGrants?[binding.id.uuidString] == (try? state.agentGrant(binding,settings)),
               stamp == (try? state.actionStamp(pin)) else { return false }
+        if (gmailAgent || driveUse != nil) && !ContentUse.localGoogleModel(basis) { return false }
         if log {
             return state.devices?.host != nil && (try? state.requirePairedDevice(pin.deviceID)) != nil &&
                 basis.target.provider.isLocal &&
@@ -163,7 +164,7 @@ extension ServerState {
     func mailDisplay(_ message: Message) -> Message {
         guard message.role == .assistant, let turn = context.mail[message.id], let text = turn.reply,
               turn.active(message.id, in:self) else { return message }
-        return Message(text,role:.assistant,now:message.createdAt,id:message.id)
+        return message.displaying(text,until:turn.expires)
     }
 
     /// A vanished private grant cannot be reconstructed from a receipt.

@@ -172,3 +172,23 @@ struct ReplyDrafts {
         }
     }
 }
+
+extension AppState {
+    /// Remove the actual bytes from the in-memory projection. Also run on
+    /// interrupted long polls, when a revocation can no longer reach us.
+    @discardableResult
+    mutating func expirePrivateReplies(through now: Date = .now) -> Date? {
+        var next: Date?
+        for i in chats.indices {
+            for j in chats[i].messages.indices {
+                guard let expiry = chats[i].messages[j].privateReplyExpiry else { continue }
+                if expiry <= now || expiry.timeIntervalSince(now) > 900 {
+                    chats[i].messages[j].discardPrivateReply()
+                } else {
+                    next = min(next ?? expiry,expiry)
+                }
+            }
+        }
+        return next
+    }
+}

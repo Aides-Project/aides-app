@@ -6,7 +6,7 @@ import SwiftUI
 enum GmailAgentPermissions {
     static let entry = "gmailagent"
     static let origin = "https://gmailmcp.googleapis.com"
-    static let scopes = ["mail.agent", "mail.list", "mail.local", "mail.cloud", "mail.body",
+    static let scopes = ["mail.agent", "mail.list", "mail.local", "mail.body",
                          "mail.organize", "mail.trash", "mail.draft", "mail.send", "mail.forward", "mail.attachment"]
 
     static func matches(_ choices: [ComponentJSON]) -> Bool {
@@ -25,7 +25,7 @@ enum GmailAgentPermissions {
         let forwarding = selected.contains("mail.forward")
         return selected.count == values.count && selected.isSubset(of: scopes) &&
             selected.isSuperset(of: ["mail.agent", "mail.list"]) &&
-            !selected.isDisjoint(with: ["mail.local", "mail.cloud"]) &&
+            selected.contains("mail.local") &&
             (!selected.contains("mail.send") || selected.contains("mail.draft")) &&
             selected.contains("mail.attachment") == forwarding &&
             (!forwarding || selected.isSuperset(of: ["mail.body", "mail.send"]))
@@ -48,7 +48,7 @@ struct GmailAgentAccountPermissions: View {
     var body: some View {
         let offered = GmailAgentPermissions.scopes.filter(scopes.contains)
         if !offered.isEmpty {
-            Text(L10n.text("Chat needs permission to list messages and use at least one model destination."))
+            Text(L10n.text("Gmail Agent requires message listing and a local model. Cloud models are unavailable because data deletion has not been verified."))
                 .desktopUIFont(.callout).fixedSize(horizontal: false, vertical: true)
             if offered.contains("mail.draft") {
                 Text(L10n.text("Sending requires draft access. Replies also require message bodies. Review each draft and each send separately."))

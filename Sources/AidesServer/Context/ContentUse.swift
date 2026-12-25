@@ -33,6 +33,14 @@ enum ContentUse {
         } || (host == "www.googleapis.com" && value.lowercased().contains("/gmail/"))
     }
 
+    /// Only the host's installed MLX runtime or the in-process test model.
+    /// An approval for cloud use elsewhere is not a deletion guarantee.
+    static func localGoogleModel(_ basis: TaskBasis) -> Bool {
+        basis.agentVersion == 1 && [.mlx,.mock].contains(basis.target.provider) &&
+            basis.target.endpoint.isEmpty && basis.target.connection == nil &&
+            basis.method == nil && basis.reviewer == nil
+    }
+
     static func permits(_ op: CJ, account row: CJ?, basis: TaskBasis?, explicit: Bool) -> Bool {
         guard let execution = op["execution"] else { return false }
         if DriveUse.matches(execution,account:row) {
@@ -62,8 +70,11 @@ enum ContentUse {
             else { return false }
         }
         if profile == "gmailagent" {
-            guard account.origin == "https://gmailmcp.googleapis.com", account.method == "oauth",
-                  account.endpoint == nil else { return false }
+            guard account.entry == profile, account.origin == "https://gmailmcp.googleapis.com",
+                  account.method == "oauth", account.endpoint == nil, !account.privateNetwork,
+                  account.scopes.contains("mail.local"), !account.scopes.contains("mail.cloud")
+            else { return false }
+            return basis.map(localGoogleModel) ?? true
         } else if googleMail(account.origin) || googleMail(account.endpoint) { return false }
         // Discovery for the human chooser. Dispatch always supplies a frozen basis.
         guard let basis else { return !account.scopes.isDisjoint(with: ["mail.local","mail.cloud"]) }

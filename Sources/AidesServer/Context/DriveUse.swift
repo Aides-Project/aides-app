@@ -61,8 +61,7 @@ enum DriveUse {
         // A nil basis is for the source chooser only. Disallow forwarding
         // via a custom endpoint, cloud reviewer, or alternative connection.
         guard let basis else { return true }
-        return basis.agentVersion == 1 && [.mlx,.mock].contains(basis.target.provider) &&
-            basis.target.connection == nil && basis.method == nil && basis.reviewer == nil
+        return ContentUse.localGoogleModel(basis)
     }
 
     static func authorize(_ request: HostRequest, account: HostAccount, row: CJ) throws {
