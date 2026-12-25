@@ -131,7 +131,15 @@ struct HostAccountVault: Sendable {
     func reconcile(_ store: StateStore<ServerState>) async throws {
         let snapshot = await store.snapshot()
         let queued = try snapshot.retirementReceipts().filter { !$0.pending.isEmpty }.map(\.id)
-        if !queued.isEmpty {
+        // Even an idle workspace with no bound pages must run the commit
+        // that redacts old disconnected JMAP subjects and retires copies.
+        let legacyMail = snapshot.accounts.links.values.contains { link in
+            guard let row = link.recovery?["row"], row["declaration"] == .string("fastmail"),
+                  row["origin"] == .string(JMAPSession.origin), let subject = row["subject"]?.stringValue
+            else { return false }
+            return JMAPSession.validID(subject)
+        }
+        if !queued.isEmpty || legacyMail {
             try await store.update { state in
                 for id in queued where state.accountRetirements?[id] != nil {
                     _ = try state.cleanRetirement(id, vault:self)

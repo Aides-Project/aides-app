@@ -161,7 +161,8 @@ private struct AccountContent {
 
     private func restricted(_ settings: CJ, in state: ServerState) -> Bool {
         guard let id = settings["connection"]?.uuid,
-              let declaration = state.components.connections[id]?["declaration"]?.stringValue else { return false }
+              let account = state.components.connections[id] ?? state.accounts.links[id]?.recovery?["row"],
+              let declaration = account["declaration"]?.stringValue else { return false }
         return AccountRecovery.restrictedProfiles.contains(declaration)
     }
 
@@ -226,10 +227,10 @@ private struct AccountContent {
             for key in ["result","lastRefresh","etag","resumes","syncIssue"] { row[key] = nil }
             state.components.rules[id] = .object(row)
         }
-        eraseTickets(in:&state)
+        eraseTickets(in:&state, retiring:true)
     }
 
-    func eraseTickets(in state: inout ServerState) {
+    func eraseTickets(in state: inout ServerState, retiring: Bool = false) {
         state.context.driveChoices = state.context.driveChoices.filter { !connections.contains($0.value.connection) }
         state.context.fileLocationTickets.revoke(bindings)
         state.revokeCopyApprovals(bindings)
@@ -249,6 +250,16 @@ private struct AccountContent {
             if row["status"] == .string("waiting") { row["status"] = .string("denied") }
             if row["status"] == .string("dispatching") { row["status"] = .string("unknown") }
             for key in ["payload","review","summary","approved","preview","evidence"] { row[key] = nil }
+            if retiring, let binding = row["binding"]?.uuid, bindings.contains(binding),
+               let settings = state.components.settings[binding], restricted(settings,in:state) {
+                // A saved attachment is now the user's file. Discard our copy
+                // of its name, fingerprint and disk proof, not the file itself.
+                row["resultDigest"] = nil
+                row["hostGrant"] = nil
+                if let journal = row["fileJournal"] {
+                    row["fileJournal"] = DriveUse.saveJournal(journal["items"]?.list ?? [])
+                }
+            }
             state.components.receipts[id] = .object(row)
         }
     }
