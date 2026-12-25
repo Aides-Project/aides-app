@@ -213,10 +213,7 @@ extension InboxAccount {
         guard let value else { return nil }
         switch value.text("status") {
         case "ok", "empty": return nil
-        case "partial": return L10n.text("Some results are incomplete.")
-        case "restricted": return L10n.text("Permission denied.")
-        case "rateLimited": return L10n.text("Rate limited")
-        default: return L10n.text("Operation unavailable.")
+        default: return ExternalServiceState.notice(value)?.message ?? L10n.text("Operation unavailable.")
         }
     }
 }
@@ -235,7 +232,6 @@ struct InboxTools: View {
             }.buttonStyle(.desktopFlat)
             if let reason = InboxAccount.notice(for:response) {
                 Label(reason,systemImage:"exclamationmark.triangle").foregroundStyle(DesktopWarning())
-                if let text = response?["reason"]?.stringValue { Text(verbatim:text).textSelection(.enabled) }
             } else if response != nil && ComponentPage.rows(response).isEmpty {
                 Text(L10n.text("No results")).foregroundStyle(.secondary)
             }

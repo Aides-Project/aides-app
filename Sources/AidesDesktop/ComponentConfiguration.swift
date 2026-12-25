@@ -30,6 +30,16 @@ struct ComponentConfiguration: View {
         }
     }
 
+    static func missingReference(format: String, choices: [ComponentJSON]) -> String? {
+        guard choices.isEmpty else { return nil }
+        switch format {
+        case "resource": return ExternalServiceState.noResources.message
+        case "account", "credential", "connection":
+            return L10n.text("No eligible connection. Check this component’s access in Settings → Accounts.")
+        default: return nil
+        }
+    }
+
     @ViewBuilder private func control(_ key: String, _ field: ComponentJSON) -> some View {
         let title = copy.resolve(field["title"]?.stringValue ?? key) + (schema.strings("required").contains(key) ? " *" : "")
         let format = field.text("format")
@@ -37,10 +47,18 @@ struct ComponentConfiguration: View {
             get: { value[key]?.printable ?? "" },
             set: { value = value.updating(key, $0.isEmpty ? nil : .string($0)) })
         if ["account","resource","dataset","credential","connection"].contains(format) {
+            let choices = references[format] ?? []
             Picker(title, selection: text) {
                 Text(L10n.text("None")).tag("")
-                ForEach(references[format] ?? [], id: \.fieldID) { Text($0.fieldName).tag($0.fieldID) }
+                if !text.wrappedValue.isEmpty && !choices.contains(where: { $0.fieldID == text.wrappedValue }) {
+                    Text(L10n.text("Unavailable")).tag(text.wrappedValue).disabled(true)
+                }
+                ForEach(choices, id: \.fieldID) { Text($0.fieldName).tag($0.fieldID) }
             }.desktopSelectionControl()
+            if let notice = Self.missingReference(format:format, choices:choices) {
+                Text(notice).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                    .fixedSize(horizontal:false,vertical:true)
+            }
         } else if !field.items("enum").isEmpty {
             Picker(title, selection: Binding(get: { value[key]?.printable ?? "" },
                 set: { option in value = value.updating(key, field.items("enum").first { $0.printable == option }) })) {
