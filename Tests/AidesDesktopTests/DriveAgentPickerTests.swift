@@ -22,6 +22,16 @@ import Testing
         }
         #expect(registration(profile(.agent)) == clientID)
         #expect(registration(profile(.view)) == nil)
+        let legacy = ComponentAccountAccess(pairedCallbacks:true,
+            profiles:[profile(.agent).updating("pickerClientID",nil)],availability:"available")
+        let upgrade = ComponentAccountAccess.Failure.message(ComponentAccountAccess.Failure.upgrade,browser:true)
+        #expect(DriveAgentPicker.unavailable(legacy) == upgrade)
+        for purpose in GoogleDrivePurpose.allCases {
+            #expect(purpose.unavailable(nil) == upgrade)
+            #expect(purpose.unavailable("missingReview") != upgrade)
+            #expect(purpose.unavailable("offline") == ExternalServiceState.offline.message)
+            #expect(purpose.unavailable("available") != purpose.unavailable("missingReview"))
+        }
         #expect(registration(profile(.agent).updating("pickerEnabled",nil)) == nil)
         #expect(registration(profile(.agent).updating("pickerClientID",nil)) == nil)
         #expect(registration(profile(.agent).updating("drivePurpose",.string("googledrive"))) == nil)

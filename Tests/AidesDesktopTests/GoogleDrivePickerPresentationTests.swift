@@ -37,7 +37,7 @@ import Testing
             "installation":install,"entry":entry,"operations":.array([.string("browse")]),"resources":.array([.string("Test-ID")])])
         let selected = CJ.object(["id":.string("Test-ID"),"title":.string("Research"),"type":.string("folder")])
         try await DesktopLocalization.$shared.withValue(local) {
-            for mode in ["enabled","authorized","missing"] {
+            for mode in ["enabled","authorized","missing","offline","legacy"] {
                 var checked = false
                 let client = ComponentClient(area:area) { input in
                     switch input["action"] {
@@ -45,11 +45,13 @@ import Testing
                     case .string("revision"): return .object(["revision":.number(4),"workspaceAccounts":.bool(true)])
                     case .string("oauthProfiles"):
                         checked = true
+                        if mode == "offline" { throw URLError(.notConnectedToInternet) }
+                        let supplied = mode == "legacy" ? profile.updating("pickerClientID",nil) : profile
                         return .object(["clientCallback":.bool(true),
                             "availability":.string(mode == "missing" ? "missingReview" : "available"),
-                            "profiles":.array(mode == "missing" ? [] : [profile.updating("pickerEnabled",.bool(mode == "enabled"))])])
+                            "profiles":.array(mode == "missing" ? [] : [supplied.updating("pickerEnabled",.bool(mode != "authorized"))])])
                     case .string("googleDriveChoices"):
-                        #expect(mode != "missing" && input["selectedID"] == .string("Test-ID"))
+                        #expect(mode != "offline" && mode != "missing" && input["selectedID"] == .string("Test-ID"))
                         return .object(["status":.string("ok"),"items":.array([selected])])
                     default: throw ServerError.invalidResponse
                     }
@@ -57,12 +59,12 @@ import Testing
                 await client.refresh()
                 let scope = try #require(GoogleDriveChoiceScope(client:client,binding:binding,revision:4))
                 let choice = try GoogleDriveSelection(scope:scope,item:.init(selected))
-                let dark = mode == "authorized"
+                let dark = mode == "authorized" || mode == "offline"
                 local.language = dark ? .simplifiedChinese : .english
                 let typography = DesktopTypography(ui:dark ? 18 : 14)
                 let picker = GoogleDriveResourcePicker(workspace:workspace,client:client,scope:scope,
                     draft:.constant(BindingDraft(existing:binding)),files:.constant(.init()),
-                    selection:.constant(mode == "missing" ? nil : choice),choosing:.constant(false))
+                    selection:.constant(["offline","missing"].contains(mode) ? nil : choice),choosing:.constant(false))
                 let width:CGFloat = dark ? 334 : 470
                 let view = NSHostingView(rootView:picker.padding(16).frame(width:width,alignment:.leading)
                     .background(Color(nsColor:.windowBackgroundColor))

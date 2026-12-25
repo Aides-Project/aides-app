@@ -31,7 +31,7 @@ import Testing
         let catalog = CJ.object(["workspaceID":.string(UUID().uuidString),"revision":.number(4),"memberships":.bool(true),
             "areaEnabled":.bool(true),"connections":.array([]),"installations":.array([item])])
         try await DesktopLocalization.$shared.withValue(local) {
-            for mode in ["enabled","narrow","missing"] {
+            for mode in ["enabled","narrow","missing","offline","legacy"] {
                 var checked = false
                 let client = ComponentClient(area:area) { input in
                     switch input["action"] {
@@ -39,16 +39,18 @@ import Testing
                     case .string("revision"): return .object(["revision":.number(4),"workspaceAccounts":.bool(true)])
                     case .string("oauthProfiles"):
                         checked = true
+                        if mode == "offline" { throw URLError(.notConnectedToInternet) }
+                        let supplied = mode == "legacy" ? profile.updating("pickerClientID",nil) : profile
                         #expect(input["entry"] == entry && input["connection"] == nil)
                         return .object(["clientCallback":.bool(true),
                             "availability":.string(mode == "missing" ? "missingReview" : "available"),
-                            "profiles":.array(mode == "missing" ? [] : [profile])])
+                            "profiles":.array(mode == "missing" ? [] : [supplied])])
                     default: Issue.record("Unexpected grant action"); throw ServerError.invalidResponse
                     }
                 }
                 await client.refresh()
                 let scope = try #require(DriveAgentPickerScope(client:client,installation:install,revision:4))
-                let dark = mode == "narrow"
+                let dark = mode == "narrow" || mode == "offline"
                 local.language = dark ? .simplifiedChinese : .english
                 let typography = DesktopTypography(ui:dark ? 18 : 14)
                 let picker = DriveAgentPicker(workspace:workspace,client:client,scope:scope)

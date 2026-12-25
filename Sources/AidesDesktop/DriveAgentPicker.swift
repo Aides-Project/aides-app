@@ -134,6 +134,18 @@ struct DriveAgentPicker: View {
         }
     }
 
+    static func unavailable(_ info: ComponentAccountAccess) -> String {
+        let agent = GoogleDrivePurpose.agent
+        let choice = ComponentJSON.object(["id":.string(agent.rawValue),"origin":.string(agent.origin)])
+        guard let profile = info.profile(entry:agent.rawValue,choice:choice,standard:false) else {
+            return agent.unavailable(info.availability)
+        }
+        if profile.flag("pickerEnabled") && profile["pickerClientID"] == nil {
+            return ComponentAccountAccess.Failure.message(ComponentAccountAccess.Failure.upgrade,browser:true)
+        }
+        return L10n.text("The host has no approved Google Picker configuration for Drive Agent.")
+    }
+
     private func perform(_ request: Action) async {
         defer { if !Task.isCancelled && request == action { action = nil } }
         message = nil
@@ -147,7 +159,7 @@ struct DriveAgentPicker: View {
                 guard scope.current(client) else { return }
                 registration = DriveAgentPickerScope.registration(info)
                 if registration == nil {
-                    message = L10n.text("The host has no approved Google Picker configuration for Drive Agent.")
+                    message = Self.unavailable(info)
                 }
             case .submit:
                 guard let registration else { return }
@@ -162,7 +174,9 @@ struct DriveAgentPicker: View {
         } catch {
             guard !Task.isCancelled else { return }
             registration = nil
-            message = L10n.text("Could not confirm the request. Check your Google permissions and reopen the binding before trying again.")
+            message = request == .discover
+                ? ComponentAccountAccess.Failure.message(error,browser:true)
+                : L10n.text("Could not confirm the request. Check your Google permissions and reopen the binding before trying again.")
         }
     }
 }

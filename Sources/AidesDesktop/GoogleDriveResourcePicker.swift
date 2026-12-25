@@ -69,6 +69,7 @@ struct GoogleDriveResourcePicker: View {
     @ViewState private var availability: GoogleDriveChoiceScope.Availability?
     @ViewState private var page: GoogleDriveChoicePage?
     @ViewState private var offsets: [Int] = []
+    @ViewState private var failure: String?
     @ViewState private var accountMismatch = false
     @ViewState private var status: GoogleDriveChoicePage.Status?
 
@@ -95,8 +96,9 @@ struct GoogleDriveResourcePicker: View {
                     Button(L10n.text("Cancel")) { request = nil }
                 }
             } else if availability == nil || availability == .unavailable {
-                Text(L10n.text("Google Drive requires a reviewed connection on the workspace host."))
-                    .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                if let failure {
+                    Text(failure).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                }
                 Button(L10n.text("Retry")) { request = .discover }
             } else {
                 Button(L10n.text("Choose from authorized items…")) { request = .list([0]) }
@@ -111,6 +113,8 @@ struct GoogleDriveResourcePicker: View {
             if accountMismatch {
                 Text(L10n.text("You chose a different Google account. No item was linked. Check that account’s permissions at Google, then choose the account connected to Aides."))
                     .desktopUIFont(.callout).foregroundStyle(DesktopWarning()).fixedSize(horizontal:false,vertical:true)
+            } else if availability != nil && availability != .unavailable, let failure {
+                Text(failure).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
             } else if let status, let message = status.message {
                 Text(message).desktopUIFont(.callout).foregroundStyle(.secondary)
             }
@@ -164,6 +168,7 @@ struct GoogleDriveResourcePicker: View {
         page = nil
         status = nil
         accountMismatch = false
+        failure = nil
         do {
             let response: GoogleDriveChoicePage
             switch action {
@@ -174,7 +179,11 @@ struct GoogleDriveResourcePicker: View {
                 try Task.checkCancellation()
                 guard scope.current(client) else { return }
                 availability = GoogleDriveChoiceScope.availability(access)
-                guard availability != .unavailable, let id = draft.value.strings("resources").first else { return }
+                if availability == .unavailable {
+                    failure = GoogleDrivePurpose.view.unavailable(access.availability)
+                    return
+                }
+                guard let id = draft.value.strings("resources").first else { return }
                 response = try await scope.choices(client,selectedID:id)
             case .list(let history):
                 response = try await scope.choices(client,offset:history.last ?? 0)
@@ -204,7 +213,14 @@ struct GoogleDriveResourcePicker: View {
             guard !Task.isCancelled, request == action else { return }
             selection = nil
             accountMismatch = error is GoogleDriveChoiceScope.AccountMismatch
-            status = .unavailable
+            if action == .discover && availability == nil {
+                failure = ComponentAccountAccess.Failure.message(error,browser:true)
+            } else if action != .authorize, let state = ExternalServiceState.classify(error) {
+                failure = state.message
+            } else {
+                // A lost Picker reply can follow a committed grant. Reload before retrying.
+                status = .unavailable
+            }
         }
     }
 }
