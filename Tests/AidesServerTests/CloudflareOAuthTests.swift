@@ -44,6 +44,7 @@ struct CloudflareOAuthTests {
         let registry: ComponentRegistry
         let id: UUID
         let workspace: UUID
+        let packaged: Bool
 
         init(_ root: URL, trusted: Bool = true) async throws {
             self.root = root
@@ -72,7 +73,14 @@ struct CloudflareOAuthTests {
             """#
             let files = ["component.json":Data(manifest.utf8),"connector/cloudflare.json":Data(body.utf8),
                          "views/panel.json":Data(view.utf8)]
-            let archive = LocalImport(source:try TaskBasis.fingerprint(files),files:files)
+            let archive: LocalImport
+            if let path = ProcessInfo.processInfo.environment["AIDES_TEST_CLOUDFLARE_ARCHIVE"] {
+                archive = try ComponentArchive.unpack(Data(contentsOf:URL(filePath:path)))
+                packaged = true
+            } else {
+                archive = LocalImport(source:try TaskBasis.fingerprint(files),files:files)
+                packaged = false
+            }
             id = try await f.service.store.update { [registry, f] state in
                 try registry.install(archive,state:&state)
                 var package = try #require(state.installed?.values.first { $0.manifest.id == "cloudflare" })
@@ -137,22 +145,35 @@ struct CloudflareOAuthTests {
         func read(_ grant: HostAccount, transport: ServiceTransport, dns: Bool) async throws {
             let zone = tenant + "/" + String(repeating:"b",count:32)
             let wrong = tenant + "/" + String(repeating:"c",count:32)
-            let page = try await f.service.store.update { state in
+            let pages = try await f.service.store.update { state -> [String:ComponentBinding] in
                 try state.saveBinding(.object(["installation":.id(id),"area":.id(f.area.id),"kind":.string("connector"),
                     "entry":.string("cloudflare"),"resources":.array([.string(zone),.string(wrong)]),
                     "connection":.id(grant.id),"operations":.array([.string("zone"),.string("dns")])]),registry:registry)
                 let connector = try #require(state.bindings?.last)
-                try state.saveBinding(.object(["installation":.id(id),"area":.id(f.area.id),"kind":.string("view"),
-                    "entry":.string("panel"),"connector":.id(connector.id)]),registry:registry)
-                return try #require(state.bindings?.last)
+                var result = [String:ComponentBinding]()
+                for entry in packaged ? ["overview","records"] : ["panel"] {
+                    try state.saveBinding(.object(["installation":.id(id),"area":.id(f.area.id),"kind":.string("view"),
+                        "entry":.string(entry),"connector":.id(connector.id)]),registry:registry)
+                    result[entry] = try #require(state.bindings?.last)
+                }
+                return result
             }
             let delivery = ComponentDelivery(testHostHandler:{ try await ServiceHost.execute($0,transport:transport) })
             func invoke(_ operation: String, _ resource: String) async throws -> CJ {
-                try await f.service.invokePage(.object(["action":.string("invoke"),"binding":.id(page.id),
-                    "area":.id(page.area),"version":.int(page.version),"operation":.string(operation),
-                    "requestID":.id(UUID()),"input":.object(["resource":.string(resource)]),
-                    "hostCapabilities":HostCapability.advertisement,"presentationVersion":.int(4),
-                    "readOnly":.bool(true)]),device:f.remote.id,delivery:delivery)
+                let entry = packaged ? (operation == "zone" ? "overview" : "records") : "panel"
+                let page = try #require(pages[entry])
+                let request = UUID()
+                func perform(_ action: String) async throws -> CJ {
+                    try await f.service.invokePage(.object(["action":.string(action),"binding":.id(page.id),
+                        "area":.id(page.area),"version":.int(page.version),"operation":.string(operation),
+                        "requestID":.id(request),"approval":.id(request),"allow":.bool(true),
+                        "input":.object(["resource":.string(resource)]),"hostCapabilities":HostCapability.advertisement,
+                        "presentationVersion":.int(4),"readOnly":.bool(entry != "overview")]),
+                        device:f.remote.id,delivery:delivery)
+                }
+                let reply = try await perform("invoke")
+                if reply["status"] == .string("waiting") { return try await perform("approve") }
+                return reply
             }
             #expect(try await invoke("zone",zone)["data"]?["zone"] == .string("test.example"))
             await #expect(throws:ComponentAdapterError.denied) { try await invoke("zone",wrong) }
