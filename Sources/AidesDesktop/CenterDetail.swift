@@ -1,6 +1,16 @@
 import AidesCore
 import SwiftUI
 
+/// The same secondary style is used on neutral rows and the light paper
+/// behind examples. Use opaque ink so translucent text does not pick up art.
+struct CenterDetailSecondary: ShapeStyle {
+    static func ink(_ palette: DesktopPalette) -> Color {
+        palette.surface.mix(palette.text, palette.increased ? 0.84 : 0.68).color
+    }
+
+    func resolve(in environment: EnvironmentValues) -> Color { Self.ink(environment.desktopPalette) }
+}
+
 /// The outer sheet owns navigation, scroll position and review presentation.
 struct CenterDetail: View {
     let item: CenterItem
@@ -77,7 +87,7 @@ struct CenterDetail: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(verbatim: item.name).font(.system(size: type.pointSize(for: .title2) + 2, weight: .semibold))
                         .accessibilityAddTraits(.isHeader)
-                    Text(verbatim: subtitle).desktopUIFont(.body).foregroundStyle(.secondary)
+                    Text(verbatim: subtitle).desktopUIFont(.body).foregroundStyle(CenterDetailSecondary())
                 }
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -86,7 +96,7 @@ struct CenterDetail: View {
             if stacked { primary }
             if !item.actionable, item.installation == nil {
                 HStack {
-                    Text(verbatim: blockedReason).desktopUIFont(.callout).foregroundStyle(.secondary)
+                    Text(verbatim: blockedReason).desktopUIFont(.callout).foregroundStyle(CenterDetailSecondary())
                         .fixedSize(horizontal: false, vertical: true)
                     Button(ccText("Reload", "重新载入")) { Task { await model.load() } }
                         .disabled(model.loading || !model.connected)
@@ -177,7 +187,7 @@ struct CenterDetail: View {
         }
         return Button(action: select) {
             Text(verbatim: label).desktopUIFont(.body, weight: current ? .semibold : .regular)
-                .foregroundStyle(current ? Color.primary : .secondary)
+                .foregroundStyle(current ? Color.primary : CenterDetailSecondary.ink(palette))
                 .padding(.top, 10).padding(.bottom, 14)
                 .overlay(alignment: .bottom) {
                     if current { Rectangle().fill(palette.focus).frame(height: 2) }
@@ -202,7 +212,7 @@ struct CenterDetailFact: View {
         let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 5))
                              : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 17))
         layout {
-            Text(verbatim: label).foregroundStyle(.secondary)
+            Text(verbatim: label).foregroundStyle(CenterDetailSecondary())
                 .frame(width: stacked ? nil : width * 0.24, alignment: .leading)
             Text(verbatim: value).textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)

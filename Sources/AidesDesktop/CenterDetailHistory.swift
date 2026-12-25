@@ -55,7 +55,7 @@ struct CenterDetailHistory: View {
         VStack(alignment: .leading, spacing: 16) {
             if releases.isEmpty {
                 Text(ccText("No official changelog is available for this component.", "此组件暂无官方更新日志。"))
-                    .desktopUIFont(.body).foregroundStyle(.secondary)
+                    .desktopUIFont(.body).foregroundStyle(CenterDetailSecondary())
             }
             ForEach(releases) { release in
                 if release.id != releases.first?.id { Divider() }
@@ -80,18 +80,18 @@ struct CenterDetailHistory: View {
             }
             if release.changes.isEmpty {
                 Text(ccText("No release notes for this version.", "此版本暂无更新说明。"))
-                    .desktopUIFont(.body).foregroundStyle(.secondary)
+                    .desktopUIFont(.body).foregroundStyle(CenterDetailSecondary())
             } else {
                 if release.language != model.locale {
                     Text(release.language == "en" ? ccText("English original", "英文原文") : ccText("Chinese original", "中文原文"))
-                        .desktopUIFont(.callout).foregroundStyle(.secondary)
+                        .desktopUIFont(.callout).foregroundStyle(CenterDetailSecondary())
                 }
                 Text(verbatim: release.changes).desktopContentFont()
                     .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             }
             Text(verbatim: release.minimum.isEmpty ? ccText("Minimum version unknown", "最低版本要求未知") :
                 ccText("Requires Aides ", "最低要求 · Aides ") + release.minimum)
-                .desktopUIFont(.callout).foregroundStyle(.secondary)
+                .desktopUIFont(.callout).foregroundStyle(CenterDetailSecondary())
             if let url = release.url {
                 Link(ccText("View release on GitHub", "在 GitHub 查看发布说明"), destination: url)
                     .desktopLink().desktopUIFont(.body)

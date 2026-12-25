@@ -1,5 +1,6 @@
 import AidesCore
 import Foundation
+import SwiftUI
 import Testing
 @testable import AidesDesktop
 
@@ -73,5 +74,20 @@ struct CenterDetailTests {
             #expect(CenterDetailSample.days(in: .object(["samples": .array(invalid)])).isEmpty)
         }
         #expect(CenterDetailSample.days(in: .object([:])).isEmpty)
+    }
+
+    @Test func secondaryTextContrastOnBothSurfacesAndLightPaper() {
+        for dark in [false, true] {
+            for increased in [false, true] {
+                let palette = DesktopPalette(accent: .init(1, 0.8, 0), dark: dark, increased: increased)
+                let color = CenterDetailSecondary.ink(palette).resolve(in: EnvironmentValues())
+                let ink = DesktopPalette.RGB(Double(color.red), Double(color.green), Double(color.blue))
+                let minimum = increased ? 7.0 : 4.5
+                #expect(ink.contrast(with: palette.surface) >= minimum)
+                if !dark {
+                    #expect(ink.contrast(with: .init(0.960, 0.948, 0.913)) >= minimum)
+                }
+            }
+        }
     }
 }

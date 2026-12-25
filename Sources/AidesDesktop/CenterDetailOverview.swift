@@ -67,7 +67,7 @@ struct CenterDetailOverview: View {
                 Text(ccText("How to use it", "使用方式")).desktopUIFont(.title3, weight: .semibold)
                     .accessibilityAddTraits(.isHeader)
                 Text(verbatim: usage.isEmpty ? item.summary : usage)
-                    .desktopContentFont().foregroundStyle(.secondary)
+                    .desktopContentFont().foregroundStyle(CenterDetailSecondary())
                     .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                 if !entries.isEmpty {
                     ViewThatFits(in: .horizontal) {
@@ -160,7 +160,7 @@ private struct CenterDetailExample: View {
                 }.padding(12)
             } else if !result.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(ccText("Example result", "示例结果")).desktopUIFont(.callout, weight: .medium).foregroundStyle(.secondary)
+                    Text(ccText("Example result", "示例结果")).desktopUIFont(.callout, weight: .medium).foregroundStyle(CenterDetailSecondary())
                     Text(verbatim: result).desktopContentFont().fixedSize(horizontal: false, vertical: true)
                 }.padding(19)
             }
@@ -176,7 +176,7 @@ private struct CenterDetailExample: View {
                 Image(systemName: "sparkles").desktopUIFont(.title3).accessibilityHidden(true)
                 Text(days.isEmpty ? ccText("Try asking", "可以这样问")
                                   : ccText("Forecast preview · Sample data", "天气预览 · 示例数据"))
-            }.desktopUIFont(.callout, weight: .medium).foregroundStyle(.secondary)
+            }.desktopUIFont(.callout, weight: .medium).foregroundStyle(CenterDetailSecondary())
             Text(verbatim: "“\(question)”").desktopUIFont(.title3, weight: .semibold)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -187,7 +187,7 @@ private struct CenterDetailExample: View {
             Image(systemName: day.symbol).desktopUIFont(.title2)
                 .frame(width: type.pointSize(for: .title2) * 1.35)
             VStack(alignment: .leading, spacing: 4) {
-                Text(verbatim: day.label).desktopUIFont(.callout).foregroundStyle(.secondary)
+                Text(verbatim: day.label).desktopUIFont(.callout).foregroundStyle(CenterDetailSecondary())
                 Text(verbatim: day.value).desktopUIFont(.body, weight: .semibold, monospacedDigit: true)
             }
         }
