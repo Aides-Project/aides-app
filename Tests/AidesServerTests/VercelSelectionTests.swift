@@ -91,6 +91,55 @@ struct VercelSelectionTests {
         }
     }
 
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_VERCEL_ARCHIVE"] != nil))
+    func packagedInteractiveReadsAndDeniedBackgroundBindings() async throws {
+        let path = try #require(ProcessInfo.processInfo.environment["AIDES_TEST_VERCEL_ARCHIVE"])
+        let archive = try ComponentArchive.unpack(Data(contentsOf:URL(filePath:path)))
+        try await VercelTests().fixture { f in
+            let installation = try await f.installFixture(official:true,reviewedArchive:archive)
+            let workspace = try #require(await f.service.store.snapshot().workspaceID)
+            let client = VercelOAuthTests.Client(fixture:f,installation:installation,workspace:workspace)
+            try await VercelOAuth.$reviewed.withValue(VercelOAuthTests.registration) {
+                let coordinator = OAuthCoordinator(transport:f.transport)
+                try await OAuthCoordinator.$current.withValue(coordinator) {
+                    let account = try await client.connect()
+                    let page = try await client.bind(account,resources:[domain],operations:["project","domains"]).page
+                    let saved = await f.service.store.snapshot()
+                    let source = try #require(saved.bindings?.first { $0.kind == .connector })
+                    let before = try f.calls()
+                    for (kind,entry) in [("skill","diagnose"),("widget","recent")] {
+                        await #expect(throws:ComponentAdapterError.denied) {
+                            try await f.service.store.update { state in
+                                try state.saveBinding(.object(["installation":.id(installation),"area":.id(f.area.id),
+                                    "kind":.string(kind),"entry":.string(entry),"connector":.id(source.id)]),registry:f.registry)
+                            }
+                        }
+                    }
+                    #expect(try f.calls() == before)
+                    for op in ["project","domains"] {
+                        let id = UUID()
+                        func request(_ action: String) async throws -> CJ {
+                            try await f.service.invokePage(.object(["binding":.id(page.id),"area":.id(page.area),
+                                "version":.int(page.version),"action":.string(action),"operation":.string(op),
+                                "requestID":.id(id),"approval":.id(id),"allow":.bool(true),
+                                "input":.object(["resource":.string(domain)]),"hostCapabilities":HostCapability.advertisement,
+                                "presentationVersion":.int(4),"readOnly":.bool(false)]),device:f.remote.id,delivery:client.delivery)
+                        }
+                        let pending = try await request("invoke")
+                        try #require(pending["status"] == .string("waiting"))
+                        let result = try await request("approve")
+                        #expect(result["data"]?["project"] == .string("sample"))
+                        #expect(result["data"]?["items"]?.list.count == 1)
+                        if op == "domains" {
+                            #expect(result["data"]?["items"]?.list.first?["name"] == .string("alpha.test"))
+                        }
+                    }
+                    #expect(try f.calls().filter { $0.hasPrefix("GET ") }.count == 5)
+                }
+            }
+        }
+    }
+
     @Test func verifyMemberProjectAndExactDomainOnEveryRead() async throws {
         try await VercelOAuthTests().run { client in
             let f = client.fixture

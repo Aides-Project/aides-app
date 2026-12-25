@@ -368,7 +368,7 @@ struct VercelFixture {
         return try await bind(installation, subject: "team_alpha", secret: "fixture", scopes: scopes)
     }
 
-    func installFixture(official: Bool? = nil) async throws -> UUID {
+    func installFixture(official: Bool? = nil, reviewedArchive: LocalImport? = nil) async throws -> UUID {
         let manifest = #"""
         {"id":"demo","name":"Demo","schemaVersion":1,"minAidesVersion":"0.8.0","version":"1.0.0",
          "connectors":[{"id":"source","name":"Source","entry":"connector/source.json"}],
@@ -411,7 +411,7 @@ struct VercelFixture {
             .replacingOccurrences(of: #""demo""#, with: #""vercel""#)
             .replacingOccurrences(of: #""source""#, with: #""vercel""#)
             .replacingOccurrences(of: "connector:source", with: "connector:vercel")
-        let archive = LocalImport(source: "test", files: ["component.json": Data(metadata.utf8),
+        let archive = reviewedArchive ?? LocalImport(source: "test", files: ["component.json": Data(metadata.utf8),
             "connector/source.json": Data(body.utf8), "views/panel.json": Data(view.utf8),
             "widgets/recent.json": Data(widget.utf8)])
         let registry = ComponentRegistry(workspace:host.directory)
