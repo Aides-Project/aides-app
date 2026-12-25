@@ -33,7 +33,8 @@ import Testing
             .init(id: id, installation: name == "OneDrive" ? install : (name == "Outlook" ? mail : UUID()), component: name,
                   entry: name == "Outlook" ? "mail" : "files", declaration: name.lowercased(), method: "oauth",
                   name: "Example", scopes: ["read"], owner: host, paused: false, status: status, bindings: [binding],
-                  canReauthorize: true, pendingRecovery: pending)
+                  canReauthorize: true, pendingRecovery: pending,
+                  credentialIssue: status == .reauthorizationRequired ? .expired : nil)
         }
         let school = WorkspaceAccountSummary(id: account, provider: "Microsoft", name: "Example University", paused: false,
             category: .education, expectedExpiry: "2027-08-11", reminderEnabled: true,

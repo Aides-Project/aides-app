@@ -248,7 +248,8 @@ struct AccountsPane: View {
             snapshot = nil
             self.error = error is ComponentClient.DirectoryError
                 ? L10n.text("Update the App Server to manage workspace accounts.")
-                : L10n.text("Could not check account access. Reload to confirm the workspace and permissions.")
+                : (PageReadBatch.connectionMessage(for: error) ??
+                   L10n.text("Could not check account access. Reload to confirm the workspace and permissions."))
         }
     }
 }

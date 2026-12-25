@@ -17,8 +17,17 @@ extension AccountCategory {
 }
 
 extension AccountConnectionStatus {
-    var managementLabel: String {
-        switch self {
+    var managementLabel: String { label(issue: nil) }
+
+    func label(issue: AccountCredentialIssue?) -> String {
+        if self == .reauthorizationRequired, let issue {
+            switch issue {
+            case .expired: return L10n.text("Credential expired")
+            case .notConfigured: return L10n.text("Sign-in not configured")
+            case .credentialUnavailable: return L10n.text("Credential unavailable")
+            }
+        }
+        return switch self {
         case .active: L10n.text("Connected")
         case .paused: L10n.text("Paused")
         case .reauthorizationRequired: L10n.text("Reauthorization required")
@@ -33,16 +42,23 @@ extension WorkspaceAccountSummary {
     var connectionSummary: String {
         var parts = [connections.count == 1 ? L10n.text("1 connection") : L10n.text("\(connections.count) connections")]
         if paused { parts.append(L10n.text("Account paused")) }
-        for status in [AccountConnectionStatus.active, .paused, .reauthorizationRequired, .disconnected] {
-            let count = connections.filter { $0.status == status }.count
-            guard count > 0, !(paused && status == .paused) else { continue }
-            parts.append(count == connections.count ? status.managementLabel : "\(status.managementLabel) (\(count))")
+        let visible = connections.filter { !paused || $0.status != .paused }
+        let groups = Dictionary(grouping:visible, by:\.accessLabel)
+        var seen = Set<String>()
+        for row in visible where seen.insert(row.accessLabel).inserted {
+            let count = groups[row.accessLabel]?.count ?? 0
+            parts.append(count == connections.count ? row.accessLabel : "\(row.accessLabel) (\(count))")
         }
         return parts.joined(separator: " · ")
     }
 }
 
 extension AccountConnectionSummary {
+    var accessLabel: String {
+        if pendingRecovery && status == .active { return L10n.text("Review required") }
+        return status.label(issue: credentialIssue)
+    }
+
     var reviewLabel: String {
         [component, installation.accountTag, entry, name, id.accountTag].filter { !$0.isEmpty }.joined(separator: " · ")
     }

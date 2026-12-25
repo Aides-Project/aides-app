@@ -157,7 +157,9 @@ struct ManagedAccountRow: View {
                 }
             }
         } label: {
-            Text(verbatim: account.fieldName + " · " + String(account.fieldID.prefix(8)))
+            let status = client.accountStatus(account.fieldID)
+            let suffix = status == .active ? "" : " · " + status.label(issue:client.credentialIssue(account.fieldID))
+            Text(verbatim: account.fieldName + " · " + String(account.fieldID.prefix(8)) + suffix)
                 .accessibilityIdentifier("component-account-" + account.fieldID)
         }
         .task(id: expanded) {

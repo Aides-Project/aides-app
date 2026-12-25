@@ -64,7 +64,7 @@ final class InboxSourceReads {
                         await revoke()
                         return
                     }
-                    failures[id] = name + " · " + L10n.error(error.localizedDescription)
+                    failures[id] = name + " · " + ExternalServiceState.operationError(error)
                 }
             }
         }

@@ -75,8 +75,7 @@ struct AccountRecoverySheet: View {
             Divider()
             VStack(alignment: .leading, spacing: 6) {
                 Text(verbatim: row.reviewLabel).desktopUIFont(.body, weight: .medium)
-                Text(row.pendingRecovery ? row.status.managementLabel + " · " + L10n.text("Review required")
-                     : row.status.managementLabel).desktopUIFont(.callout)
+                Text(row.accessLabel).desktopUIFont(.callout)
                 if !row.scopes.isEmpty {
                     let scopes = row.scopeSummary(row.scopes)
                     Text(row.status == .active ? L10n.text("Granted scopes · \(scopes)") : L10n.text("Previous scopes · \(scopes)"))

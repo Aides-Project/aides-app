@@ -1,4 +1,5 @@
 {
+  "No eligible connection. Check this component’s access in Settings → Accounts.": "没有可用的连接。请前往“设置 → 账户”检查此组件的访问权限。",
   "The connection is offline. Reconnect and reload.": "网络连接已断开。请重新连接并刷新。",
   "Credential expired": "凭据已过期",
   "Sign-in not configured": "尚未配置登录",

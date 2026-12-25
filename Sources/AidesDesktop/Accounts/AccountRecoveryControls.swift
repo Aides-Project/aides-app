@@ -61,7 +61,10 @@ struct AccountRecoveryControls: View {
 
     var body: some View {
         VStack(alignment:.leading,spacing:8) {
-            if connection.pendingRecovery {
+            if connection.status == .reauthorizationRequired && connection.credentialIssue == .notConfigured {
+                Text(ExternalServiceState.notConfigured.message)
+                    .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+            } else if connection.pendingRecovery {
                 Button(L10n.text("Review previous access…")) { reviewing = true }
                     .focusable(true, interactions: .activate)
                     .accessibilityValue(Text(verbatim: connection.reviewLabel))

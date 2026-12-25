@@ -654,7 +654,7 @@ private struct ComponentBindingEditor: View {
                 if key == "connection", let row = client.connections.first(where: { $0.fieldID == current }),
                    row["installation"] == item["id"], row["entry"] == entry["id"],
                    client.accountStatus(current) != .active {
-                    Text(verbatim:client.accountLabel(row) + " · " + client.accountStatus(current).managementLabel)
+                    Text(verbatim:client.accountLabel(row) + " · " + client.accountStatus(current).label(issue:client.credentialIssue(current)))
                         .tag(current).disabled(true)
                 } else {
                     Text(L10n.text("Unavailable")).tag(current).disabled(true)

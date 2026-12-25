@@ -21,6 +21,14 @@ extension ComponentClient {
         return status
     }
 
+    func credentialIssue(_ id: String) -> AccountCredentialIssue? {
+        guard accountStatus(id) == .reauthorizationRequired, let row = access(id) else { return nil }
+        if let expiry = row["expiresAt"]?.intValue, Double(expiry) <= Date.now.timeIntervalSince1970 {
+            return .expired
+        }
+        return AccountCredentialIssue(rawValue:row.text("credentialIssue"))
+    }
+
     var availableAccounts: [ComponentJSON] {
         connections.filter { accountStatus($0.fieldID) == .active }
     }
@@ -52,13 +60,14 @@ extension ComponentClient {
               let label = row["label"]?.stringValue else { return nil }
         let status = accountStatus(key)
         guard status != .active || (!connector.flag("enabled") && row.flag("pendingRecovery")) else { return nil }
-        return AccountAccessIssue(id:id,workspace:workspace,connection:connection,label:label,status:status)
+        return AccountAccessIssue(id:id,workspace:workspace,connection:connection,label:label,status:status,
+                                  credentialIssue:credentialIssue(key))
     }
 }
 
 extension AccountAccessIssue {
     var reason: String {
-        status == .active ? L10n.text("Review required") : status.managementLabel
+        status == .active ? L10n.text("Review required") : status.label(issue:credentialIssue)
     }
 }
 

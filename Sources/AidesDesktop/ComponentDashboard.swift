@@ -257,20 +257,15 @@ struct PageReadBatch {
     // A panel may query several independent sources over the same host
     // connection. Keep authorization and provider diagnostics source-specific.
     static func connectionMessage(for error: Error) -> String? {
-        guard let url = error as? URLError else { return nil }
-        switch url.code {
-        case .notConnectedToInternet, .networkConnectionLost, .cannotConnectToHost,
-             .cannotFindHost, .dnsLookupFailed, .timedOut:
-            return L10n.text("Could not reach the workspace host. Check the connection and reload.")
-        default: return nil
-        }
+        guard error is URLError, ExternalServiceState.classify(error) == .offline else { return nil }
+        return L10n.text("Could not reach the workspace host. Check the connection and reload.")
     }
 
     @MainActor
     static func load(_ page: ComponentPage, fields: ComponentJSON,
                      files: PageFileSources? = nil, only: Set<String>? = nil,
                      drive: ComponentDriveListing? = nil,
-                     driveActions: ComponentDriveActions? = nil,
+                     driveActions: ComponentDriveActions? = nil, accountBound: Bool = false,
                      invoke: (ComponentJSON) async throws -> ComponentJSON,
                      accept: (ComponentJSON) throws -> Bool,
                      purge: (String) -> Void) async throws -> Self {
@@ -322,7 +317,7 @@ struct PageReadBatch {
                     connectionFailure = failure
                     continue
                 }
-                var reason = L10n.error(error.localizedDescription)
+                var reason = accountBound ? ExternalServiceState.operationError(error) : L10n.error(error.localizedDescription)
                 if case let ServerError.response(status,_) = error {
                     if status == 401 || status == 404 { throw error }
                     if status == 403 {
@@ -391,6 +386,16 @@ struct ComponentPanel: View {
     private var pendingSelection: NoticeSelection? {
         guard !isWidget, client.noticeSelection?.view == binding.fieldID else { return nil }
         return client.noticeSelection
+    }
+
+    private var accountBound: Bool {
+        client.bindings.contains { $0["id"] == binding["connector"] && $0["area"] == binding["area"] &&
+            $0["installation"] == binding["installation"] && $0.text("kind") == "connector" && $0["connection"] != nil }
+    }
+
+    private func operationError(_ error: Error) -> String {
+        if accountBound { return ExternalServiceState.operationError(error) }
+        return PageReadBatch.connectionMessage(for: error) ?? L10n.error(error.localizedDescription)
     }
 
     private var isWidget: Bool { binding.text("kind") == "widget" }
@@ -496,7 +501,15 @@ struct ComponentPanel: View {
                 }
             } else if let page, !isMetric || canRead {
                 let driveActions = client.driveActions(binding)
-                let allowsEmptyMessage = driveActions == nil || ["ok","empty"].contains(data["browse"]?.text("status") ?? "")
+                let issues: Set<ExternalServiceState> = accountBound && inbox == nil && standaloneWriter == nil
+                    ? Set(data.values.compactMap(ExternalServiceState.notice)) : []
+                if message == nil && !busy {
+                    ForEach(ExternalServiceState.allCases.filter(issues.contains), id:\.self) { issue in
+                        Text(issue.message).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                            .fixedSize(horizontal:false,vertical:true)
+                    }
+                }
+                let allowsEmptyMessage = issues.isEmpty && (driveActions == nil || ["ok","empty"].contains(data["browse"]?.text("status") ?? ""))
                 if allowsEmptyMessage && inbox == nil && standaloneWriter == nil && !page.sources.isEmpty && !busy && message == nil &&
                     data.values.allSatisfy({ ComponentPage.rows($0).isEmpty }) {
                     Text(page.emptyMessage ?? L10n.text("No results")).foregroundStyle(.secondary)
@@ -1015,7 +1028,7 @@ struct ComponentPanel: View {
                 if !Task.isCancelled { selectionRead = nil; pendingReads = [] }
             }
             do {
-                let batch = try await PageReadBatch.load(page,fields:fields,files:fileSources,only:ids,
+                let batch = try await PageReadBatch.load(page,fields:fields,files:fileSources,only:ids,accountBound:accountBound,
                     invoke:{ source in
                         let input = try ComponentPage.parameters(source,state:fields,row:.null)
                         return try await invoke(source,row:.null,readOnly:true,readInput:input)
@@ -1031,7 +1044,7 @@ struct ComponentPanel: View {
                     await revoke()
                     return
                 }
-                message = PageReadBatch.connectionMessage(for: error) ?? L10n.error(error.localizedDescription)
+                message = operationError(error)
             }
         }
     }
@@ -1115,7 +1128,7 @@ struct ComponentPanel: View {
             let generation = drivePaging.generation
             var batch = try await PageReadBatch.load(loaded, fields: form.fields, files:files,
                 only:sources?.initial(on:loaded,fields:form.fields,continuing:opening != nil) ?? client.storageSources(loaded,binding:binding),
-                drive:listing, driveActions:actions, invoke: { source in
+                drive:listing, driveActions:actions, accountBound:accountBound, invoke: { source in
                 let first = try await invoke(source,row:.null,readOnly:true)
                 if account != nil, source.fieldID == "inbox", first["data"]?.text("status") == "restricted" {
                     form.purge(source.fieldID,on:loaded,inbox:true)
@@ -1217,7 +1230,7 @@ struct ComponentPanel: View {
                 form.result = nil
                 contentPreview = nil
             }
-            message = [page?.errorMessage, PageReadBatch.connectionMessage(for: error) ?? L10n.error(error.localizedDescription)]
+            message = [page?.errorMessage, operationError(error)]
                 .compactMap { $0 }.joined(separator: "\n")
         }
     }
@@ -1553,7 +1566,7 @@ struct ComponentPanel: View {
                     return
                 }
             }
-            message = L10n.error(error.localizedDescription)
+            message = operationError(error)
         }
     }
 
@@ -1582,6 +1595,7 @@ struct ComponentPanel: View {
         case "denied": form.result = nil; message = L10n.text("Permission denied.")
         case "unknown": uncertain = true; form.result = nil; message = unconfirmedMessage
         default:
+            if accountBound, let state = ExternalServiceState.notice(response) { throw state }
             throw ServerError.response(status: 400, message: response["message"]?.stringValue ?? L10n.text("Operation unavailable."))
         }
         return false
