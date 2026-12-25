@@ -235,6 +235,10 @@ class Peer(http.server.BaseHTTPRequestHandler):
             self.uploads.update(name=name,bytes=b"")
             return self.reply(dict(uploadUrl="https://storage.up.1drv.com/up/selected?sig=temporary",
                                    expirationDateTime=self.expires))
+        if scenario in ("nested", "movedAncestor") and key == "G":
+            return self.nested(path, scenario)
+        if scenario == "movedAncestor" and key == "S" and pathlib.Path("moved").exists():
+            return self.reply(self.entry("S", "Outside", "Sub", True))
         assert key in self.files
         current = dict(self.files[key]) if scenario.startswith("copy") else self.files[key]
         def preview_fixture(row):
@@ -288,6 +292,8 @@ class Peer(http.server.BaseHTTPRequestHandler):
             values = [preview_fixture(dict(row)) for row in self.files.values() if row["parentReference"]["id"] == key]
             if self.headers.get("If-None-Match") == '"c1"':
                 return self.reply(None,304)
+            if scenario in ("nested", "movedAncestor") and key == "S":
+                values.append(self.entry("G", "S", "Nested", True))
             if scenario == "removed":
                 values = [row for row in values if row["id"] != "S"]
             if scenario == "outside":
@@ -316,6 +322,16 @@ class Peer(http.server.BaseHTTPRequestHandler):
         if path[-1] == "versions":
             return self.reply(dict(value=[dict(id="1.0",size=4,lastModifiedDateTime="2025-12-10T09:00:00Z")]))
         raise AssertionError(path)
+
+    def nested(self, path, scenario):
+        assert self.command == "GET"
+        if path[-1] != "children":
+            return self.reply(self.entry("G", "S", "Nested", True))
+        if scenario == "movedAncestor":
+            # The directory itself is unchanged, only its ancestor moved.
+            pathlib.Path("moved").touch()
+        return self.reply(dict(value=[self.entry("L", "G", "leaf.txt"),
+                                      self.entry("S", "G", "Cycle", True)]))
 
     do_POST = do_GET = do_PATCH = do_PUT = handle_call
 

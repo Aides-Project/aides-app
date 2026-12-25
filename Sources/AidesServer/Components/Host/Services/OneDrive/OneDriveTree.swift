@@ -8,6 +8,8 @@ extension OneDrive {
     struct Item: Sendable {
         let id: String
         let parent: String
+        // Built only from proven Graph children, never caller-supplied IDs.
+        let ancestors: [String]
         let name: String
         let size: Int
         let etag: String
@@ -42,7 +44,7 @@ extension OneDrive {
         return value
     }
 
-    func parse(_ row: CJ, parent: String? = nil) throws -> Item {
+    func parse(_ row: CJ, parent: String? = nil, ancestors: [String] = []) throws -> Item {
         let id = try row.field("id"), tag = try row.field("eTag")
         let folder = row["folder"]?.objectValue != nil
         guard row["parentReference"]?["driveId"] == .string(drive),
@@ -59,7 +61,7 @@ extension OneDrive {
         let tenantHost = try Self.tenant(row["webUrl"]?.stringValue)
         let version = try TaskBasis.fingerprint([scope,owner,id,tag,name,String(size),tenantHost ?? "",
                                                  folder ? "folder" : "file", contentTag ?? ""])
-        return try Item(id:id,parent:owner,name:name,size:size,etag:tag,contentTag:contentTag,
+        return try Item(id:id,parent:owner,ancestors:ancestors,name:name,size:size,etag:tag,contentTag:contentTag,
                         tenantHost:tenantHost,modified:Self.validDate(row),
                         directory:folder,version:version)
     }
@@ -86,13 +88,15 @@ extension OneDrive {
         let initial = try endpoint.url(segments:route,query:query)
         var seen = ServicePagination(initial:initial,maxPages:4)
         var response = try await session.send(.get,path:route,query:query)
+        let ancestors = directory.ancestors + [directory.id]
         var result = Listing(), found = [String:String]()
         for index in 0..<4 {
             let body = try checked(response)
             guard let rows = body["value"]?.arrayValue, rows.count <= 200 else { throw ComponentAdapterError.limit }
             for row in rows {
                 try Task.checkCancellation()
-                guard let entry = try? parse(row,parent:directory.id), entry.id != root,
+                guard let entry = try? parse(row,parent:directory.id,ancestors:ancestors),
+                      !ancestors.contains(entry.id), entry.id != root,
                       entry.tenantHost == directory.tenantHost else { result.partial = true; continue }
                 if let previous = found[entry.id] {
                     guard previous == entry.version else { throw ComponentAdapterError.conflict }
@@ -122,6 +126,14 @@ extension OneDrive {
         let after = try await item(directory.id,parent:directory.parent)
         guard after.version == directory.version, after.contentTag == directory.contentTag else {
             throw ComponentAdapterError.conflict
+        }
+        // A nested folder can keep its own parent and eTag while an
+        // ancestor moves outside the selected root during pagination.
+        for index in directory.ancestors.indices.reversed() where index > 0 {
+            let ancestor = try await item(directory.ancestors[index],parent:directory.ancestors[index - 1])
+            guard ancestor.directory, ancestor.tenantHost == directory.tenantHost else {
+                throw ComponentAdapterError.conflict
+            }
         }
         return result
     }

@@ -267,6 +267,14 @@ struct OneDriveTests {
         #expect(try await call("details",target)["data"]?["items"]?.list.first == row)
         #expect(try await call("versions",target)["data"]?["items"]?.list.first?["title"] == .string("1.0"))
         #expect(try await call("browse",["folder":.string("S"),"query":.string("NoTe")])["data"]?["items"]?.list.first?["id"] == .string("N"))
+        try peer.scenario("nested")
+        let nested = try #require(try await call("browse",["folder":.string("S/G")])["data"])
+        #expect(nested["status"] == .string("partial"))
+        #expect(nested["items"]?.list.map { $0["id"] } == [.string("L")])
+        try peer.scenario("movedAncestor")
+        await #expect(throws:ComponentAdapterError.denied) {
+            try await call("browse",["folder":.string("S/G")])
+        }
         try peer.scenario("paged")
         let page = try #require(try await call("browse")["data"])
         #expect(page["items"]?.list.count == 100)
