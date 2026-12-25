@@ -22,7 +22,7 @@ struct CenterDetailPermissions: View {
                         VStack(alignment: .leading, spacing: 0) {
                             ForEach(Array(operations.enumerated()), id: \.offset) { index, operation in
                                 if index > 0 { Divider() }
-                                CenterDetailFact(label: operation.text("connector") + " · " + operation.text("operation"),
+                                CenterDetailFact(label: operationLabel(operation),
                                                  value: declaration(operation), width: width)
                             }
                         }
@@ -36,6 +36,12 @@ struct CenterDetailPermissions: View {
             CenterAccess(item: item)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func operationLabel(_ op: ComponentJSON) -> String {
+        let connector = op.text("connector"), action = op.text("operation")
+        if connector == action || connector.isEmpty { return ccText("Operation · ", "操作 · ") + action }
+        return connector + " · " + action
     }
 
     private func declaration(_ op: ComponentJSON) -> String {
