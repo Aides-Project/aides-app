@@ -5,5 +5,14 @@
   "Read deployments for this project": "读取此项目的部署记录",
   "Read events for a selected deployment": "读取所选部署的事件",
   "Read-only access in the Vercel page. Agents, widgets and automations cannot use this connection.": "此连接仅供 Vercel 页面只读访问，智能体、小组件和自动化无法使用。",
-  "Sign in at vercel.com. Vercel verifies your identity and lets the workspace host renew access. Choose a team and project separately in your Area.": "请在 vercel.com 登录。Vercel 会核验身份，并允许工作区主机续期。请在领域中另行指定团队和项目。"
+  "Sign in at vercel.com. Vercel verifies your identity and lets the workspace host renew access. Choose a team and project separately in your Area.": "请在 vercel.com 登录。Vercel 会核验身份，并允许工作区主机续期。请在领域中另行指定团队和项目。",
+  "Vercel team ID": "Vercel 团队 ID",
+  "Vercel project ID": "Vercel 项目 ID",
+  "Exact domain (optional)": "完整域名（可选）",
+  "To check a domain, enter its lowercase name without a URL or wildcard, then allow the domain check below.": "如需查询域名，请填写小写域名，不含网址前缀或通配符，然后在下方允许查看域名验证状态。",
+  "Changing the account or target clears your operation choices. The host checks access on every read.": "更改账户或目标会清空已选操作。主机在每次读取时都会核验访问权限。",
+  "Use one team ID and one project ID. Check the format of each field.": "请指定一个团队 ID 和一个项目 ID，并核对各项格式。",
+  "Choose an active Vercel account with approved project access.": "请选择已启用且获准访问项目的 Vercel 账户。",
+  "Choose at least one allowed read. Include the domain check if you specified a domain.": "请至少选择一项允许的读取操作。如已指定域名，请同时允许查看域名验证状态。",
+  "Background refresh (unavailable)": "后台刷新（不可用）"
 }

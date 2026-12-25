@@ -78,6 +78,7 @@ enum VercelAccess {
         case "domains.read": L10n.text("Check one domain’s verification status")
         case "deployments.read": L10n.text("Read deployments for this project")
         case "events.read": L10n.text("Read events for a selected deployment")
+        case "refresh.read": L10n.text("Background refresh (unavailable)")
         default: scope
         }
     }

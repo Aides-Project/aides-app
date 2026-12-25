@@ -103,3 +103,143 @@ import Testing
         #expect(throws:ComponentAccountAccess.Failure.self) { try authorize(parameters,duplicate:true) }
     }
 }
+
+extension VercelAccessTests {
+    private var account: ComponentJSON {
+        .object(["id":.string(connection),"entry":.string("vercel"),"installation":.string(installation),
+            "method":.string("oauth"),"declaration":.string("vercel"),"origin":.string(VercelAccess.origin),
+            "scopes":.array(scopes.map(ComponentJSON.string))])
+    }
+
+    private var binding: ComponentJSON {
+        .object(["kind":.string("connector"),"entry":.string("vercel"),"installation":.string(installation),
+            "connection":.string(connection),"operations":.array([.string("project")]),
+            "resources":.array([.string("team_A/prj_A")])])
+    }
+
+    @Test func accountScopeIsSpecificToThisInstalledComponentAndPage() {
+        let access = VercelBinding(installation:installation,scopes:Set(scopes))
+        #expect(access.accepts(account))
+        #expect(access.valid(binding,account:account))
+        for change in ["installation","entry","declaration","method","origin","id"] {
+            #expect(!access.valid(binding,account:account.updating(change,.string("other"))))
+        }
+        let limited = VercelBinding(installation:installation,scopes:["project.read"])
+        #expect(!limited.accepts(account))
+        let basic = account.updating("scopes",.array([.string("project.read")]))
+        #expect(limited.permitted(binding,account:basic) == ["project"])
+        for operation in ["domains","refresh","unknown","write","deployments","events"] {
+            #expect(!access.valid(binding.updating("operations",.array([.string(operation)])),account:basic))
+        }
+        #expect(access.permitted(binding,account:account) == ["project","deployments","events"])
+        #expect(VercelBinding.previewOnly(item,kind:"skill"))
+        #expect(VercelBinding.previewOnly(item,kind:"widget"))
+        #expect(!VercelBinding.previewOnly(item,kind:"view"))
+    }
+
+    @Test func exactDomainRequiresExplicitOperationAndGrant() {
+        let access = VercelBinding(installation:installation,scopes:Set(scopes))
+        let domain = binding.updating("operations",.array([.string("domains")]))
+        #expect(!access.valid(domain,account:account))
+        let selected = domain.updating("resources",.array([.string("team_A/prj_A/app.example.test")]))
+        #expect(access.valid(selected,account:account))
+        #expect(!access.valid(selected.updating("operations",binding["operations"]),account:account))
+        #expect(!access.valid(selected,account:account.updating("scopes",.array([.string("project.read")]))))
+        for invalid in [["team_A/prj_A/app.test","team_A/prj_B/app.test"],["team_A/prj_A/App.test"],
+                        ["team_A/prj_A/*.test"],["team_A/prj_A/app.test."],["team_A/prj_A/https://app.test"],
+                        ["team_A/prj_A/app.test:8080"],["team_A/prj_A/app.test/path"],["A/B/app.test"]] {
+            #expect(!access.valid(domain.updating("resources",.array(invalid.map(ComponentJSON.string))),account:account))
+        }
+    }
+
+    @Test func editingTargetsCannotReuseOperationsOrSmuggleDomains() {
+        var draft = BindingDraft(existing:binding)
+        draft.updateVercelTarget(\.project,to:"prj_B/site.test")
+        #expect(draft.value.items("resources").isEmpty && draft.value.items("operations").isEmpty)
+        draft.updateVercelTarget(\.project,to:"prj_B")
+        draft.updateVercelTarget(\.domain,to:"site.test")
+        #expect(draft.value.strings("resources") == ["team_A/prj_B/site.test"])
+        draft.updateVercelTarget(\.team,to:"team_B")
+        #expect(draft.vercelTarget?.project == "" && draft.vercelTarget?.domain == "")
+        draft.updateVercelTarget(\.project,to:"prj_C")
+        #expect(draft.value.strings("resources") == ["team_B/prj_C"])
+        draft.value = draft.value.updating("operations",binding["operations"]).updating("eligible",.bool(true))
+        draft.selectVercelAccount(UUID().uuidString)
+        #expect(draft.value.items("resources").isEmpty && draft.value.items("operations").isEmpty)
+        #expect(draft.vercelTarget == nil && !draft.value.flag("eligible"))
+    }
+
+    @Test func pairedDiscoveryFailsClosedWithoutServiceApproval() async throws {
+        let workspace = ComponentJSON.string(UUID().uuidString)
+        var actions = [String]()
+        let client = ComponentClient(area:UUID()) { payload in
+            let action = payload["action"]?.stringValue ?? ""
+            actions.append(action)
+            switch action {
+            case "catalog":
+                return .object(["revision":.number(1),"workspaceID":workspace,"installations":.array([item])])
+            case "revision": return .object(["revision":.number(1),"workspaceAccounts":.bool(true)])
+            case "oauthProfiles":
+                #expect(payload["installation"] == .string(installation) && payload["entry"] == .string("vercel"))
+                #expect(payload["workspaceID"] == workspace)
+                return .object(["availability":.string("missingReview"),"profiles":.array([profile]),"clientCallback":.bool(true)])
+            default: throw ServerError.invalidResponse
+            }
+        }
+        await client.refresh(force:true)
+        let listed = try #require(client.installations.first)
+        let request = VercelBinding.Request(epoch:client.epoch,channel:.remote)
+        do {
+            _ = try await VercelBinding.load(request,client:client,item:listed,revision:1)
+            Issue.record("Unexpected approval")
+        } catch let error as VercelBinding.Unavailable {
+            #expect(error.message == VercelAccess.unavailable("missingReview"))
+        }
+        #expect(actions == ["catalog","revision","oauthProfiles"])
+    }
+
+    @Test func localizedReviewNoticeAndConsent() {
+        let key = "Vercel access is off. The workspace host has no approved Vercel API configuration. Signing in alone cannot grant project access."
+        #expect(L10n.lookup(key,language:.english) == key)
+        #expect(L10n.lookup(key,language:.simplifiedChinese).contains("Vercel API 配置"))
+        #expect(L10n.lookup("Exact domain (optional)",language:.simplifiedChinese) == "完整域名（可选）")
+    }
+}
+
+#if DEBUG
+import AppKit
+import SwiftUI
+
+extension VercelAccessTests {
+    @Test(.enabled(if:ProcessInfo.processInfo.environment["AIDES_VERCEL_UI_TEST"] == "1"))
+    func nativeReadOnlyForms() async throws {
+        let suite = "aides.vercel.native." + UUID().uuidString
+        let preferences = try #require(UserDefaults(suiteName:suite))
+        defer { preferences.removePersistentDomain(forName:suite) }
+        let local = DesktopLocalization(preferences:preferences)
+        let draft = ComponentAccountDraft(name:"Sample",declaration:"vercel",method:"oauth",scopeText:"project.read")
+        for dark in [false,true] {
+            local.language = dark ? .simplifiedChinese : .english
+            let typography = DesktopTypography(ui:dark ? 19 : 13)
+            try await DesktopLocalization.$shared.withValue(local) {
+                let root = Form {
+                    Section { VercelConsent(scopes:scopes,draft:.constant(draft)) }
+                    Section { VercelResourcePicker(draft:.constant(BindingDraft(existing:binding)),account:account) }
+                }.formStyle(.grouped).frame(width:500,height:600)
+                    .environment(\.desktopTypography,typography).environment(\.colorScheme,dark ? .dark : .light)
+                    .font(typography.uiFont(.body))
+                let host = NSHostingView(rootView:root)
+                let window = NSWindow(contentRect:NSRect(x:0,y:0,width:500,height:600),
+                                      styleMask:[.titled],backing:.buffered,defer:false)
+                window.isReleasedWhenClosed = false
+                defer { window.close() }
+                window.contentView = host
+                host.layoutSubtreeIfNeeded()
+                try await Task.sleep(for:.milliseconds(100))
+                host.layoutSubtreeIfNeeded()
+                #expect(!host.subviews.isEmpty && host.fittingSize == NSSize(width:500,height:600))
+            }
+        }
+    }
+}
+#endif

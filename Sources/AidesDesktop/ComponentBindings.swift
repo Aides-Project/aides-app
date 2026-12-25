@@ -31,7 +31,10 @@ struct ComponentEntrySettings: View {
             HStack {
                 Text(L10n.lookup(kind == "view" ? "Page" : kind.capitalized) + " · " + item.displayName(kind,entry)).desktopUIFont(.headline)
                 Spacer()
-                if client.areaEnabled && client.project == nil && (bound.isEmpty || kind != "skill") {
+                if VercelBinding.previewOnly(item,kind:kind) {
+                    Text(VercelAccess.purpose).desktopUIFont(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal:false,vertical:true)
+                } else if client.areaEnabled && client.project == nil && (bound.isEmpty || kind != "skill") {
                     Button(L10n.text("Add…")) {
                         guard let area = client.area else { return }
                         edit = BindingDraft(area: area, installation: item.fieldID, kind: kind, entry: entry)
@@ -144,6 +147,7 @@ struct ComponentEntrySettings: View {
 struct BindingDraft: Identifiable {
     let id = UUID()
     var value: ComponentJSON
+    var vercelTarget: VercelTarget?
     var appleTarget: UUID?
     var appleTicket: AppleSourceTicket?
     init(existing: ComponentJSON) {
@@ -183,7 +187,7 @@ private struct ComponentBindingEditor: View {
     @ViewState private var confirmDiscard = false
 
     private var hasEdits: Bool {
-        draft.appleTicket != nil || fileChoices.changed || directorySelected || (original != nil && original != draft.value)
+        draft.vercelTarget != nil || draft.appleTicket != nil || fileChoices.changed || directorySelected || (original != nil && original != draft.value)
     }
     @ViewState private var directory: URL?
     @ViewState private var remoteDirectory: ReadyResource?
@@ -279,11 +283,19 @@ private struct ComponentBindingEditor: View {
     private var notion: Bool {
         kind == "connector" && NotionConnection.matches(entry: entry.fieldID, choices: ComponentAccountDraft.declarations(connector))
     }
+    private var vercel: Bool { kind == "connector" && entry.fieldID == VercelAccess.entry }
+    private var vercelRequest: VercelBinding.Request? {
+        guard vercel || (kind == "view" && item["manifest"]?.fieldID == VercelAccess.entry) else { return nil }
+        return .init(epoch:client.epoch,channel:workspace.componentAccountChannel)
+    }
+    @ViewState private var vercelGrant: VercelBinding?
+    @ViewState private var vercelIssue: String?
     private var gitHub: Bool {
         kind == "connector" && GitHubSignIn.matches(item,entry:entry.fieldID)
     }
     private var gitHubApp: Bool { gitHub && selectedAccount?.text("method") == "oauth" }
     private var accounts: [ComponentJSON] {
+        if vercel { return client.availableAccounts.filter { vercelGrant?.accepts($0) == true } }
         if gitHub {
             return client.availableAccounts.filter {
                 GitHubRepositoryDirectory.account($0,installation:item.fieldID) && ($0["method"] == nil || item.isOfficial)
@@ -317,6 +329,7 @@ private struct ComponentBindingEditor: View {
         accounts.first { $0.fieldID == draft.value.text("connection") }
     }
     private var permitted: Set<String>? {
+        if vercel { return vercelGrant?.permitted(draft.value,account:selectedAccount) ?? [] }
         if gitHubApp, let selectedAccount {
             return gitHubDirectory?.selection(draft.value,epoch:client.epoch)?.allowed(account:selectedAccount) ?? []
         }
@@ -347,6 +360,7 @@ private struct ComponentBindingEditor: View {
         return storage?.permitted(operations,account:selectedAccount) ?? mail?.permitted(operations,account:selectedAccount)
     }
     private var invalidAccountSelection: Bool {
+        if vercel { return vercelGrant?.valid(draft.value,account:selectedAccount) != true }
         if draft.value["connection"] != nil && selectedAccount == nil { return true }
         if gitHub {
             guard selectedAccount != nil else { return true }
@@ -377,6 +391,8 @@ private struct ComponentBindingEditor: View {
         return AppleSourceScope.operations(connector).first?["execution"]?["profile"]?["id"]?.stringValue
     }
     private var blockedSelection: Bool {
+        if draft.value.flag("enabled") && (VercelBinding.previewOnly(item,kind:kind) ||
+            (vercelRequest != nil && vercelGrant == nil)) { return true }
         if storage == .googledrive && choosingDrive { return true }
         if appleProfile != nil && !draft.canSaveAppleSource(connector) { return true }
         if staleScope { return true }
@@ -391,6 +407,10 @@ private struct ComponentBindingEditor: View {
     private var dependencies: [ComponentJSON] {
         draft.candidates(for: entry, in: client.bindings).filter { row in
             guard client.accountIssue(for:row) == nil else { return false }
+            if row.text("entry") == VercelAccess.entry {
+                let account = client.availableAccounts.first { $0.fieldID == row.text("connection") }
+                return kind == "view" && vercelGrant?.valid(row,account:account) == true
+            }
             guard kind == "widget", let service = item["connectors"]?[row.text("entry")],
                   NotionConnection.matches(entry: row.text("entry"), choices: ComponentAccountDraft.declarations(service))
             else { return true }
@@ -431,7 +451,15 @@ private struct ComponentBindingEditor: View {
                             set: { put("expires", .number($0.timeIntervalSince1970.rounded())) })).desktopSelectionControl()
                     }
                     if kind == "skill" { Toggle(L10n.text("Manual only"), isOn: flag("manual")).toggleStyle(.switch) }
-                    if !gitOnly && !logs && !driveAgent && !gmail && !gmailSkill && (kind == "skill" || (kind == "connector" && !metricOnly && !systemAccess && standard == nil)) {
+                    if vercelRequest != nil || VercelBinding.previewOnly(item,kind:kind) {
+                        Text(VercelAccess.purpose).desktopUIFont(.callout).foregroundStyle(.secondary)
+                            .fixedSize(horizontal:false,vertical:true)
+                        if let vercelIssue {
+                            Text(vercelIssue).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                        } else if vercelRequest != nil && vercelGrant == nil {
+                            ProgressView(L10n.text("Checking account options…")).controlSize(.small)
+                        }
+                    } else if !gitOnly && !logs && !driveAgent && !gmail && !gmailSkill && (kind == "skill" || (kind == "connector" && !metricOnly && !systemAccess && standard == nil)) {
                         Toggle(L10n.text("Eligible for cloud approval"), isOn: flag("eligible")).toggleStyle(.switch)
                             .disabled(!allowsCloud && !draft.value.flag("eligible"))
                     }
@@ -487,6 +515,19 @@ private struct ComponentBindingEditor: View {
             }
         }.padding(18).frame(width: 540, height: 500)
         .onAppear { if original == nil { original = draft.value } }
+        .task(id:vercelRequest) {
+            vercelGrant = nil
+            vercelIssue = nil
+            guard let request = vercelRequest else { return }
+            do {
+                let grant = try await VercelBinding.load(request,client:client,item:item,revision:revision)
+                if request == vercelRequest { vercelGrant = grant }
+            } catch {
+                guard !Task.isCancelled, request == vercelRequest else { return }
+                vercelIssue = (error as? VercelBinding.Unavailable)?.message ??
+                    ComponentAccountAccess.Failure.message(error,browser:true)
+            }
+        }
         .onChange(of: scopedResources) { old, current in
             for value in old where !current.contains(value) { workspace.discardResource(value) }
         }
@@ -552,7 +593,12 @@ private struct ComponentBindingEditor: View {
                     Text(L10n.text("Changing accounts clears operation, file and cloud approval choices for this binding."))
                         .desktopUIFont(.caption).foregroundStyle(.secondary)
                 }
-                if notion && selectedAccount != nil && invalidAccountSelection {
+                if vercel {
+                    if vercelGrant != nil && selectedAccount == nil {
+                        Text(L10n.text("Choose an active Vercel account with approved project access."))
+                            .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                    }
+                } else if notion && selectedAccount != nil && invalidAccountSelection {
                     if NotionTarget(resources: draft.value.strings("resources")) != nil {
                         Text(L10n.text("Choose at least one available operation for this Notion resource."))
                             .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
@@ -588,7 +634,9 @@ private struct ComponentBindingEditor: View {
                                     storageRoles:storageRoles,
                                     logs: logs)
             }
-            if gitAccess {
+            if vercel {
+                if let selectedAccount { VercelResourcePicker(draft:$draft,account:selectedAccount) }
+            } else if gitAccess {
                 ComponentGitPicker(workspace:workspace, draft:$draft, directory:$directory, remote:$remoteDirectory)
             } else if systemAccess {
                 ComponentSystemPicker(workspace: workspace, draft: $draft)
@@ -639,6 +687,10 @@ private struct ComponentBindingEditor: View {
         }
         Section {
             let allowed = permitted
+            if vercel && selectedAccount != nil && VercelTarget.selection(draft.value) != nil && invalidAccountSelection {
+                Text(L10n.text("Choose at least one allowed read. Include the domain check if you specified a domain."))
+                    .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+            }
             if gitHub {
                 Text(L10n.text("To list pull requests, allow both list and page reads. To inspect details, allow inspection and either checks or comments. Posting requires separate approval."))
                     .desktopUIFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
@@ -665,8 +717,12 @@ private struct ComponentBindingEditor: View {
                 Text(L10n.text("Select background refresh and each count separately. Add a schedule in Automations, then bind each widget to this connector."))
                     .desktopUIFont(.callout).foregroundStyle(.secondary)
             }
-            ForEach(connector.items("operations"), id: \.fieldID) { operation in
-                let label = operation["execution"]?["capability"] == .string("apple") ?
+            let operations = connector.items("operations").filter {
+                !vercel || allowed?.contains($0.fieldID) == true || draft.value.strings("operations").contains($0.fieldID)
+            }
+            ForEach(operations, id: \.fieldID) { operation in
+                let label = vercel ? VercelAccess.label(operation.fieldID + ".read") :
+                    operation["execution"]?["capability"] == .string("apple") ?
                     AppleSourceCopy.permission(operation) : notion ? NotionTarget.permissionLabel(operation) :
                     gmailAgent ? GmailAgentPermissions.permissionLabel(operation) :
                     gitHub ? GitHubRepositoryDirectory.label(operation) : operation.permissionLabel
@@ -719,6 +775,10 @@ private struct ComponentBindingEditor: View {
     }
     private func string(_ key: String, fallback: String = "", optional: Bool = false) -> Binding<String> {
         Binding(get: { draft.value[key]?.stringValue ?? fallback }, set: { value in
+            if key == "connection", vercel {
+                draft.selectVercelAccount(value)
+                return
+            }
             if key == "connection", gitHub {
                 if value != draft.value.text("connection") { gitHubDirectory = nil }
                 draft.selectGitHubAccount(value)
@@ -793,6 +853,9 @@ private struct ComponentBindingEditor: View {
                 }
                 var binding = (gitOnly || logs || driveAgent || gmail || gmailSkill) ? fileBinding.updating("eligible", .bool(false)) : fileBinding
                 if driveAgent { binding = binding.updating("manual",.bool(true)) }
+                if vercel {
+                    binding = binding.updating("eligible",.bool(false)).updating("manual",.bool(true))
+                }
                 if let standard, binding["connection"] != nil {
                     binding = binding.updating("resources",.array([.string(standard.entry)]))
                 }
@@ -862,6 +925,9 @@ extension ComponentClient {
             let label = accountLabel(account)
             let shortID = String(account.fieldID.prefix(8))
             let identity = label.hasSuffix(" · " + shortID) ? label : label + " · " + shortID
+            if account.text("entry") == VercelAccess.entry, let resource = VercelTarget(row).resource {
+                return identity + " · " + resource
+            }
             if NotionConnection.matches(account), let target = NotionTarget(resources: row.strings("resources")) {
                 return [target.label, identity, target.item].joined(separator: " · ")
             }
