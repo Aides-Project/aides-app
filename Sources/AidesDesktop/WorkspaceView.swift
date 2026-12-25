@@ -25,6 +25,7 @@ struct WorkspaceView: View {
     @ViewState private var createdChatIDs: [UUID: UUID] = [:]
     @ViewState private var creationSheet: CreationSheet?
     @ViewState private var showsComponents = false
+    @ViewState private var componentPage = CenterPage.discover
     @ViewState private var installs = OfficialInstallQueue()
     @ViewState private var showsChatSidebar = true
     @ViewState private var chatSidebarWidthScale: CGFloat = 1
@@ -133,9 +134,38 @@ struct WorkspaceView: View {
             return
         }
         installs.open(target, restored: workspace.finishedInitialRestore, connected: readyForInstall)
+        if installs.review != nil { showsComponents = true }
     }
 
-    var body: some View {
+    // This handoff is a plain text edit. Never select a model, send a message
+    // or replace the user's existing text, attachment selection or settings.
+    private func appendExample(_ example: String) {
+        guard readyForInstall, !showsSettings, !showsChatSearch else { return }
+        let id: UUID
+        if let current = navigation.page?.chatID, scopedChats.contains(where: { $0.id == current }) {
+            id = current
+        } else {
+            let location: DraftChatLocation
+            if case .compose(let current) = navigation.page { location = current }
+            else { location = DraftChatLocation(location: navigation.location, projectID: nil) }
+            showComposer(at: location)
+            guard let current = unsentChats[location] else { return }
+            id = current.id
+        }
+        let before = drafts[id] ?? ""
+        drafts[id] = before + (before.isEmpty || before.hasSuffix("\n") ? "" : "\n") + example
+        showsComponents = false
+    }
+
+    private var componentSheet: some View {
+        let handoff: ((String) -> Void)? = showsSettings || showsChatSearch ? nil : { appendExample($0) }
+        return WorkspaceComponents(workspace: workspace, review: $installs.review,
+                                   initialPage: componentPage, area: currentArea?.id,
+                                   remember: { componentPage = $0 }, draft: handoff)
+            .id(workspace.workspaceResetRevision)
+    }
+
+    private var workspaceWithComponents: some View {
         layeredWorkspace
             .task(id:noticeSession) { await RecordNotifications.shared.run(workspace) }
             .onChange(of:workspace.deviceID) { noticeSession = UUID(); pendingNotice = nil }
@@ -150,9 +180,8 @@ struct WorkspaceView: View {
                 guard NSApp.keyWindow?.attachedSheet == nil, NSApp.keyWindow?.sheetParent == nil else { return }
                 showsComponents = true
             })
-            .sheet(isPresented: $showsComponents) {
-                WorkspaceComponents(workspace: workspace, review: $installs.review)
-                    .id(workspace.workspaceResetRevision)
+            .sheet(isPresented: $showsComponents, onDismiss: { installs.invalidate() }) {
+                componentSheet
             }
             .onOpenURL { url in
                 guard let target = OfficialInstallRequest.link(url) else { return }
@@ -161,19 +190,22 @@ struct WorkspaceView: View {
             }
             .onChange(of: workspace.finishedInitialRestore) {
                 installs.restored(connected: readyForInstall)
+                if installs.review != nil { showsComponents = true }
             }
             .onChange(of: readyForInstall) {
                 if !readyForInstall && workspace.finishedInitialRestore { installs.invalidate() }
             }
-            .onChange(of: workspace.workspaceResetRevision) { installs.invalidate() }
+            .onChange(of: workspace.workspaceResetRevision) {
+                installs.invalidate()
+                componentPage = .discover
+            }
             .onChange(of: workspace.deviceID) { old, new in
                 if old != nil && old != new { installs.invalidate() }
             }
-            .sheet(item: Binding(get: { showsComponents ? nil : installs.review }, set: { installs.review = $0 })) { target in
-                OfficialInstallSheet(workspace: workspace, target: target) { area in
-                    requestSetupPage(area, .dashboard)
-                }
-            }
+    }
+
+    var body: some View {
+        workspaceWithComponents
             .alert("Aides", isPresented: Binding(
                 get: { !showsModelDialog && creationSheet == nil && workspace.error != nil },
                 set: { if !$0 { workspace.error = nil } }
@@ -182,7 +214,10 @@ struct WorkspaceView: View {
             } message: {
                 Text(L10n.error(workspace.error ?? ""))
             }
-            .onChange(of: ComponentUpdateHost.current(workspace)) { _, host in updates.hostChanged(to: host) }
+            .onChange(of: ComponentUpdateHost.current(workspace)) { _, host in
+                componentPage = .discover
+                updates.hostChanged(to: host)
+            }
             .sheet(item: $creationSheet, onDismiss: {
                 if workspace.error != Workspace.areaAppearanceWarning { workspace.error = nil }
             }, content: creationForm)
