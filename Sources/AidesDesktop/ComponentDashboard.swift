@@ -553,6 +553,7 @@ struct ComponentPanel: View {
                                   completedAppleWrite:completedAppleWrite, templates:templateControls, mailReplyMenu:mailReplyMenu,
                                   driveActions:driveActions, storage:storage, driveLabels:client.driveWidgetLabels(binding),
                                   webDAVOperations:client.webDAVOperations(binding),
+                                  cloudflareOperations:client.cloudflareOperations(binding),
                                   stagedMailRow:ComponentMailProfile(rawValue:binding.text("entry"))?.sending == true
                                     ? form.stagedMailRow(page) : nil, locationContext:locationContext)
                     .disabled(busy || waiting != nil || uncertain)
@@ -1381,6 +1382,7 @@ struct ComponentPanel: View {
     private func perform(_ id: String, row: ComponentJSON) {
         guard !uncertain, !busy, waiting == nil, row != .null || completedAppleWrite != id,
               let action = page?.action(id),
+              client.cloudflareOperations(binding)?.contains(action.text("operation")) != false,
               (inbox ?? standaloneWriter)?.operations.contains(action.text("operation")) != false else { return }
         let fields = form.fields, epoch = client.epoch
         launch {

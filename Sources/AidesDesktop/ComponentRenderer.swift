@@ -58,6 +58,7 @@ struct ComponentRenderer: View {
     var storage: ComponentStorageContext?
     var driveLabels: DriveSourceLabels?
     var webDAVOperations: Set<String> = []
+    var cloudflareOperations: Set<String>?
     var stagedMailRow: ComponentJSON?
     var locationContext: PageLocationContext?
     private struct Replacement {
@@ -201,7 +202,8 @@ struct ComponentRenderer: View {
         let response = data[node.text("source")]
         let rows = ComponentPage.rows(response)
         let labels = driveLabels?.labels(for:node,page:page) ??
-            page.resultLabels(for:node,actionID:resultAction,connector:connector,webDAVOperations:webDAVOperations)
+            CloudflareBinding.labels(node,page:page,action:resultAction,operations:cloudflareOperations)
+            ?? page.resultLabels(for:node,actionID:resultAction,connector:connector,webDAVOperations:webDAVOperations)
         let columns = fields.map {
             let column = PageColumn($0, in:node, page:page, drive:driveActions, resultLabels:labels)
             return git?.column(column,in:node) ?? column
@@ -374,6 +376,7 @@ struct ComponentRenderer: View {
             if let storage, storage.profile == .webdav, page.action(action)?.text("operation") == "previewfile",
                !storage.canPreviewWebDAV(row,listing:data["browse"],fields:state) { return AnyView(EmptyView()) }
             if let entry = page.action(action),
+                cloudflareOperations?.contains(entry.text("operation")) == false ||
                 templates?.permits(action) == false ||
                 inbox?.operations.contains(entry.text("operation")) == false || git?.allows(entry) == false {
                 return AnyView(Label(title,systemImage:"lock").foregroundStyle(.secondary)

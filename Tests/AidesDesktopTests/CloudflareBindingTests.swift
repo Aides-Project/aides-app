@@ -74,3 +74,28 @@ final class CloudflareBindingTests: XCTestCase {
         XCTAssertTrue(draft.value.strings("operations").isEmpty)
     }
 }
+
+extension CloudflareBindingTests {
+    func testOnlyHostSummaryAndCredentialStatusUseLabels() throws {
+        let source = ComponentJSON.object(["id":.string("info"),"operation":.string("status")])
+        let text = ComponentJSON.object(["type":.string("text"),"source":.string("info"),"fields":.array([.string("status")])])
+        let action = ComponentJSON.object(["id":.string("load"),"operation":.string("zones")])
+        let summary = ComponentJSON.object(["type":.string("result"),"action":.string("load"),"itemsKey":.string("summary"),
+                                            "fields":.array([.string("status")])])
+        let spec = ComponentJSON.object(["presentationVersion":.number(4),"title":.string("Cloudflare"),
+            "dataSources":.array([source]),"actions":.array([action]),"layout":.array([text,summary])])
+        let en = ComponentJSON.object(["ui.status.connected":.string("Credential available"),"ui.status.partial":.string("Partial results")])
+        let zh = ComponentJSON.object(["ui.status.connected":.string("本地凭据可用")])
+        let page = try ComponentPage(spec,tables:["en":en,"zh-Hans":zh],preferences:["zh-Hans"])
+        func display(_ node: ComponentJSON, _ value: String) -> String {
+            let labels = CloudflareBinding.labels(node,page:page,action:"load",operations:["status","zones"])
+            return PageColumn("status",in:node,page:page,resultLabels:labels ?? [:]).display(.string(value))
+        }
+        XCTAssertEqual(display(text,"connected"),"本地凭据可用")
+        XCTAssertEqual(display(summary,"partial"),"Partial results")
+        XCTAssertEqual(display(summary.updating("itemsKey",.string("items")),"partial"),"partial")
+        XCTAssertEqual(display(text,"partial"),"partial")
+        XCTAssertNil(CloudflareBinding.labels(text,page:page,action:nil,operations:["zones"]))
+        XCTAssertNil(CloudflareBinding.labels(summary,page:page,action:"other",operations:["zones"]))
+    }
+}
