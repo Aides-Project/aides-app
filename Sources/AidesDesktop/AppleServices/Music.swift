@@ -212,12 +212,14 @@ final class AppleMusicAdapter: AppleServiceAdapter {
         guard key.kind == .playlist, song.kind == .song else { throw AppleFailure.invalid }
         let playlist = try await item(key, run)
         guard playlist.editable else { throw AppleFailure.unauthorized }
-        guard playlist.name == selection.name, playlist.isPublic == selection.isPublic,
-              let before = try await snapshot(key, run, limit: 250),
-              try fingerprint(selection.playlist, playlist, before) == selection.revision
-        else { throw AppleFailure.conflict }
+        guard playlist.name == selection.name, playlist.isPublic == selection.isPublic else { throw AppleFailure.conflict }
+        // Resolve the song before the final membership and visibility checks.
+        // Apple Music has no conditional append. Verify the exact sequence again
+        // after writing and never resend an ambiguous change.
         let selected = try await item(song, run)
         guard selected.name == selection.title, selected.artist == selection.artist,
+              let before = try await snapshot(key, run, limit: 250),
+              try fingerprint(selection.playlist, playlist, before) == selection.revision,
               try await item(key, run) == playlist else { throw AppleFailure.conflict }
         _ = try await send(.append(key, song), run)
         let fresh = try await item(key, run)
