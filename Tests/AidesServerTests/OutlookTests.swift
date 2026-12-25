@@ -15,7 +15,7 @@ struct OutlookTests {
         }
     }
 
-    private func loopback(_ body: (Peer) async throws -> Void) async throws {
+    func loopback(_ body: (Peer) async throws -> Void) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
