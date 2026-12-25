@@ -50,7 +50,7 @@ extension ServerState {
     mutating func cancelComponentReviews(_ ids: Set<UUID>) {
         guard !ids.isEmpty else { return }
         revokeFileLocations(ids)
-        for (task, turn) in context.mail where ids.contains(turn.binding) { context.mail[task] = nil }
+        for (task, turn) in context.mail where ids.contains(turn.binding) { discardMail(task) }
         for (id, row) in components.receipts where row["status"] == .string("waiting") &&
             (row["binding"]?.uuid.map(ids.contains) == true || row["page"]?.uuid.map(ids.contains) == true) {
             var tombstone = row.objectValue ?? [:]

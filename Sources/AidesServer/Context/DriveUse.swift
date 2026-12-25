@@ -124,23 +124,6 @@ struct DriveTurn: Sendable {
     private var next: UUID?
     private var finished = false
 
-    // The deadline is fixed before the first access. Pagination, approvals
-    // and retries cannot extend it. Capture no user data in the cleanup task.
-    static func scheduleExpiry(_ task: UUID, store: StateStore<ServerState>) {
-        Task { [weak store] in
-            guard let deadline = await store?.snapshot().context.mail[task]?.deadline else { return }
-            do { try await Task.sleep(until:deadline,clock:.continuous) } catch { return }
-            while let store, await store.snapshot().context.mail[task]?.deadline == deadline {
-                do {
-                    try await store.update { $0.expireDriveTurn(task,deadline:deadline) }
-                    return
-                } catch {
-                    do { try await Task.sleep(for:.seconds(30)) } catch { return }
-                }
-            }
-        }
-    }
-
     func permits(_ operation: String, input: CJ, evidence: [UUID:CJ]) -> Bool {
         guard !finished, let fields = input.objectValue else { return false }
         if operation == "find" {
@@ -173,20 +156,5 @@ struct DriveTurn: Sendable {
             query = nil
             next = nil
         }
-    }
-}
-
-extension ServerState {
-    mutating func expireDriveTurn(_ task: UUID, deadline: ContinuousClock.Instant) {
-        guard let turn = context.mail[task], turn.driveUse != nil, turn.deadline == deadline,
-              turn.deadline <= .now || turn.expires <= .now else { return }
-        context.mail[task] = nil
-        if let index = runs.firstIndex(where:{ $0.id == task && !$0.status.isTerminal }) {
-            transitionRun(at:index,to:.cancelled)
-            runs[index].updatedAt = .now
-            runs[index].error = "Private review expired. Start a new request."
-            discardChatAttachments(for:task)
-        }
-        revise()
     }
 }

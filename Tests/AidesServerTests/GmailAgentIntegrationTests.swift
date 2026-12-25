@@ -269,6 +269,9 @@ extension GmailMCPTests {
                 #expect(!text.contains(marker))
             }
         }
+        if trial == "archive" {
+            try await PrivateAgentRetention.verify(final,task:task,connection:id)
+        }
         let result = try await gateway.manage(.object(["action":.string("disconnect"),"connection":.id(id),
             "revision":.int(final.contextRevision ?? 0)]),device:owner.id,service:service)
         #expect(result["provider"] == .string("accepted"))
