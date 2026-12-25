@@ -103,6 +103,11 @@ struct ComponentAccountDraft {
                 else { return nil }
             }
         }
+        if entry == VercelAccess.entry || declaration == VercelAccess.entry {
+            guard entry == VercelAccess.entry, declaration == entry, choices.count == 1,
+                  !standard, verifiesIdentity, VercelAccess.valid(allowedOAuthScopes), VercelAccess.valid(scopes)
+            else { return nil }
+        }
         if entry == GmailAgentPermissions.entry || declaration == GmailAgentPermissions.entry ||
             replacing?.text("declaration") == GmailAgentPermissions.entry {
             guard replacing == nil, entry == GmailAgentPermissions.entry, declaration == entry,
@@ -209,6 +214,8 @@ struct ComponentAccountEditor: View {
         if let replacing { return ComponentMailProfile.account(replacing) }
         return ComponentMailProfile.connector(entry:entry.fieldID,choices:choices)
     }
+    private var vercel: Bool { entry.fieldID == VercelAccess.entry }
+    private var vercelDefault: String? { vercel ? VercelAccess.required : nil }
     private var drive: GoogleDrivePurpose? { GoogleDrivePurpose(rawValue:entry.fieldID) }
     private var driveDefault: String? { drive?.required.sorted().joined(separator:", ") }
     private var storage: ComponentStorageProfile? {
@@ -223,7 +230,7 @@ struct ComponentAccountEditor: View {
     private var validSecret: Bool { notion ? NotionConnection.validToken(secret) : !secret.isEmpty }
     private var dirty: Bool {
         !secret.isEmpty || !draft.name.isEmpty || !draft.origin.isEmpty || !draft.subject.isEmpty ||
-            !draft.endpoint.isEmpty || !draft.mailServer.host.isEmpty || draft.limited || draft.scopeText != (replacing?.strings("scopes").joined(separator:", ") ?? driveDefault ?? storage?.required ?? (notion ? NotionConnection.required : ""))
+            !draft.endpoint.isEmpty || !draft.mailServer.host.isEmpty || draft.limited || draft.scopeText != (replacing?.strings("scopes").joined(separator:", ") ?? vercelDefault ?? driveDefault ?? storage?.required ?? (notion ? NotionConnection.required : ""))
     }
     private var oauthMail: MailOAuthProvider? {
         MailOAuthProvider.connector(entry:entry.fieldID,choices:choices)
@@ -238,6 +245,7 @@ struct ComponentAccountEditor: View {
         choices.count == 1 ? choices.first : choices.first { $0.fieldID == draft.declaration }
     }
     private var profile: ComponentJSON? {
+        if vercel { return VercelAccess.profile(access,item:item) }
         guard (!standard && drive == nil) || item.isOfficial else { return nil }
         return access?.profile(entry:entry.fieldID,choice:choice,standard:standard)
     }
@@ -256,11 +264,13 @@ struct ComponentAccountEditor: View {
             ComponentOAuthService.required(entry:"",declaration:"",origin:endpoint)
     }
     private var oauthScopes: [String] {
+        if vercel { return VercelAccess.offered(profile,connector:item["connectors"]?[entry.fieldID]) }
         let scopes = profile?.strings("scopes") ?? []
         return scopes.filter { !MailWidgetCounter.optionalScopes.contains($0) || (oauthMail != nil && offered.contains($0)) }
     }
     private var unavailable: Bool {
         guard access != nil else { return false }
+        if vercel { return replacing != nil || oauthScopes.isEmpty }
         if standard || drive != nil { return profile == nil }
         if replacing != nil { return browserRequired || blockedEndpoint }
         return browserRequired && choices.count == 1 && oauthScopes.isEmpty
@@ -329,7 +339,12 @@ struct ComponentAccountEditor: View {
                     }
                 } else if unavailable {
                     Text(verbatim:choice?.text("origin") ?? entry.fieldID).desktopUIFont(.callout)
-                    signInUnavailable
+                    if vercel {
+                        Text(VercelAccess.unavailable(access?.availability)).desktopUIFont(.callout)
+                            .foregroundStyle(DesktopWarning()).fixedSize(horizontal:false,vertical:true)
+                    } else { signInUnavailable }
+                } else if vercel {
+                    VercelConsent(scopes:oauthScopes,draft:$draft)
                 } else if let mail {
                     ComponentMailForm(profile:mail,replacing:replacing,draft:$draft,secret:$secret,offered:offered)
                     expiration
@@ -391,7 +406,9 @@ struct ComponentAccountEditor: View {
             } else if choices.count == 1 && draft.declaration.isEmpty {
                 draft.declaration = choices[0].fieldID
                 if browserRequired { draft.method = "oauth" }
-                if let driveDefault {
+                if let vercelDefault {
+                    draft.scopeText = vercelDefault
+                } else if let driveDefault {
                     draft.scopeText = driveDefault
                 } else if notion {
                     draft.scopeText = NotionConnection.required
@@ -425,7 +442,7 @@ struct ComponentAccountEditor: View {
             if draft.name.isEmpty || draft.name == prior {
                 draft.name = identities.first { $0.id == new.id }?.name ?? ""
             }
-            draft.scopeText = driveDefault ?? storage?.required ?? ""
+            draft.scopeText = vercelDefault ?? driveDefault ?? storage?.required ?? ""
             error = nil
         }
         .onChange(of:draft.declaration) { _,_ in selectedIdentity = .undecided }
