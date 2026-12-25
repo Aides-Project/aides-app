@@ -21,6 +21,8 @@ struct OAuthIdentityChoice: Sendable {
 }
 
 struct OAuthIdentityNamespace: Equatable, Sendable {
+    static let fastmail = Self(provider:"Fastmail",domain:"fastmail-jmap")
+
     let provider: String
     let domain: String
 
@@ -80,7 +82,7 @@ extension OAuthProvider {
             return .init(provider:"Vercel",domain:"vercel-" + client)
         case "fastmail":
             guard issuer == JMAPSession.origin, origin == JMAPSession.origin else { return nil }
-            return .init(provider:"Fastmail",domain:"fastmail-jmap")
+            return .fastmail
         default: return nil
         }
     }

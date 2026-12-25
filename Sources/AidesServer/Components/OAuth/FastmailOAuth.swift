@@ -2,9 +2,10 @@ import AidesCore
 import Foundation
 
 enum FastmailOAuth {
-    // New registrations need public policy pages and verification of the
-    // separate mail/submission grants. Keep the adapter installed for existing
-    // grants, including rotation and disconnection, during that review.
+    // New registrations need verified public policies, separate grants and
+    // evidence that deletion requests cover all managed copies within the
+    // provider deadline, including after discontinuation. Existing grants
+    // still need rotation and disconnection during that review.
     private static let publicRegistrationReviewed = false
 
     static func allowsRegistration(_ transport: ServiceTransport) -> Bool {

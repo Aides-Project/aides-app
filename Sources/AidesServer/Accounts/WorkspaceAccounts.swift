@@ -48,7 +48,12 @@ extension ServerState: WorkspaceCommit {
                 name:row["name"]?.stringValue ?? provider)
             accounts.links[id] = WorkspaceConnection(account:account)
         }
-        for (id, link) in accounts.links where components.connections[id] == nil {
+        for (id, link) in accounts.links {
+            if let recovery = link.recovery,
+               let redacted = AccountRecovery.redactLegacyFastmail(recovery,connection:id,workspace:workspaceID) {
+                accounts.links[id]?.recovery = redacted
+            }
+            guard components.connections[id] == nil else { continue }
             // Removing an installation can also remove a failed credential
             // with no recovery snapshot. Do not leave an unopenable orphan.
             let recovering = link.status == .disconnected || link.status == .reauthorizationRequired
