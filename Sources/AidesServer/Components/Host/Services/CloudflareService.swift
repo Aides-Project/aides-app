@@ -13,8 +13,11 @@ enum CloudflareService: ServiceAdapter {
 
     static func route(_ name: String, _ scopes: Set<String>, inputs: Set<String> = [],
                       action: String = "read", widget: Bool = false) -> ServiceRoute {
-        .init(profile: "cloudflare", operation: name, action: action, origin: origin, endpoint: .official(base),
-              methods: ["token","oauth"], scopes: scopes,
+        // An OAuth grant cannot authorize a token-only route, even if a
+        // future permission mapping accidentally includes its scope.
+        let reviewedRead = action == "read" && ["zones","zone","dns"].contains(name)
+        return .init(profile: "cloudflare", operation: name, action: action, origin: origin, endpoint: .official(base),
+              methods: reviewedRead ? ["token","oauth"] : ["token"], scopes: scopes,
               callers: action == "refresh" ? ["automation"] : widget ? ["agent","view","widget"] : ["agent","view"],
               inputs: inputs.union(["resource"]))
     }

@@ -22,6 +22,16 @@ struct CloudflareOAuthTests {
                      remoteScopes:Dictionary(uniqueKeysWithValues:local.map { ($0,Set(Self.external([$0]))) }))
     }
 
+    @Test func oauthDoesNotAdvertiseTokenOnlyRoutes() {
+        let routes = CloudflareService.routes
+        #expect(routes.allSatisfy { $0.methods.contains("token") })
+        let reads = routes.filter { $0.methods.contains("oauth") }
+        #expect(reads.map(\.operation).sorted() == ["dns","zone","zones"])
+        #expect(reads.allSatisfy { $0.action == "read" && $0.origin == CloudflareService.origin })
+        #expect(reads.filter { $0.callers.contains("widget") }.map(\.operation) == ["zone"])
+        #expect(CloudflareService.route("dns", ["dns.read"], action:"update").methods == ["token"])
+    }
+
     @Test func onlyReviewedReadScopes() throws {
         #expect(try CloudflareOAuth.profile(nil) == nil)
         #expect(try CloudflareOAuth.profile(Self.registration(Self.selected))?.scopes == Set(Self.selected))
@@ -276,6 +286,26 @@ struct CloudflareOAuthTests {
                 #expect(await f.service.store.snapshot().accountState(grant.id) == .reauthorizationRequired)
                 #expect(throws:ComponentAdapterError.self) { try f.vault.read(grant) }
                 #expect(try client.events().last == (mode == "reuse" ? "revoke-initial" : "revoke-rotated"))
+            }
+        }
+    }
+
+    @Test func changedReceiptBlocksDiscoveryAndRefreshBeforeAnyRequest() async throws {
+        try await CloudflareTests().loopback { root, transport in
+            let client = try await Client(root)
+            let provider = try #require(try CloudflareOAuth.profile(Self.registration()))
+            let auth = OAuthCoordinator(providers:[provider],transport:transport)
+            try await OAuthCoordinator.$current.withValue(auth) {
+                let grant = try await client.login()
+                let store = client.f.service.store
+                try await store.update { state in
+                    state.installed?[client.id.uuidString]?.digest = String(repeating:"0",count:64)
+                }
+                #expect(try await client.discover()["availability"] == .string("untrustedComponent"))
+                await #expect(throws:ComponentAdapterError.denied) {
+                    try await auth.credential(grant,host:client.f.service.host,store:store,check:{})
+                }
+                #expect(try client.events() == ["exchange","identity"])
             }
         }
     }
