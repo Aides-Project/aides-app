@@ -272,6 +272,7 @@ final class ComponentClient {
                 try session?.check()
                 if status == nil { status = try await request("oauthPoll",lookup) }
                 if status?.flag("identityMismatch") == true { throw ComponentSignInIdentity.Mismatch() }
+                if let refusal = ExternalServiceState.refusal(status,profile:profile) { throw refusal }
                 if status?.flag("denied") == true { return false }
                 if let id = status?["connection"]?.stringValue, UUID(uuidString:id) != nil {
                     await refresh(force:true)
