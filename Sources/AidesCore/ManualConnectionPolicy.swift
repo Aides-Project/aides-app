@@ -55,3 +55,34 @@ package enum ManualConnectionPolicy {
         }
     }
 }
+
+/// Shared by native form validation and host transport. Even an allowed
+/// literal still needs the host's local-interface and peer checks.
+package enum ServiceAddressPolicy {
+    /// The address is in host byte order, with the first octet in the high byte.
+    package static func permitsIPv4(_ n: UInt32, privateNetwork: Bool) -> Bool {
+        func within(_ network: UInt32, _ bits: Int) -> Bool { (n ^ network) >> (32 - bits) == 0 }
+        if privateNetwork {
+            return within(0x0a000000, 8) || within(0xac100000, 12) || within(0xc0a80000, 16)
+        }
+        // Exclude special-use ranges and the Azure platform virtual address.
+        return !(within(0, 8) || within(0x0a000000, 8) || within(0x64400000, 10) ||
+                 within(0x7f000000, 8) || n == 0xa83f8110 || within(0xa9fe0000, 16) ||
+                 within(0xac100000, 12) || within(0xc0000000, 24) || within(0xc0000200, 24) ||
+                 within(0xc0586300, 24) || within(0xc0a80000, 16) || within(0xc6120000, 15) ||
+                 within(0xc6336400, 24) || within(0xcb007100, 24) || n >= 0xe0000000)
+    }
+
+    package static func permitsIPv6(_ bytes: [UInt8], privateNetwork: Bool) -> Bool {
+        guard bytes.count == 16 else { return false }
+        if privateNetwork {
+            // Exclude the metadata address fd00:ec2::254.
+            let metadata: [UInt8] = [0xfd, 0x00, 0x0e, 0xc2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0x54]
+            return bytes[0] & 0xfe == 0xfc && bytes != metadata
+        }
+        guard bytes[0] & 0xe0 == 0x20 else { return false }
+        return !((bytes.starts(with: [0x20, 1]) && bytes[2] < 2) ||
+                 bytes.starts(with: [0x20, 1, 0x0d, 0xb8]) || bytes.starts(with: [0x20, 2]) ||
+                 (bytes[0] == 0x3f && bytes[1] & 0xf0 == 0xf0))
+    }
+}
