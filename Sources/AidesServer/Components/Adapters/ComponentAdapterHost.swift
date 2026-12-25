@@ -23,6 +23,7 @@ struct ComponentAdapterHost: Sendable {
     var context: ComponentJSON = .object([:])
     var config: ComponentJSON = .object([:])
     var script: String?
+    var githubInspection = false
     #if DEBUG
     var testRunnerURL: URL?
     #endif
