@@ -4,6 +4,8 @@
 Build debug tests first, then pass the SwiftPM debug products directory.
 Pass a second argument (the mirror created by test-signed-oauth.sh) to
 also exercise OAuth, competing pairings, View reads and server restart.
+Run test-paired-oauth-races.py with both paths for concurrent authorization,
+approval and revocation checks.
 No system trust changes. All challenges travel over private pipes or TLS.
 """
 
