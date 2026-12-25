@@ -12,6 +12,10 @@ extension ComponentJSON {
         if text("entry") == "repository", text("origin") == GitHubSignIn.origin {
             return text("method") == "oauth" ? "GitHub App" : L10n.text("GitHub access token")
         }
+        if text("origin") == CloudflareConnection.origin, text("declaration") == CloudflareConnection.entry {
+            let method = text("method") == "oauth" ? "OAuth" : "API Token"
+            return "Cloudflare · " + method + " · " + strings("scopes").joined(separator:", ")
+        }
         let title = NotionConnection.matches(self) ? "Notion" : ComponentMailProfile.account(self)?.title ?? ComponentStorageProfile.account(self)?.title
         let purpose = GoogleDrivePurpose(rawValue:text("entry"))
         let service = (purpose?.title ?? title).map { [$0] } ?? [text("origin"), text("declaration")]
@@ -84,6 +88,11 @@ struct ComponentAccountDraft {
     func fields(installation:String,entry:String,choices:[ComponentJSON],replacing:ComponentJSON?,
                 allowedOAuthScopes: [String] = [], standard: Bool = false,
                 verifiesIdentity: Bool = false) -> [String:ComponentJSON]? {
+        if entry == CloudflareConnection.entry {
+            guard !standard, !verifiesIdentity,
+                  CloudflareConnection.accepts(self,choices:choices,replacing:replacing,
+                                               installation:installation,offered:allowedOAuthScopes) else { return nil }
+        }
         let verifiedSubject = standard || verifiesIdentity
         if verifiedSubject {
             guard replacing == nil, !choices.isEmpty, method == "oauth", subject.isEmpty else { return nil }
@@ -220,9 +229,13 @@ struct ComponentAccountEditor: View {
         NotionConnection.matches(entry: entry.fieldID, choices: choices) &&
             (replacing.map(NotionConnection.matches) ?? true)
     }
-    private var validSecret: Bool { notion ? NotionConnection.validToken(secret) : !secret.isEmpty }
+    private var validSecret: Bool { cloudflare ? CloudflareConnection.validToken(secret) : notion ? NotionConnection.validToken(secret) : !secret.isEmpty }
     private var dirty: Bool {
-        !secret.isEmpty || !draft.name.isEmpty || !draft.origin.isEmpty || !draft.subject.isEmpty ||
+        if cloudflare && replacing == nil {
+            return !secret.isEmpty || !draft.name.isEmpty || !draft.subject.isEmpty || draft.limited ||
+                draft.method != "token" || draft.scopeText != "zone.read"
+        }
+        return !secret.isEmpty || !draft.name.isEmpty || !draft.origin.isEmpty || !draft.subject.isEmpty ||
             !draft.endpoint.isEmpty || !draft.mailServer.host.isEmpty || draft.limited || draft.scopeText != (replacing?.strings("scopes").joined(separator:", ") ?? driveDefault ?? storage?.required ?? (notion ? NotionConnection.required : ""))
     }
     private var oauthMail: MailOAuthProvider? {
@@ -234,11 +247,18 @@ struct ComponentAccountEditor: View {
     private var standard: Bool {
         ComponentAccountAccess.requiresStandardProfile(item["connectors"]?[entry.fieldID])
     }
+    private var cloudflare: Bool { entry.fieldID == CloudflareConnection.entry }
     private var choice: ComponentJSON? {
         choices.count == 1 ? choices.first : choices.first { $0.fieldID == draft.declaration }
     }
     private var profile: ComponentJSON? {
         guard (!standard && drive == nil) || item.isOfficial else { return nil }
+        if cloudflare {
+            guard item.isOfficial, access?.pairedCallbacks == true, access?.availability == "available",
+                  let option = access?.profile(entry:entry.fieldID,choice:choice,standard:false),
+                  CloudflareConnection.validProfile(option) else { return nil }
+            return option
+        }
         return access?.profile(entry:entry.fieldID,choice:choice,standard:standard)
     }
     private var browserRequired: Bool {
@@ -261,6 +281,10 @@ struct ComponentAccountEditor: View {
     }
     private var unavailable: Bool {
         guard access != nil else { return false }
+        if cloudflare {
+            if !CloudflareConnection.matches(choices) || standard { return true }
+            if reauthorizeConnection != nil || browserRequired { return profile == nil || replacing != nil }
+        }
         if standard || drive != nil { return profile == nil }
         if replacing != nil { return browserRequired || blockedEndpoint }
         return browserRequired && choices.count == 1 && oauthScopes.isEmpty
@@ -336,6 +360,10 @@ struct ComponentAccountEditor: View {
                 } else if notion {
                     ComponentNotionAccount(replacing: replacing, draft: $draft, secret: $secret)
                     expiration
+                } else if cloudflare {
+                    CloudflareAccountForm(replacing:replacing,recovery:reauthorizeConnection != nil || browserRequired,
+                                          offered:oauthScopes,availability:access?.availability,draft:$draft,secret:$secret)
+                    if draft.method == "token" { expiration }
                 } else if let storage {
                     ComponentStorageForm(profile:storage,replacing:replacing,oauthScopes:oauthScopes,draft:$draft,secret:$secret,
                                          verifiesIdentity:verifiesIdentity)
@@ -395,6 +423,8 @@ struct ComponentAccountEditor: View {
                     draft.scopeText = driveDefault
                 } else if notion {
                     draft.scopeText = NotionConnection.required
+                } else if cloudflare {
+                    draft.selectCloudflareMethod(reauthorizeConnection != nil || browserRequired ? "oauth" : "token")
                 } else if let storage {
                     draft.method = storage.method
                     draft.scopeText = storage.required

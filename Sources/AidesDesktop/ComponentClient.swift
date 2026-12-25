@@ -242,6 +242,7 @@ final class ComponentClient {
             try Task.checkCancellation()
             try session?.check()
             let url = try ComponentAccountAccess.verifiedAuthorization(response,profile:profile)
+            try CloudflareConnection.verify(url:url,profile:profile,response:response,fields:fields)
             try listener?.arm(authorizationURL:url,callbackPath:profile?.text("callbackPath"),
                               issuer:profile?["issuer"]?.stringValue)
             guard open(url) else { throw ComponentAccountAccess.Failure.browser }
