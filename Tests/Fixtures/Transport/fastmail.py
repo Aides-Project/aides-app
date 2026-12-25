@@ -54,10 +54,10 @@ class Peer(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def reply(self, obj, status=200):
+    def reply(self, obj, status=200, content_type="application/json; charset=utf-8"):
         data = json.dumps(obj).encode()
         self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
@@ -107,6 +107,8 @@ class Peer(http.server.BaseHTTPRequestHandler):
                 data["scope"] = core + " " + mail
             elif scenario == "duplicate":
                 data["scope"] += " " + mail
+            elif scenario == "invalid-dpop":
+                data["dpop_bound_access_tokens"] = "false"
             data["client_id"] = "test"
             self.reply(data, 201)
             return
@@ -119,17 +121,24 @@ class Peer(http.server.BaseHTTPRequestHandler):
                 else:
                     assert form["token_type_hint"] == ["refresh_token"]
                     assert form["token"] == ["first" if scenario in (
-                        "extra", "no-scope", "same-refresh", "repeated", "coarse", "reduced"
+                        "extra", "no-scope", "same-refresh", "repeated", "coarse", "reduced", "token-html"
                     ) else "updated"]
+                if scenario in ("locked", "token-html"):
+                    with open("withdrawals", "a") as log:
+                        log.write("1")
                 self.reply({})
                 return
             assert self.path == "/oauth/refresh"
             refresh = form["grant_type"] == ["refresh_token"]
             if refresh:
                 assert set(form) == {"grant_type", "client_id", "refresh_token"}
-                assert form["refresh_token"] == ["first"]
+                assert form["refresh_token"] == ["updated" if scenario in ("locked", "retired") else "first"]
                 with open("renewals", "a") as log:
                     log.write("1")
+                if scenario == "locked":
+                    return self.reply(dict(error="invalid_grant", temporary=True), 400)
+                if scenario == "retired":
+                    return self.reply(dict(error="invalid_grant"), 400)
             else:
                 assert set(form) == {"grant_type", "client_id", "code", "redirect_uri", "code_verifier"}
                 assert form["code"] == ["approved"]
@@ -156,6 +165,8 @@ class Peer(http.server.BaseHTTPRequestHandler):
                 body["scope"] += " offline_access"
             elif scenario == "coarse":
                 body["scope"] = "urn:ietf:params:oauth:scope:mail offline_access"
+            elif scenario == "token-html":
+                return self.reply(body, content_type="text/html")
             self.reply(body)
             return
         if scenario.startswith("compose"):
