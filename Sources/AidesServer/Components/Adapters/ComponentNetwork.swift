@@ -12,7 +12,31 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate {
 }
 
 enum ComponentNetwork {
+    private static let weather = WeatherQuota(.openMeteo)
+
     static func deliver(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        try await metered(request, quota: weather, transport: exchange)
+    }
+
+    /// Charge every network attempt, including retries, conditional reads and
+    /// scheduled jobs. No location, account or binding is a quota key.
+    static func metered(_ request: URLRequest, quota: WeatherQuota,
+                        transport: @Sendable (URLRequest) async throws -> (Data, HTTPURLResponse))
+        async throws -> (Data, HTTPURLResponse) {
+        guard request.url?.host?.lowercased() == "api.open-meteo.com" else { return try await transport(request) }
+        try Task.checkCancellation()
+        guard quota.reserve() else { throw ComponentAdapterError.limit }
+        let result = try await transport(request)
+        let response = result.1
+        if response.statusCode == 429 {
+            let header = response.value(forHTTPHeaderField: "Retry-After") ?? ""
+            let wait = ServiceResponse(status: 429, headers: ["retry-after": header], body: Data()).retryAfter
+            quota.throttle(seconds: wait)
+        }
+        return result
+    }
+
+    private static func exchange(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.urlCache = nil
         configuration.urlCredentialStorage = nil
