@@ -148,6 +148,9 @@ extension ServerState {
             fields.merge(try CJ.encoding(binding).objectValue ?? [:]) { _,new in new }
             if binding.kind == .connector, let definition = installed?[binding.component]?.definition(binding),
                let settings = components.settings[binding.id] {
+                if binding.entry == "repository", installed?[binding.component]?.manifest.id == "github" {
+                    fields["availableOperations"] = .array(GitHubInspection.available(binding,in:self).sorted().map(CJ.string))
+                }
                 fields["selectionRestricted"] = .bool(!SelectionSourceGrant.mayRetain(binding,settings:settings,original:definition,in:self))
             }
             fields.removeValue(forKey:"generation")

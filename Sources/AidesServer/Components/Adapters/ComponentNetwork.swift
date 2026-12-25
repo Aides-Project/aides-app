@@ -146,7 +146,12 @@ extension ComponentAdapterHost {
         if write { request.setValue(operationID.uuidString, forHTTPHeaderField: "Idempotency-Key") }
         try await recheck(actual)
         do {
-            let (data, response) = try await transport(request)
+            let data: Data, response: HTTPURLResponse
+            do { (data, response) = try await transport(request) }
+            catch let error as ComponentAdapterError where github && githubInspection && !write &&
+                (error == .invalid || error == .limit) {
+                throw GitHubReadFailure.failed
+            }
             try await recheck(actual)
             guard response.url == request.url, data.count <= 1 << 20 else { throw ComponentAdapterError.failed }
             if !write && request.httpMethod == "GET" {

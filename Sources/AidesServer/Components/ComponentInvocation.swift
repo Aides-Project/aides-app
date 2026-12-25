@@ -134,6 +134,8 @@ struct ComponentInvocation: Sendable {
                 guard url.hasPrefix((try account.field("origin"))+"/") else { throw invalid }
             }
         } else if op["connection"] != nil { throw invalid }
+        if !child, GitHubInspection.split(op,binding:binding,package:package),
+           !GitHubInspection.available(binding,in:state).contains(name) { throw invalid }
         if child || payload["readOnly"] == .bool(true) {
             guard effects.contains("read"), Set(effects).isSubset(of:["read","outbound"]),
                   execution["adapter"]?.text != "mcp" else { throw invalid }
@@ -220,6 +222,10 @@ struct ComponentInvocation: Sendable {
         let adapter = execution["adapter"]?.text
         var client = ComponentAdapterHost()
         client.transport = delivery.transport
+        let inspection = (child ? record.definition(binding)?["operations"]?.list.first(where: {
+            $0["id"] == payload["operation"]
+        }) : op).map { GitHubInspection.split($0,binding:binding,package:record) } ?? false
+        client.githubInspection = inspection
         #if DEBUG
         client.testRunnerURL = delivery.testRunnerURL
         #endif
@@ -276,13 +282,36 @@ struct ComponentInvocation: Sendable {
             client.script = String(decoding:code,as:UTF8.self)
             client.read = { operation,input in
                 guard execution["reads"]?.strings.contains(operation) == true else { throw ComponentAdapterError.denied }
-                let next = try resolve(await store.snapshot(),name:operation,child:true)
+                let current = await store.snapshot()
+                let patChecks = inspection && operation == "checks" &&
+                    settings["connection"]?.uuid.flatMap { current.components.connections[$0] }?["generation"] == nil
+                if inspection {
+                    // Validate child inputs even when the user omitted this read. An
+                    // unauthorized branch cannot probe or change the reviewed target.
+                    guard let descriptor = record.definition(binding)?["operations"]?.list.first(where: {
+                        $0["id"] == .string(operation)
+                    }), let schema = descriptor["input"], let mapping = descriptor["execution"],
+                          BoundService(mapping,legacy:false).permits(input,from:args)
+                    else { throw ComponentAdapterError.denied }
+                    try ComponentSchema.check(input,schema)
+                    if !GitHubInspection.available(binding,in:current).contains(operation) {
+                        _ = try resolve(current,name:name)
+                        throw patChecks ? GitHubReadFailure.patChecks : GitHubReadFailure.denied
+                    }
+                }
+                let next = try resolve(current,name:operation,child:true)
                 if next["effects"]?.strings.contains("outbound") == true {
                     guard op["effects"]?.strings.contains("outbound") == true,
                           next["execution"]?["adapter"]?.text == "http",
                           let mapping = next["execution"], BoundService(mapping,legacy:legacy).permits(input,from:args) else { throw ComponentAdapterError.denied }
                 }
-                return try await execute(name:operation,args:input,child:true)
+                do {
+                    return try await execute(name:operation,args:input,child:true)
+                } catch GitHubReadFailure.denied where patChecks {
+                    throw GitHubReadFailure.patChecks
+                } catch ComponentAdapterError.failed where inspection {
+                    throw GitHubReadFailure.failed
+                }
             }
         }
         client.storage = { execution, input in
@@ -377,7 +406,8 @@ struct ComponentInvocation: Sendable {
         } else {
             result = try await client.execute(operation:op,input:args)
         }
-        try ComponentSchema.check(result,output,strict:false)
+        do { try ComponentSchema.check(result,output,strict:false) }
+        catch where child && inspection { throw GitHubReadFailure.failed }
         try validatePageOutput(result)
         if adapter == "http", let check = op["verification"] {
             try ComponentDelivery.verify(check, output: result, input: args)
