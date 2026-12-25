@@ -150,7 +150,7 @@ struct BindingDraft: Identifiable {
         value = existing.updating("widgetLayout", nil).updating("presentationTitleZH", nil)
             .updating("enabled", existing["configuredEnabled"] ?? existing["enabled"])
             .updating("configuredEnabled", nil)
-            .updating("appleCloud", nil)
+            .updating("appleCloud", nil).updating("availableOperations",nil)
         appleTarget = existing["apple"]?["device"]?.stringValue.flatMap(UUID.init(uuidString:))
     }
     init(area: UUID, installation: String, kind: String, entry: ComponentJSON) {
@@ -206,6 +206,7 @@ private struct ComponentBindingEditor: View {
             host:workspace.files.board.host,device:workspace.deviceID)) == nil
     }
     @ViewState private var fileChoices = ComponentFileChoices()
+    @ViewState private var gitHubDirectory: GitHubRepositoryDirectory?
     @ViewState private var driveSelection: GoogleDriveSelection?
     @ViewState private var choosingDrive = false
     @ViewState private var verifyingDrive = false
@@ -273,7 +274,16 @@ private struct ComponentBindingEditor: View {
     private var notion: Bool {
         kind == "connector" && NotionConnection.matches(entry: entry.fieldID, choices: ComponentAccountDraft.declarations(connector))
     }
+    private var gitHub: Bool {
+        kind == "connector" && GitHubSignIn.matches(item,entry:entry.fieldID)
+    }
+    private var gitHubApp: Bool { gitHub && selectedAccount?.text("method") == "oauth" }
     private var accounts: [ComponentJSON] {
+        if gitHub {
+            return client.availableAccounts.filter {
+                GitHubRepositoryDirectory.account($0,installation:item.fieldID) && ($0["method"] == nil || item.isOfficial)
+            }
+        }
         if let standard { return client.availableAccounts.filter(standard.accepts) }
         if notion {
             return client.availableAccounts.filter { $0["installation"] == item["id"] && NotionConnection.matches($0) }
@@ -292,6 +302,9 @@ private struct ComponentBindingEditor: View {
         accounts.first { $0.fieldID == draft.value.text("connection") }
     }
     private var permitted: Set<String>? {
+        if gitHubApp, let selectedAccount {
+            return gitHubDirectory?.selection(draft.value,epoch:client.epoch)?.allowed(account:selectedAccount) ?? []
+        }
         if let standard { return selectedAccount == nil ? [] : [standard.operation] }
         if driveAgent { return GoogleDrivePurpose.agentActions(connector,selectedAccount,installation:item.fieldID) }
         if gmailAgent {
@@ -313,6 +326,13 @@ private struct ComponentBindingEditor: View {
     }
     private var invalidAccountSelection: Bool {
         if draft.value["connection"] != nil && selectedAccount == nil { return true }
+        if gitHub {
+            guard selectedAccount != nil else { return true }
+            if gitHubApp {
+                return !GitHubRepositoryDirectory.valid(Set(draft.value.strings("operations")),allowed:permitted ?? [])
+            }
+            return draft.value["githubRepository"] != nil
+        }
         if let standard { return !standard.valid(draft.value,account:selectedAccount) }
         if gmailAgent && draft.value.flag("eligible") && !allowsCloud { return true }
         if storage == .googledrive {
@@ -463,6 +483,15 @@ private struct ComponentBindingEditor: View {
             }
             if !connector.items("connections").isEmpty {
                 link("connection", L10n.text("Account"), accounts)
+                if gitHub, let selectedAccount {
+                    if gitHubApp {
+                        GitHubRepositoryPicker(client:client,revision:revision,account:selectedAccount,
+                                               directory:$gitHubDirectory,draft:$draft)
+                            .id(selectedAccount.fieldID + client.epoch.uuidString)
+                    } else {
+                        GitHubTokenNotice()
+                    }
+                }
                 if driveAgent, let scope = DriveAgentPickerScope(client:client,installation:item.fieldID,revision:revision) {
                     DriveAgentPicker(workspace:workspace,client:client,scope:scope).id(scope.epoch)
                 }
@@ -496,7 +525,7 @@ private struct ComponentBindingEditor: View {
                         Text(L10n.text("Choose at least one available operation for this Notion resource."))
                             .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
                     }
-                } else if storage != .googledrive && standard == nil && invalidAccountSelection && (selectedAccount == nil || storage?.acceptsResources(draft.value.strings("resources")) != false) {
+                } else if !gitHub && storage != .googledrive && standard == nil && invalidAccountSelection && (selectedAccount == nil || storage?.acceptsResources(draft.value.strings("resources")) != false) {
                     Text(L10n.text("Select the matching account and turn off operations outside its permissions."))
                         .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
                 }
@@ -533,7 +562,7 @@ private struct ComponentBindingEditor: View {
                 ComponentSystemPicker(workspace: workspace, draft: $draft)
             } else if RSSBinding.matches(connector) {
                 RSSBindingPicker(draft:$draft)
-            } else if standard == nil && !notion && storage == nil && !offersFilePicker && connector.items("resources").contains(where: { $0.text("type") != "documents" && (appleProfile == nil || $0.fieldID != "apple") }) {
+            } else if (!gitHub || (selectedAccount != nil && !gitHubApp)) && standard == nil && !notion && storage == nil && !offersFilePicker && connector.items("resources").contains(where: { $0.text("type") != "documents" && (appleProfile == nil || $0.fieldID != "apple") }) {
                 TextField("", text: Binding(
                     get: { draft.value.strings("resources").filter { appleProfile == nil || $0 != "apple" }.joined(separator: "\n") },
                     set: { put("resources", .array($0.components(separatedBy: "\n").map(ComponentJSON.string))) }
@@ -574,6 +603,14 @@ private struct ComponentBindingEditor: View {
         }
         Section {
             let allowed = permitted
+            if gitHub {
+                Text(L10n.text("To list pull requests, allow both list and page reads. To inspect details, allow inspection and either checks or comments. Posting requires separate approval."))
+                    .desktopUIFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                if gitHubApp && invalidAccountSelection {
+                    Text(L10n.text("Select an accessible repository and review its allowed operations."))
+                        .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                }
+            }
             if driveAgent {
                 Text(L10n.text("Allow search first. Select this source explicitly for each local task. Cloud models cannot access these files."))
                     .desktopUIFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
@@ -589,7 +626,8 @@ private struct ComponentBindingEditor: View {
             ForEach(connector.items("operations"), id: \.fieldID) { operation in
                 let label = operation["execution"]?["capability"] == .string("apple") ?
                     AppleSourceCopy.permission(operation) : notion ? NotionTarget.permissionLabel(operation) :
-                    gmailAgent ? GmailAgentPermissions.permissionLabel(operation) : operation.permissionLabel
+                    gmailAgent ? GmailAgentPermissions.permissionLabel(operation) :
+                    gitHub ? GitHubRepositoryDirectory.label(operation) : operation.permissionLabel
                 Toggle(label, isOn: includes("operations", operation.fieldID)).toggleStyle(.switch)
                     .disabled((gitAccess && (draft.value.flag("revokeDirectory") ||
                               (!directorySelected && draft.value.text("directoryName").isEmpty))) ||
@@ -639,6 +677,11 @@ private struct ComponentBindingEditor: View {
     }
     private func string(_ key: String, fallback: String = "", optional: Bool = false) -> Binding<String> {
         Binding(get: { draft.value[key]?.stringValue ?? fallback }, set: { value in
+            if key == "connection", gitHub {
+                if value != draft.value.text("connection") { gitHubDirectory = nil }
+                draft.selectGitHubAccount(value)
+                return
+            }
             if key == "connection", let standard {
                 draft.value = standard.selecting(value,in:draft.value)
                 return
