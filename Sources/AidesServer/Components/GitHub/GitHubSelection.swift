@@ -59,22 +59,29 @@ extension OperationGateway {
         try package.requireClient(p)
         try registry.verifyContents(package)
         let target = try GitHubAppRepository.selection(raw,for:account)
-        guard target.permits(raw["operations"]?.strings ?? [],for:account) else { throw ComponentAdapterError.denied }
+        guard target.scopes.isSubset(of:account.scopes), target.permits(raw["operations"]?.strings ?? [],for:account) else { throw ComponentAdapterError.denied }
         let proof = try GitHubSelection(account:account,lease:state.connectionLease(id),generation:generation,repository:target)
+        let revision = state.contextRevision
         let check: @Sendable () async throws -> Void = {
             try Task.checkCancellation()
             let live = await service.store.snapshot()
-            guard try policy.page(device,in:live) == actor, live.contextRevision == state.contextRevision
+            guard try policy.page(device,in:live) == actor, live.contextRevision == revision,
+                  GitHubAppOAuth.appID == appID
             else { throw ComponentAdapterError.conflict }
             try proof.check(in:live)
         }
         let coordinator = OAuthCoordinator.current
         let secret = try await coordinator.credential(account,host:service.host,store:service.store,check:check)
-        let api = GitHubAppAPI(access:secret.access,transport:coordinator.transport,check:check)
+        let vault = HostAccountVault(host:service.host)
+        let api = GitHubAppAPI(access:secret.access,transport:coordinator.transport) {
+            try await check()
+            guard !secret.expired, try vault.read(account).version == secret.version
+            else { throw ComponentAdapterError.conflict }
+        }
         do {
             try await api.verify(target,appID:appID,subject:account.subject,requiring:target.scopes)
         } catch GitHubAppAPI.Failure.permission { throw ComponentAdapterError.denied }
-        try await check()
+        try await api.check()
         return proof
     }
 }

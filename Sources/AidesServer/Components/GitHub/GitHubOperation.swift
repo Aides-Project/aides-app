@@ -83,7 +83,9 @@ enum GitHubOperation: String, Sendable {
         case .checks:
             let sha = try input.field("sha")
             guard Self.validSHA(sha) else { throw denied }
-            return (path + ["commits",sha,"check-runs"], try pages(3,10))
+            // Earlier signed packages have no pagination fields on checks.
+            let single = input["page"] == nil && input["per_page"] == nil
+            return (path + ["commits",sha,"check-runs"], single ? [] : try pages(3,10))
         case .comments, .post:
             let number = try Self.id(input["number"])
             return (path + ["issues",String(number),"comments"], self == .post ? [] : try pages(5,20))
