@@ -44,7 +44,12 @@ private final class SyntheticWeatherSource: AppleWeatherSource {
         return try WeatherFixture.report(place: point, now: now, lifetime: lifetime)
     }
 
-    func adapter() -> AppleWeatherAdapter { AppleWeatherAdapter(source: self) { self.now } }
+    func adapter(quota: WeatherQuota = WeatherQuota(.apple)) -> AppleWeatherAdapter {
+        let start = ContinuousClock.now
+        return AppleWeatherAdapter(source: self, quota: quota, clock: {
+            start + .seconds(self.now.timeIntervalSince(WeatherFixture.now))
+        }) { self.now }
+    }
 }
 
 @MainActor
@@ -80,6 +85,7 @@ struct AppleWeatherAdapterTests {
     @Test func selectionIsExplicitAndRevalidated() async throws {
         let source = SyntheticWeatherSource()
         let adapter = source.adapter()
+        #expect(await adapter.status().access == .unknown)
         #expect(await adapter.status().operations == ["forecast"])
         #expect(source.selections + source.creations + source.reads + source.fetches == 0)
         await #expect(throws: AppleFailure.invalid) { try await adapter.selectSource(choice(actions: ["forecast", "locate"])) }
@@ -171,12 +177,12 @@ struct AppleWeatherAdapterTests {
         source.error = WeatherError.permissionDenied
         let second = try await selected(adapter)
         await #expect(throws: AppleFailure.unauthorized) { try await adapter.execute(request(second)) }
-        #expect(await adapter.status().access == .unavailable)
+        #expect(await adapter.status().access == .denied)
         await #expect(throws: AppleFailure.unavailable) { try await adapter.execute(request(first)) }
         #expect(source.fetches == 2)
         source.now.addTimeInterval(301)
         source.error = nil
-        #expect(await adapter.status().access == .authorized)
+        #expect(await adapter.status().access == .unknown)
         _ = try await adapter.execute(request(first))
         #expect(source.fetches == 3)
     }
@@ -209,6 +215,20 @@ struct AppleWeatherAdapterTests {
         source.now.addTimeInterval(61)
         _ = try await adapter.execute(request(ninth))
         #expect(source.fetches == 9)
+    }
+
+    @Test func reconnectCannotResetTheForecastBudget() async throws {
+        let quota = WeatherQuota(.apple)
+        let source = SyntheticWeatherSource()
+        for _ in 0..<8 {
+            let adapter = source.adapter(quota: quota)
+            _ = try await adapter.execute(request(try await selected(adapter)))
+            adapter.disconnect()
+        }
+        let next = source.adapter(quota: quota)
+        let binding = try await selected(next)
+        await #expect(throws: AppleFailure.busy) { try await next.execute(request(binding)) }
+        #expect(source.fetches == 8)
     }
 
     @Test func inFlightRevocationAndDisconnectCannotDeliver() async throws {

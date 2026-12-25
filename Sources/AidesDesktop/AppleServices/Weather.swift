@@ -48,8 +48,11 @@ private final class SystemWeatherSource: AppleWeatherSource {
 @MainActor
 final class AppleWeatherAdapter: AppleServiceAdapter {
     let profile = "apple.weather"
+    private static let processQuota = WeatherQuota(.apple)
+    private let quota: WeatherQuota
     private let source: any AppleWeatherSource
     private let now: () -> Date
+    private let clock: () -> ContinuousClock.Instant
     private var session = UUID()
     private var active: Task<AppleWeatherForecast, Error>?
     private var blockedUntil = Date.distantPast
@@ -57,9 +60,12 @@ final class AppleWeatherAdapter: AppleServiceAdapter {
     private var reports: [String: AppleWeatherForecast] = [:]
     private var eviction: Task<Void, Never>?
 
-    convenience init() { self.init(source: SystemWeatherSource()) }
+    convenience init() { self.init(source: SystemWeatherSource(), quota: Self.processQuota) }
 
-    init(source: any AppleWeatherSource, now: @escaping () -> Date = { .now }) {
+    init(source: any AppleWeatherSource, quota: WeatherQuota = WeatherQuota(.apple),
+         clock: @escaping () -> ContinuousClock.Instant = { .now }, now: @escaping () -> Date = { .now }) {
+        self.clock = clock
+        self.quota = quota
         self.source = source
         self.now = now
     }
@@ -67,11 +73,16 @@ final class AppleWeatherAdapter: AppleServiceAdapter {
     private var available: Bool { source.eligible && blockedUntil <= now() }
 
     func status() async -> AppleServiceStatus {
-        guard available else {
+        guard source.eligible else {
             clearReports()
             return AppleServiceStatus(profile: profile, access: .unavailable)
         }
-        return AppleServiceStatus(profile: profile, access: .authorized, operations: ["forecast"])
+        guard blockedUntil <= now() else {
+            return AppleServiceStatus(profile: profile, access: .denied, operations: ["forecast"])
+        }
+        // A signed candidate can choose a point. WeatherKit has no permission
+        // probe independent of a request. Never send a point during discovery.
+        return AppleServiceStatus(profile: profile, access: .unknown, operations: ["forecast"])
     }
 
     func disconnect() {
@@ -152,7 +163,7 @@ final class AppleWeatherAdapter: AppleServiceAdapter {
             // No timer-based refresh, retry, service fallback or paid upgrade.
             attempts = attempts.filter { time.timeIntervalSince($0.value) < 60 }
             let grant = SHA256.hash(data: Data(call.resource.utf8))
-            guard active == nil, attempts.count < 8, attempts[grant] == nil else { throw AppleFailure.busy }
+            guard active == nil, attempts[grant] == nil, quota.reserve(at: clock()) else { throw AppleFailure.busy }
             attempts[grant] = time
             let task = Task { try await source.fetch(place, check: check) }
             active = task
