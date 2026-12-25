@@ -3,7 +3,9 @@ import Foundation
 /// Separate, reviewed public registration for work/school and personal
 /// accounts. Never reuse the Outlook registration or accept application tokens.
 enum OneDriveOAuth {
-    static let reviewed: UUID? = nil
+    static var reviewed: UUID? {
+        TrustedOAuth.registration(.onedrive).flatMap { UUID(uuidString:$0.clientID) }
+    }
     static let permissions: Set<String> = [
         "drive.read", "drive.write", "drive.download", "drive.upload", "drive.sync", "drive.agent"
     ]
