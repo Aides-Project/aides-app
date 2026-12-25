@@ -52,6 +52,27 @@ struct DriveMCPWireTests {
         }
     }
 
+    @Test func unrelatedToolDriftBlocksBothDisclosureAndApprovalResume() async throws {
+        try await GmailMCPTests().loopback { peer in
+            // Only the read_file_content descriptor has changed. Even a
+            // metadata-only search must fail before sending its keyword.
+            try peer.scenario("changedTool")
+            await #expect(throws:ComponentAdapterError.conflict) {
+                try await client(peer).callDrive(.search("Agenda",token:nil))
+            }
+            #expect(peer.calls == 0)
+            try peer.scenario("normal")
+            await #expect(throws:ComponentAdapterError.conflict) {
+                try await client(peer) { _ in
+                    try peer.scenario("changedTool")
+                    return "ALLOW_ONCE"
+                }.callDrive(.search("Agenda",token:nil))
+            }
+            #expect(peer.calls == 1)
+            #expect(!peer.hits.contains("tools/call resume"))
+        }
+    }
+
     @Test func refusalReplayAndRevocation() async throws {
         try await GmailMCPTests().loopback { peer in
             let refused = peer.root.appending(path:"refused")
