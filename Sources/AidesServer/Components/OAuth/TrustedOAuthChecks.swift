@@ -100,12 +100,13 @@ extension TrustedOAuth.Registration {
     }
 
     private var validCloudflare: Bool {
-        let local = Set(remoteScopes.keys)
+        let allowed: [String:Set<String>] = [
+            "account.read":["account-settings.read"], "zone.read":["zone.read"], "dns.read":["dns.read"]
+        ]
         return clientID.wholeMatch(of:/[0-9a-f]{32}/) != nil
-            && local.isSuperset(of:["account.read","zone.read"])
-            && local.isSubset(of:["account.read","zone.read","dns.read"])
-            && remoteScopes.allSatisfy { $0.value == [$0.key] }
-            && scopes == local.union(["offline_access"])
+            && remoteScopes["account.read"] != nil && remoteScopes["zone.read"] != nil
+            && remoteScopes.allSatisfy { allowed[$0.key] == $0.value }
+            && scopes == Set(remoteScopes.values.flatMap { $0 }).union(["offline_access"])
     }
 
     private var validVercel: Bool {
