@@ -20,6 +20,7 @@ private final class SyntheticMusic: MusicLibraryService {
     var drop = false
     var revokeAfterRead = false
     var revokeAfterWrite = false
+    var changePlaylistWhenResolvingSong = false
     var title = "Example"
     var tracks = ["i.one", "i.two"]
     var childLimits: [Int] = []
@@ -63,6 +64,7 @@ private final class SyntheticMusic: MusicLibraryService {
             result = ["data": .array(rows)]
             if window.offset + rows.count < tracks.count { result["next"] = .string("ignored") }
         case let .item(key):
+            if changePlaylistWhenResolvingSong && key.kind == .song { tracks.append("i.other") }
             result = ["data": .array([row(key.kind, key.id)])]
         case .catalog:
             return Data(#"{"data":[{"id":"20","type":"songs","attributes":{"url":"https://music.apple.com/us/album/example/10?i=20","name":"Example song"}}]}"#.utf8)
@@ -211,6 +213,29 @@ struct AppleMusicAdapterTests {
         h.service.editable = false
         await #expect(throws: AppleFailure.unauthorized) { try await h.operation("append", input) }
         #expect(h.service.writes == 0)
+    }
+
+    @Test func concurrentChangeWhileResolvingSongBlocksAppend() async throws {
+        let h = MusicHarness()
+        try await h.bind()
+        let input = try await h.appendFields()
+        h.service.changePlaylistWhenResolvingSong = true
+        await #expect(throws: AppleFailure.conflict) { try await h.operation("append", input) }
+        #expect(h.service.writes == 0)
+        #expect(h.service.tracks == ["i.one", "i.two", "i.other"])
+    }
+
+    @Test func noReadOrWriteAfterLibraryOrAccountChange() async throws {
+        let h = MusicHarness()
+        try await h.bind()
+        let input = try await h.appendFields()
+        let requests = h.service.requests
+        h.service.cloud = false
+        await #expect(throws: AppleFailure.unavailable) { try await h.operation("append", input) }
+        h.service.cloud = true
+        h.service.user = "changed"
+        await #expect(throws: AppleFailure.revoked) { try await h.operation("append", input) }
+        #expect(h.service.requests == requests && h.service.writes == 0)
     }
 
     @Test func staleLeaseAndLateRevocationNeverVerifyWrites() async throws {

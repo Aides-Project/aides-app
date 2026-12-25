@@ -26,6 +26,26 @@ struct MusicLibraryAPITests {
         }
     }
 
+    @Test func metadataDropsPlaybackFieldsAndRequiresKnownVisibilityForEditing() throws {
+        let endpoint = MusicEndpoint.browse(.playlist, nil, .init(offset: 0, limit: 2))
+        let raw = Data(#"""
+        {"data":[
+            {"type":"library-playlists","id":"p.hidden","attributes":{"name":"Synthetic","canEdit":true,
+                "previews":[{"url":"https://example.invalid/preview"}],"playParams":{"id":"discard"}}},
+            {"type":"library-playlists","id":"p.visible","attributes":{"name":"Example","isPublic":true}}
+        ]}
+        """#.utf8)
+        let items = try endpoint.metadata(raw).items
+        try #require(items.count == 2)
+        #expect(items.allSatisfy { !$0.editable })
+        #expect(items[1].isPublic)
+        let row = try #require(items[0].row("opaque").objectValue)
+        #expect(Set(row.keys) == Set(["id", "kind", "name", "artist", "album", "editable", "isPublic"]))
+        #expect(row["id"] == .string("opaque"))
+        let encoded = String(decoding: try JSONEncoder().encode(row), as: UTF8.self)
+        #expect(!encoded.contains("example.invalid") && !encoded.contains("discard") && !encoded.contains("p.hidden"))
+    }
+
     @Test func writeOnlyTheSelectedReferenceAndRecognizeAmbiguousReplies() throws {
         let create = MusicEndpoint.create("雪")
         let request = try create.request()
