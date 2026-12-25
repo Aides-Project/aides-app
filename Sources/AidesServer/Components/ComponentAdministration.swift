@@ -304,6 +304,9 @@ extension ServerState {
                       owner["entry"]?.text == entry else { throw Abort(.forbidden) }
                 if b.enabled { try requireActiveConnection(connection) }
                 if b.enabled, let definition {
+                    if entry == "vercel", owner["method"] == .string("oauth") {
+                        try VercelService.validateBinding(raw, account:HostAccount.decode(owner))
+                    }
                     for op in definition["operations"]?.list ?? [] where raw["operations"]?.strings.contains(op["id"]?.text ?? "") == true {
                         try checkConnection(owner,id:connection,operation:op,definition:definition)
                     }

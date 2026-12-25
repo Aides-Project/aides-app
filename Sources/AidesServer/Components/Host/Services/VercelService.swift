@@ -35,6 +35,21 @@ enum VercelService: ServiceAdapter {
         route("refresh", ["deployments.read"], callers: ["automation"])
     ]
 
+    @discardableResult
+    static func validateBinding(_ fields: CJ, account: HostAccount) throws -> VercelSelection {
+        guard account.entry == "vercel", account.method == "oauth", VercelOAuth.validUser(account.subject),
+              let resources = fields["resources"]?.arrayValue, resources.count == 1,
+              let raw = resources[0].stringValue, let selected = VercelSelection(raw),
+              let operations = fields["operations"]?.arrayValue, !operations.isEmpty,
+              selected.domain == nil || account.scopes.contains("domains.read"),
+              operations.allSatisfy({ operation in
+                  guard let id = operation.stringValue, let route = routes.first(where:{ $0.operation == id })
+                  else { return false }
+                  return route.scopes.isSubset(of:account.scopes) && (id != "domains" || selected.domain != nil)
+              }) else { throw ComponentAdapterError.denied }
+        return selected
+    }
+
     static func execute(_ session: ServiceSession) async throws -> CJ {
         guard installed != nil, try session.principal().method == "oauth" else {
             throw ComponentAdapterError.unavailable
@@ -75,6 +90,7 @@ private struct VercelIssue: Error {
 struct VercelAPI: Sendable {
     let session: ServiceSession
     let subject: String
+    let selection: VercelSelection?
     let resource: String
     let id: String
     let input: CJ
@@ -83,20 +99,37 @@ struct VercelAPI: Sendable {
     init(_ session: ServiceSession) throws {
         let account = try session.principal()
         let input = session.request.input
-        guard account.declaration == "vercel",
-              account.subject.wholeMatch(of: /(?:team_)?[A-Za-z0-9]{1,96}/) != nil,
-              let selector = session.request.selector,
+        guard account.declaration == "vercel", let selector = session.request.selector,
               input["resource"].map({ $0 == .string(selector) }) ?? true,
-              input.objectValue?.values.allSatisfy({ $0.stringValue != nil }) == true,
-              selector.hasPrefix(account.subject + "/")
+              input.objectValue?.values.allSatisfy({ $0.stringValue != nil }) == true
         else { throw ComponentAdapterError.denied }
-        let project = String(selector.dropFirst(account.subject.count + 1))
-        guard project.wholeMatch(of: /prj_[A-Za-z0-9]{1,96}/) != nil else { throw ComponentAdapterError.denied }
         self.session = session
         self.input = input
         resource = selector
-        subject = account.subject
-        id = project
+        if account.method == "oauth" {
+            let fields = session.request.settings
+            let target = try VercelService.validateBinding(fields,account:account)
+            guard fields["resources"] == .array([.string(selector)]),
+                  fields["operations"]?.strings.contains(session.route.operation) == true,
+                  session.request.caller == "view" else { throw ComponentAdapterError.denied }
+            selection = target
+            subject = target.team
+            id = target.project
+        } else {
+            #if DEBUG
+            // Historical synthetic fixtures inject an adapter directly and
+            // never register a token with the host.
+            guard account.subject.wholeMatch(of: /(?:team_)?[A-Za-z0-9]{1,96}/) != nil,
+                  selector.hasPrefix(account.subject + "/") else { throw ComponentAdapterError.denied }
+            let project = String(selector.dropFirst(account.subject.count + 1))
+            guard project.wholeMatch(of: /prj_[A-Za-z0-9]{1,96}/) != nil else { throw ComponentAdapterError.denied }
+            selection = nil
+            subject = account.subject
+            id = project
+            #else
+            throw ComponentAdapterError.denied
+            #endif
+        }
     }
 
     func result(_ rows: [CJ], project: String, status: String? = nil, fields: [String: CJ] = [:]) -> CJ {
@@ -114,7 +147,7 @@ struct VercelAPI: Sendable {
     }
 
     func get(_ path: [String], query: [URLQueryItem] = [], array: Bool = false) async throws -> CJ {
-        let team: [URLQueryItem] = subject.hasPrefix("team_") ? [.init(name: "teamId", value: subject)] : []
+        let team: [URLQueryItem] = path != ["v2","teams",subject] && subject.hasPrefix("team_") ? [.init(name: "teamId", value: subject)] : []
         let response: ServiceResponse
         do {
             response = try await session.send(.get, path: path, query: query + team,
@@ -132,12 +165,19 @@ struct VercelAPI: Sendable {
         // duplicate-key and nesting checks apply to event payloads.
         let bytes = array ? Data(#"{"items":"#.utf8) + response.body + Data("}".utf8) : response.body
         guard let body = try? ComponentJSONDocument.decode(bytes, path: "vercel"),
-              !array || (body.objectValue?.count == 1 && body["items"]?.arrayValue != nil)
+              body["error"] == nil, !array || (body.objectValue?.count == 1 && body["items"]?.arrayValue != nil)
         else { throw ComponentAdapterError.invalid }
         return body
     }
 
     func project() async throws -> String {
+        if let selection {
+            let user = try session.principal().subject
+            let team = try await get(["v2","teams",selection.team])
+            guard team["id"] == .string(selection.team), team["membership"]?["confirmed"] == .bool(true),
+                  team["membership"]?["uid"].map({ $0 == .string(user) }) ?? true
+            else { throw ComponentAdapterError.denied }
+        }
         let record = try await get(["v9", "projects", id])
         guard record["id"] == .string(id), record["accountId"] == .string(subject),
               let name = record["name"]?.stringValue,
@@ -162,6 +202,16 @@ struct VercelAPI: Sendable {
     }
 
     func domains(_ project: String) async throws -> CJ {
+        if let selection {
+            guard let domain = selection.domain, input["cursor"] == nil else { throw ComponentAdapterError.denied }
+            let item = try await get(["v9","projects",id,"domains",domain])
+            guard item["projectId"] == .string(id), item["name"] == .string(domain),
+                  case .bool(let verified) = item["verified"] else { throw ComponentAdapterError.denied }
+            return result([.object(["title":.string(domain), "detail":.string(verified ? "Verified" : "Unverified"),
+                                    "id":.string(domain), "name":.string(domain), "verified":.bool(verified)])],
+                          project:project)
+        }
+        #if DEBUG
         let end = try until()
         let body = try await get(["v9", "projects", id, "domains"], query: [
             .init(name: "limit", value: "20"), .init(name: "order", value: "DESC"),
@@ -177,5 +227,8 @@ struct VercelAPI: Sendable {
                             "id": .string(name), "name": .string(name), "verified": .bool(verified)])
         }
         return result(rows, project: project, fields: try pagination(body, count: entries.count, until: end))
+        #else
+        throw ComponentAdapterError.denied
+        #endif
     }
 }
