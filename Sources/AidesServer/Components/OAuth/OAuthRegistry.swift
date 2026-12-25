@@ -6,6 +6,7 @@ extension OAuthProvider {
     /// adapters. A signed standard profile cannot override their identity.
     // Test-scoped registrations must not become process-wide defaults.
     static var installed: [OAuthProvider] { builtins + [
+        try? GitHubAppOAuth.profile(),
         try? GoogleDriveOAuth.profile(GoogleDriveOAuth.reviewed),
         try? GoogleDriveAgentOAuth.profile(GoogleDriveAgentReview.installed)
     ].compactMap { $0 } }
@@ -44,6 +45,11 @@ extension OAuthProvider {
     func requireCurrent(for account: HostAccount, in state: ServerState) throws {
         try account.validateOwner(in:state)
         if GoogleDrivePurpose(rawValue:id) != nil {
+            try account.validateAuthorization(in:state)
+        }
+        if let github {
+            guard try GitHubAppOAuth.Client(GitHubAppOAuth.reviewed).digest == github.digest
+            else { throw ComponentAdapterError.unavailable }
             try account.validateAuthorization(in:state)
         }
         if standard != nil {
