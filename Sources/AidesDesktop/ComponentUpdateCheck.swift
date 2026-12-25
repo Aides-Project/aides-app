@@ -36,17 +36,27 @@ enum ComponentUpdateResult: Equatable {
         } catch { return .failed }
     }
 
-    @MainActor static func cached(_ client: ComponentClient) async throws -> [ComponentJSON] {
+    // A full check may combine today's background results with a previous
+    // manual check. Never display a newer timestamp than the oldest row.
+    static func checkedAt(_ rows: [ComponentJSON]) -> Date? {
+        let dates = rows.compactMap { try? Date($0.text("checkedAt"), strategy: .iso8601) }
+        return dates.count == rows.count ? dates.min() : nil
+    }
+
+    @MainActor static func cached(_ client: ComponentClient, includeManual: Bool = false) async throws -> [ComponentJSON] {
         guard let catalog = client.catalog, catalog.flag("backgroundUpdates"),
               let workspace = catalog["workspaceID"]?.stringValue,
-              client.installations.contains(where: { $0.isOfficial && $0.componentUpdatePolicy != "manual" })
+              client.installations.contains(where: { $0.isOfficial && (includeManual || $0.componentUpdatePolicy != "manual") })
         else { return [] }
         let reply = try await client.request("updates", ["workspaceID": .string(workspace), "cachedOnly": .bool(true)])
         guard reply.text("workspaceID") == workspace, reply["revision"]?.intValue == client.revision else {
             await client.refresh(force: true)
             return []
         }
-        return reply.items("updates")
+        guard let rows = reply["updates"]?.arrayValue,
+              rows.allSatisfy({ !$0.text("installation").isEmpty }),
+              Set(rows.map { $0.text("installation") }).count == rows.count else { throw ServerError.invalidResponse }
+        return rows
     }
 }
 

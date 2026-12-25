@@ -16,24 +16,33 @@ struct ComponentSchedulerTests {
         let request: [String:CJ] = ["fresh":.bool(true), "workspaceID":try #require(catalog["workspaceID"])]
         try await f.perform("policy", ["installation":.string(item.storageKey), "updatePolicy":.string("manual")])
         let prior = await f.remote.requests.count
+        let cached: [String:CJ] = ["cachedOnly":.bool(true), "workspaceID":try #require(catalog["workspaceID"])]
         #expect(try await f.check().isEmpty)
+        #expect(try await f.perform("updates", cached)["updates"]?.list.isEmpty == true)
         #expect(await f.remote.requests.count == prior)
         let current = try await f.perform("updates", request)
         #expect(current["updates"]?.list.first?["status"] == .string("current"))
+        #expect(try await f.perform("updates", cached)["updates"] == current["updates"])
+        let checkedAt = try #require(current["updates"]?.list.first?["checkedAt"]?.text)
+        #expect(ISO8601DateFormatter().date(from:checkedAt) != nil)
         try await f.remote.publish("1.0.1")
         let fresh = try await f.perform("updates", request)
         let notice = try #require(fresh["updates"]?.list.first)
         #expect(notice["status"] == .string("available"))
         #expect(notice["installation"] == .string(item.storageKey) && notice["version"] == .string("1.0.1"))
         #expect(notice["digest"]?.text.count == 64 && notice["name"] == .string(item.manifest.name))
+        #expect(try await f.check().isEmpty)
+        #expect(try await f.perform("updates", cached)["updates"]?.list.first == notice)
         #expect(await f.remote.requests.count == prior + 2)
         await #expect(throws:(any Error).self) {
             try await f.perform("updates", ["workspaceID":.id(UUID()), "fresh":.bool(true)])
         }
         try await f.perform("policy", ["installation":.string(item.storageKey), "updatePolicy":.string("notify")])
-        #expect(try await f.check().first?["status"] == .string("available"))
+        #expect(try await f.perform("updates", cached)["updates"]?.list.isEmpty == true)
+        let notified = try #require(try await f.check().first)
+        #expect(notified["status"] == .string("available") && notified["digest"] == notice["digest"])
         let count = await f.remote.requests.count
-        #expect(try await f.perform("updates", ["cachedOnly":.bool(true)])["updates"]?.list.first == notice)
+        #expect(try await f.perform("updates", cached)["updates"]?.list.first == notified)
         #expect(await f.remote.requests.count == count)
         let final = try #require(await f.service.store.snapshot().installed?[item.storageKey])
         #expect(final.updatePolicy == "notify" && final.generation == item.generation)

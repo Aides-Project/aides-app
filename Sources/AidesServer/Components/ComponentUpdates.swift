@@ -46,6 +46,9 @@ actor ComponentUpdateCoordinator {
 
     private var flight: Task<Batch, Error>?
     private var latest: Batch?
+    // Manual policy must not surface a background comparison. Keep the most
+    // recent explicit results separate when an online or periodic scan runs.
+    private var lastManual: Batch?
     private var retry: ContinuousClock.Instant?
     private var failures = 0
 
@@ -86,6 +89,15 @@ actor ComponentUpdateCoordinator {
         let scope = try gateway.policy.componentMaintenance(in: state)
         let items = (state.installed ?? [:]).values.filter { $0.github?.official == true }
             .sorted { $0.storageKey < $1.storageKey }
+        if trigger == .cached {
+            // No network, replacement or waiting on an in-flight scan. Empty
+            // means unknown, so keep positive "current" answers as well.
+            return items.compactMap { item in
+                let batch = item.effectiveUpdatePolicy == "manual" ? lastManual : latest
+                guard let batch, batch.expires.map({ $0 > Date() }) ?? true else { return nil }
+                return batch.rows[Key(item)]
+            }
+        }
         if items.contains(where: { OAuthDelivery.referenced(by: $0.manifest, definitions: $0.definitions) }) {
             await checkOAuth(trigger, service: service, scope: scope, distribution: distribution, now: now)
             try Task.checkCancellation()
@@ -94,10 +106,7 @@ actor ComponentUpdateCoordinator {
         guard !requested.isEmpty else { return [] }
         let current = latest?.expires.map { $0 > Date() } ?? true
         let batch: Batch
-        if trigger == .cached {
-            guard current, let latest else { return [] }
-            batch = latest
-        } else if let flight {
+        if let flight {
             batch = try await flight.value
         } else if trigger == .periodic, current, let retry, retry > now, let latest,
                   requested.allSatisfy({ latest.rows[Key($0)] != nil }) {
@@ -107,6 +116,7 @@ actor ComponentUpdateCoordinator {
             // no cost. They never trigger a background fetch or a replacement.
             let task = Task {
                 let catalog = try? await gateway.currentCatalog(service, scope: scope, distribution: distribution)
+                let checkedAt = Date().ISO8601Format()
                 var rows = [Key:CJ]()
                 for item in items {
                     try Task.checkCancellation()
@@ -134,6 +144,7 @@ actor ComponentUpdateCoordinator {
                         } else { status = "withdrawn" }
                     }
                     fields["status"] = .string(status)
+                    fields["checkedAt"] = .string(checkedAt)
                     rows[Key(target)] = .object(fields)
                 }
                 try Task.checkCancellation()
@@ -151,6 +162,9 @@ actor ComponentUpdateCoordinator {
         try Task.checkCancellation()
         let snapshot = await service.store.snapshot()
         guard try gateway.policy.componentMaintenance(in: snapshot) == scope else { throw OperationGateway.Denied() }
+        if trigger == .explicit {
+            lastManual = Batch(rows: batch.rows.filter { $0.key.mode == "manual" }, expires: batch.expires)
+        }
         return requested.compactMap { item in
             guard let current = snapshot.installed?[item.storageKey], current.github?.official == true else { return nil }
             guard let row = batch.rows[Key(current)] else {
@@ -170,11 +184,13 @@ extension OperationGateway {
 
     func checkUpdates(device: UUID, service: AidesService, distribution: ComponentDistribution = .init(),
                       fresh: Bool = false, cachedOnly: Bool = false) async throws -> CJ {
-        let principal = try policy.page(device, in: await service.store.snapshot())
+        let initial = await service.store.snapshot()
+        let principal = try policy.page(device, in: initial)
         let updates = try await service.componentUpdates.scan(fresh ? .explicit : cachedOnly ? .cached : .periodic,
             service: service, gateway: self, distribution: distribution)
         let latest = await service.store.snapshot()
-        guard try policy.page(device, in: latest) == principal else { throw Denied() }
+        guard try policy.page(device, in: latest) == principal,
+              !cachedOnly || initial.contextRevision == latest.contextRevision else { throw Denied() }
         return .object(["backgroundUpdates":.bool(true), "updates": .array(updates), "revision": .int(latest.contextRevision ?? 0),
                         "oauthStatus": .string(latest.oauthProfileStatus), "oauthRefresh": .string(latest.oauthRefreshStatus),
                         "workspaceID": .id(principal.workspace)])

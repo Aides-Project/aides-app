@@ -161,6 +161,29 @@ import Testing
         #expect(old.isEmpty && f.requests.isEmpty)
     }
 
+    @Test func centerCanReadManualChecksWithoutTriggeringAnotherScan() async throws {
+        let f = UpdateFixture(), client = f.client()
+        f.installation = f.installation.updating("updatePolicy", .string("manual"))
+        f.rows = []
+        await client.refresh(force:true)
+        f.requests = []
+        #expect(try await ComponentUpdateResult.cached(client, includeManual:true).isEmpty)
+        #expect(ComponentUpdateResult.checkedAt([]) == nil)
+        let first = Date(timeIntervalSince1970:1_700_000_000)
+        f.rows = [first.addingTimeInterval(60), first].map { date in
+            .object(["installation":.string(UUID().uuidString), "checkedAt":.string(date.ISO8601Format()),
+                     "status":.string("current")])
+        }
+        let cached = try await ComponentUpdateResult.cached(client, includeManual:true)
+        #expect(cached == f.rows)
+        #expect(ComponentUpdateResult.checkedAt(cached) == first)
+        #expect(ComponentUpdateResult.checkedAt(cached + [.object([:])]) == nil)
+        f.rows = [cached[0], cached[0]]
+        await #expect(throws:ServerError.self) { try await ComponentUpdateResult.cached(client, includeManual:true) }
+        #expect(f.requests.count == 3)
+        #expect(f.requests.allSatisfy { $0["fresh"] == nil && $0["cachedOnly"] == .bool(true) })
+    }
+
 #if DEBUG
     @Test func localizedResultsAndNativeWindow() async throws {
         let f = UpdateFixture()
