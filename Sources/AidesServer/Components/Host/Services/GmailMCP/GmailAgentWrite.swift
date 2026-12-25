@@ -35,11 +35,11 @@ extension GmailMCPMail {
 
 extension GmailAgentReader {
     private func sender() async throws -> String {
-        try await session.check()
+        try await client.check()
         let account = try session.principal()
         let access = try await session.request.accountSecret(account,requiring:session.route.scopes)
-        let info = try await GmailAgentOAuth.identity(access,transport:session.transport,beforeWrite:session.check)
-        try await session.check()
+        let info = try await GmailAgentOAuth.identity(access,transport:session.transport,beforeWrite:client.check)
+        try await client.check()
         guard info["sub"] == .string(account.subject) else { throw ComponentAdapterError.denied }
         return try GmailAgentOAuth.address(info)
     }

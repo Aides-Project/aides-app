@@ -46,6 +46,10 @@ enum GmailMCPCommand: Sendable {
     }
 
     func authorize(operation: String, action: String, scopes: Set<String>) throws {
+        guard GmailAgentReview.tools.contains(name),
+              let route = GmailAgentService.operations.first(where:{ $0.operation == operation }),
+              route.action == action, route.scopes.isSubset(of:scopes)
+        else { throw ComponentAdapterError.denied }
         let allowed: Bool
         switch self {
         case .search, .labels:

@@ -172,7 +172,13 @@ struct GmailAgentReader: Sendable {
             }
         }
         guard original["labelIds"]?.strings.contains(label) != present else { throw ComponentAdapterError.conflict }
-        let result = try await client.call(command)
+        // A Google approval may remain open for minutes. Re-read the
+        // approved version before both submission and any continuation.
+        let result = try await client.call(command) {
+            let current = try await client.call(.message(id:id,body:false))
+            guard try version.matches(current,digest:stamp(current)),
+                  current["historyId"] == original["historyId"] else { throw ComponentAdapterError.conflict }
+        }
         let updated = try await client.call(.message(id:id,body:false))
         guard updated["threadId"] == original["threadId"], updated["date"] == original["date"],
               updated["sender"] == original["sender"], updated["subject"] == original["subject"],
