@@ -71,3 +71,30 @@ test('duplicate and incomplete facts, unsafe text, untranslated rows and ambiguo
   symlinkSync('../notes.json',join(root,'upcoming','2.0.1.json'))
   assert.throws(()=>catalog(root),/bounded/)
 })
+
+test('the independent notification only wakes the website after delivery and tolerates a missing or failed dispatch',async()=>{
+  const {readFileSync}=await import('node:fs')
+  const {spawnSync}=await import('node:child_process')
+  const workflow=readFileSync(new URL('../../../.github/workflows/release.yml',import.meta.url),'utf8')
+  const job=workflow.split('\n  notify-website:\n')[1].split(/\n  \S/)[0]
+  assert.match(job,/needs: deliver\n    if: needs\.deliver\.result == 'success' && github\.repository_id == '1467282281'/)
+  assert.match(job,/permissions: \{\}/)
+  assert.match(job,/continue-on-error: true/)
+  assert.deepEqual(job.match(/secrets\.\w+/g),['secrets.WEBSITE_DISPATCH_TOKEN'])
+  assert.doesNotMatch(job,/uses:|AIDES_RELEASE_CHANNEL|client_payload/)
+  const script=job.split('        run: |\n')[1]
+  for (const [token,status] of [['',0],['fixture',0],['fixture',1]]) {
+    const result=spawnSync('/bin/bash',['-e','-c',
+      'gh() { echo "called $*"; return "$STUB_STATUS"; }\n'+script],{
+      env:{PATH:'/nonexistent',GH_TOKEN:token,STUB_STATUS:String(status)},encoding:'utf8'
+    })
+    assert.equal(result.status,0,result.stderr)
+    const output=result.stdout.trim().split('\n')
+    if (token) {
+      assert.equal(output[0],'called api repos/Aides-Project/website/dispatches -X POST -f event_type=macos-published')
+      assert.equal(output.length,status ? 2 : 1)
+      if (status) assert.match(output[1],/::warning::/)
+    } else assert.match(result.stdout,/^::notice::[^\n]+\n$/)
+    assert.doesNotMatch(result.stdout,/fixture/)
+  }
+})
