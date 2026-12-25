@@ -105,6 +105,18 @@ package struct ComponentMessages: Sendable {
 
     /// Only fixed host enums are translated. Provider data and resource
     /// identities must never be interpreted as translation keys.
+    package static let githubLabels = [
+        "kind": ["Check", "Comment", "Checks", "Comments"],
+        "status": ["empty", "forkEmpty", "partial", "denied", "patChecks", "expired",
+                   "missing", "limit", "unavailable", "failed", "listPartial"]
+    ]
+
+    package static func githubInspection(_ page: ComponentJSON) -> Bool {
+        page["actions"]?.arrayValue?.contains {
+            $0["operation"] == .string("inspect") && $0["input"]?["headSource"] == .string("$row.headSource")
+        } == true
+    }
+
     package static func driveLabels(_ profile: String) -> [String:[String]] {
         if profile == "webdav" {
             return ["status":["ok","empty","partial","restricted","rateLimited","unavailable","verified",
@@ -130,6 +142,14 @@ package struct ComponentMessages: Sendable {
         var labels = ["component.name", "component.description"]
         labels += ["previous_week","next_week","today","start_date","new_event","move_event","event_title",
                    "all_day_date","cancel","create_event","filter","no_results","no_visible_entries","copy","bool.true","bool.false"].map { "ui." + $0 }
+        if modern.contains(where: Self.githubInspection) {
+            for (group, fields) in Self.githubLabels {
+                for field in fields {
+                    let key = "ui." + group + "." + field
+                    guard signatures[key]?.isEmpty == true else { throw Self.invalid(key) }
+                }
+            }
+        }
         // Consent, opening Maps and approval wording always belong to the host.
         if modern.contains(where: MapControl.declared) {
             labels += ["search","geocode","query","from","to","walking","driving","route",
