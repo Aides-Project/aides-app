@@ -60,6 +60,7 @@ struct ComponentRenderer: View {
     var webDAVOperations: Set<String> = []
     var stagedMailRow: ComponentJSON?
     var locationContext: PageLocationContext?
+    var openMeteo: OpenMeteoAttribution?
     private struct Replacement {
         let action: String?
         let row, fields: ComponentJSON
@@ -100,7 +101,7 @@ struct ComponentRenderer: View {
                 }
                 controls(editing.items("children"),row:.null,inForm:true)
             } else {
-                controls(page.controls,row:.null)
+                controls(openMeteo?.controls ?? page.controls,row:.null)
             }
             if page.rendersResult, result != nil || fileReceipt != nil, let resultAction,
                page.resultNode(for:resultAction) == nil {

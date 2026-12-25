@@ -536,7 +536,9 @@ struct ComponentPanel: View {
                     CalendarReminderHandoff(workspace: workspace, client: client, binding: binding, selection: selection)
                         .disabled(!online || busy || waiting != nil || uncertain)
                 }
-                ComponentRenderer(page: page, data: displayData, state: Binding(get:{form.fields},set:{ updated in updateFields(updated) }),
+                let shown = displayData
+                let credit = OpenMeteoAttribution(client: client, binding: binding, page: page, data: shown)
+                ComponentRenderer(page: page, data: shown, state: Binding(get:{form.fields},set:{ updated in updateFields(updated) }),
                                   result: form.actionID == "thread" ? inbox?.labeled(form.result) ?? form.result : form.result,
                                   resultAction: form.actionID, fileReceipt:fileReceipt, perform: perform, navigate: open, binding: binding,
                                   connector: client.bindings.first { $0.fieldID == binding.text("connector") },
@@ -554,8 +556,9 @@ struct ComponentPanel: View {
                                   driveActions:driveActions, storage:storage, driveLabels:client.driveWidgetLabels(binding),
                                   webDAVOperations:client.webDAVOperations(binding),
                                   stagedMailRow:ComponentMailProfile(rawValue:binding.text("entry"))?.sending == true
-                                    ? form.stagedMailRow(page) : nil, locationContext:locationContext)
+                                    ? form.stagedMailRow(page) : nil, locationContext:locationContext, openMeteo:credit)
                     .disabled(busy || waiting != nil || uncertain)
+                if let credit { credit }
                 if let output = form.result, !page.rendersResult {
                     ComponentResult(output: output)
                 }

@@ -47,7 +47,7 @@ struct OpenMeteoTerms: View {
                 .foregroundStyle(.secondary)
             HStack {
                 Link(L10n.text("Open-Meteo terms"), destination: URL(string: "https://open-meteo.com/en/terms")!)
-                Link("CC BY 4.0", destination: URL(string: "https://creativecommons.org/licenses/by/4.0/")!)
+                Link("CC BY 4.0", destination: OpenMeteoAttribution.license)
             }
         }
         .desktopUIFont(.callout)
