@@ -85,6 +85,39 @@ struct ComponentSchedulerTests {
         #expect(await f.service.store.snapshot().installed?[item.storageKey]?.manifest.version == "1.0.1")
     }
 
+    @Test func aBackgroundScanCannotPopulateOrOverwriteManualHistory() async throws {
+        let f = try await Fixture()
+        defer { f.dispose() }
+        let writing = try await f.install("Aides-Project/comp-writing")
+        try await f.perform("policy", ["installation":.string(writing.storageKey), "updatePolicy":.string("manual")])
+        let bytes = try Data(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().appending(path:"Fixtures/ComponentContract/observations.zip"))
+        let other = try await f.seedLegacy(bytes)
+        try await f.service.store.update { state in
+            state.installed?[other.storageKey]?.github = ComponentOrigin(repository:"Aides-Project/comp-observations",
+                ownerID:OfficialCatalog.ownerID, repositoryID:456, version:other.manifest.version,
+                digest:LocalImport.digest(bytes))
+        }
+        func manualResult() async throws -> CJ? {
+            try await f.perform("updates", ["cachedOnly":.bool(true)])["updates"]?.list.first {
+                $0["installation"] == .string(writing.storageKey)
+            }
+        }
+        _ = try await f.check()
+        #expect(try await manualResult() == nil)
+        _ = try await f.perform("updates", ["fresh":.bool(true)])
+        let explicit = try #require(try await manualResult())
+        #expect(explicit["status"] == .string("current"))
+        try await f.remote.publish("1.0.1")
+        _ = try await f.service.componentUpdates.scan(.online, service:f.service, gateway:f.gateway,
+                                                     distribution:f.distribution)
+        #expect(try await manualResult() == explicit)
+        _ = try await f.perform("updates", ["fresh":.bool(true)])
+        #expect(try await manualResult()?["status"] == .string("available"))
+        let package = try #require(await f.service.store.snapshot().installed?[writing.storageKey])
+        #expect(package.generation == writing.generation && package.updatePolicy == "manual")
+    }
+
     @Test func checksCoalesceAndPolicyIsVerifiedAgainAtCommit() async throws {
         let f = try await Fixture()
         defer { f.dispose() }
