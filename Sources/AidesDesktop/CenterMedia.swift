@@ -212,6 +212,7 @@ private final class CenterRequests {
 
     private var requests = [String: Request]()
     private var queue = [String]()
+    private var active = Set<ObjectIdentifier>()
 
     func get(_ key: String, client: ComponentClient, payload: ComponentClient.Payload) async -> ComponentJSON? {
         guard !Task.isCancelled else { return nil }
@@ -243,15 +244,22 @@ private final class CenterRequests {
     }
 
     private func start() {
-        while !queue.isEmpty, requests.count - queue.count < 4 {
+        while !queue.isEmpty, active.count < 4 {
             let key = queue.removeFirst()
             guard let request = requests[key] else { continue }
+            // Cancellation can arrive before the transport finishes. A disappearing
+            // row releases its consumer immediately, but keeps its slot until then.
+            let slot = ObjectIdentifier(request)
+            active.insert(slot)
             request.task = Task {
+                defer {
+                    active.remove(slot)
+                    start()
+                }
                 let result = try? await request.client.request("center", request.payload)
                 guard requests[key] === request else { return }
                 requests[key] = nil
                 for consumer in request.consumers.values { consumer.resume(returning: result) }
-                start()
             }
         }
     }
@@ -263,5 +271,6 @@ private final class CenterRequests {
         }
         requests.removeAll()
         queue.removeAll()
+        active.removeAll()
     }
 }

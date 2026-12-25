@@ -23,6 +23,8 @@ import Testing
     var cancellations = 0
     var active = 0
     var peak = 0
+    var hold = false
+    var held = [CheckedContinuation<Void, Never>]()
 
     var signed: ComponentJSON {
         identity.updating("repository", .string("Aides-Project/comp-calendar"))
@@ -76,6 +78,7 @@ import Testing
         active += 1
         peak = max(peak, active)
         defer { active -= 1 }
+        if hold { await withCheckedContinuation { held.append($0) } }
         if delay > .zero {
             do { try await Task.sleep(for: delay) }
             catch { cancellations += 1; throw error }
@@ -202,6 +205,22 @@ import Testing
         for task in consumers { _ = await task.value }
         #expect(f.peak == 4)
         #expect(f.requests.count == 10)
+
+        // A paired transport may take time to tear down after cancellation.
+        // Queueing the next visible rows must not create unbounded requests.
+        f.hold = true
+        f.delay = .zero
+        let pending = entries.prefix(4).map { entry in Task { await f.media.detail(for: entry) } }
+        try await f.waitFor { f.held.count == 4 }
+        for task in pending { task.cancel() }
+        for task in pending { _ = await task.value }
+        let newRow = Task { await f.media.detail(for: entries[4]) }
+        try await Task.sleep(for: .milliseconds(10))
+        #expect(f.peak == 4)
+        f.hold = false
+        for continuation in f.held { continuation.resume() }
+        _ = await newRow.value
+        #expect(f.requests.count == 15)
     }
 
     @Test func disappearingConsumersCancelInFlightRequestsAndResetClearsState() async throws {
