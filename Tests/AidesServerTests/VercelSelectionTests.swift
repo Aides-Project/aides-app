@@ -10,6 +10,7 @@ private extension VercelOAuthTests.Client {
             try state.saveBinding(.object([
                 "area":.id(fixture.area.id),"installation":.id(installation),"kind":.string("connector"),
                 "entry":.string("vercel"),"connection":.id(account.id),"resources":.array(resources.map(CJ.string)),
+                "eligible":.bool(true),"manual":.bool(false),
                 "operations":.array(operations.map(CJ.string))]),registry:fixture.registry)
             let source = try #require(state.bindings?.last)
             try state.saveBinding(.object([
@@ -57,6 +58,36 @@ struct VercelSelectionTests {
             await #expect(throws:(any Error).self) { try await page.call("domains",delivery:client.delivery) }
             #expect(try client.fixture.calls() == before)
             #expect(try await page.call("project",delivery:client.delivery)["project"] == .string("sample"))
+        }
+    }
+
+    @Test func onlyInteractiveBindingsSurviveAndReceiptChangesBlockUse() async throws {
+        try await VercelOAuthTests().run { client in
+            let account = try await client.connect()
+            let f = client.fixture
+            let before = try f.calls()
+            await #expect(throws:ComponentAdapterError.denied) {
+                try await client.bind(account,resources:[project],operations:["project","project"])
+            }
+            // A domain-qualified target can still be used for project reads.
+            let page = try await client.bind(account,resources:[domain],operations:["project"])
+            let saved = await f.service.store.snapshot()
+            let source = try #require(saved.bindings?.first { $0.kind == .connector })
+            #expect(source.manual && !source.eligible)
+            #expect(page.page.manual && !page.page.eligible)
+            await #expect(throws:ComponentAdapterError.denied) {
+                try await f.service.store.update { state in
+                    try state.saveBinding(.object(["installation":.id(client.installation),"area":.id(f.area.id),
+                        "kind":.string("widget"),"entry":.string("recent"),"connector":.id(source.id)]),registry:f.registry)
+                }
+            }
+            try await f.service.store.update { state in
+                state.installed?[client.installation.uuidString]?.github = nil
+            }
+            #expect(try await client.discover()["availability"] == .string("untrustedComponent"))
+            await #expect(throws:ComponentAdapterError.denied) { try await client.credential(account) }
+            await #expect(throws:(any Error).self) { try await page.call("project",delivery:client.delivery) }
+            #expect(try f.calls() == before)
         }
     }
 

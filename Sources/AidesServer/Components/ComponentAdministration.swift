@@ -286,6 +286,15 @@ extension ServerState {
         b.enabled = raw["enabled"]?.boolValue ?? true
         b.manual = raw["manual"]?.boolValue ?? false
         b.eligible = raw["eligible"]?.boolValue ?? false
+        // Enforce the interactive-only registration on writes from every
+        // client. Older skill and widget bindings may still be disabled.
+        if b.enabled, package.manifest.id == "vercel" {
+            guard VercelOAuth.trusted(package,installation:installation), VercelService.installed != nil,
+                  (kind == .connector && entry == "vercel" && raw["connection"]?.uuid != nil) ||
+                  (kind == .view && raw["connector"]?.uuid != nil) else { throw ComponentAdapterError.denied }
+            b.manual = true
+            b.eligible = false
+        }
         let projects = raw["projects"]?.list ?? []
         b.projects = projects.compactMap(\.uuid)
         guard b.projects.count == projects.count else { throw Abort(.badRequest) }

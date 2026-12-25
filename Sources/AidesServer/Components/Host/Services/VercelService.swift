@@ -41,6 +41,7 @@ enum VercelService: ServiceAdapter {
               let resources = fields["resources"]?.arrayValue, resources.count == 1,
               let raw = resources[0].stringValue, let selected = VercelSelection(raw),
               let operations = fields["operations"]?.arrayValue, !operations.isEmpty,
+              Set(operations.compactMap(\.stringValue)).count == operations.count,
               selected.domain == nil || account.scopes.contains("domains.read"),
               operations.allSatisfy({ operation in
                   guard let id = operation.stringValue, let route = routes.first(where:{ $0.operation == id })
