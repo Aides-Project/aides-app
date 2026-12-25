@@ -152,7 +152,10 @@ def web(peer, lines, mode):
             assert fields["Host"] == "api.notion.com" and path == "/v1/users/me"
             assert fields["Notion-Version"] == "2025-09-03"
             workspace = "wrong" if mode.endswith("-wrong") else "a9c80606-d8fa-4ca4-b1ca-c1e75baf4afe"
-            body = {"object": "user", "type": "bot", "bot": {"workspace_id": workspace}}
+            owner = {"type": "workspace", "workspace": True}
+            if mode == "notion-personal":
+                owner = {"type": "user", "user": {}}
+            body = {"object": "user", "type": "bot", "bot": {"workspace_id": workspace, "owner": owner}}
         elif mode.startswith("cloudflare-account"):
             assert fields["Host"] == "api.cloudflare.com" and path == "/client/v4/accounts/" + "a" * 32
             body = {"success": True, "result": {"id": ("b" if mode.endswith("-mismatch") else "a") * 32}}
