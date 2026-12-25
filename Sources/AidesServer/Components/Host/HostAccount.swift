@@ -210,6 +210,10 @@ struct HostAccountSecret: Codable, Sendable {
 
     let oauth: OAuthRegistration?
 
+    var refreshExpired: Bool {
+        oauth?.refreshExpiresAt.map { Double($0) <= Date.now.timeIntervalSince1970 } ?? false
+    }
+
     init(access: String, refresh: String? = nil, expiresAt: Int? = nil, oauth: OAuthRegistration? = nil) throws {
         try HostAccount.validate(access,limit:32768)
         if let refresh { try HostAccount.validate(refresh,limit:32768) }

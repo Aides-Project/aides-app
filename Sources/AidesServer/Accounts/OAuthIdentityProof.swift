@@ -62,7 +62,7 @@ extension OAuthProvider {
             return .init(provider:host, domain:"standard-\(standard.semanticDigest)-\(epoch)")
         }
         if let github {
-            return .init(provider:"GitHub",domain:"github-app-" + github.digest)
+            return .init(provider:"GitHub",domain:"github-app-" + github.identityDomain)
         }
         guard id == declaration else { return nil }
         switch id {

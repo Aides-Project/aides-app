@@ -4,7 +4,7 @@ import Foundation
 enum AccountHost {
     static func status(_ secret: HostAccountSecret?) -> String {
         guard let secret else { return "unavailable" }
-        return secret.refreshPending == true || (secret.expired && secret.refresh == nil) ? "expired" : "connected"
+        return secret.refreshExpired || secret.refreshPending == true || (secret.expired && secret.refresh == nil) ? "expired" : "connected"
     }
 
     static func execute(_ request: HostRequest) async throws -> CJ {

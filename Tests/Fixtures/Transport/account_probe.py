@@ -7,6 +7,7 @@ import socket
 import ssl
 import subprocess
 import time
+from urllib.parse import parse_qs
 
 
 def openssl(*args):
@@ -24,7 +25,7 @@ keyUsage = critical, keyCertSign, cRLSign
 basicConstraints = critical, CA:FALSE
 keyUsage = critical, digitalSignature, keyEncipherment
 extendedKeyUsage = serverAuth
-subjectAltName = DNS:origin.test,DNS:imap.mail.me.com,DNS:smtp.mail.me.com,DNS:api.notion.com,DNS:api.cloudflare.com,DNS:api.github.com
+subjectAltName = DNS:origin.test,DNS:imap.mail.me.com,DNS:smtp.mail.me.com,DNS:api.notion.com,DNS:api.cloudflare.com,DNS:api.github.com,DNS:github.com
 """)
 openssl("req", "-new", "-newkey", "rsa:2048", "-nodes", "-x509", "-days", "2",
         "-config", "config", "-extensions", "root", "-subj", "/CN=Fixture CA",
@@ -87,9 +88,54 @@ def mail(peer, lines, mode):
     event("login-only")
 
 
+def github_app(peer, mode, method, path, fields, lines):
+    assert fields["User-Agent"] == "Aides"
+    if path == "/user":
+        assert method == "GET" and fields["Host"] == "api.github.com"
+        assert fields["Accept"] == "application/vnd.github+json" and fields["X-GitHub-Api-Version"]
+        assert fields["Authorization"] in ("Bearer ghu_test_first", "Bearer ghu_test_second")
+        event("actor")
+        if mode == "app-user-gate":
+            gate()
+        body = {"id": 101 if mode == "app-wrong" else 100, "login": "fixture"}
+    else:
+        assert method == "POST" and fields["Host"] == "github.com"
+        args = parse_qs(lines.read(int(fields["Content-Length"])).decode(), strict_parsing=True)
+        assert args.pop("client_id") == ["Iv1.exampleclient0001"]
+        if path == "/login/device/code":
+            assert args == {"scope": ["offline_access"]}
+            event("start")
+            body = {"user_code": "TEST-ONLY", "device_code": "a" * 40,
+                    "expires_in": 30, "interval": 1, "verification_uri": "https://github.com/login/device"}
+        else:
+            assert path == "/login/oauth/access_token"
+            if "refresh_token" in args:
+                assert args == {"grant_type": ["refresh_token"], "refresh_token": ["ghr_test_first"]}
+                generation = "second"
+                event("rotate")
+                if mode == "app-refresh-gate":
+                    gate()
+            else:
+                assert args == {"grant_type": ["urn:ietf:params:oauth:grant-type:device_code"], "device_code": ["a" * 40]}
+                generation = "first"
+                event("redeem")
+            body = {"token_type": "bearer", "scope": "", "access_token": "ghu_test_" + generation,
+                    "refresh_token": "ghr_test_" + generation, "refresh_token_expires_in": 36000,
+                    "expires_in": 45 if generation == "first" else 28800}
+            if mode == "app-redeny":
+                body = {"error": "bad_refresh_token"}
+            if mode == "app-repeat":
+                body["access_token"] = "ghu_test_first"
+    data = json.dumps(body).encode()
+    peer.sendall((f"HTTP/1.1 200 OK\r\nContent-Length: {len(data)}\r\n"
+                  "Content-Type: application/json\r\nConnection: close\r\n\r\n").encode() + data)
+
+
 def web(peer, lines, mode):
     method, path, version = lines.readline().decode().split()
     fields = http.client.parse_headers(lines)
+    if mode.startswith("app-"):
+        return github_app(peer, mode, method, path, fields, lines)
     if mode == "webdav":
         assert method == "PROPFIND" and path == "/root/" and fields["Host"] == "origin.test"
         assert fields["Depth"] == "0"
