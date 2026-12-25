@@ -220,6 +220,7 @@ actor OAuthCoordinator {
                 if !GmailOAuth.trusted(package,installation:id) {
                     availability = "untrustedComponent"
                 } else if identitiesFor?.origins == [.string(origin)],
+                          entry != "gmailagent" || GmailAgentReview.available(),
                           let provider = profile(origin:origin,declaration:entry), provider.id == entry {
                     available.append(provider)
                     availability = "available"
