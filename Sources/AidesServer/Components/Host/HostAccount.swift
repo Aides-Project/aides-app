@@ -135,6 +135,9 @@ struct HostAccount: Codable, Equatable, Sendable {
             try GitHubAppOAuth.validate(self,package:package)
         }
         try GmailOAuth.validateInstallation(self,package:package)
+        if declaration == "cloudflare" || origin == CloudflareService.origin {
+            try CloudflareOAuth.validateAccount(self, in:state)
+        }
         if let purpose = GoogleDrivePurpose(rawValue:entry) {
             guard GoogleDriveContract.trusted(package,installation:installation),
                   method == "oauth", endpoint == nil, !privateNetwork, declaration == entry,
