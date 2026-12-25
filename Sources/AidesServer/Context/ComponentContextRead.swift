@@ -113,7 +113,7 @@ struct ComponentContextRead: Sendable {
                         $0["id"] == proposal && $0["execution"]?["adapter"] != .string("javascript") && eligible($0, child: false)
                     }) else { return false }
                 }
-                return (exec["reads"]?.strings ?? []).allSatisfy { name in
+                return GitHubInspection.dependencies(op,binding:binding,package:package) { name in
                     allowed.contains { candidate in
                         candidate["id"] == .string(name) && eligible(candidate, child: true) &&
                             (candidate["effects"]?.strings.contains("outbound") != true || effects.contains("outbound"))
