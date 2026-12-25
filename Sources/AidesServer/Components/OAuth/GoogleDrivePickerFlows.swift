@@ -120,11 +120,12 @@ actor GoogleDrivePickerFlows {
                 if cancel { return .object([:]) }
                 throw ComponentAdapterError.denied
             }
-            guard ticket.store === service.store, ticket.device == device, ticket.account.workspace == scope.workspace
+            guard ticket.store === service.store, ticket.device == device, ticket.account.workspace == scope.workspace,
+                  ticket.context == context
             else { throw ComponentAdapterError.denied }
             if cancel { discard(id); return .object([:]) }
             // Reserve before suspending. A replay must not cancel an active exchange.
-            guard ticket.exchange == nil, ticket.context == context else { throw ComponentAdapterError.denied }
+            guard ticket.exchange == nil else { throw ComponentAdapterError.denied }
             defer { discard(id) }
             try ticket.validate(state,gateway:gateway)
             guard let installed = state.installed?[ticket.account.installation.uuidString],
@@ -132,7 +133,14 @@ actor GoogleDrivePickerFlows {
             try gateway.registry.verifyContents(installed)
             let response = try ticket.picker.parse(target)
             if response == .denied { return .object(["denied":.bool(true)]) }
-            let task = Task { try await ticket.complete(response,gateway:gateway,service:service) }
+            let task = Task {
+                do { return try await ticket.complete(response,gateway:gateway,service:service) }
+                catch is GoogleDrivePicker.AccountMismatch {
+                    // The user may need to remove an unintended grant at Google.
+                    // Never send either account identity or file ID to the UI.
+                    return CJ.object(["accountMismatch":.bool(true)])
+                }
+            }
             pending[id]?.exchange = task
             let result = try await withTaskCancellationHandler {
                 try await task.value
