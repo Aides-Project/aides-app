@@ -164,7 +164,7 @@ extension ServerState {
     func mailDisplay(_ message: Message) -> Message {
         guard message.role == .assistant, let turn = context.mail[message.id], let text = turn.reply,
               turn.active(message.id, in:self) else { return message }
-        return Message(text,role:.assistant,now:message.createdAt,id:message.id)
+        return message.displaying(text,until:turn.expires)
     }
 
     /// A vanished private grant cannot be reconstructed from a receipt.

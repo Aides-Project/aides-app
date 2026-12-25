@@ -6,6 +6,7 @@ import Observation
 @Observable
 final class Workspace {
     var state = AppState()
+    @ObservationIgnored private var privateExpiry: Task<Void,Never>?
     private(set) var address = ServerEndpoint.localAddress
     let deviceName = Host.current().localizedName ?? "Mac"
     var newInvite: String?
@@ -487,7 +488,7 @@ final class Workspace {
         replyOrigins = initial.sync?.origins
         syncCursor = initial.sync?.cursor
         draftOwners = taskProgress?.filter { $0.value.status == .running }
-        state = initial.state
+        installProjection(initial.state)
     }
 
     private func disconnect() {
@@ -508,6 +509,7 @@ final class Workspace {
         syncCursor = nil
         draftOwners = nil
         deviceID = nil
+        privateExpiry?.cancel()
         state = AppState()
         newInvite = nil
         isConnected = false
@@ -557,6 +559,8 @@ final class Workspace {
         case .draft(let preview):
             drafts.receive(preview)
         case .interrupted:
+            privateExpiry?.cancel()
+            state.expirePrivateReplies(through:.distantFuture)
             serviceReviews.values.forEach { $0.discard() }
             connectionError = "Connection interrupted. Reconnecting to the server…"
         case .revoked:
@@ -591,7 +595,25 @@ final class Workspace {
             }
         }
         drafts.discardStopped(in: newState)
-        state = newState
+        installProjection(newState)
+    }
+
+    private func installProjection(_ projection: AppState) {
+        privateExpiry?.cancel()
+        var next = projection
+        let deadline = next.expirePrivateReplies()
+        state = next
+        guard let deadline else { return }
+        // Capture only the time, never a copy of a private message.
+        privateExpiry = Task { [weak self] in
+            var pending: Date? = deadline
+            while let expiry = pending {
+                do { try await Task.sleep(for:.seconds(max(0,min(900,expiry.timeIntervalSinceNow)))) }
+                catch { return }
+                guard !Task.isCancelled else { return }
+                pending = self?.state.expirePrivateReplies(through:max(.now,expiry))
+            }
+        }
     }
 
     private func perform(_ operation: () async throws -> Void) async {

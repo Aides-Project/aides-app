@@ -194,7 +194,7 @@ struct ChatView: View {
                                 let streaming = hasPreview && message.id == preview?.id
                                 ChatMessageView(message: message, isPreview: streaming)
                                     .contextMenu {
-                                        if !streaming && message.role != .system {
+                                        if !streaming && message.role != .system && message.privateReplyExpiry == nil {
                                             Button(L10n.text("Remember…")) { remember = message }
                                             if selectedModel?.kind.isLocal == true && chat.archivedAt == nil {
                                                 Button(L10n.text("Reference one message")) { reference = message; showContext = true }
@@ -692,7 +692,9 @@ private struct ChatMessageView: View {
                     .frame(maxWidth: 514, alignment: .trailing)
                 }
             } else if message.role == .assistant {
-                ChatMarkdownView(source: message.text, streaming: isPreview)
+                // The transient renderer bypasses the global Markdown cache
+                // and component selection actions.
+                ChatMarkdownView(source: message.text, streaming: isPreview || message.privateReplyExpiry != nil)
             } else {
                 SelectionText(systemMessageText,style:.message)
                     .frame(maxWidth: .infinity, alignment: .leading)
