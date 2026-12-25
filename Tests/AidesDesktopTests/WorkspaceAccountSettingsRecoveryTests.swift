@@ -114,6 +114,12 @@ extension WorkspaceAccountSettingsRecoveryTests {
             default: Issue.record("No browser or credential transaction expected"); throw ServerError.invalidResponse
             }
         }
+        // Only enable the accessibility tree for this test process.
+        let app = AXUIElementCreateApplication(getpid())
+        var windows: CFTypeRef?
+        if AXUIElementCopyAttributeValue(app,kAXWindowsAttribute as CFString,&windows) != .success {
+            NSApplication.shared.finishLaunching()
+        }
         let workspace = Workspace(preview: true)
         let suite = "aides.tests.recovery." + UUID().uuidString
         let prefs = try #require(UserDefaults(suiteName: suite))
@@ -143,24 +149,34 @@ extension WorkspaceAccountSettingsRecoveryTests {
                 try #require(condition())
                 try await Task.sleep(for: .milliseconds(280))
             }
-            @MainActor func click(_ win: NSWindow, _ x: CGFloat, _ y: CGFloat) throws {
+            // Status summaries may wrap differently for each combination of
+            // connections. Locate the chosen control, never a screen position.
+            @MainActor func press(_ win: NSWindow, _ identifier: String) throws {
                 let view = try #require(win.contentView)
-                for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                    let event = try #require(NSEvent.mouseEvent(with: kind, location: NSPoint(x: x, y: view.bounds.height - y),
-                        modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                        windowNumber: win.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
-                    win.sendEvent(event)
+                try #require(AXUIElementCopyAttributeValue(app,kAXWindowsAttribute as CFString,&windows) == .success)
+                _ = view.accessibilityHitTest(win.convertPoint(toScreen:.init(x:20,y:20)))
+                var pending: [AnyObject] = [view]
+                var seen = Set<ObjectIdentifier>()
+                while let item = pending.popLast(), seen.count < 500 {
+                    guard seen.insert(ObjectIdentifier(item)).inserted else { continue }
+                    if item.accessibilityIdentifier?() == identifier, item.accessibilityRole?() == .button {
+                        try #require(item.accessibilityPerformPress?() == true)
+                        return
+                    }
+                    pending += (item.accessibilityChildren?() ?? []).map { $0 as AnyObject }
                 }
+                Issue.record("Missing account control \(identifier)")
+                throw ServerError.invalidResponse
             }
             host.layoutSubtreeIfNeeded()
             try await waitFor { requests.last?["action"] == .string("accountReceipts") }
             host.layoutSubtreeIfNeeded()
-            try click(window, 228, 230)
+            try press(window, "account-reauthorize")
             try await waitFor { window.attachedSheet?.isVisible == true && requests.last?["action"] == .string("accounts") }
             let sheet = try #require(window.attachedSheet)
             sheet.contentView?.layoutSubtreeIfNeeded()
             #expect(requests.allSatisfy { $0["connection"] == nil })
-            try click(sheet, 80, 257)
+            try press(sheet, (pending ? "account-review-" : "account-reauthorize-") + selected.id.uuidString)
             let action = pending ? "recoveryPreview" : "reauthorizationImpact"
             try await waitFor { requests.last?["action"] == .string(action) }
             #expect(requests.filter { $0["connection"] != nil }.count == 1)
