@@ -135,6 +135,17 @@ extension ServerState {
         } else {
             try requireActiveConnection(id)
         }
+        if row["generation"] != nil, row["origin"] == .string(GitHubAppOAuth.origin) {
+            let account = try HostAccount.decode(row)
+            let route = try GitHubOperation(operation)
+            try account.validateOwner(in:self)
+            try account.validateAuthorization(in:self)
+            guard account.id == id, !account.expired, GitHubAppOAuth.validSubject(account.subject),
+                  GitHubAppOAuth.appID != nil, route.permits(account.scopes),
+                  definition["connections"]?.list.first?["origin"] == .string(account.origin)
+            else { throw ComponentAdapterError.denied }
+            return
+        }
         guard let declaration = operation["connection"] else { return }
         let host = operation["execution"]?["adapter"] == .string("host")
         if row["generation"] == nil && !host {
