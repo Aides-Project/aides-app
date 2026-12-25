@@ -61,7 +61,7 @@ export async function deliver(input,{store,github,commit,save,key=publicKey,note
         'The same bridge version has different bytes on GitHub and the current channel')
     } else checkAdvance(prior,legacy)
   }
-  const copy=releaseBody(input.tag,'production',notesRoot)
+  const copy=releaseBody(input.tag,'production',{root:notesRoot,commit})
   await store.notes(m.releaseNotesURL)
   const paths = [[m.filename,dmg],['SHA256SUMS.txt',sums],['release.json',record]]
   for (const [name,bytes] of paths) {
@@ -107,7 +107,7 @@ export async function deliverGitHub(input,{github,commit,notesRoot}) {
     return {...summary,changed:false}
   }
   checkPredecessor(m.version,old)
-  const notes=releaseBody(tag,'github',notesRoot)
+  const notes=releaseBody(tag,'github',{root:notesRoot,commit})
   const publish=await github.stage(input,commit,notes)
   await github.validateTag(tag,commit)
   const current=await github.latest(true)

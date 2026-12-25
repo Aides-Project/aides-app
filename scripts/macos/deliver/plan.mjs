@@ -36,7 +36,7 @@ export async function nextBuild(tag,run,old,request=fetch,key) {
 
 if (import.meta.main) {
   const env=process.env
-  releaseBody(env.GITHUB_REF_NAME,env.AIDES_RELEASE_CHANNEL)
+  releaseBody(env.GITHUB_REF_NAME,env.AIDES_RELEASE_CHANNEL,{commit:env.GITHUB_SHA})
   const client=github(env.GH_TOKEN)
   await client.validateTag(env.GITHUB_REF_NAME,env.GITHUB_SHA)
   const githubOnly=env.AIDES_RELEASE_CHANNEL==='github'

@@ -46,7 +46,7 @@ function validate(row,preview) {
       const items=copy[key]
       requireValid(Array.isArray(items) && items.every(line=>typeof line==='string' && line.trim() && line.length<2000
         && !/[<>\u0000-\u001f\u007f\u2028\u2029]/u.test(line)),'Invalid note in '+v+' '+locale+' '+key)
-      requireValid(archived || items.length===row.en[key].length,'Missing translation in '+v+' '+key)
+      requireValid(items.length===row.en[key].length,'Missing translation in '+v+' '+key)
       total+=items.length
     }
     requireValid(total && (!preview || copy.upgrade.length),'Empty copy or missing preview upgrade instructions for '+v)
@@ -82,7 +82,7 @@ export function catalog(root=distribution) {
     validate(row,preview)
     requireValid(!preview || filename===row.version+'.json','Mismatched preview filename')
     requireValid(!copies.has(row.version),'Duplicate release notes for '+row.version)
-    copies.set(row.version,{channel:preview?'production':'github',body:render(row,preview)})
+    copies.set(row.version,{channel:preview?'production':'github',body:render(row,preview),tag:row.tag,commit:row.commit})
   }
   for (const row of rows) add(row)
   const previews=join(root,'upcoming')
@@ -93,9 +93,14 @@ export function catalog(root=distribution) {
   return copies
 }
 
-export function releaseBody(tag,channel,root=distribution) {
+export function releaseBody(tag,channel,{root=distribution,commit}={}) {
   const v=version(tag), item=catalog(root).get(v)
   requireValid(item && item.channel===channel,'Missing approved '+channel+' release copy for '+v)
+  // A local preview can render historical copy. A workflow cannot reuse
+  // historical facts for a different tag or a new source revision.
+  if (commit!==undefined && item.tag) {
+    requireValid(tag===item.tag && commit===item.commit,'Release conflicts with archived facts for '+v)
+  }
   return item.body
 }
 
