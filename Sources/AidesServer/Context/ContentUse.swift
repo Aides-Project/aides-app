@@ -36,9 +36,12 @@ enum ContentUse {
     /// Only the host's installed MLX runtime or the in-process test model.
     /// An approval for cloud use elsewhere is not a deletion guarantee.
     static func localGoogleModel(_ basis: TaskBasis) -> Bool {
-        basis.agentVersion == 1 && [.mlx,.mock].contains(basis.target.provider) &&
-            basis.target.endpoint.isEmpty && basis.target.connection == nil &&
-            basis.method == nil && basis.reviewer == nil
+        guard basis.agentVersion == 1, basis.target.endpoint.isEmpty, basis.target.connection == nil,
+              basis.method == nil, basis.reviewer == nil else { return false }
+        #if DEBUG
+        if basis.target.provider == .mock { return true }
+        #endif
+        return basis.target.provider == .mlx
     }
 
     static func permits(_ op: CJ, account row: CJ?, basis: TaskBasis?, explicit: Bool) -> Bool {

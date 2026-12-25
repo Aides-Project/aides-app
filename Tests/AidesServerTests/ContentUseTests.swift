@@ -7,7 +7,8 @@ import Testing
 struct ContentUseTests {
     private func policy(_ name: String, rights: [String], cloud: Bool = false,
                         explicit: Bool = true, reviewer: Bool = false, old: Bool = false,
-                        endpoint: String? = nil, origin: String? = nil) throws -> Bool {
+                        endpoint: String? = nil, origin: String? = nil, model: ProviderKind = .mlx,
+                        modelEndpoint: String = "", attachedConnection: Bool = false) throws -> Bool {
         let op: CJ = .object(["id":.string("find"),"connection":.string(name),"effects":.array([.string("outbound")]),
             "execution":.object(["adapter":.string("host"),"capability":.string("service"),
                                   "profile":.object(["id":.string(name)])])])
@@ -16,8 +17,8 @@ struct ContentUseTests {
             "origin":.string(origin ?? "https://example.test"), "name":.string("Work"), "subject":.string("A"),
             "endpoint":endpoint.map(CJ.string) ?? .null, "method":.string("oauth"),
             "privateNetwork":.bool(false), "permissions":.array(rights.map(CJ.string))])
-        let profile = ModelProfile(name:"Synthetic", kind:cloud ? .openAI : .mock, endpoint:"",
-                                   model:"fixture", connectionID:cloud ? UUID() : nil)
+        let profile = ModelProfile(name:"Synthetic", kind:cloud ? .openAI : model, endpoint:modelEndpoint,
+                                   model:"fixture", connectionID:cloud || attachedConnection ? UUID() : nil)
         let basis = TaskBasis(target:.init(profile), method:cloud ? .openAIKey : nil, reviewer:reviewer ? .init(profile) : nil,
             refiner:nil, refinementEpoch:nil, automaticEpochs:[], approvedCloud:cloud, cloudPreferenceRevision:nil,
             selectionDigest:"", originDigest:"", attachmentDigest:nil, reference:nil, notes:[:], bindings:[:],
@@ -41,6 +42,18 @@ struct ContentUseTests {
         #expect(try !policy("gmailagent",rights:local))
         #expect(try policy("gmailagent",rights:local,origin:"https://gmailmcp.googleapis.com"))
         let gmail = "https://gmailmcp.googleapis.com"
+        #expect(try !policy("gmailagent",rights:local,origin:gmail,attachedConnection:true))
+        #expect(try !policy("gmailagent",rights:local,origin:gmail,model:.ollama))
+        for address in ["https://example.invalid","http://127.0.0.1:1234","http://[::1]"] {
+            for model in [ProviderKind.mock,.mlx,.ollama,.openAI] {
+                #expect(try !policy("gmailagent",rights:local,origin:gmail,model:model,modelEndpoint:address))
+            }
+        }
+        #if DEBUG
+        #expect(try policy("gmailagent",rights:local,origin:gmail,model:.mock))
+        #else
+        #expect(try !policy("gmailagent",rights:local,origin:gmail,model:.mock))
+        #endif
         #expect(try !policy("gmailagent",rights:cloud,cloud:true,origin:gmail))
         #expect(try !policy("gmailagent",rights:local + ["mail.cloud"],cloud:true,origin:gmail))
         #expect(try !policy("gmailagent",rights:local,reviewer:true,origin:gmail))
