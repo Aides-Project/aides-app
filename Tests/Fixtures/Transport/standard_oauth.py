@@ -11,6 +11,7 @@ import socket
 import ssl
 import subprocess
 import sys
+import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 
@@ -129,6 +130,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         access, refresh = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
         self.server.access["Bearer " + access] = scope
         self.server.refresh[refresh] = "Bearer " + access
+        # Allow a paired client to revoke the initiator after minting and
+        # before delivery. Checkpoint files carry no credentials or payload.
+        gate = Path("hold-exchange")
+        if grant == "authorization_code" and gate.exists():
+            Path("exchange-ready").touch()
+            deadline = time.monotonic() + 8
+            while gate.exists():
+                assert time.monotonic() < deadline, "exchange checkpoint timed out"
+                time.sleep(0.02)
         self.reply(200, dict(access_token=access, refresh_token=refresh, expires_in=lifetime,
                              scope=scope, token_type="Bearer"))
 
