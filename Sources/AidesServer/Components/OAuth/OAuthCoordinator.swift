@@ -197,14 +197,12 @@ actor OAuthCoordinator {
         var availability: String?
         var identitiesFor: (entry: String, origins: [CJ])?
         let fastmailReady = FastmailOAuth.allowsRegistration(transport)
+        // A dedicated client and its identity hints are visible only on
+        // the corresponding connector of its verified installation.
         var available = providers.filter {
-            ($0.id != "fastmail" || fastmailReady) &&
-            $0.id != "cloudflare" && GoogleDrivePurpose(rawValue:$0.id) == nil && $0.id != "gmail" && $0.id != "gmailagent"
+            ComponentOAuthService(rawValue:$0.id) == nil && $0.id != "cloudflare" && $0.github == nil
                 && profile(origin:$0.origin,declaration:$0.declaration) != nil
         }
-        // Like identity hints, private-beta availability is disclosed only
-        // for the signed installation that owns the requested connector.
-        available.removeAll { $0.id == "vercel" }
         if p["installation"] != nil || p["entry"] != nil {
             let id = try p.identifier("installation")
             let entry = try p.field("entry")
@@ -222,38 +220,15 @@ actor OAuthCoordinator {
                 identitiesFor = (entry,origins)
             }
             availability = state.oauthAvailability(installation:id,entry:entry)
-            if entry == "fastmail" {
-                availability = available.contains { $0.id == entry } ? "available" : "missingReview"
-            }
-            if entry == "gmail" || entry == "gmailagent" {
-                let origin = entry == "gmail" ? GmailOAuth.origin : GmailAgentOAuth.origin
-                if !GmailOAuth.trusted(package,installation:id) {
+            if let service = ComponentOAuthService(rawValue:entry) {
+                if !service.trusts(package,installation:id) {
                     availability = "untrustedComponent"
-                } else if identitiesFor?.origins == [.string(origin)],
-                          entry != "gmailagent" || GmailAgentReview.available(),
-                          let provider = profile(origin:origin,declaration:entry), provider.id == entry {
-                    available.append(provider)
-                    availability = "available"
-                } else {
-                    availability = "missingReview"
-                }
-            } else if let purpose = GoogleDrivePurpose(rawValue:entry) {
-                if !GoogleDriveContract.trusted(package,installation:id) {
-                    availability = "untrustedComponent"
-                } else if let provider = profile(origin:purpose.origin,declaration:entry),
-                          provider.id == entry, identitiesFor?.origins == [.string(purpose.origin)],
-                          provider.driveReviewValid(purpose) {
-                    available.append(provider)
-                    availability = "available"
-                } else {
-                    availability = "missingReview"
-                }
-            } else if entry == "vercel" {
-                if !VercelOAuth.trusted(package,installation:id) {
-                    availability = "untrustedComponent"
-                } else if let provider = profile(origin:VercelService.origin,declaration:entry),
-                          provider.id == entry, identitiesFor?.origins == [.string(provider.origin)],
-                          VercelService.installed?.sameAuthorization(as:provider) == true {
+                } else if identitiesFor?.origins == [.string(service.origin)],
+                          let provider = profile(origin:service.origin,declaration:entry), provider.id == entry,
+                          service != .fastmail || fastmailReady,
+                          service != .gmailagent || GmailAgentReview.available(),
+                          service != .vercel || VercelService.installed?.sameAuthorization(as:provider) == true,
+                          GoogleDrivePurpose(rawValue:entry).map({ provider.driveReviewValid($0) }) ?? true {
                     available.append(provider)
                     availability = "available"
                 } else {
@@ -275,7 +250,6 @@ actor OAuthCoordinator {
         }
         // A PAT and an App account intentionally use the same declaration.
         // Never advertise this client on unscoped or other connector pages.
-        available.removeAll { $0.github != nil }
         if let id = p["installation"]?.uuid, p["entry"] == .string(GitHubAppOAuth.entry),
            let package = state.installed?[id.uuidString], package.manifest.id == "github" {
             if !GitHubAppOAuth.trusted(package,installation:id) {

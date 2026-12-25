@@ -162,8 +162,7 @@ struct OneDriveTests {
             state.devices?.host = owner.id
             state.devices?.profiles = [profile]
             state.app.areas.append(area)
-            try registry.install(archive,state:&state)
-            let id = try #require(state.installed?.values.first?.installation)
+            let id = try registry.installReviewedFixture(archive,id:"onedrive",state:&state)
             state.components.areaMembers = [area.id:[id.uuidString]]
             return id
         }
@@ -493,7 +492,7 @@ struct OneDriveTests {
         #expect(try Data(contentsOf:calls) == log)
     }
 
-    func fixture(_ routes: [ServiceRoute], component: String = "demo") throws -> LocalImport {
+    func fixture(_ routes: [ServiceRoute], component: String = "onedrive") throws -> LocalImport {
         let manifest = #"""
         {"id":"\#(component)","name":"Demo","schemaVersion":1,"minAidesVersion":"0.8.0","version":"1.0.0",
          "connectors":[{"id":"onedrive","name":"Source","entry":"connector/source.json"}],

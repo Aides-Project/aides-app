@@ -131,6 +131,16 @@ struct HostAccount: Codable, Equatable, Sendable {
         guard let package = state.installed?[installation.uuidString],
               let connector = package.manifest.connectors?.first(where:{ $0.id == entry }),
               let body = package.definitions?[connector.entry] else { throw ComponentAdapterError.denied }
+        if ComponentOAuthService.required(entry:entry,declaration:declaration,origin:origin,endpoint:endpoint) {
+            guard let service = ComponentOAuthService(rawValue:entry),
+                  method == "oauth", endpoint == nil, !privateNetwork,
+                  declaration == entry, service.origin == origin,
+                  service.trusts(package,installation:installation),
+                  body["connections"]?.list.filter({ $0["id"] == .string(declaration) }).map({ $0["origin"] }) == [.string(origin)],
+                  body["operations"]?.list.contains(where:{
+                      $0["execution"]?["adapter"] == .string("host") && $0["connection"] == .string(declaration)
+                  }) == true else { throw ComponentAdapterError.denied }
+        }
         if origin == GitHubAppOAuth.origin {
             try GitHubAppOAuth.validate(self,package:package)
         }
@@ -159,10 +169,6 @@ struct HostAccount: Codable, Equatable, Sendable {
                   profile.declaration == declaration, profile.origin == origin,
                   scopes == Set(profile.scopes.keys)
             else { throw ComponentAdapterError.denied }
-        } else if ComponentOAuthService.required(entry:entry,declaration:declaration,origin:origin,endpoint:endpoint) {
-            // Built-in service adapters enforce their own methods. Keep the
-            // separate ban on aliasing a protected API via a custom endpoint.
-            guard endpoint == nil else { throw ComponentAdapterError.denied }
         }
     }
 

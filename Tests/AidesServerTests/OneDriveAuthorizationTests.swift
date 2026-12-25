@@ -123,7 +123,7 @@ struct OneDriveAuthorizationTests {
             let drive = try OneDriveOAuth.profile(OneDriveTests.client)
             let auth = OAuthCoordinator(providers:[drive],transport:peer.transport)
             try await OAuthCoordinator.$current.withValue(auth) {
-                let fixture = try suite.fixture(OneDriveService.routes,component:"demoonedrive")
+                let fixture = try suite.fixture(OneDriveService.routes)
                 let x = try await OAuthIdentityChoiceTests.Fixture(peer,drivePackage:fixture)
                 let account = try await x.request("oauthPoll",x.begin("onedrive")).identifier("connection")
                 let f = x.f

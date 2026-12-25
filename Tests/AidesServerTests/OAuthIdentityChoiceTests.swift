@@ -20,8 +20,9 @@ struct OAuthIdentityChoiceTests {
             gateway = OperationGateway(registry:registry)
             workspace = try #require(await f.service.store.snapshot().workspaceID)
             func install(_ entry: String) async throws -> UUID {
+                let component = entry == "outlook" ? "email" : "onedrive"
                 let manifest = #"""
-                {"id":"demo\#(entry)","name":"Same label","schemaVersion":1,"minAidesVersion":"0.8.0","version":"1.0.0",
+                {"id":"\#(component)","name":"Same label","schemaVersion":1,"minAidesVersion":"0.8.0","version":"1.0.0",
                  "connectors":[{"id":"\#(entry)","name":"Service","entry":"connector/service.json"}]}
                 """#
                 let connector = #"""
@@ -34,8 +35,7 @@ struct OAuthIdentityChoiceTests {
                     "connector/service.json":Data(connector.utf8)])
                 let archive = entry == "onedrive" ? drivePackage ?? template : template
                 return try await f.service.store.update { state in
-                    try registry.install(archive,state:&state)
-                    return try #require(state.installed?.values.first { $0.manifest.id == "demo" + entry }?.installation)
+                    try registry.installReviewedFixture(archive,id:component,state:&state)
                 }
             }
             mail = try await install("outlook")

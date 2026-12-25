@@ -195,8 +195,7 @@ struct FastmailTests {
             state.devices?.host = owner.id
             state.devices?.profiles = [profile]
             state.app.areas.append(area)
-            try registry.install(archive,state:&state)
-            let id = try #require(state.installed?.values.first?.installation)
+            let id = try registry.installReviewedFixture(archive,id:"email",state:&state)
             state.components.areaMembers = [area.id:[id.uuidString]]
             return id
         }
@@ -446,7 +445,7 @@ struct FastmailTests {
 
     private func fixture(_ routes: [ServiceRoute], compose: Bool) throws -> LocalImport {
         let manifest = #"""
-        {"id":"demo","name":"Demo","schemaVersion":1,"minAidesVersion":"0.8.0","version":"1.0.0",
+        {"id":"email","name":"Demo","schemaVersion":1,"minAidesVersion":"0.8.0","version":"1.0.0",
          "connectors":[{"id":"fastmail","name":"Source","entry":"connector/source.json"}],
          "views":[{"id":"fastmail","name":"Panel","entry":"views/panel.json","requires":["connector:fastmail"]}]}
         """#

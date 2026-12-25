@@ -15,7 +15,7 @@ struct OAuthPairedFastmailTests {
                 let registry = ComponentRegistry(workspace:service.host.directory)
                 let gateway = OperationGateway(registry:registry)
                 let manifest = #"""
-                {"id":"webmail","name":"Mail","schemaVersion":1,"minAidesVersion":"0.8.0","version":"1.0.0",
+                {"id":"email","name":"Mail","schemaVersion":1,"minAidesVersion":"0.8.0","version":"1.0.0",
                  "connectors":[{"id":"fastmail","name":"Mail","entry":"connector/mail.json"}]}
                 """#
                 let connector = #"""
@@ -27,8 +27,7 @@ struct OAuthPairedFastmailTests {
                 let archive = LocalImport(source:"mail",files:["component.json":Data(manifest.utf8),
                     "connector/mail.json":Data(connector.utf8)])
                 let installation = try await service.store.update { state in
-                    try registry.install(archive,state:&state)
-                    return try #require(state.installed?.values.first { $0.manifest.id == "webmail" }?.installation)
+                    try registry.installReviewedFixture(archive,id:"email",state:&state)
                 }
                 let state = await service.store.snapshot()
                 let workspace = try #require(state.workspaceID)
@@ -43,6 +42,11 @@ struct OAuthPairedFastmailTests {
                 }
                 #expect(blocked["availability"] == .string("missingReview"))
                 #expect(blocked["profiles"]?.list.contains { $0["id"] == .string("fastmail") } == false)
+                try await service.store.update { $0.installed?[installation.uuidString]?.github = nil }
+                let unsigned = try await request("oauthProfiles",["installation":.id(installation),"entry":.string("fastmail")])
+                #expect(unsigned["availability"] == .string("untrustedComponent"))
+                #expect(unsigned["profiles"]?.list.contains { $0["id"] == .string("fastmail") } == false)
+                try await service.store.update { $0.installed?[installation.uuidString] = state.installed?[installation.uuidString] }
                 let catalog = try await request("oauthProfiles",["installation":.id(installation),"entry":.string("fastmail")])
                 let profile = try #require(catalog["profiles"]?.list.first { $0["id"] == .string("fastmail") })
                 #expect(profile["verifiesIdentity"] == .bool(true))
