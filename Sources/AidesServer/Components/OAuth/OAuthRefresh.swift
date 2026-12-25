@@ -28,7 +28,7 @@ extension OAuthCoordinator {
                 await invalidate(account,lease:lease,version:current.version,vault:vault,store:store,retired:false)
                 throw ComponentAdapterError.unavailable
             }
-            if provider.github != nil, (current.oauth?.refreshExpiresAt ?? 0) <= Int(Date.now.timeIntervalSince1970) {
+            if current.refreshExpired {
                 await invalidate(account,lease:lease,version:current.version,vault:vault,store:store,retired:true)
                 throw ComponentAdapterError.unavailable
             }
