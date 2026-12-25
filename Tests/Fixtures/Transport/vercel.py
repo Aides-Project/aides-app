@@ -88,6 +88,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                       scope="openid offline_access")
         if mode == "scope":
             result["scope"] += " email"
+        if mode == "reduced":
+            result["scope"] = "openid"
+        if mode == "duplicateScope":
+            result["scope"] += " openid"
         if mode == "missing":
             del result["scope"]
         if mode == "noRefresh":

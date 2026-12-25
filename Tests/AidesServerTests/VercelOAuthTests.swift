@@ -107,7 +107,7 @@ struct VercelOAuthTests {
             await #expect(throws:ComponentAdapterError.denied) { try await client.begin(subject:"userABC") }
             await #expect(throws:ComponentAdapterError.denied) { try await client.begin(scopes:["project.read","events.read"]) }
             #expect(try client.fixture.calls().isEmpty)
-            for mode in ["scope","missing","noRefresh","client","issuer","inactive","stale"] {
+            for mode in ["scope","missing","noRefresh","client","issuer","inactive","stale","duplicateScope","reduced"] {
                 try client.fixture.mode(mode)
                 let poll = try await client.begin()
                 await #expect(throws:ComponentAdapterError.unavailable) { try await client.call("oauthPoll",poll) }
@@ -147,14 +147,17 @@ struct VercelOAuthTests {
         }
     }
 
-    @Test(arguments:["changed","repeat","scope"])
-    func rotationCannotChangeUserOrExpandScopes(_ mode: String) async throws {
+    @Test(arguments:["changed","repeat","scope","reduced"])
+    func rotationCannotChangeUserOrScopes(_ mode: String) async throws {
         try await run { client in
             let account = try await client.connect()
             try client.fixture.mode(mode)
-            await #expect(throws:ComponentAdapterError.unavailable) { try await client.credential(account) }
-            #expect(try client.fixture.calls().last == "POST /login/oauth/token/revoke")
+            await #expect(throws:ComponentAdapterError.denied) { try await client.credential(account) }
+            let calls = try client.fixture.calls()
+            #expect(calls.last == "POST /login/oauth/token/revoke")
             #expect(await client.fixture.service.store.snapshot().accountState(account.id) != .active)
+            await #expect(throws:(any Error).self) { try await client.credential(account) }
+            #expect(try client.fixture.calls() == calls)
         }
     }
 }
