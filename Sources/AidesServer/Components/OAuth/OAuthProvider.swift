@@ -31,6 +31,7 @@ struct OAuthRegistration: Codable, Equatable, Sendable {
     }
     let standard: Standard?
     var verifiedSubject: String?
+    var refreshExpiresAt: Int?
 }
 
 /// Public desktop clients only, from adapters or a signed workspace snapshot. Neither
@@ -42,6 +43,8 @@ struct OAuthProvider: Sendable {
     let scopes: Set<String>
     let issuer: String?
     let authorizationURL: String
+    let github: GitHubAppOAuth.Client?
+    var connectorEntry: String { github == nil ? id : GitHubAppOAuth.entry }
     private let service: OAuthStandardService?
     var standard: OAuthServiceProfile? { service?.profile }
     var profileEpoch: Int? { service?.epoch }
@@ -60,7 +63,7 @@ struct OAuthProvider: Sendable {
     init(id: String, origin: String, declaration: String, authorize: String, token: String,
          revoke: String? = nil, issuer: String? = nil, client: OAuthClient,
          scopes: Set<String>, rotating: Bool = true, parameters: [String:String] = [:],
-         service: OAuthStandardService? = nil,
+         service: OAuthStandardService? = nil, github: GitHubAppOAuth.Client? = nil,
          requested: @escaping @Sendable (Set<String>) throws -> Set<String> = { $0 },
          granted: @escaping @Sendable (CJ, Set<String>) throws -> Set<String> = Self.standardScopes,
          verify: @escaping @Sendable (OAuthProof) async throws -> String) throws {
@@ -76,6 +79,7 @@ struct OAuthProvider: Sendable {
         else { throw ComponentAdapterError.invalid }
         if let issuer { _ = try endpoint(issuer) }
         if case .registered(let value) = client { try HostAccount.validate(value,limit:1024) }
+        self.github = github
         self.service = service
         self.id = id
         self.origin = origin
@@ -157,6 +161,11 @@ struct OAuthProvider: Sendable {
             fields += [account.workspace.uuidString,account.installation.uuidString,account.owner.uuidString,
                        account.generation.uuidString,account.scopes.sorted().joined(separator:" ")]
         }
+        if let github {
+            guard account.entry == GitHubAppOAuth.entry, github.clientID == value else { throw ComponentAdapterError.denied }
+            fields += [github.digest,account.workspace.uuidString,account.installation.uuidString,
+                       account.owner.uuidString,account.generation.uuidString]
+        }
         var trusted: OAuthRegistration.Standard?
         if let service {
             let revision = prior?.standard?.revision ?? service.profile.revision
@@ -166,13 +175,20 @@ struct OAuthProvider: Sendable {
                        service.profile.semanticDigest,String(service.epoch)]
         }
         return try OAuthRegistration(client:value,profile:TaskBasis.fingerprint(fields),standard:trusted,
-                                     verifiedSubject:verifiesIdentity ? prior?.verifiedSubject : nil)
+                                     verifiedSubject:verifiesIdentity ? prior?.verifiedSubject : nil,
+                                     refreshExpiresAt:github == nil ? nil : prior?.refreshExpiresAt)
     }
 
     func accepts(_ secret: HostAccountSecret, for account: HostAccount) -> Bool {
         guard let stored = secret.oauth,
               let actual = try? registration(stored.client,account:account,preserving:stored), actual == stored
         else { return false }
+        if github != nil {
+            guard GitHubAppOAuth.validSubject(account.subject), stored.verifiedSubject != nil,
+                  let expiry = stored.refreshExpiresAt, let accessExpiry = secret.expiresAt,
+                  expiry > accessExpiry, secret.refresh?.hasPrefix("ghr_") == true,
+                  secret.access.hasPrefix("ghu_") else { return false }
+        }
         return matchesSubject(stored,account:account)
     }
 
@@ -182,9 +198,14 @@ struct OAuthProvider: Sendable {
         return subject.utf8.elementsEqual(account.subject.utf8)
     }
 
+    func deviceRegistration(_ account: HostAccount) throws -> OAuthRegistration {
+        guard let github, account.subject == "oauth" else { throw ComponentAdapterError.denied }
+        return try registration(github.clientID,account:account)
+    }
+
     func begin(_ account: HostAccount, callback: OAuthCallback,
                transport: ServiceTransport) async throws -> (URL, OAuthRegistration) {
-        guard service == nil || account.subject == "oauth" else { throw ComponentAdapterError.denied }
+        guard github == nil, service == nil || account.subject == "oauth" else { throw ComponentAdapterError.denied }
         let remote = try permissions(account)
         let value: String
         switch client {
@@ -242,6 +263,21 @@ struct OAuthProvider: Sendable {
                   check: @escaping @Sendable () async throws -> Void) async throws -> HostAccountSecret {
         guard try self.registration(registration.client,account:account,preserving:registration) == registration else {
             throw ComponentAdapterError.denied
+        }
+        // Device grants are neither authorization codes nor refreshable via
+        // the general token exchange path. Require the durable one-use claim.
+        if github != nil {
+            guard case .refresh(let old) = grant, let beforeRefreshWrite,
+                  registration.verifiedSubject == account.subject,
+                  (registration.refreshExpiresAt ?? 0) > Int(Date.now.timeIntervalSince1970)
+            else { throw ComponentAdapterError.denied }
+            do {
+                let pair = try await GitHubDeviceFlow.refresh(clientID:registration.client,previous:old,
+                    transport:transport,beforeWrite:beforeRefreshWrite,check:check)
+                return try await GitHubAppOAuth.verify(pair,registration:registration,account:account,
+                                                        transport:transport,check:check)
+            } catch GitHubDeviceFlow.Failure.denied { throw ComponentAdapterError.denied }
+            catch GitHubDeviceFlow.Failure.expired { throw ComponentAdapterError.denied }
         }
         let remote = try permissions(account)
         var fields = ["client_id":registration.client]
