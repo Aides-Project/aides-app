@@ -184,7 +184,8 @@ private struct CenterDetailExample: View {
 
     private func dayCard(_ day: CenterDetailSample) -> some View {
         HStack(spacing: 10) {
-            Image(systemName: day.symbol).desktopUIFont(.title2).frame(width: 25)
+            Image(systemName: day.symbol).desktopUIFont(.title2)
+                .frame(width: type.pointSize(for: .title2) * 1.35)
             VStack(alignment: .leading, spacing: 4) {
                 Text(verbatim: day.label).desktopUIFont(.callout).foregroundStyle(.secondary)
                 Text(verbatim: day.value).desktopUIFont(.body, weight: .semibold, monospacedDigit: true)

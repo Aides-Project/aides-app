@@ -31,18 +31,9 @@ struct CenterDetailPermissions: View {
                     Text(ccText("Signed declarations are unavailable. Check the installation review before proceeding.",
                                 "暂无签名目录中的权限声明。安装前请在复核页核对。"))
                 }
-                Text(ccText("Installation grants no access. Choose resources and accounts separately in each Area. Its approval rules still apply.",
-                            "安装不会授予访问权限。请在每个领域分别选择资源、连接账户。执行时仍需遵守该领域的审批规则。"))
-                    .desktopUIFont(.body).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 CenterDetailFact(label: ccText("Workspace host", "工作区主机"), value: model.hostName, width: width)
             }
-            if item.installation != nil {
-                CenterAccess(item: item)
-            } else {
-                Text(ccText("Review the specific resources and destinations before installing. After setup, you can check each Area’s access here.",
-                            "安装前请复核具体资源与外发目标。配置完成后，可在此查看每个领域的实际权限。"))
-                    .desktopUIFont(.body)
-            }
+            CenterAccess(item: item)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

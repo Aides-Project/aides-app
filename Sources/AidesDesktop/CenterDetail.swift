@@ -160,7 +160,7 @@ struct CenterDetail: View {
         return Button { model.tab = value } label: {
             Text(verbatim: label).desktopUIFont(.body, weight: current ? .semibold : .regular)
                 .foregroundStyle(current ? Color.primary : .secondary)
-                .padding(.top, 8).padding(.bottom, 12)
+                .padding(.top, 10).padding(.bottom, 14)
                 .overlay(alignment: .bottom) {
                     if current { Rectangle().fill(palette.focus).frame(height: 2) }
                 }
