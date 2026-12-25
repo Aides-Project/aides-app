@@ -242,6 +242,10 @@ final class ComponentClient {
             try Task.checkCancellation()
             try session?.check()
             let url = try ComponentAccountAccess.verifiedAuthorization(response,profile:profile)
+            if let profile, let mail = MailConsent(rawValue:fields["entry"]?.stringValue ?? ""),
+               !mail.verifies(url,profile:profile,fields:.object(fields)) {
+                throw ComponentAccountAccess.Failure.invalidService
+            }
             try listener?.arm(authorizationURL:url,callbackPath:profile?.text("callbackPath"),
                               issuer:profile?["issuer"]?.stringValue)
             guard open(url) else { throw ComponentAccountAccess.Failure.browser }

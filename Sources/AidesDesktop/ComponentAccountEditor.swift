@@ -103,11 +103,10 @@ struct ComponentAccountDraft {
                 else { return nil }
             }
         }
-        if entry == GmailAgentPermissions.entry || declaration == GmailAgentPermissions.entry ||
-            replacing?.text("declaration") == GmailAgentPermissions.entry {
-            guard replacing == nil, entry == GmailAgentPermissions.entry, declaration == entry,
-                  GmailAgentPermissions.matches(choices), method == "oauth",
-                  GmailAgentPermissions.validSelection(scopes) else { return nil }
+        if MailConsent(rawValue:entry) != nil || MailConsent(rawValue:declaration) != nil ||
+            MailConsent(rawValue:replacing?.text("declaration") ?? "") != nil {
+            guard let mail = MailConsent(rawValue:entry), replacing == nil, !standard, declaration == entry,
+                  mail.matches(choices), method == "oauth", mail.valid(scopes) else { return nil }
         }
         var payload = [String:ComponentJSON]()
         if let drive = GoogleDrivePurpose(rawValue:entry) {
@@ -144,9 +143,6 @@ struct ComponentAccountDraft {
                                               endpoint:endpoint.trimmed) {
                 guard method == "oauth", ComponentOAuthService.matches(entry:entry,declaration:declaration,
                                                                        origin:choice.text("origin")) else { return nil }
-            }
-            if MailOAuthProvider.connector(entry:entry,choices:choices) != nil {
-                guard method == "oauth", MailWidgetCounter.validSelection(scopes) else { return nil }
             }
             if GoogleDrivePurpose(rawValue:entry) == nil, let profile = ComponentStorageProfile(rawValue:declaration) {
                 guard ComponentStorageProfile.connector(entry:entry,choices:choices) == profile else { return nil }
@@ -225,9 +221,7 @@ struct ComponentAccountEditor: View {
         !secret.isEmpty || !draft.name.isEmpty || !draft.origin.isEmpty || !draft.subject.isEmpty ||
             !draft.endpoint.isEmpty || !draft.mailServer.host.isEmpty || draft.limited || draft.scopeText != (replacing?.strings("scopes").joined(separator:", ") ?? driveDefault ?? storage?.required ?? (notion ? NotionConnection.required : ""))
     }
-    private var oauthMail: MailOAuthProvider? {
-        MailOAuthProvider.connector(entry:entry.fieldID,choices:choices)
-    }
+    private var oauthMail: MailConsent? { MailConsent(rawValue:entry.fieldID) }
     private var offered: [String] {
         MailWidgetCounter.offered(by:item["connectors"]?[entry.fieldID],provider:entry.fieldID)
     }
@@ -239,7 +233,14 @@ struct ComponentAccountEditor: View {
     }
     private var profile: ComponentJSON? {
         guard (!standard && drive == nil) || item.isOfficial else { return nil }
-        return access?.profile(entry:entry.fieldID,choice:choice,standard:standard)
+        guard let profile = access?.profile(entry:entry.fieldID,choice:choice,standard:standard) else { return nil }
+        if let oauthMail {
+            guard oauthMail.matches(choices), oauthMail.accepts(profile),
+                  !oauthMail.google || (item.isOfficial && item["manifest"]?.fieldID == "email" &&
+                    access?.pairedCallbacks == true && access?.availability == "available")
+            else { return nil }
+        }
+        return profile
     }
     private var browserRequired: Bool {
         let origin = replacing?.text("origin") ?? choice?.text("origin") ?? draft.origin.trimmed
@@ -256,17 +257,20 @@ struct ComponentAccountEditor: View {
             ComponentOAuthService.required(entry:"",declaration:"",origin:endpoint)
     }
     private var oauthScopes: [String] {
-        let scopes = profile?.strings("scopes") ?? []
-        return scopes.filter { !MailWidgetCounter.optionalScopes.contains($0) || (oauthMail != nil && offered.contains($0)) }
+        guard let profile else { return [] }
+        if let oauthMail { return oauthMail.offered(profile,connector:item["connectors"]?[entry.fieldID]) }
+        return profile.strings("scopes").filter { !MailWidgetCounter.optionalScopes.contains($0) }
     }
     private var unavailable: Bool {
         guard access != nil else { return false }
+        if oauthMail != nil { return replacing != nil || oauthScopes.isEmpty }
         if standard || drive != nil { return profile == nil }
         if replacing != nil { return browserRequired || blockedEndpoint }
         return browserRequired && choices.count == 1 && oauthScopes.isEmpty
     }
     private var fields: [String:ComponentJSON]? {
         guard access != nil, !unavailable, !blockedEndpoint, !browserRequired || draft.method == "oauth" else { return nil }
+        if let oauthMail, !oauthMail.valid(draft.scopes,profile:profile) { return nil }
         guard selectedIdentity.permits(identities),
               var result = draft.fields(installation:item.fieldID,entry:entry.fieldID,choices:choices,replacing:replacing,
             allowedOAuthScopes:oauthScopes,standard:standard,verifiesIdentity:verifiesIdentity),
