@@ -27,9 +27,11 @@ struct FileLocationJointTests {
                     let client = try await Client(google.root,archive:archive("google-drive"))
                     let f = client.f
                     let registry = client.gateway.registry
-                    let packages = try ["files","pdf","onedrive","webdav"].map(archive)
+                    let packages = try ["files","pdf","webdav"].map(archive)
+                    let drive = try archive("onedrive")
                     let keys = try await f.service.store.update { state in
                         for item in packages { try registry.install(item,state:&state) }
+                        try registry.installReviewedFixture(drive,id:"onedrive",state:&state)
                         let ids = try Dictionary(uniqueKeysWithValues:(state.installed ?? [:]).values.map {
                             ($0.manifest.id,try #require($0.installation))
                         })

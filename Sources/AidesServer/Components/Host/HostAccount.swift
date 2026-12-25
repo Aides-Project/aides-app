@@ -131,9 +131,12 @@ struct HostAccount: Codable, Equatable, Sendable {
         guard let package = state.installed?[installation.uuidString],
               let connector = package.manifest.connectors?.first(where:{ $0.id == entry }),
               let body = package.definitions?[connector.entry] else { throw ComponentAdapterError.denied }
-        if ComponentOAuthService.required(entry:entry,declaration:declaration,origin:origin,endpoint:endpoint) {
+        let reserved = ComponentOAuthService.required(entry:entry,declaration:declaration,origin:origin,endpoint:endpoint)
+        // Old non-OAuth rows remain inspectable for removal. They cannot
+        // register, rotate or authorize an OAuth-only ServiceRoute.
+        if reserved, endpoint != nil || privateNetwork { throw ComponentAdapterError.denied }
+        if reserved, method == "oauth" {
             guard let service = ComponentOAuthService(rawValue:entry),
-                  method == "oauth", endpoint == nil, !privateNetwork,
                   declaration == entry, service.origin == origin,
                   service.trusts(package,installation:installation),
                   body["connections"]?.list.filter({ $0["id"] == .string(declaration) }).map({ $0["origin"] }) == [.string(origin)],
