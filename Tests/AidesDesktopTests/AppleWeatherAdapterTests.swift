@@ -12,6 +12,7 @@ private final class SyntheticWeatherSource: AppleWeatherSource {
     var place = WeatherFixture.place
     var key = SymmetricKey(size: .bits256)
     var now = WeatherFixture.now
+    var elapsed: Double?
     var lifetime: Double = 300
     var error: Error?
     var duringSelection: (() -> Void)?
@@ -47,7 +48,7 @@ private final class SyntheticWeatherSource: AppleWeatherSource {
     func adapter(quota: WeatherQuota = WeatherQuota(.apple)) -> AppleWeatherAdapter {
         let start = ContinuousClock.now
         return AppleWeatherAdapter(source: self, quota: quota, clock: {
-            start + .seconds(self.now.timeIntervalSince(WeatherFixture.now))
+            start + .seconds(self.elapsed ?? self.now.timeIntervalSince(WeatherFixture.now))
         }) { self.now }
     }
 }
@@ -167,6 +168,32 @@ struct AppleWeatherAdapterTests {
         source.now.addTimeInterval(61)
         _ = try await adapter.execute(request(binding))
         #expect(source.fetches == 4)
+    }
+
+    @Test func clockChangesCannotExtendCacheOrShortenRefusalAndRetryLimits() async throws {
+        let source = SyntheticWeatherSource()
+        source.elapsed = 0
+        source.lifetime = 90
+        let adapter = source.adapter()
+        let binding = try await selected(adapter)
+        _ = try await adapter.execute(request(binding))
+        source.elapsed = 91
+        source.now.addTimeInterval(10)
+        let replacement = try await adapter.execute(request(binding))
+        #expect(replacement["cacheState"] == .string("fresh"))
+        #expect(source.fetches == 2)
+        source.now.addTimeInterval(-1)
+        await #expect(throws: AppleFailure.busy) { try await adapter.execute(request(binding)) }
+        source.now.addTimeInterval(3600)
+        await #expect(throws: AppleFailure.busy) { try await adapter.execute(request(binding)) }
+        source.elapsed = 151
+        source.error = WeatherError.permissionDenied
+        await #expect(throws: AppleFailure.unauthorized) { try await adapter.execute(request(binding)) }
+        source.now.addTimeInterval(3600)
+        #expect(await adapter.status().access == .denied)
+        source.elapsed = 451
+        #expect(await adapter.status().access == .unknown)
+        #expect(source.fetches == 3)
     }
 
     @Test func serviceDenialInvalidatesOtherCachedForecasts() async throws {
