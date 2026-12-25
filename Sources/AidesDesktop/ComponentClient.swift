@@ -165,7 +165,7 @@ final class ComponentClient {
         try Task.checkCancellation()
         var payload = fields
         payload["action"] = .string(action)
-        if ["catalog","index","bind","page","invoke","approve","automate","connect","rotateAccount","probeAccount","oauthBegin"].contains(action)
+        if ["catalog","index","bind","page","invoke","approve","automate","connect","rotateAccount","probeAccount","oauthBegin","githubRepositories"].contains(action)
             || (action == "install" && payload["delivery"] == .string("registry")) {
             payload["hostCapabilities"] = HostCapability.advertisement
         }
@@ -187,6 +187,16 @@ final class ComponentClient {
         return result
     }
 
+    func signInToGitHub(_ request: GitHubSignIn.Request, at expected: Int, session: ComponentOAuthSession,
+                        present: (GitHubSignIn.Challenge?) -> Void) async throws {
+        guard !busy else { throw ServerError.invalidResponse }
+        busy = true
+        defer { busy = false }
+        try await GitHubSignIn.authorize(request,client:self,session:session,revision:expected,present:present)
+        try session.check()
+        await refresh(force:true)
+    }
+
     /// The host holds the verifier and credentials. A new host sends the
     /// browser to the initiating Mac, which returns the callback exactly once.
     func signIn(_ fields: Payload, at expected: Int, profile: ComponentJSON? = nil,
@@ -194,7 +204,8 @@ final class ComponentClient {
                 open: (URL) -> Bool) async throws -> Bool {
         guard !busy, revision == expected, let workspace = catalog?["workspaceID"],
               fields["workspaceID"] == workspace, fields["method"] == .string("oauth"),
-              fields["secret"] == nil, fields["port"] == nil, fields["response"] == nil
+              fields["secret"] == nil, fields["port"] == nil, fields["response"] == nil,
+              fields["deviceFlow"] == nil, profile?.flag("deviceFlow") != true
         else { throw ServerError.invalidResponse }
         if let profile {
             guard profile["origin"] == fields["origin"], profile["declaration"] == fields["declaration"],

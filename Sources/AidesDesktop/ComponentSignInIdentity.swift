@@ -60,6 +60,7 @@ struct ComponentSignInIdentity: Identifiable, Equatable {
 struct ComponentSignInIdentityPicker: View {
     let choices: [ComponentSignInIdentity]
     @Binding var selected: ComponentSignInIdentity.Target
+    var showsProviderNotice = true
 
     var body: some View {
         Section {
@@ -72,7 +73,7 @@ struct ComponentSignInIdentityPicker: View {
                 Divider()
                 Text(L10n.text("Add another account")).tag(ComponentSignInIdentity.Target.another)
             }.desktopSelectionControl()
-            if selected.id != nil {
+            if showsProviderNotice && selected.id != nil {
                 Text(L10n.text("Sign in with the selected account. This service gets only the permissions you choose below."))
                     .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             }
