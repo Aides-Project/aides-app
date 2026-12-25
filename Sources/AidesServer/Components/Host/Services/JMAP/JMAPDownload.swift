@@ -12,7 +12,8 @@ extension JMAPClient {
         let url = try endpoint.url(segments: [service.accountID, blobID, "attachment.bin"],
                                    query: [URLQueryItem(name: service.typeKey, value: "application/octet-stream")])
         let response = try await transport.send(endpoint, url: url, method: "GET",
-            headers: ["Authorization": authorization(), "Accept": "application/octet-stream"], limit: limit)
+            headers: ["Authorization": authorization(), "Accept": "application/octet-stream"], limit: limit,
+            beforeWrite: check)
         try await check()
         if response.status == 429 { throw JMAPError.rateLimited(response.retryAfter) }
         try response.requireSuccess()
@@ -44,7 +45,7 @@ extension JMAPClient {
             }
             let response = try await transport.send(service.endpoint, url: service.api, method: "POST",
                 headers: ["Authorization": authorization(), "Content-Type":"application/json"],
-                body: body, limit: count * 2 + 8192)
+                body: body, limit: count * 2 + 8192, beforeWrite: check)
             try await check()
             let data = try JMAPSession.json(response)
             guard let calls = data["methodResponses"]?.arrayValue, calls.count == 1,

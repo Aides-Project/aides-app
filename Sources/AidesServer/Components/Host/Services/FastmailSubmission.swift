@@ -16,7 +16,7 @@ extension FastmailReader {
         let boxes = try await mailboxes()
         let drafts = try draftFolder(boxes,sending:true), sent = try role("sent",in:boxes)
         guard boxes.first(where:{ $0["id"] == .string(sent) })?["myRights"]?["mayAddItems"] == .bool(true),
-              pin.address == mail.fields["from"], try await identityRows(pin.id).first?["identity"] == input["identity"]
+              pin.address == mail.fields["from"]
         else { throw ComponentAdapterError.conflict }
         let draft = try await readDraft(id,folder:drafts,version:input["version"])
         guard try TaskBasis.fingerprint(draft) == record.digest else { throw ComponentAdapterError.conflict }
@@ -27,7 +27,8 @@ extension FastmailReader {
         // Attachment and origin verification may have taken several requests.
         // Refresh the mutable flags and filing immediately before reservation.
         let latest = try await client.get(.email, ids:[id], properties:Self.revision)
-        guard let current = latest["list"]?.list.first, try .string(refs.version(current)) == input["version"] else {
+        guard let current = latest["list"]?.list.first, try .string(refs.version(current)) == input["version"],
+              try await identityRows(pin.id).first?["identity"] == input["identity"] else {
             throw ComponentAdapterError.conflict
         }
         var receipt = try MailSubmission(operation:request.id,scope:scope,key:key,email:id,
