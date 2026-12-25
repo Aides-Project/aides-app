@@ -11,6 +11,7 @@ struct ComponentPreview: View {
         let data: [String: ComponentJSON]
         let mode: String
         private let systemMetrics: Bool
+        private(set) var driveLabels: DriveSourceLabels?
         private(set) var webDAVOperations: Set<String> = []
         private(set) var github: GitHubPulls?
         var displayData: [String: ComponentJSON] {
@@ -46,7 +47,10 @@ struct ComponentPreview: View {
                 let files = try LocalImport(at: folder).files
                 let entry = URL(fileURLWithPath: path).pathComponents.dropFirst(folder.pathComponents.count).joined(separator: "/")
                 metrics = SystemMetricDisplay.preview(content, entry: entry, files: files)
-                webDAVOperations = WebDAVDisplay.preview(entry:entry,files:files)
+                if let connector = StoragePreviewConnector(entry:entry,files:files) {
+                    driveLabels = DriveSourceLabels(id:connector.id,definition:connector.definition,caller:connector.caller)
+                    webDAVOperations = WebDAVDisplay.operations(connector.definition,caller:connector.caller)
+                }
                 for (name,bytes) in files where name.hasPrefix("locales/") {
                     guard name.hasSuffix(".json") else { throw ComponentPage.Invalid.unsupported }
                     tables[String(name.dropFirst(8).dropLast(5))] = try ComponentJSONDocument.decode(bytes,path:name)
@@ -95,7 +99,7 @@ struct ComponentPreview: View {
                         ComponentRenderer(page: fixture.page, data: fixture.displayData, state: $state,
                             result:inspection, resultAction:inspection == nil ? nil : "inspect",
                             perform: { id, _ in lastAction = id }, navigate: { lastAction = $0 }, preview:true,
-                            github:fixture.github,
+                            github:fixture.github, driveLabels:fixture.driveLabels,
                             webDAVOperations:fixture.webDAVOperations)
                         if !lastAction.isEmpty { Text(lastAction).foregroundStyle(.secondary) }
                     }

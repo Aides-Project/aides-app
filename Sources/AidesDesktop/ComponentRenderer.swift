@@ -56,6 +56,7 @@ struct ComponentRenderer: View {
     var mailReplyMenu: MailReplyMenu?
     var driveActions: ComponentDriveActions?
     var storage: ComponentStorageContext?
+    var driveLabels: DriveSourceLabels?
     var webDAVOperations: Set<String> = []
     var stagedMailRow: ComponentJSON?
     var locationContext: PageLocationContext?
@@ -199,7 +200,8 @@ struct ComponentRenderer: View {
         let fields = node.strings("fields")
         let response = data[node.text("source")]
         let rows = ComponentPage.rows(response)
-        let labels = page.resultLabels(for:node,actionID:resultAction,connector:connector,webDAVOperations:webDAVOperations)
+        let labels = driveLabels?.labels(for:node,page:page) ??
+            page.resultLabels(for:node,actionID:resultAction,connector:connector,webDAVOperations:webDAVOperations)
         let columns = fields.map {
             let column = PageColumn($0, in:node, page:page, drive:driveActions, resultLabels:labels)
             return git?.column(column,in:node) ?? column
