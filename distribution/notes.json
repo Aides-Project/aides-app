@@ -1,5 +1,301 @@
 [
   {
+    "version": "0.1.0",
+    "tag": "0.1.0",
+    "commit": "b77c6d91136237df14d5a7f9a39320330f5b4cd8",
+    "publishedAt": "2026-12-08T07:09:15Z",
+    "en": {
+      "added": [
+        "Chat with local and cloud models in a native macOS workspace. Aides starts and pairs with its built-in App Server on first launch. To connect to another Mac, open Settings → Server & Devices.",
+        "Download text and vision models from the catalog and run them locally with MLX. Adjust the context window for each model in its runtime settings.",
+        "Connect a supported cloud provider and choose a model for each conversation. Each Worker keeps a history of the tasks you delegate to it.",
+        "Choose English or Simplified Chinese for the interface. Check for new versions in Settings → Application."
+      ],
+      "improved": [],
+      "fixed": [],
+      "upgrade": [
+        "On a Mac with Apple silicon, open the DMG and drag Aides to Applications. This build uses ad hoc signing and has not been notarized by Apple."
+      ]
+    },
+    "zh": {
+      "added": [
+        "在 macOS 原生工作区中与本地或云端模型对话。首次启动时，Aides 会启动内置的 App Server 并自动配对。要连接另一台 Mac，请打开「设置 → 服务器与设备」。",
+        "可从应用内的模型目录下载文本和视觉模型，通过 MLX 在本机运行，并在运行设置中分别调整各模型的上下文窗口。",
+        "连接支持的云端服务后，可为每个对话单独选择模型。每个后台助手都会保留受托任务的运行记录。",
+        "可选择英文或简体中文界面，在「设置 → 应用」中检查新版本。"
+      ],
+      "improved": [],
+      "fixed": [],
+      "upgrade": [
+        "在搭载 Apple 芯片的 Mac 上打开 DMG，将 Aides 拖入「应用程序」文件夹。此版本使用临时签名，未经 Apple 公证。"
+      ]
+    }
+  },
+  {
+    "version": "0.1.1",
+    "tag": "0.1.1",
+    "commit": "1eecd0a7830c6651dbb87afb97bab6a7330f8dfa",
+    "publishedAt": "2026-12-08T07:54:52Z",
+    "en": {
+      "added": [],
+      "improved": [
+        "Cloud model settings now show all seven model family logos at a consistent size. Each card displays one name, including the ChatGPT card.",
+        "Buttons and model icons in the desktop app now have a flat appearance with no shadows."
+      ],
+      "fixed": [],
+      "upgrade": [
+        "Existing Secretary conversations with message history become regular conversations. Their messages and linked work stay intact.",
+        "On a Mac with Apple silicon, open the DMG and drag Aides to Applications. This build uses ad hoc signing and has not been notarized by Apple."
+      ]
+    },
+    "zh": {
+      "added": [],
+      "improved": [
+        "云端模型设置中，七个模型系列的标志大小统一。包括 ChatGPT 在内的每张卡片只显示一个名称。",
+        "桌面端的按钮和模型图标采用扁平样式，去掉了阴影。"
+      ],
+      "fixed": [],
+      "upgrade": [
+        "有历史消息的「秘书」对话会转为普通对话，已有消息和关联的工作都会保留。",
+        "在搭载 Apple 芯片的 Mac 上打开 DMG，将 Aides 拖入「应用程序」文件夹。此版本使用临时签名，未经 Apple 公证。"
+      ]
+    }
+  },
+  {
+    "version": "0.1.2",
+    "tag": "0.1.2",
+    "commit": "def7bebd5b0cc606d22f79c448b5e274737b07ec",
+    "publishedAt": "2026-12-08T08:42:03Z",
+    "en": {
+      "added": [
+        "Update Aides in the app with Sparkle. Choose Settings → Application → Check for updates… to download future versions. Aides verifies the update signature before installation."
+      ],
+      "improved": [],
+      "fixed": [],
+      "upgrade": [
+        "The DMG for Apple silicon uses ad hoc signing and has not been notarized by Apple."
+      ]
+    },
+    "zh": {
+      "added": [
+        "Aides 现支持通过 Sparkle 在应用内更新。可在「设置 → 应用 → 检查更新…」中下载后续版本。安装前，Aides 会验证更新签名。"
+      ],
+      "improved": [],
+      "fixed": [],
+      "upgrade": [
+        "适用于 Apple 芯片的 DMG 使用临时签名，未经 Apple 公证。"
+      ]
+    }
+  },
+  {
+    "version": "0.1.3",
+    "tag": "0.1.3",
+    "commit": "a27bc4cc266596772bc7f92623eb4023f03c68a8",
+    "publishedAt": "2026-12-09T00:13:40Z",
+    "en": {
+      "added": [
+        "Attach files and images in chat. Compatible local models can read text files, and local vision models can process images."
+      ],
+      "improved": [],
+      "fixed": [],
+      "upgrade": [
+        "The desktop workspace now focuses on chat and model settings. This version removes Toolkit, scheduled tasks and background execution."
+      ]
+    },
+    "zh": {
+      "added": [
+        "可直接在对话中添加文件和图片。兼容的本地模型可读取文本文件，支持视觉的本地模型还可处理图片。"
+      ],
+      "improved": [],
+      "fixed": [],
+      "upgrade": [
+        "桌面工作区聚焦于对话和模型设置。此版本移除了工具箱、定时任务和后台执行功能。"
+      ]
+    }
+  },
+  {
+    "version": "0.2.0",
+    "tag": "0.2.0",
+    "commit": "78df790c80fbf1fe43e71989882c9d90abb1486d",
+    "publishedAt": "2026-12-10T03:57:01Z",
+    "en": {
+      "added": [
+        "Create an Area in the sidebar and group projects and chats there. Aides keeps these assignments when you restart.",
+        "Switch between Home and your Areas. Each Area has its own dashboard and settings."
+      ],
+      "improved": [
+        "Use the controls at the top of the window to return Home or show and hide the sidebar. The interface now uses “Chat” consistently."
+      ],
+      "fixed": [],
+      "upgrade": []
+    },
+    "zh": {
+      "added": [
+        "可在侧栏创建领域，将项目和对话归入相应领域。重启后，Aides 会保留这些归属关系。",
+        "可在主页和各个领域之间切换。每个领域都有独立的仪表板和设置。"
+      ],
+      "improved": [
+        "通过窗口顶部的按钮可返回主页、显示或隐藏侧栏。界面统一使用「对话」这一名称。"
+      ],
+      "fixed": [],
+      "upgrade": []
+    }
+  },
+  {
+    "version": "0.2.1",
+    "tag": "0.2.1",
+    "commit": "dff47ba4f99cfa41892cdf6a1ad5020a28dabfd5",
+    "publishedAt": "2026-12-10T09:24:04Z",
+    "en": {
+      "added": [
+        "Search active chats by title in the entire workspace or in a single Area."
+      ],
+      "improved": [
+        "New chats open with the input box centered and ready for typing. Each Area now has a single detail page so you can switch tabs less often."
+      ],
+      "fixed": [],
+      "upgrade": [
+        "The first time you open Aides after updating, it restarts the local App Server if the previous version is still running."
+      ]
+    },
+    "zh": {
+      "added": [
+        "可按标题搜索整个工作区或单个领域中尚未归档的对话。"
+      ],
+      "improved": [
+        "新对话打开后，输入框居中显示，可直接输入。每个领域的详情集中在一个页面，减少了切换标签页的次数。"
+      ],
+      "fixed": [],
+      "upgrade": [
+        "更新后首次打开 Aides 时，如果旧版本的本地 App Server 仍在运行，Aides 会自动重启该服务。"
+      ]
+    }
+  },
+  {
+    "version": "0.2.2",
+    "tag": "0.2.2",
+    "commit": "c43747f05dbb96a2bf59627e03e407bd7c304f6f",
+    "publishedAt": "2026-12-11T11:50:02Z",
+    "en": {
+      "added": [
+        "Aides uses the first exchange in a new chat to generate a title in the background.",
+        "Archive a chat from the sidebar and find it later in Settings → Archived Chats."
+      ],
+      "improved": [
+        "Home and Areas now use the same chat list layout. Drag the divider to resize or collapse the list. Chat and project rows share consistent hover actions and context menus.",
+        "When sending context to local or cloud models, Aides handles the current message, chat history and app instructions separately."
+      ],
+      "fixed": [],
+      "upgrade": []
+    },
+    "zh": {
+      "added": [
+        "Aides 会根据新对话的首轮问答在后台生成标题。",
+        "可在侧栏归档对话，之后在「设置 → 已归档对话」中查看。"
+      ],
+      "improved": [
+        "主页和各个领域采用相同的对话列表布局。拖动分隔线即可调整列表宽度或收起列表。对话行和项目行的悬停操作与快捷菜单也保持一致。",
+        "向本地或云端模型发送上下文时，Aides 会分别处理当前消息、对话历史和应用指令。"
+      ],
+      "fixed": [],
+      "upgrade": []
+    }
+  },
+  {
+    "version": "0.2.3",
+    "tag": "0.2.3",
+    "commit": "1c2a856888e17e93f0b990a8bb588d5bc8dcd9fe",
+    "publishedAt": "2026-12-11T23:41:43Z",
+    "en": {
+      "added": [
+        "Use the timeline to navigate long chats. Hover over a marker to preview your message, click to jump to that turn or drag to browse the conversation."
+      ],
+      "improved": [
+        "The timeline preserves native macOS scrolling momentum. You can more easily tell close markers apart and identify the turns currently on screen.",
+        "New Chat uses the same icon throughout the app. Sidebar actions have more room, and the divider shows the standard macOS column resize cursor."
+      ],
+      "fixed": [],
+      "upgrade": []
+    },
+    "zh": {
+      "added": [
+        "可通过时间线浏览长对话。将指针悬停在标记上即可预览自己发送的消息，点按可跳到相应轮次，拖动可浏览对话。"
+      ],
+      "improved": [
+        "时间线保留了 macOS 原生的滚动惯性。相邻标记更易区分，当前屏幕内的对话轮次也更醒目。",
+        "应用内统一了新建对话图标，侧栏操作按钮间距更宽。指针移到分隔线上时，会显示 macOS 标准的列宽调整光标。"
+      ],
+      "fixed": [],
+      "upgrade": []
+    }
+  },
+  {
+    "version": "0.3.0",
+    "tag": "0.3.0",
+    "commit": "3c8e28aa6aded4a8d0397611e80871fdaaf3b99f",
+    "publishedAt": "2026-12-13T13:30:01Z",
+    "en": {
+      "added": [
+        "Set memories and instructions for an Area, project or chat. Right-click a message you sent to confirm what to remember and where it applies.",
+        "Import documents separately for each Area with the built-in Library component. Expand Context used below a reply to inspect sources. Small PDFs support page citations.",
+        "Preview sources before sending a message and choose which ones a cloud model can use for that turn. Temporary attachments and one-time references to other chats stay local.",
+        "Follow multi-step searches beside the original message and see gaps in the evidence and ways to resume. Paired Macs can sync incremental changes to the workspace."
+      ],
+      "improved": [],
+      "fixed": [],
+      "upgrade": [
+        "Before upgrading, back up the entire workspace database and related resources on the Mac running the App Server. The server upgrades the database at first launch. Older versions cannot open it afterward.",
+        "To roll back, save any newer work separately and use a copy of the backup you made before upgrading."
+      ]
+    },
+    "zh": {
+      "added": [
+        "可为领域、项目或对话分别设置记忆和指令。右键点按自己发送的消息，即可确认要记住的内容和适用范围。",
+        "通过内置的资料库组件，可为每个领域分别导入文档。展开回复下方的「使用的上下文」即可查看来源。较小的 PDF 支持标注引用页码。",
+        "发送消息前，可预览来源并选择本轮允许云端模型使用的内容。临时附件和对其他对话的一次性引用仅在本地使用。",
+        "多步检索的进度、缺少的依据和恢复选项会显示在原消息旁。已配对的 Mac 之间支持增量同步工作区变更。"
+      ],
+      "improved": [],
+      "fixed": [],
+      "upgrade": [
+        "升级前，请在运行 App Server 的 Mac 上完整备份工作区数据库和相关资源。服务器首次启动时会升级数据库，旧版本将无法打开升级后的数据库。",
+        "如需回退，请单独保存升级后新增的工作，再使用升级前备份的副本恢复。"
+      ]
+    }
+  },
+  {
+    "version": "0.4.0",
+    "tag": "0.4.0",
+    "commit": "def2c464bb52693287bb6e5160489ca0fbdc7eaa",
+    "publishedAt": "2026-12-14T06:23:08Z",
+    "en": {
+      "added": [
+        "On the host Mac, bind a reviewed check.sh script to a project in a Coding Area. Select a local model and choose Project check for next message… to see results, exit status and a report preview. Each report is saved as a new file.",
+        "Choose Ask for approval, Approve for me or Full access per chat. By default, running a script and creating a report each require approval. Review details and pending requests in the original chat.",
+        "Optionally install Qwen3.5 4B or 9B as a local reviewer. With Approve for me, you still confirm script execution yourself. Aides also asks you when the reviewer cannot decide."
+      ],
+      "improved": [],
+      "fixed": [],
+      "upgrade": [
+        "Back up the workspace database and related resources on the host Mac before upgrading. Use a copy of the backup to roll back.",
+        "Project checks run in a restricted environment. If you edit the script, bind it again."
+      ]
+    },
+    "zh": {
+      "added": [
+        "可在主机 Mac 上为编程领域的项目绑定已审查的 check.sh 脚本。选择本地模型后，点按「为下一条消息添加项目检查…」，即可查看结果、退出状态和报告预览。报告会另存为新文件。",
+        "每个对话可选择「请求批准」「代我批准」或「完全访问」。默认情况下，运行脚本和创建报告需要分别批准。可在原对话中查看详情和待批准的请求。",
+        "可另行安装 Qwen3.5 4B 或 9B 作为本地审查模型。选择「代我批准」后，运行脚本仍需你亲自确认。审查模型无法明确判断时，Aides 也会询问你。"
+      ],
+      "improved": [],
+      "fixed": [],
+      "upgrade": [
+        "升级前，请在主机 Mac 上备份工作区数据库和相关资源。如需回退，请使用备份的副本恢复。",
+        "项目检查在受限环境中运行。修改脚本后，请重新绑定。"
+      ]
+    }
+  },
+  {
     "version": "0.5.0",
     "tag": "0.5.0",
     "commit": "4cd24979e8f64e1be05404fe921c64c06876c71e",
