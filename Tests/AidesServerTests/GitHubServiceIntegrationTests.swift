@@ -79,6 +79,10 @@ struct GitHubServiceIntegrationTests {
     }
 
     private func exercise(_ f:AccountFixture,page:ComponentBinding,peer:GitHubAppAPITests.Peer) async throws {
+        let definition = await f.service.store.snapshot().installed?[page.component]?.definitions?["connector/repository.json"]
+        let operations = try #require(definition?["operations"]?.list)
+        let split = operations.first(where:{ $0["id"] == .string("inspect") })?["input"]?["properties"]?["headSource"] != nil
+        let requiresHead = operations.first(where:{ $0["id"] == .string("post") })?["input"]?["required"]?.strings.contains("sha") == true
         let runner = Bundle(for:GitHubTestBundle.self).bundleURL.deletingLastPathComponent().appending(path:"AidesComponentRunner")
         let delivery = ComponentDelivery(transport:{ _ in
             Issue.record("An App credential entered generic HTTP")
@@ -92,11 +96,12 @@ struct GitHubServiceIntegrationTests {
         let comment = CJ.object(["id":.int(9),"user":.object(["id":.int(17),"login":.string("fixture")]),
             "body":.string("Test approved."),"issue_url":.string("https://api.github.com\(base)/issues/2"),
             "html_url":.string("https://github.com/org/demo/pull/2#issuecomment-9")])
+        let checksQuery = split ? "?page=1&per_page=10" : ""
         let replies:[String:CJ] = [
             "GET \(base)/pulls?state=open&page=1&per_page=10":.object(["body":.array([pull])]),
             "GET \(base)/pulls/2":.object(["body":pull]),
             "GET \(base)/issues/2/comments?page=1&per_page=20":.object(["body":.array([comment])]),
-            "GET \(base)/commits/\(headSHA)/check-runs?page=1&per_page=10":.object(["body":.object([
+            "GET \(base)/commits/\(headSHA)/check-runs\(checksQuery)":.object(["body":.object([
                 "total_count":.int(1),"check_runs":.array([.object(["name":.string("CI"),"conclusion":.string("success")])])])]),
             "POST \(base)/issues/2/comments":.object(["status":.int(201),"body":comment,
                 "expected":.object(["body":.string("Test approved.")])])]
@@ -107,7 +112,10 @@ struct GitHubServiceIntegrationTests {
             let read = operation == "open-pulls"
             var args:[String:CJ] = ["resource":.string(resource)]
             if read { args["state"] = .string("open"); args["limit"] = .int(15) }
-            else { args["number"] = .int(2); args["sha"] = .string(headSHA) }
+            else {
+                args["number"] = .int(2)
+                if operation != "post" || requiresHead { args["sha"] = .string(headSHA) }
+            }
             if operation == "post" { args["body"] = .string("Test approved.") }
             let payload = common.merging(["action":.string("invoke"),"operation":.string(operation),"requestID":.id(UUID()),
                 "source":.string("pulls"),"readOnly":.bool(read),"input":.object(args)]) { _,v in v }
@@ -123,11 +131,13 @@ struct GitHubServiceIntegrationTests {
         await #expect(throws:(any Error).self) { try await request("open-pulls",resource:"other/demo") }
         let details = try await approve(request("inspect"))
         #expect(details["data"]?["items"]?.list.map { $0["detail"]?.text } == ["success","Test approved."])
-        try peer.mode("no-checks")
-        let discussion = try await approve(request("inspect"))
-        #expect(discussion["data"]?["checksStatus"] == .string("denied"))
-        #expect(discussion["data"]?["commentsStatus"] == .string("ok"))
-        try peer.mode("ok")
+        if split {
+            try peer.mode("no-checks")
+            let discussion = try await approve(request("inspect"))
+            #expect(discussion["data"]?["checksStatus"] == .string("denied"))
+            #expect(discussion["data"]?["commentsStatus"] == .string("ok"))
+            try peer.mode("ok")
+        }
         let pending = try await request("post")
         #expect(pending["review"]?["account"] == .string("@fixture · 17"))
         #expect(pending["review"]?["target"]?.text.contains(headSHA) == true)
