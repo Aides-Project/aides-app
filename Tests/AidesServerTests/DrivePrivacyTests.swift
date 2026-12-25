@@ -16,7 +16,7 @@ struct DrivePrivacyTests {
     }
 
     func policy(_ rights:[String], name:String = "find", view:Bool = false, model: ProviderKind = .mlx,
-                explicit:Bool = true, legacy:Bool = false, reviewer:Bool = false, origin:String? = nil) -> Bool {
+                explicit:Bool = true, legacy:Bool = false, reviewer:Bool = false, origin:String? = nil, endpoint:String = "") -> Bool {
         let entry = view ? "googledrive" : "googledriveagent"
         let op: CJ = .object(["id":.string(name),"connection":.string(entry),
             "availability":.array([.string("agent")]),"effects":.array([.string("read"),.string("outbound")]),
@@ -27,7 +27,7 @@ struct DrivePrivacyTests {
             "origin":.string(origin ?? "https://drivemcp.googleapis.com"),"name":.string("Personal"),
             "subject":.string("Owner"),"method":.string("oauth"),"privateNetwork":.bool(false),
             "permissions":.array(rights.map(CJ.string))])
-        let profile = ModelProfile(name:"Synthetic",kind:model,endpoint:"",model:"test")
+        let profile = ModelProfile(name:"Synthetic",kind:model,endpoint:endpoint,model:"test")
         let basis = TaskBasis(target:.init(profile),method:nil,reviewer:reviewer ? .init(profile) : nil,
             refiner:nil,refinementEpoch:nil,automaticEpochs:[],approvedCloud:false,cloudPreferenceRevision:nil,
             selectionDigest:"",originDigest:"",attachmentDigest:nil,reference:nil,notes:[:],bindings:[:],
@@ -44,6 +44,8 @@ struct DrivePrivacyTests {
         #expect(!policy(scopes,view:true))
         #expect(!policy(scopes,model:.openAI))
         #expect(!policy(scopes,model:.ollama))
+        #expect(!policy(scopes,endpoint:"https://example.invalid"))
+        #expect(!policy(scopes,model:.mock,endpoint:"http://127.0.0.1:1234"))
         #expect(!policy(scopes + ["drive.cloud"]))
         #expect(!policy(scopes,explicit:false))
         #expect(!policy(scopes,legacy:true))

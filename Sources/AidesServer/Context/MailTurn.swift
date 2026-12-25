@@ -77,6 +77,7 @@ struct MailTurn: Sendable {
               basis.bindings[binding.id.uuidString] == (try? TaskBasis.fingerprint(binding)),
               basis.operationGrants?[binding.id.uuidString] == (try? state.agentGrant(binding,settings)),
               stamp == (try? state.actionStamp(pin)) else { return false }
+        if (gmailAgent || driveUse != nil) && !ContentUse.localGoogleModel(basis) { return false }
         if log {
             return state.devices?.host != nil && (try? state.requirePairedDevice(pin.deviceID)) != nil &&
                 basis.target.provider.isLocal &&

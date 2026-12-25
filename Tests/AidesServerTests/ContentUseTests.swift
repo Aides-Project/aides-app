@@ -40,6 +40,11 @@ struct ContentUseTests {
         #expect(try !policy("imap",rights:local,endpoint:"imaps://IMAP.Gmail.com.:993"))
         #expect(try !policy("gmailagent",rights:local))
         #expect(try policy("gmailagent",rights:local,origin:"https://gmailmcp.googleapis.com"))
+        let gmail = "https://gmailmcp.googleapis.com"
+        #expect(try !policy("gmailagent",rights:cloud,cloud:true,origin:gmail))
+        #expect(try !policy("gmailagent",rights:local + ["mail.cloud"],cloud:true,origin:gmail))
+        #expect(try !policy("gmailagent",rights:local,reviewer:true,origin:gmail))
+        #expect(try !policy("gmailagent",rights:local,cloud:true,origin:gmail))
         #expect(ContentUse.mail(.object(["url":.string("https://gmail.googleapis.com/gmail/v1/")])) )
         #expect(!ContentUse.mail(.object(["adapter":.string("storage")])))
     }
