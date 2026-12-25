@@ -2,15 +2,21 @@ import AidesCore
 import AppKit
 import MusicKit
 
-struct LibraryMusicAccess: Sendable {
+struct LibraryMusicAccess: Sendable, CustomStringConvertible {
+    var description: String { "LibraryMusicAccess(redacted)" }
     let developer: String
     let user: String
 
     init(developer: String, user: String, subscribed: Bool, cloud: Bool) throws {
         guard subscribed, cloud else { throw AppleFailure.unavailable }
-        guard !developer.isEmpty, !user.isEmpty else { throw AppleFailure.unauthorized }
+        guard Self.valid(developer), Self.valid(user) else { throw AppleFailure.unauthorized }
         self.developer = developer
         self.user = user
+    }
+
+    // Opaque, single-value HTTP header credentials supplied by MusicKit only.
+    static func valid(_ value: String) -> Bool {
+        !value.isEmpty && value.utf8.count <= 32_768 && value.utf8.allSatisfy { (33...126).contains($0) }
     }
 }
 
@@ -33,48 +39,10 @@ struct SystemMusicLibrary: MusicLibraryService {
         return bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
     }
 
-    var access: AppleAccess {
-        guard ApplePrivacy.permits(profile: "apple.music") else { return .unavailable }
-        switch MusicAuthorization.currentStatus {
-        case .authorized: return .authorized
-        case .notDetermined: return .notDetermined
-        case .denied: return .denied
-        case .restricted: return .restricted
-        @unknown default: return .unavailable
-        }
-    }
-
-    func authorize() async {
-        if access == .notDetermined { _ = await MusicAuthorization.request() }
-    }
-
-    func credentials() async throws -> LibraryMusicAccess {
-        guard access == .authorized else { throw AppleFailure.unauthorized }
-        do {
-            let subscription = try await MusicSubscription.current
-            guard subscription.canPlayCatalogContent, subscription.hasCloudLibraryEnabled else {
-                throw AppleFailure.unavailable
-            }
-            try Task.checkCancellation()
-            guard access == .authorized else { throw AppleFailure.revoked }
-            let provider = DefaultMusicTokenProvider()
-            let developer = try await provider.developerToken(options: [])
-            try Task.checkCancellation()
-            guard access == .authorized else { throw AppleFailure.revoked }
-            let user = try await provider.userToken(for: developer, options: [])
-            return try LibraryMusicAccess(developer: developer, user: user,
-                                          subscribed: subscription.canPlayCatalogContent,
-                                          cloud: subscription.hasCloudLibraryEnabled)
-        } catch let failure as MusicTokenRequestError {
-            switch failure {
-            case .userTokenRevoked: throw AppleFailure.revoked
-            case .userNotSignedIn, .permissionDenied, .privacyAcknowledgementRequired: throw AppleFailure.unauthorized
-            default: throw AppleFailure.unavailable
-            }
-        } catch let failure as MusicSubscription.Error {
-            throw failure == .unknown ? AppleFailure.unavailable : AppleFailure.unauthorized
-        }
-    }
+    private let gate = MusicKitGate()
+    var access: AppleAccess { gate.access }
+    func authorize() async { await gate.authorize() }
+    func credentials() async throws -> LibraryMusicAccess { try await gate.credentials() }
 
     func locate(_ detail: URL) async throws {
         guard musicVersion != nil else { throw AppleFailure.unavailable }
