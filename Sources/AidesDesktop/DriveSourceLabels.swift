@@ -68,3 +68,23 @@ struct DriveSourceLabels {
         return labels.filter { $0.key != "kind" }
     }
 }
+
+extension ComponentClient {
+    /// A widget can display the current recent-items status, but must not
+    /// acquire the view's browse, transfer or file-selection controls.
+    func driveWidgetLabels(_ page: ComponentJSON) -> DriveSourceLabels? {
+        guard page.text("kind") == "widget", page.flag("enabled"), bindings.contains(page),
+              !pagePresentation(page).needsReview, let id = page["connector"]?.stringValue,
+              let connector = bindings.first(where:{ $0.fieldID == id }),
+              connector.text("entry") == "onedrive", connector.strings("operations").contains("recent"),
+              ComponentStorageProfile.onedrive.acceptsResources(connector.strings("resources")),
+              let connection = connector["connection"]?.stringValue, !connection.isEmpty,
+              let account = connections.first(where:{
+                  $0.fieldID == connection && $0["installation"] == connector["installation"]
+              }), ComponentStorageProfile.account(account) == .onedrive,
+              account.strings("scopes").contains(ComponentStorageProfile.onedrive.required),
+              let package = installations.first(where:{ $0.fieldID == page.text("installation") }),
+              let definition = package["connectors"]?["onedrive"] else { return nil }
+        return DriveSourceLabels(id:"onedrive",definition:definition,caller:"widget")
+    }
+}
