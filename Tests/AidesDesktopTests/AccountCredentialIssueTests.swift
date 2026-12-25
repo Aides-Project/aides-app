@@ -33,6 +33,10 @@ struct AccountCredentialPresentationTests {
             expectedExpiry:nil, reminderEnabled:false, connections:[expired,pending])
         let chat = AccountAccessIssue(id:UUID(), workspace:workspace, connection:expired.id, label:"Mail",
                                       status:.reauthorizationRequired, credentialIssue:.expired)
+        let grant = AccountBindingSummary(id:UUID(),area:UUID(),areaName:"Work",enabled:true,
+                                          rules:[],name:"Mail",operations:["read"],ruleNames:[])
+        #expect(expired.bindingLabel(grant) == L10n.text("Blocked by connection status"))
+        #expect(grant.enabled)
         #expect(chat.reason == expired.accessLabel)
         #expect(summary.connectionSummary.contains(chat.reason))
         #expect(summary.connectionSummary.contains(pending.accessLabel))

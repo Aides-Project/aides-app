@@ -2,6 +2,11 @@ import AidesCore
 import SwiftUI
 
 extension AccountConnectionSummary {
+    func bindingLabel(_ binding: AccountBindingSummary) -> String {
+        guard binding.enabled else { return L10n.text("Disabled") }
+        return status == .active ? L10n.text("Enabled") : L10n.text("Blocked by connection status")
+    }
+
     func scopeSummary(_ values: [String]) -> String {
         if entry == "repository", declaration == "account", method == "oauth" {
             return values.map(GitHubPermissions.title).joined(separator:", ")
@@ -122,7 +127,7 @@ struct AccountDetails: View {
             if connection.bindings.isEmpty {
                 Text(L10n.text("No Area bindings.")).desktopUIFont(.callout).foregroundStyle(.secondary)
             } else {
-                ForEach(connection.bindings) { binding in bindingSummary(binding) }
+                ForEach(connection.bindings) { binding in bindingSummary(binding, connection:connection) }
             }
             AccountRecoveryControls(workspace: workspace, client: client, workspaceID: directory.workspaceID,
                                     revision: directory.revision,
@@ -134,10 +139,10 @@ struct AccountDetails: View {
         .accessibilityIdentifier("account-connection-" + connection.id.uuidString)
     }
 
-    private func bindingSummary(_ binding: AccountBindingSummary) -> some View {
+    private func bindingSummary(_ binding: AccountBindingSummary, connection: AccountConnectionSummary) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Label([binding.areaName, binding.name, binding.id.accountTag,
-                   binding.enabled ? L10n.text("Enabled") : L10n.text("Disabled")]
+                   connection.bindingLabel(binding)]
                 .filter { !$0.isEmpty }.joined(separator: " · "), systemImage: "folder")
             if !binding.operations.isEmpty {
                 Text(L10n.text("Operations · \(binding.operations.joined(separator: ", "))"))
