@@ -12,6 +12,7 @@ struct ComponentPreview: View {
         let mode: String
         private let systemMetrics: Bool
         private(set) var webDAVOperations: Set<String> = []
+        private(set) var github: GitHubPulls?
         var displayData: [String: ComponentJSON] {
             systemMetrics ? SystemMetricDisplay.values(data, page: page) : data
         }
@@ -29,6 +30,9 @@ struct ComponentPreview: View {
             mode = option("--state") ?? "normal"
             guard ["normal", "empty", "error", "denied"].contains(mode) else { throw ComponentPage.Invalid.unsupported }
             let content = try read(path)
+            if mode == "normal", let fixture = option("--fixture") {
+                data = try read(fixture).objectValue ?? [:]
+            } else { data = [:] }
             var tables = [String:ComponentJSON]()
             var metrics = false
             if NativePresentation.localized(content) {
@@ -47,12 +51,12 @@ struct ComponentPreview: View {
                     guard name.hasSuffix(".json") else { throw ComponentPage.Invalid.unsupported }
                     tables[String(name.dropFirst(8).dropLast(5))] = try ComponentJSONDocument.decode(bytes,path:name)
                 }
+                page = try ComponentPage(content, tables: tables, preferences: option("--component-language").map { [$0] })
+                github = GitHubPulls.preview(page:page,entry:entry,files:files,fixture:data["githubPreview"])
+            } else {
+                page = try ComponentPage(content, preferences: option("--component-language").map { [$0] })
             }
             systemMetrics = metrics
-            page = try ComponentPage(content, tables: tables, preferences: option("--component-language").map { [$0] })
-            if mode == "normal", let fixture = option("--fixture") {
-                data = try read(fixture).objectValue ?? [:]
-            } else { data = [:] }
         }
     }
 
@@ -82,8 +86,16 @@ struct ComponentPreview: View {
                         if fixture.mode == "empty" || (fixture.data.isEmpty && !fixture.page.sources.isEmpty) {
                             Text(fixture.page.emptyMessage ?? L10n.text("No results"))
                         }
+                        let inspection = lastAction == "inspect" && fixture.github?.canInspect == true
+                            ? fixture.data["githubPreview"]?["inspect"] : nil
+                        if fixture.github?.independent == true, fixture.data["pulls"]?.flag("partial") == true,
+                           let message = fixture.page.copy.message("ui.status.listPartial") {
+                            Text(verbatim:message).foregroundStyle(DesktopWarning())
+                        }
                         ComponentRenderer(page: fixture.page, data: fixture.displayData, state: $state,
+                            result:inspection, resultAction:inspection == nil ? nil : "inspect",
                             perform: { id, _ in lastAction = id }, navigate: { lastAction = $0 }, preview:true,
+                            github:fixture.github,
                             webDAVOperations:fixture.webDAVOperations)
                         if !lastAction.isEmpty { Text(lastAction).foregroundStyle(.secondary) }
                     }
