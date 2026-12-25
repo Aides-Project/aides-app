@@ -65,6 +65,7 @@ actor ServiceApprovals {
     func ask(_ prompt: ServiceApprovalPrompt, at address: Address,
              check: @escaping @Sendable () async throws -> Void) async throws -> Decision? {
         try await check()
+        let privateReview = await address.store.snapshot().components.receipts[prompt.operationID]?["mail"] == .bool(true)
         try await address.store.snapshot().requirePairedDevice(address.device)
         try Task.checkCancellation()
         let key = address.key
@@ -77,7 +78,23 @@ actor ServiceApprovals {
             catch { return }
             await self?.expire(key, nonce:nonce)
         }
+        // Register before rechecking. A detached Area, expired grant or
+        // replaced installation must also release an unanswered provider form
+        // when no client polls for its status.
+        let monitor = Task { [weak self, nonce = item.nonce] in
+            guard privateReview else { return }
+            await address.store.observingWrites { writes in
+                var events = writes.makeAsyncIterator()
+                repeat {
+                    guard !Task.isCancelled else { return }
+                    guard let deadline = await address.store.snapshot().context.mail[address.task]?.deadline,
+                          deadline > .now else { break }
+                } while await events.next() != nil
+            }
+            await self?.expire(key,nonce:nonce)
+        }
         defer {
+            monitor.cancel()
             timeout.cancel()
             channel.finish()
             if pending[key]?.nonce == item.nonce { pending[key] = nil }

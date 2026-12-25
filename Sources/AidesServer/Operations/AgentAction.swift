@@ -95,7 +95,13 @@ extension ComponentInvocation {
         }
         if execution["adapter"] == .string("javascript") {
             let operations = state.installed?[binding.component]?.definition(binding)?["operations"]?.list ?? []
-            target = operations.filter { execution["reads"]?.strings.contains($0["id"]?.text ?? "") == true }
+            let available = state.installed?[binding.component].flatMap {
+                GitHubInspection.split(op,binding:binding,package:$0) ? GitHubInspection.available(binding,in:state) : nil
+            }
+            target = operations.filter { operation in
+                guard let name = operation["id"]?.stringValue else { return false }
+                return execution["reads"]?.strings.contains(name) == true && available?.contains(name) != false
+            }
                 .compactMap { $0["execution"]?["url"]?.stringValue }.joined(separator: "\n")
         }
         if DriveUse.matches(execution), let basis = request.basis {

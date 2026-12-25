@@ -7,13 +7,14 @@ extension OAuthProvider {
     // Test-scoped registrations must not become process-wide defaults.
     static var installed: [OAuthProvider] { builtins + [
         try? GitHubAppOAuth.profile(),
+        try? GmailAgentOAuth.profile(GmailAgentReview.installed),
         try? GoogleDriveOAuth.profile(GoogleDriveOAuth.reviewed),
+        VercelService.installed,
         try? GoogleDriveAgentOAuth.profile(GoogleDriveAgentReview.installed)
     ].compactMap { $0 } }
 
     private static let builtins: [OAuthProvider] = [
         try? CloudflareOAuth.profile(CloudflareOAuth.reviewed), try? FastmailOAuth.profile(),
-        try? GmailAgentOAuth.profile(GmailAgentReview.installed),
         try? OneDriveOAuth.profile(OneDriveOAuth.reviewed),
         try? OutlookOAuth.profile(OutlookOAuth.reviewed), GmailOAuth.installed
     ].compactMap { $0 }
@@ -44,7 +45,7 @@ extension OAuthProvider {
 
     func requireCurrent(for account: HostAccount, in state: ServerState) throws {
         try account.validateOwner(in:state)
-        if GoogleDrivePurpose(rawValue:id) != nil {
+        if id == "cloudflare" || GoogleDrivePurpose(rawValue:id) != nil || id == "gmail" || id == "gmailagent" || id == "vercel" {
             try account.validateAuthorization(in:state)
         }
         if let github {

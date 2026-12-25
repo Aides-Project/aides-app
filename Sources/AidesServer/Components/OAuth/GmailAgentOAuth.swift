@@ -62,7 +62,32 @@ actor GmailProjectQuota {
     private let perMinute: Int
     private var calls = [(time:ContinuousClock.Instant, daily:Int, minute:Int)]()
     private var blockedUntil: ContinuousClock.Instant?
+    private var cleanup: Task<Void,Never>?
+    #if DEBUG
     private(set) var throttles = 0
+    #endif
+
+    deinit { cleanup?.cancel() }
+
+    /// Never inherit account context in the timer. No per-user usage data or
+    /// failure history is kept. Expire idle project state even without traffic.
+    private func scheduleExpiry() {
+        guard cleanup == nil, let deadline = calls.first?.time.advanced(by:.seconds(86_400)) ?? blockedUntil
+        else { return }
+        cleanup = Task.detached { [weak self] in
+            do { try await Task.sleep(until:deadline,clock:.continuous) }
+            catch { return }
+            await self?.expire()
+        }
+    }
+
+    private func expire() {
+        let now = ContinuousClock.now
+        cleanup = nil
+        calls.removeAll { $0.time.duration(to:now) >= .seconds(86_400) }
+        if let blockedUntil, blockedUntil <= now { self.blockedUntil = nil }
+        scheduleExpiry()
+    }
 
     init(limit: Int, perMinute: Int = 15_000) {
         self.limit = min(limit, 5000)
@@ -91,24 +116,28 @@ actor GmailProjectQuota {
               calls.reduce(minute, { $0 + ($1.time.duration(to:now) < .seconds(60) ? $1.minute : 0) }) <= perMinute
         else { throw GmailMCPError.rateLimited(nil) }
         calls.append((now,daily,minute))
+        scheduleExpiry()
     }
 
     func throttle(_ seconds: Int?, now: ContinuousClock.Instant = .now) {
+        #if DEBUG
         throttles += 1
+        #endif
         let next = now.advanced(by:.seconds(max(1,min(seconds ?? 60,86_400))))
         blockedUntil = max(blockedUntil ?? now,next)
+        scheduleExpiry()
     }
 }
 
 enum GmailAgentOAuth {
     static let origin = "https://gmailmcp.googleapis.com"
     static let scopes: Set<String> = ["mail.agent","mail.list","mail.body","mail.organize",
-                                      "mail.trash","mail.local","mail.cloud","mail.draft","mail.send",
+                                      "mail.trash","mail.local","mail.draft","mail.send",
                                       "mail.forward","mail.attachment"]
     private static let email = "https://www.googleapis.com/auth/userinfo.email"
     static func requested(_ selected: Set<String>) throws -> Set<String> {
         guard selected.isSubset(of:scopes), selected.isSuperset(of:["mail.agent","mail.list"]),
-              !selected.isDisjoint(with:["mail.local","mail.cloud"]) else { throw ComponentAdapterError.denied }
+              selected.contains("mail.local") else { throw ComponentAdapterError.denied }
         let base = "https://www.googleapis.com/auth/gmail.messages."
         var result: Set<String> = ["openid",base + "readonly"]
         if selected.contains("mail.organize") { result.insert(base + "modify") }
@@ -133,7 +162,7 @@ enum GmailAgentOAuth {
     /// An approved read-only project must not advertise writes. Only enable
     /// forwarding with all of its separate prerequisite grants available.
     static func offered(_ ceiling: Set<String>) -> Set<String> {
-        let read: Set<String> = ["mail.agent","mail.list","mail.local","mail.cloud","mail.body"]
+        let read: Set<String> = ["mail.agent","mail.list","mail.local","mail.body"]
         func permitted(_ selected: Set<String>) -> Bool {
             (try? requested(selected).isSubset(of:ceiling)) == true
         }
@@ -166,12 +195,12 @@ enum GmailAgentOAuth {
               let stored = secret.oauth, stored.standard == nil,
               stored.verifiedSubject.map({ $0.utf8.elementsEqual(account.subject.utf8) }) ?? true,
               stored.client.wholeMatch(of:/[1-9][0-9]*-[a-z0-9]+\.apps\.googleusercontent\.com/) != nil,
-              let provider = try? adapter(client:stored.client,available:scopes,check:{})
+              let provider = try? adapter(client:stored.client,available:scopes.union(["mail.cloud"]),retired:true,check:{})
         else { return "unconfirmed" }
         return await provider.withdraw(secret,for:account,transport:transport)
     }
 
-    private static func adapter(client: String, available: Set<String>,
+    private static func adapter(client: String, available: Set<String>, retired: Bool = false,
                                 check: @escaping @Sendable () throws -> Void) throws -> OAuthProvider {
         try check()
         return try OAuthProvider(id:"gmailagent",origin:origin,declaration:"gmailagent",
@@ -181,6 +210,11 @@ enum GmailAgentOAuth {
             parameters:["access_type":"offline","include_granted_scopes":"false","prompt":"select_account consent"],
             requested:{ selected in
                 try check()
+                // Older grants could contain mail.cloud. Only this private
+                // withdrawal path may reproduce their original remote mask.
+                if retired && selected.contains("mail.cloud") {
+                    return try requested(selected.subtracting(["mail.cloud"]).union(["mail.local"]))
+                }
                 return try requested(selected)
             }, granted:{ response,_ in
                 let granted = try response.field("scope").components(separatedBy:" ").map { $0 == "email" ? email : $0 }

@@ -147,6 +147,15 @@ struct GoogleDriveLoginTests {
                 let disabled = OAuthCoordinator(providers:[],transport:peer.transport)
                 try await OAuthCoordinator.$current.withValue(disabled) {
                     #expect(try await client.discover(.view)["availability"] == .string("missingReview"))
+                    let secret = try client.f.vault.read(view)
+                    for (field,value) in ["subject":CJ.string("another"),"workspace":.id(UUID()),
+                                          "generation":.id(UUID()),"installation":.id(UUID())] {
+                        var altered = try #require(state.components.connections[first]?.objectValue)
+                        altered[field] = value
+                        let foreign = try HostAccount.decode(.object(altered))
+                        #expect(await GoogleDriveOAuth.withdrawRetired(secret,for:foreign,transport:peer.transport) == "unconfirmed")
+                    }
+                    #expect(!FileManager.default.fileExists(atPath:peer.root.appending(path:"googledrive.revoked").path))
                     let outcome = try await client.f.manage("disconnect",["connection":.id(first),"workspaceID":.id(client.workspace)])
                     #expect(outcome["provider"] == .string("accepted"))
                     #expect(FileManager.default.fileExists(atPath:peer.root.appending(path:"googledrive.revoked").path))

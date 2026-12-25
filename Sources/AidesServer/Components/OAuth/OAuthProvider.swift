@@ -4,7 +4,7 @@ import Foundation
 
 enum OAuthClient: Sendable {
     case registered(String)
-    case dynamic(@Sendable (String, ServiceTransport) async throws -> String)
+    case dynamic(offlineAccess: Bool, register: @Sendable (String, ServiceTransport, Set<String>) async throws -> String)
 }
 
 /// Data for a *trusted* provider adapter only. Never return this to the caller.
@@ -128,7 +128,7 @@ struct OAuthProvider: Sendable {
         return Set(parts)
     }
 
-    private func permissions(_ account: HostAccount) throws -> Set<String> {
+    private func permissions(_ account: HostAccount, cleanup: Bool = false) throws -> Set<String> {
         guard account.origin == origin, account.declaration == declaration, account.method == "oauth",
               account.scopes.isSubset(of:scopes), account.endpoint == nil, !account.privateNetwork
         else { throw ComponentAdapterError.denied }
@@ -138,12 +138,22 @@ struct OAuthProvider: Sendable {
         try service?.validate(account)
         let result = try requested(account.scopes)
         guard Self.valid(result) else { throw ComponentAdapterError.denied }
+        if service == nil, let route = TrustedOAuth.Service(rawValue:id) {
+            // Only an isolated unit-test adapter can run without a selected
+            // catalog. Neither release nor a provisioned test build can.
+            guard account.entry == id, declaration == id else { throw ComponentAdapterError.denied }
+            if TrustedOAuth.buildEnvironment != nil, !cleanup {
+                guard case .registered(let value) = client,
+                      TrustedOAuth.registration(route)?.permits(client:value, requested:result) == true
+                else { throw ComponentAdapterError.denied }
+            }
+        }
         return result
     }
 
     /// Bind the trusted configuration to the vault record across app upgrades.
     private func registration(_ value: String, account: HostAccount,
-                              preserving prior: OAuthRegistration? = nil) throws -> OAuthRegistration {
+                              preserving prior: OAuthRegistration? = nil, cleanup: Bool = false) throws -> OAuthRegistration {
         try HostAccount.validate(value,limit:1024)
         let kind: String
         switch client {
@@ -152,14 +162,20 @@ struct OAuthProvider: Sendable {
             kind = "registered"
         case .dynamic: kind = "dynamic"
         }
-        let remote = try permissions(account).sorted()
+        let remote = try permissions(account,cleanup:cleanup).sorted()
         var fields = try [id, origin, declaration, kind, value,
             authorization.url().absoluteString, token.url().absoluteString, revoke?.url().absoluteString ?? "",
             issuer ?? "", String(rotating), remote.joined(separator:" "), TaskBasis.fingerprint(parameters)]
-        if GoogleDrivePurpose(rawValue:id) != nil {
-            // Local masks may map to the same remote scope. Pin both to one vault row.
-            fields += [account.workspace.uuidString,account.installation.uuidString,account.owner.uuidString,
-                       account.generation.uuidString,account.scopes.sorted().joined(separator:" ")]
+        if service == nil, let route = TrustedOAuth.Service(rawValue:id) {
+            // Local masks may map to the same remote scope. Pin both to one vault
+            // row. Keep the legacy Entra fingerprint for unprovisioned fixtures.
+            let environment = TrustedOAuth.buildEnvironment
+            if environment != nil || (route != .outlook && route != .onedrive) {
+                fields += [account.workspace.uuidString,account.installation.uuidString,account.owner.uuidString,
+                           account.generation.uuidString,account.scopes.sorted().joined(separator:" ")]
+            }
+            if let environment { fields.append(environment.rawValue) }
+            if route == .cloudflare { fields.append(account.subject) }
         }
         if let github {
             guard account.entry == GitHubAppOAuth.entry, github.clientID == value else { throw ComponentAdapterError.denied }
@@ -194,7 +210,7 @@ struct OAuthProvider: Sendable {
 
     private func matchesSubject(_ stored: OAuthRegistration, account: HostAccount) -> Bool {
         // Pre-existing adapter accounts pin the verified subject in the vault envelope.
-        guard let subject = stored.verifiedSubject else { return service == nil }
+        guard let subject = stored.verifiedSubject else { return service == nil && id != "vercel" }
         return subject.utf8.elementsEqual(account.subject.utf8)
     }
 
@@ -208,15 +224,23 @@ struct OAuthProvider: Sendable {
         guard github == nil, service == nil || account.subject == "oauth" else { throw ComponentAdapterError.denied }
         let remote = try permissions(account)
         let value: String
+        var requestedScopes = remote
+        var fields = parameters
         switch client {
         case .registered(let fixed): value = fixed
-        case .dynamic(let register): value = try await register(callback.redirect,transport)
+        case let .dynamic(offlineAccess, register):
+            // Open public clients register only the scopes this login will
+            // request. Offline consent adds no resource access to the vault pin.
+            if offlineAccess {
+                requestedScopes.insert("offline_access")
+                fields["prompt"] = "consent"
+            }
+            value = try await register(callback.redirect,transport,requestedScopes)
         }
         let registration = try registration(value,account:account)
-        var fields = parameters
         fields["client_id"] = value
         fields["response_type"] = "code"
-        fields["scope"] = remote.sorted().joined(separator:" ")
+        fields["scope"] = requestedScopes.sorted().joined(separator:" ")
         fields["redirect_uri"] = callback.redirect
         fields["state"] = callback.state
         fields["code_challenge"] = Self.challenge(callback.verifier)
@@ -293,6 +317,11 @@ struct OAuthProvider: Sendable {
             guard matchesSubject(registration,account:account) else { throw ComponentAdapterError.denied }
             fields["grant_type"] = "refresh_token"
             fields["refresh_token"] = old
+            // Entra refresh tokens can cover earlier consents. Ask only for
+            // this connection's scopes and verify the returned set again.
+            if id == "outlook" || id == "onedrive" {
+                fields["scope"] = remote.sorted().joined(separator:" ")
+            }
         }
         try await check()
         let start = Int(Date.now.timeIntervalSince1970)
@@ -362,7 +391,7 @@ struct OAuthProvider: Sendable {
         // A login can fail before the verified subject replaces the placeholder.
         // The exact original registration still pins this cleanup destination.
         guard let registration = secret.oauth,
-              let expected = try? self.registration(registration.client,account:account,preserving:registration),
+              let expected = try? self.registration(registration.client,account:account,preserving:registration,cleanup:true),
               expected == registration else { return "unconfirmed" }
         return await revokeGrant(access:secret.access,refresh:secret.refresh,registration:registration,transport:transport)
     }
@@ -372,14 +401,24 @@ struct OAuthProvider: Sendable {
         guard let revoke else { return "unsupported" }
         // Even a malformed success response can contain one usable token.
         let validRefresh = refresh.flatMap { (try? HostAccount.validate($0,limit:32768)) != nil ? $0 : nil }
-        guard let token = validRefresh ?? access,
+        // Revoking a Vercel access token also cancels its paired refresh
+        // token. The reverse is not documented for public clients.
+        let useAccess = id == "vercel" && access.map { (try? HostAccount.validate($0,limit:32768)) != nil } == true
+        guard let token = useAccess ? access : (validRefresh ?? access),
               (try? HostAccount.validate(token,limit:32768)) != nil else { return "unconfirmed" }
         let fields = ["client_id":registration.client,"token":token,
-                      "token_type_hint":validRefresh == nil ? "access_token" : "refresh_token"]
+                      "token_type_hint":useAccess || validRefresh == nil ? "access_token" : "refresh_token"]
         // Local cancellation must not suppress cleanup of an issued credential.
         return await Task {
             let response = try? await post(revoke,fields:fields,transport:transport)
             return response?.status == 200 ? "accepted" : "unconfirmed"
         }.value
+    }
+}
+
+extension OAuthProvider {
+    var registeredClientID: String? {
+        if case .registered(let value) = client { return value }
+        return nil
     }
 }

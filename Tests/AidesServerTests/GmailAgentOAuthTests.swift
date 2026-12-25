@@ -22,6 +22,7 @@ struct GmailAgentOAuthTests {
         }
         let provider = try GmailAgentOAuth.profile(Self.review())
         #expect(provider.id == "gmailagent")
+        #expect(!provider.scopes.contains("mail.cloud"))
         let read: Set<String> = ["mail.agent","mail.list","mail.local"]
         let base = "https://www.googleapis.com/auth/gmail.messages."
         #expect(try GmailAgentOAuth.requested(read) == ["openid",base+"readonly"])
@@ -29,6 +30,7 @@ struct GmailAgentOAuthTests {
         #expect(try GmailAgentOAuth.requested(read.union(["mail.organize"])) ==
             ["openid",base+"readonly",base+"modify",base+"delete"])
         for invalid in [read.subtracting(["mail.agent"]),read.subtracting(["mail.local"]),
+                        read.union(["mail.cloud"]),read.subtracting(["mail.local"]).union(["mail.cloud"]),
                         read.union(["mail.send"]), read.union(["mail.forward"])] {
             #expect(throws:ComponentAdapterError.denied) { try GmailAgentOAuth.requested(invalid) }
         }
@@ -55,7 +57,7 @@ struct GmailAgentOAuthTests {
     @Test func partialApprovals() throws {
         let base = "https://www.googleapis.com/auth/"
         let read = ["openid",base + "gmail.messages.readonly"]
-        let local: Set<String> = ["mail.agent","mail.list","mail.local","mail.cloud","mail.body"]
+        let local: Set<String> = ["mail.agent","mail.list","mail.local","mail.body"]
         #expect(GmailAgentOAuth.offered(["openid"]).isEmpty)
         #expect(GmailAgentOAuth.offered(Set(read)) == local)
         let write = Set(read + [base + "gmail.send",base + "userinfo.email"])
@@ -70,6 +72,7 @@ struct GmailAgentOAuthTests {
         let expired = review.firstObtained.addingTimeInterval(30 * 86400)
         GmailAgentReview.$installed.withValue(review) {
             #expect(GmailAgentReview.available())
+            #expect(Set(GmailAgentService.routes.map(\.operation)) == ["find","extract"])
             #expect(!GmailAgentReview.available(now:expired))
         }
     }

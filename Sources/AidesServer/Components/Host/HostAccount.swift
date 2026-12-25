@@ -134,12 +134,23 @@ struct HostAccount: Codable, Equatable, Sendable {
         if origin == GitHubAppOAuth.origin {
             try GitHubAppOAuth.validate(self,package:package)
         }
+        try GmailOAuth.validateInstallation(self,package:package)
+        if declaration == "cloudflare" || origin == CloudflareService.origin {
+            try CloudflareOAuth.validateAccount(self, in:state)
+        }
         if let purpose = GoogleDrivePurpose(rawValue:entry) {
             guard GoogleDriveContract.trusted(package,installation:installation),
                   method == "oauth", endpoint == nil, !privateNetwork, declaration == entry,
                   origin == purpose.origin, purpose.permits(scopes) else { throw ComponentAdapterError.denied }
         } else if GoogleDriveContract.reserves(origin) || GoogleDriveContract.reserves(endpoint) {
             throw ComponentAdapterError.denied
+        }
+        if entry == "vercel", method == "oauth" {
+            guard VercelOAuth.trusted(package,installation:installation),
+                  declaration == entry, origin == VercelService.origin, endpoint == nil, !privateNetwork,
+                  let provider = VercelService.installed, scopes.isSubset(of:provider.scopes),
+                  VercelOAuth.permits(scopes), subject == "oauth" || VercelOAuth.validUser(subject)
+            else { throw ComponentAdapterError.denied }
         }
         if Self.referencesStandard(body) ||
            OAuthProvider.requiresStandard(entry:entry,declaration:declaration,origin:origin,endpoint:endpoint,in:state) {
@@ -201,6 +212,10 @@ struct HostAccountSecret: Codable, Sendable {
     }
 
     let oauth: OAuthRegistration?
+
+    var refreshExpired: Bool {
+        oauth?.refreshExpiresAt.map { Double($0) <= Date.now.timeIntervalSince1970 } ?? false
+    }
 
     init(access: String, refresh: String? = nil, expiresAt: Int? = nil, oauth: OAuthRegistration? = nil) throws {
         try HostAccount.validate(access,limit:32768)

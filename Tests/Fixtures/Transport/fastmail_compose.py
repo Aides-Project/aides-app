@@ -45,8 +45,15 @@ def handle(peer, raw, mode, basic, submission):
         result.update(state="folders", list=[dict(id=i, role=i.lower(), name=i,
             myRights=dict(mayAddItems=True, mayRemoveItems=True)) for i in ("Inbox", "Drafts", "Sent")])
     elif method == "Identity/get":
-        result.update(state="sender", list=[dict(id="sender", email="me@example.net",
-            name="Other" if mode == "compose-identity" else "Me", replyTo=[], bcc=[dict(email="hint@example.net")])])
+        identities = [dict(id="sender", email="me@example.net",
+            name="Other" if mode == "compose-identity" else "Me", replyTo=[], bcc=[dict(email="hint@example.net")]),
+            dict(id="alias", email="support@example.net", name="Support", replyTo=None, bcc=None),
+            dict(id="wildcard", email="*@example.net")]
+        if mode == "compose-removed":
+            identities = [row for row in identities if row["id"] != "alias"]
+        ids = args.get("ids", [row["id"] for row in identities])
+        result.update(state="sender", list=[row for row in identities if row["id"] in ids],
+                      notFound=[i for i in ids if not any(row["id"] == i for row in identities)])
     elif method == "Email/query":
         result.update(queryState="q", position=0, ids=["original"])
     elif method == "Email/get":
@@ -92,8 +99,10 @@ def handle(peer, raw, mode, basic, submission):
     elif method == "EmailSubmission/set":
         assert args["ifInState"] == state and list(args["create"]) == ["send"]
         pin = args["create"]["send"]
-        assert set(pin) == {"identityId","emailId"} and pin["identityId"] == "sender"
+        assert set(pin) == {"identityId","emailId"}
         mid = pin["emailId"]
+        expected = {"sender": "me@example.net", "alias": "support@example.net"}
+        assert messages[mid]["from"] == [{"email": expected[pin["identityId"]]}]
         assert messages[mid]["keywords"]["$draft"]
         assert args["onSuccessUpdateEmail"] == {"#send":{"keywords/$draft":None, "mailboxIds/Drafts":None,
                                                         "mailboxIds/Sent":True}}

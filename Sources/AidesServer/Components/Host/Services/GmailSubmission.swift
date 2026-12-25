@@ -33,6 +33,7 @@ extension GmailMail {
         _ = try await fetch(draft.container)
         let args: CJ = .object(["id":.string(draft.container),
                                 "message":.object(["raw":.string(GmailMIME.encode(draft.mime.data))])])
+        try await GmailBackoff.shared.check(account.generation)
         receipt = try await receipt.reserve(request)
         let response = try await session.send(.post(args),path:["drafts","send"])
         switch response.status {
@@ -45,6 +46,9 @@ extension GmailMail {
             _ = try await receipt.record(request)
             return try await verifySent(receipt)
         case 400,401,403,404,409,412,422,429:
+            if let refusal = GmailRefusal(response) {
+                await GmailBackoff.shared.record(refusal,for:account.generation)
+            }
             receipt.status = "rejected"
             return try await receipt.record(request)
         default: throw ComponentAdapterError.unknown
@@ -91,7 +95,7 @@ extension GmailMail {
                 // deletion of the exact draft and compare all original bytes.
                 guard session.route.scopes.contains("mail.body"),
                       session.route.scopes.contains("mail.attachment") else { return receipt.result }
-                let old = try await session.send(.get,path:["drafts",receipt.drafts],query:[.init(name:"fields",value:"id")])
+                let old = try await checked(session.send(.get,path:["drafts",receipt.drafts],query:[.init(name:"fields",value:"id")]))
                 guard old.status == 404 else { return receipt.result }
                 let sent = try await get(["messages",id],[.init(name:"format",value:"raw")],limit:5 << 20)
                 guard sent["id"] == .string(id), try Self.labels(sent).contains("SENT"),

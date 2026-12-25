@@ -95,12 +95,19 @@ struct GoogleDriveChoiceScope: Equatable {
         return true
     }
 
-    enum Availability { case unavailable, authorizedOnly, picker }
+    struct AccountMismatch: Error {}
+
+    enum Availability: Equatable { case unavailable, authorizedOnly, picker(String) }
 
     static func availability(_ access: ComponentAccountAccess) -> Availability {
         let choice = ComponentJSON.object(["id":.string("googledrive"),"origin":.string(ComponentStorageProfile.googledrive.origin)])
         guard let profile = access.profile(entry:"googledrive",choice:choice,standard:false) else { return .unavailable }
-        return profile.flag("pickerEnabled") ? .picker : .authorizedOnly
+        // An older host may advertise Picker support without identifying the
+        // reviewed client. Browsing authorized files still works in that case.
+        guard profile.flag("pickerEnabled"), let client = profile["pickerClientID"]?.stringValue,
+              client.wholeMatch(of:/[1-9][0-9]*-[a-z0-9]+\.apps\.googleusercontent\.com/) != nil
+        else { return .authorizedOnly }
+        return .picker(client)
     }
 
     @MainActor
@@ -121,7 +128,7 @@ struct GoogleDriveChoiceScope: Equatable {
     /// The callback code is submitted once. A lost reply may be reconciled only
     /// by reloading visible items, never by replaying the code.
     @MainActor
-    func pick(_ client: ComponentClient, session: ComponentOAuthSession,
+    func pick(_ client: ComponentClient, registration: String, session: ComponentOAuthSession,
               open: (URL) -> Bool) async throws -> GoogleDriveChoicePage? {
         func check() throws {
             try Task.checkCancellation()
@@ -141,7 +148,9 @@ struct GoogleDriveChoiceScope: Equatable {
         guard let flow = start["flow"], UUID(uuidString:flow.stringValue ?? "") != nil else { throw ServerError.invalidResponse }
         do {
             try check()
-            guard let url = URL(string:start.text("authorization"),encodingInvalidCharacters:false) else {
+            guard let url = URL(string:start.text("authorization"),encodingInvalidCharacters:false),
+                  let query = URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems,
+                  query.first(where:{ $0.name == "client_id" })?.value == registration else {
                 throw ServerError.invalidResponse
             }
             try listener.arm(authorizationURL:url)
@@ -154,8 +163,10 @@ struct GoogleDriveChoiceScope: Equatable {
             submission["response"] = .string(response.rawTarget)
             let result = try await client.request("googleDrivePickerFinish",submission)
             try check()
-            if result.flag("denied") { return nil }
+            if response.denied, result == .object(["denied":.bool(true)]) { return nil }
+            if !response.denied, result == .object(["accountMismatch":.bool(true)]) { throw AccountMismatch() }
             guard !response.denied, let selected = result["selectedID"]?.stringValue,
+                  result == .object(["selectedID":.string(selected)]),
                   let callback = URLComponents(string:response.rawTarget)?.queryItems,
                   callback.first(where:{ $0.name == "picked_file_ids" })?.value == selected
             else { throw ServerError.invalidResponse }

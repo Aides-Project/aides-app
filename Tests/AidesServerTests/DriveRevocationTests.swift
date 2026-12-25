@@ -5,7 +5,7 @@ import Testing
 @testable import AidesServer
 
 struct DriveRevocationTests {
-    @Test(arguments:["googledrive","googledriveagent"])
+    @Test(arguments:["googledrive","googledriveagent","gmail","gmailagent"])
     func rejectedGrantCleanupSurvivesAnUnlinkFailure(_ profile: String) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }
@@ -15,7 +15,7 @@ struct DriveRevocationTests {
         let (source,_) = try await f.bind(original,in:f.area)
         let store = f.service.store
         let id = original.id
-        let raw = "syntheticDriveSubject"
+        let raw = "syntheticGoogleSubject"
         let namespace = OAuthIdentityNamespace(provider:"Google",domain:"google")
         let proof = try #require(try namespace.proof(subject:raw,workspace:original.workspace))
         let account = try await store.update { state in
@@ -26,7 +26,9 @@ struct DriveRevocationTests {
             row["entry"] = .string(profile)
             row["declaration"] = .string(profile)
             row["method"] = .string("oauth")
-            row["origin"] = .string(profile == DriveUse.view ? "https://www.googleapis.com" : "https://drivemcp.googleapis.com")
+            let origins = [DriveUse.view:GoogleDriveOAuth.origin, DriveUse.agent:GoogleDriveAgentOAuth.origin,
+                           "gmail":GmailOAuth.origin, "gmailagent":GmailAgentOAuth.origin]
+            row["origin"] = .string(try #require(origins[profile]))
             state.components.connections[id] = .object(row)
             let identity = try #require(state.accounts.links[id]?.account)
             state.accounts.identities[identity]?.proof = proof
@@ -34,6 +36,12 @@ struct DriveRevocationTests {
                 "resources":.array([.string("sensitive-selected-id")]),"operations":.array([.string("find")])])
             return try HostAccount.decode(.object(row))
         }
+        var uncertain = await store.snapshot()
+        _ = try uncertain.requireReauthorization(id,retired:false)
+        #expect(uncertain.accountState(id) == .reauthorizationRequired)
+        #expect(uncertain.components.settings[source.id]?["resources"] == nil)
+        #expect(uncertain.components.connections[id] != nil)
+        #expect(uncertain.accountState(sibling.id) == .active)
         let path = root.appending(path:"credentials/host-accounts")
         try FileManager.default.setAttributes([.posixPermissions:0o755],ofItemAtPath:path.path)
         let key = try await store.update { state in

@@ -4,6 +4,8 @@ import Foundation
 /// One immutable connection and exact resource per invocation. App credentials
 /// never enter ComponentAdapterHost, ComponentNetwork or a component script.
 private struct GitHubService: Sendable {
+    private enum CreateError: Error { case rejected }
+
     let access: String
     let repository: GitHubAppRepository?
     let transport: ServiceTransport
@@ -121,9 +123,19 @@ private struct GitHubService: Sendable {
             case 408, 500...599: throw GitHubReadFailure.unavailable
             default: throw GitHubReadFailure.failed
             }
+        } else if [400,401,403,404,410,422,429].contains(reply.status) {
+            // GitHub explicitly rejected this create.
+            throw CreateError.rejected
         } else if reply.status != 201 { throw ComponentAdapterError.unknown }
+        // The strict decoder accepts object roots only. GitHub also returns
+        // arrays for pull and comment pages. Retain duplicate-key/depth checks
+        // across the whole value without allowing extra top-level fields.
+        var document = Data(#"{"result":"#.utf8)
+        document.append(reply.body)
+        document.append(125)
         guard OAuthStandardService.isJSON(reply), !reply.body.contains(Data(access.utf8)),
-              let result = try? ComponentJSONDocument.decode(reply.body,path:"github"),
+              let envelope = try? ComponentJSONDocument.decode(document,path:"github"),
+              envelope.objectValue?.count == 1, let result = envelope["result"],
               !result.containsCredential(access) else { throw GitHubReadFailure.failed }
         return result
     }
@@ -178,7 +190,8 @@ private struct GitHubService: Sendable {
             guard matches(result), let id = result["id"], let link = result["html_url"] else { throw ComponentAdapterError.unknown }
             let projected = CJ.object(["id":id,"body":.string(text),"html_url":link])
             return .object(["status":.int(201),"data":projected])
-        } catch {
+        } catch CreateError.rejected { throw ComponentAdapterError.conflict }
+        catch {
             // GitHub does not give issue comments a replay-safe create
             // primitive. Check for an exact match under a separate read grant.
             // It may predate this attempt, so never promote a match to success.

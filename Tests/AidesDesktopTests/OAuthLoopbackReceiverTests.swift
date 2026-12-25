@@ -239,14 +239,17 @@ extension OAuthLoopbackReceiverTests {
             "&response_type=code&code_challenge_method=S256&code_challenge=" + String(repeating:"a",count:43) +
             "&redirect_uri=http://127.0.0.1:\(listener.port)" + path + "&scope=" + scope +
             "&prompt=consent&trigger_onepick=true&allow_folder_selection=true"
-        for bad in [base + "&access_type=offline",base + "&scope=openid",base + "&allow_multiple=true",
-                    base + "&include_granted_scopes=true",base + "&login_hint=extra",base + "&client_secret=extra",
-                    base.replacingOccurrences(of:endpoint,with:issuer),base.replacingOccurrences(of:path,with:"/oauth/googledrive"),
-                    base.replacingOccurrences(of:"onepick=true",with:"onepick=false")] {
+        let complete = base + "&access_type=online&allow_multiple=false&include_granted_scopes=false"
+        for bad in [base,complete.replacingOccurrences(of:"online",with:"offline"),complete + "&scope=openid",
+                    complete.replacingOccurrences(of:"allow_multiple=false",with:"allow_multiple=true"),
+                    complete.replacingOccurrences(of:"include_granted_scopes=false",with:"include_granted_scopes=true"),
+                    complete + "&login_hint=extra",complete + "&client_secret=extra",
+                    complete.replacingOccurrences(of:endpoint,with:issuer),complete.replacingOccurrences(of:path,with:"/oauth/googledrive"),
+                    complete.replacingOccurrences(of:"onepick=true",with:"onepick=false")] {
             let url = try #require(URL(string:bad))
             #expect(throws:Listener.Failure.invalidRequest) { try listener.arm(authorizationURL:url) }
         }
-        try listener.arm(authorizationURL:#require(URL(string:base + "&access_type=online&allow_multiple=false&include_granted_scopes=false")))
+        try listener.arm(authorizationURL:#require(URL(string:complete)))
         let browser = Browser(port:listener.port)
         let target = path + "?state=" + state + "&scope=" + scope + "&code=synthetic&picked_file_ids=Ab_cd"
         for bad in [target + ",another",target + "&access_token=secret",target + "&iss=https://other.example",

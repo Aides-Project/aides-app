@@ -6,6 +6,7 @@ extension GitHubAppOAuth {
         let app: TrustedOAuth.GitHub
         let clientID: String
         let digest: String
+        let identityDomain: String
         let permissions: Set<String>
 
         init(_ registration: TrustedOAuth.Registration?) throws {
@@ -21,6 +22,9 @@ extension GitHubAppOAuth {
             self.app = app
             clientID = registration.clientID
             permissions = allowed
+            // A permissions or display update requires fresh consent, but
+            // must not prevent reauthorizing the same stable GitHub user.
+            identityDomain = try TaskBasis.fingerprint([id,registration.environment.rawValue,clientID,String(app.appID)])
             digest = try TaskBasis.fingerprint([id,registration.environment.rawValue,clientID,String(app.appID),
                 app.owner,app.slug,app.name,TaskBasis.fingerprint(app.permissions)])
         }

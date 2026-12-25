@@ -9,6 +9,9 @@ extension ComponentJSON {
     }
 
     var accountDetail: String {
+        if text("entry") == "repository", text("origin") == GitHubSignIn.origin {
+            return text("method") == "oauth" ? "GitHub App" : L10n.text("GitHub access token")
+        }
         let title = NotionConnection.matches(self) ? "Notion" : ComponentMailProfile.account(self)?.title ?? ComponentStorageProfile.account(self)?.title
         let purpose = GoogleDrivePurpose(rawValue:text("entry"))
         let service = (purpose?.title ?? title).map { [$0] } ?? [text("origin"), text("declaration")]
@@ -297,6 +300,15 @@ struct ComponentAccountEditor: View {
     }
 
     var body: some View {
+        if replacing == nil, GitHubSignIn.matches(item,entry:entry.fieldID) {
+            GitHubAccountEditor(workspace:workspace,client:client,revision:revision,item:item,
+                                recovery:reauthorizeConnection,label:reauthorizationLabel)
+        } else {
+            accountForm
+        }
+    }
+
+    private var accountForm: some View {
         VStack(alignment:.leading,spacing:12) {
             Text(reauthorizeConnection != nil ? L10n.text("Sign in again") :
                  replacing == nil ? L10n.text("Connect account") : L10n.text("Replace credential")).desktopUIFont(.title2)

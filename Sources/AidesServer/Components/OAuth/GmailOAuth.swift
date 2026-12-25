@@ -15,6 +15,29 @@ enum GmailOAuth {
         "mail.folderRename","mail.folderDelete","mail.draft","mail.send"
     ]
 
+    /// The two Gmail clients must target their matching Email installation.
+    /// An imported package cannot borrow a reviewed registration by naming a
+    /// connector "gmail". Signatures are checked by the catalog installer.
+    static func trusted(_ package: InstalledComponent, installation: UUID) -> Bool {
+        guard package.installation == installation, package.generation != nil,
+              package.manifest.id == "email", let catalog = package.github,
+              catalog.official, catalog.repositoryID == 1507975319,
+              catalog.repository == "Aides-Project/comp-email",
+              catalog.version == package.manifest.version,
+              catalog.digest == package.source, catalog.digest == package.digest else { return false }
+        return true
+    }
+
+    static func validateInstallation(_ account: HostAccount, package: InstalledComponent) throws {
+        guard ["gmail","gmailagent"].contains(account.entry) else { return }
+        guard trusted(package,installation:account.installation), account.method == "oauth",
+              account.endpoint == nil, !account.privateNetwork,
+              ComponentOAuthService.matches(entry:account.entry,declaration:account.declaration,origin:account.origin)
+        else { throw ComponentAdapterError.denied }
+        if account.entry == "gmail" { _ = try requested(account.scopes) }
+        else { _ = try GmailAgentOAuth.requested(account.scopes) }
+    }
+
     static func requested(_ selected: Set<String>) throws -> Set<String> {
         guard !selected.isEmpty, selected.isSubset(of:permissions) else { throw ComponentAdapterError.denied }
         var remote: Set<String> = ["openid"]

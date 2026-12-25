@@ -104,7 +104,7 @@ struct CloudflareAPI {
 
     func rest(_ path: [String], _ query: [URLQueryItem] = [], command: ServiceCommand = .get) async throws -> CJ {
         let body = try checked(await session.send(command, path: path, query: query))
-        guard body["success"] == .bool(true), body["errors"]?.list.isEmpty != false,
+        guard body["success"] == .bool(true), body["errors"] == nil || body["errors"] == .array([]),
               body["result"] != nil else { throw CloudflareIssue("unavailable") }
         return body
     }

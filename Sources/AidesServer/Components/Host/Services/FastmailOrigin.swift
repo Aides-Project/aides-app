@@ -10,8 +10,11 @@ extension FastmailReader {
 
     func identityRows(_ id: String? = nil) async throws -> [CJ] {
         let page = try await client.get(.identity, ids:id.map { [$0] }, properties:["id","email","replyTo","bcc","name"])
-        return try (page["list"]?.list ?? []).map { row in
+        return try (page["list"]?.list ?? []).compactMap { row in
             let address = try MailCompose.address(row.field("email"))
+            // RFC 8621 §6 permits arbitrary local parts for a catch-all.
+            // Aides only offers concrete sender identities, never a pattern.
+            guard !address.hasPrefix("*@") else { return nil }
             let pin = try MailIdentity(id:row.field("id"), address:address, digest:TaskBasis.fingerprint(row))
             return try .object(["identity":.string(refs.encode("identity",pin)), "from":.string(address),
                 "replyTo":.string(Self.addresses(row,"replyTo").joined(separator:", ")),

@@ -118,7 +118,7 @@ actor OAuthCoordinator {
         self.transport = transport
     }
 
-    func profile(origin: String, declaration: String) -> OAuthProvider? {
+    nonisolated func profile(origin: String, declaration: String) -> OAuthProvider? {
         let matches = providers.filter { $0.origin == origin && $0.declaration == declaration }
         guard matches.count == 1, let value = matches.first,
               providers.filter({ $0.id == value.id }).count == 1 else { return nil }
@@ -170,11 +170,12 @@ actor OAuthCoordinator {
         if let purpose = GoogleDrivePurpose(rawValue:provider.id) {
             row["drivePurpose"] = .string(purpose.rawValue)
             row["externalScopes"] = .array(GoogleDrivePurpose.providerScopes.map(CJ.string))
-            let picker = purpose == .view ? GoogleDriveOAuth.reviewed?.pickerEnabled : GoogleDriveAgentReview.installed?.pickerEnabled
-            row["pickerEnabled"] = .bool(picker == true)
-            if purpose == .agent, picker == true, let client = try? GoogleDrivePicker.reviewedAgentClient() {
-                row["pickerClientID"] = .string(client)
-            }
+            let client = try? (purpose == .view ? GoogleDrivePicker.reviewedClient() : GoogleDrivePicker.reviewedAgentClient())
+            row["pickerEnabled"] = .bool(client != nil)
+            row["pickerClientID"] = client.map(CJ.string)
+        }
+        if provider.id == "cloudflare" {
+            row["externalScopes"] = .array(CloudflareOAuth.externalScopes(provider.scopes).map(CJ.string))
         }
         if let service = provider.standard {
             // The UI reviews the exact provider scope, not only the local
@@ -188,9 +189,15 @@ actor OAuthCoordinator {
         try p.fields("action workspaceID installation entry","oauthProfiles")
         var availability: String?
         var identitiesFor: (entry: String, origins: [CJ])?
+        let fastmailReady = FastmailOAuth.allowsRegistration(transport)
         var available = providers.filter {
-            GoogleDrivePurpose(rawValue:$0.id) == nil && profile(origin:$0.origin,declaration:$0.declaration) != nil
+            ($0.id != "fastmail" || fastmailReady) &&
+            $0.id != "cloudflare" && GoogleDrivePurpose(rawValue:$0.id) == nil && $0.id != "gmail" && $0.id != "gmailagent"
+                && profile(origin:$0.origin,declaration:$0.declaration) != nil
         }
+        // Like identity hints, private-beta availability is disclosed only
+        // for the signed installation that owns the requested connector.
+        available.removeAll { $0.id == "vercel" }
         if p["installation"] != nil || p["entry"] != nil {
             let id = try p.identifier("installation")
             let entry = try p.field("entry")
@@ -208,12 +215,48 @@ actor OAuthCoordinator {
                 identitiesFor = (entry,origins)
             }
             availability = state.oauthAvailability(installation:id,entry:entry)
-            if let purpose = GoogleDrivePurpose(rawValue:entry) {
+            if entry == "fastmail" {
+                availability = available.contains { $0.id == entry } ? "available" : "missingReview"
+            }
+            if entry == "gmail" || entry == "gmailagent" {
+                let origin = entry == "gmail" ? GmailOAuth.origin : GmailAgentOAuth.origin
+                if !GmailOAuth.trusted(package,installation:id) {
+                    availability = "untrustedComponent"
+                } else if identitiesFor?.origins == [.string(origin)],
+                          entry != "gmailagent" || GmailAgentReview.available(),
+                          let provider = profile(origin:origin,declaration:entry), provider.id == entry {
+                    available.append(provider)
+                    availability = "available"
+                } else {
+                    availability = "missingReview"
+                }
+            } else if let purpose = GoogleDrivePurpose(rawValue:entry) {
                 if !GoogleDriveContract.trusted(package,installation:id) {
                     availability = "untrustedComponent"
                 } else if let provider = profile(origin:purpose.origin,declaration:entry),
                           provider.id == entry, identitiesFor?.origins == [.string(purpose.origin)],
                           provider.driveReviewValid(purpose) {
+                    available.append(provider)
+                    availability = "available"
+                } else {
+                    availability = "missingReview"
+                }
+            } else if entry == "vercel" {
+                if !VercelOAuth.trusted(package,installation:id) {
+                    availability = "untrustedComponent"
+                } else if let provider = profile(origin:VercelService.origin,declaration:entry),
+                          provider.id == entry, identitiesFor?.origins == [.string(provider.origin)],
+                          VercelService.installed?.sameAuthorization(as:provider) == true {
+                    available.append(provider)
+                    availability = "available"
+                } else {
+                    availability = "missingReview"
+                }
+            } else if entry == "cloudflare" {
+                if !CloudflareOAuth.trusted(package, installation:id) {
+                    availability = "untrustedComponent"
+                } else if let provider = profile(origin:CloudflareService.origin, declaration:entry),
+                          provider.id == entry, identitiesFor?.origins == [.string(provider.origin)] {
                     available.append(provider)
                     availability = "available"
                 } else {
@@ -346,6 +389,10 @@ actor OAuthCoordinator {
                   account.subject == "oauth", provider.driveReviewValid(purpose)
             else { throw ComponentAdapterError.denied }
         } else if p["drivePurpose"] != nil { throw ComponentAdapterError.denied }
+        if account.entry == "vercel" {
+            guard account.subject == "oauth", provider.verifiesIdentity,
+                  VercelService.installed?.sameAuthorization(as:provider) == true else { throw ComponentAdapterError.denied }
+        }
         if let github = provider.github {
             guard p["deviceFlow"] == .bool(true), p["profileEpoch"] == nil, p["port"] == nil,
                   account.subject == "oauth", p["semanticDigest"] == .string(github.digest)

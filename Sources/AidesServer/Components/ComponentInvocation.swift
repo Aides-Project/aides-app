@@ -130,10 +130,24 @@ struct ComponentInvocation: Sendable {
                 guard !child, source.name == "view", GmailService.allows(op,account:account,
                     automatic:payload["readOnly"] == .bool(true)) else { throw invalid }
             }
+            if binding.entry == "gmail", execution["capability"] != .string("account") {
+                // Local file and draft helpers do not request an access token.
+                // They must still be fenced by the same provider and grant.
+                guard let provider = OAuthCoordinator.current.profile(origin:GmailOAuth.origin,declaration:"gmail")
+                else { throw ComponentAdapterError.unavailable }
+                if execution["capability"] == .string("file") || ["localdraft","localdrafts","localopen","attach"].contains(name) {
+                    let principal = try HostAccount.decode(account)
+                    try principal.validateAuthorization(in:state)
+                    guard let host, let secret = try? HostAccountVault(host:host).read(principal),
+                          provider.accepts(secret,for:principal) else { throw ComponentAdapterError.unavailable }
+                }
+            }
             if let url = execution["url"]?.text {
                 guard url.hasPrefix((try account.field("origin"))+"/") else { throw invalid }
             }
         } else if op["connection"] != nil { throw invalid }
+        if !child, GitHubInspection.split(op,binding:binding,package:package),
+           !GitHubInspection.available(binding,in:state).contains(name) { throw invalid }
         if child || payload["readOnly"] == .bool(true) {
             guard effects.contains("read"), Set(effects).isSubset(of:["read","outbound"]),
                   execution["adapter"]?.text != "mcp" else { throw invalid }
@@ -220,6 +234,10 @@ struct ComponentInvocation: Sendable {
         let adapter = execution["adapter"]?.text
         var client = ComponentAdapterHost()
         client.transport = delivery.transport
+        let inspection = (child ? record.definition(binding)?["operations"]?.list.first(where: {
+            $0["id"] == payload["operation"]
+        }) : op).map { GitHubInspection.split($0,binding:binding,package:record) } ?? false
+        client.githubInspection = inspection
         #if DEBUG
         client.testRunnerURL = delivery.testRunnerURL
         #endif
@@ -276,13 +294,36 @@ struct ComponentInvocation: Sendable {
             client.script = String(decoding:code,as:UTF8.self)
             client.read = { operation,input in
                 guard execution["reads"]?.strings.contains(operation) == true else { throw ComponentAdapterError.denied }
-                let next = try resolve(await store.snapshot(),name:operation,child:true)
+                let current = await store.snapshot()
+                let patChecks = inspection && operation == "checks" &&
+                    settings["connection"]?.uuid.flatMap { current.components.connections[$0] }?["generation"] == nil
+                if inspection {
+                    // Validate child inputs even when the user omitted this read. An
+                    // unauthorized branch cannot probe or change the reviewed target.
+                    guard let descriptor = record.definition(binding)?["operations"]?.list.first(where: {
+                        $0["id"] == .string(operation)
+                    }), let schema = descriptor["input"], let mapping = descriptor["execution"],
+                          BoundService(mapping,legacy:false).permits(input,from:args)
+                    else { throw ComponentAdapterError.denied }
+                    try ComponentSchema.check(input,schema)
+                    if !GitHubInspection.available(binding,in:current).contains(operation) {
+                        _ = try resolve(current,name:name)
+                        throw patChecks ? GitHubReadFailure.patChecks : GitHubReadFailure.denied
+                    }
+                }
+                let next = try resolve(current,name:operation,child:true)
                 if next["effects"]?.strings.contains("outbound") == true {
                     guard op["effects"]?.strings.contains("outbound") == true,
                           next["execution"]?["adapter"]?.text == "http",
                           let mapping = next["execution"], BoundService(mapping,legacy:legacy).permits(input,from:args) else { throw ComponentAdapterError.denied }
                 }
-                return try await execute(name:operation,args:input,child:true)
+                do {
+                    return try await execute(name:operation,args:input,child:true)
+                } catch GitHubReadFailure.denied where patChecks {
+                    throw GitHubReadFailure.patChecks
+                } catch ComponentAdapterError.failed where inspection {
+                    throw GitHubReadFailure.failed
+                }
             }
         }
         client.storage = { execution, input in
@@ -377,7 +418,8 @@ struct ComponentInvocation: Sendable {
         } else {
             result = try await client.execute(operation:op,input:args)
         }
-        try ComponentSchema.check(result,output,strict:false)
+        do { try ComponentSchema.check(result,output,strict:false) }
+        catch where child && inspection { throw GitHubReadFailure.failed }
         try validatePageOutput(result)
         if adapter == "http", let check = op["verification"] {
             try ComponentDelivery.verify(check, output: result, input: args)
@@ -407,7 +449,7 @@ struct ComponentInvocation: Sendable {
                 row["evidence"] = bytes.count <= 8192 ? result : .object(["truncated":.bool(true)])
             }
         }
-        if let result, ![DriveUse.view,DriveUse.agent].contains(binding.entry) {
+        if let result, ![DriveUse.view,DriveUse.agent,"gmailagent"].contains(binding.entry) {
             row["resultDigest"] = .string(try TaskBasis.fingerprint(result))
         }
         row["hostGrant"] = grant.map(CJ.string)
@@ -606,8 +648,8 @@ struct ComponentInvocation: Sendable {
             if let decision {
                 if decision["status"] == .string("waiting") {
                     if apple || privateView { AppleReview.scheduleExpiry(id,store:store) }
-                    if binding.entry == DriveUse.agent, case .agent(let request) = source {
-                        DriveTurn.scheduleExpiry(request.taskID,store:store)
+                    if case .agent(let request) = source, let execution = op["execution"], ContentUse.privateTurn(execution) {
+                        MailTurn.scheduleExpiry(request.taskID,store:store)
                     }
                 }
                 if ModelHost.supports(op), decision["status"] == .string("waiting") {
@@ -788,6 +830,7 @@ extension ServerState {
     mutating func recordOutcome(_ receipt: CJ, id: UUID) {
         var fields = receipt.objectValue ?? [:]
         if let previous = components.receipts[id] {
+            if previous["mail"] == .bool(true) { fields["mail"] = .bool(true) }
             for key in ["approver","executionDevice","decisionTime","serviceApprovals","serviceApprovers","pageGrant","apple","driveView","draftView","project","githubComment","githubStamp","githubMatch"] {
                 fields[key] = previous[key]
             }

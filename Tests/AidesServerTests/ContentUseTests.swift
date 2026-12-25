@@ -1,4 +1,5 @@
 import AidesCore
+import AidesExecution
 import Foundation
 import Testing
 @testable import AidesServer
@@ -39,6 +40,11 @@ struct ContentUseTests {
         #expect(try !policy("imap",rights:local,endpoint:"imaps://IMAP.Gmail.com.:993"))
         #expect(try !policy("gmailagent",rights:local))
         #expect(try policy("gmailagent",rights:local,origin:"https://gmailmcp.googleapis.com"))
+        let gmail = "https://gmailmcp.googleapis.com"
+        #expect(try !policy("gmailagent",rights:cloud,cloud:true,origin:gmail))
+        #expect(try !policy("gmailagent",rights:local + ["mail.cloud"],cloud:true,origin:gmail))
+        #expect(try !policy("gmailagent",rights:local,reviewer:true,origin:gmail))
+        #expect(try !policy("gmailagent",rights:local,cloud:true,origin:gmail))
         #expect(ContentUse.mail(.object(["url":.string("https://gmail.googleapis.com/gmail/v1/")])) )
         #expect(!ContentUse.mail(.object(["adapter":.string("storage")])))
     }
@@ -124,3 +130,128 @@ extension ContentUseTests {
         }
     }
 }
+
+#if DEBUG
+/// Exercised with real task, receipt, binding and model state from each
+/// synthetic OAuth/MCP integration suite, before the live test disconnects.
+enum PrivateAgentRetention {
+    static func verifyReply(_ state: ServerState, request: ContextRequest, connection: UUID) throws {
+        let task = request.taskID
+        let run = try #require(state.runs.first(where:{ $0.id == task }))
+        let model = try #require(state.app.models.first(where:{ $0.id == run.modelID }))
+        let token = try AttemptToken(workspaceID:request.scope.workspaceID,taskID:task,attemptID:#require(request.attemptID))
+        let claim = ClaimedReply(owner:token,run:run,reviewModelID:request.reviewModelID)
+        let marker = "Synthetic private derivation"
+        let reply = CallResult(id:UUID(),output:.init(text:marker,inputTokens:1,outputTokens:1))
+        var trace = ContextTrace()
+        trace.sources = [.init(id:"source",kind:.reference,location:.init(UUID(),position:marker),label:marker)]
+        trace.attachmentLabels = [marker]
+        trace.omissions = [marker]
+        var done = state
+        try done.reserveCall(reply.id,for:claim,purpose:.reply,modelID:model.id)
+        done.context.calls[reply.id]?.dispatchedAt = .now
+        try done.completeReply(claim,model:model,result:reply,trace:trace)
+        #expect(done.context.traces[task]?.restricted == true)
+        #expect(done.context.notes[task] == nil && done.context.summaries[task] == nil)
+        #expect(done.context.mail[task]?.evidence.isEmpty == true)
+        #expect(done.chatState.chats.flatMap(\.messages).contains { $0.text == marker })
+        for bytes in try [done.workspaceSnapshot()] + Array(done.workspaceRows().values) {
+            #expect(!String(decoding:bytes,as:UTF8.self).contains(marker))
+        }
+        done.retireAccount(connection)
+        #expect(done.context.mail[task] == nil)
+        #expect(!done.chatState.chats.flatMap(\.messages).contains { $0.text == marker })
+    }
+
+    static func verify(_ state: ServerState, task: UUID, connection: UUID) async throws {
+        let turn = try #require(state.context.mail[task])
+        let pin = try #require(state.context.requests[task])
+        let binding = try state.activeBinding(turn.binding)
+        let operation = try #require(state.agentReceipts(task).first?.0)
+        #expect(turn.active(task,in:state))
+        #expect(!turn.evidence.isEmpty)
+
+        func noReview() {
+            #expect(!turn.active(task,in:state))
+            var expired = state
+            expired.revise()
+            #expect(expired.context.mail.isEmpty)
+            #expect(expired.runs.first(where:{ $0.id == task })?.status == .cancelled)
+            #expect(expired.agentReceipts(task).allSatisfy { $0.1["evidence"] == nil })
+        }
+        if binding.entry == DriveUse.agent {
+            GoogleDriveAgentReview.$installed.withValue(nil) { noReview() }
+        } else {
+            #expect(binding.entry == "gmailagent")
+            GmailAgentReview.$installed.withValue(nil) { noReview() }
+        }
+        var paused = state
+        try paused.stopConnectionWork([connection])
+        #expect(paused.context.mail.isEmpty)
+        #expect(paused.runs.first(where:{ $0.id == task })?.status == .cancelled)
+        var removed = state
+        removed.uninstallComponent(binding.component)
+        #expect(removed.context.mail.isEmpty)
+        #expect(removed.context.requests[task]?.origin == pin.origin)
+
+        var restarted = try AppJSON.decoder().decode(ServerState.self,from:state.workspaceSnapshot())
+        try restarted.restoreRows(state.workspaceRows())
+        for (id,receipt) in restarted.agentReceipts(task) {
+            #expect(receipt["mail"] == .bool(true))
+            #expect(state.components.receipts[id]?["resultDigest"] == nil)
+            for field in ["digest","requestDigest","resultDigest","actionKey","hostGrant","serviceApprovals",
+                          "summary","review","payload","evidence","preview"] {
+                #expect(receipt[field] == nil)
+            }
+        }
+        try verifyReply(state,request:pin,connection:connection)
+        #expect(restarted.interruptedMailApprovals.contains(task))
+        restarted.recoverChatQueue()
+        #expect(restarted.runs.first(where:{ $0.id == task })?.status == .cancelled)
+        #expect(restarted.context.mail.isEmpty)
+        #expect(try restarted.claimReply() == nil)
+
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        var sample = state
+        var row = try #require(sample.components.receipts[operation]?.objectValue)
+        row["status"] = .string("dispatching")
+        sample.components.receipts[operation] = .object(row)
+        let store = try StateStore<ServerState>(directory:root,defaultState:sample)
+        let service = ServiceApprovals()
+        let address = ServiceApprovals.Address(store,task:task,device:pin.deviceID)
+        let prompt = ServiceApprovalPrompt(id:UUID(),operationID:operation,provider:"Synthetic",account:"Test",
+            tool:"read",message:"Preview",question:"Proceed?",choices:[],expiresAt:.now.addingTimeInterval(5))
+        let answer = Task { try await service.ask(prompt,at:address,check:{}) }
+        defer { answer.cancel() }
+        for _ in 0..<100 {
+            if await service.prompt(at:address) != nil { break }
+            try await Task.sleep(for:.milliseconds(10))
+        }
+        #expect(await service.prompt(at:address) == prompt)
+        // Simulate the effective deadline using a synthetic expired grant,
+        // with no additional UI polling or state changes after scheduling.
+        try await store.update { next in
+            var fields = try #require(next.components.connections[connection]?.objectValue)
+            fields["expiresAt"] = .int(Int(Date.now.timeIntervalSince1970))
+            next.components.connections[connection] = .object(fields)
+            let expired = try MailTurn(binding,request:pin,state:next)
+            #expect(expired.deadline <= .now)
+            next.context.mail[task] = expired
+        }
+        MailTurn.scheduleExpiry(task,store:store)
+        let started = ContinuousClock.now
+        #expect(try await answer.value == nil)
+        #expect(started.duration(to:.now) < .seconds(4))
+        for _ in 0..<100 {
+            if await store.snapshot().context.mail.isEmpty { break }
+            try await Task.sleep(for:.milliseconds(10))
+        }
+        let after = await store.snapshot()
+        #expect(after.context.mail.isEmpty)
+        #expect(after.components.receipts[operation]?["status"] == .string("unknown"))
+        #expect(after.runs.first(where:{ $0.id == task })?.error == "componentUnknown")
+        #expect(await service.prompt(at:address) == nil)
+    }
+}
+#endif

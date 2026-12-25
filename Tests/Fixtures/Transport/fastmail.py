@@ -85,8 +85,28 @@ class Peer(http.server.BaseHTTPRequestHandler):
             data = json.loads(raw)
             assert data["redirect_uris"] == ["http://127.0.0.1/oauth/fastmail"]
             assert data["token_endpoint_auth_method"] == "none"
+            assert data["client_name"] == "Aides" and data["client_uri"] == "https://aides.dev/"
+            assert data["logo_uri"] == "https://aides.dev/brand/mark.png"
+            assert data["policy_uri"] == "https://aides.dev/privacy"
+            assert data["tos_uri"] == "https://aides.dev/terms"
+            assert data["software_id"] == "dev.aides.desktop" and data["software_version"]
+            assert data["grant_types"] == ["authorization_code", "refresh_token"]
+            assert data["response_types"] == ["code"] and "client_secret" not in data
+            if scenario in ("reader", "sender", "paired"):
+                expected = [core, mail, "offline_access"]
+                if scenario == "sender":
+                    expected.append(submission)
+                assert sorted(data["scope"].split(" ")) == sorted(expected)
             if scenario == "foreign":
                 data["redirect_uris"] = ["https://bad.example"]
+            elif scenario == "policy":
+                data["tos_uri"] = "https://bad.example"
+            elif scenario == "wider":
+                data["scope"] += " " + submission
+            elif scenario == "no-offline":
+                data["scope"] = core + " " + mail
+            elif scenario == "duplicate":
+                data["scope"] += " " + mail
             data["client_id"] = "test"
             self.reply(data, 201)
             return
@@ -94,25 +114,49 @@ class Peer(http.server.BaseHTTPRequestHandler):
             form = urllib.parse.parse_qs(raw.decode(), strict_parsing=True)
             assert form["client_id"] == ["test"]
             if self.path == "/oauth/revoke":
-                assert form["token_type_hint"] == ["refresh_token"]
-                assert form["token"] == ["first" if scenario == "extra" else "updated"]
+                if scenario == "no-refresh":
+                    assert form["token_type_hint"] == ["access_token"] and form["token"] == ["fixture"]
+                else:
+                    assert form["token_type_hint"] == ["refresh_token"]
+                    assert form["token"] == ["first" if scenario in (
+                        "extra", "no-scope", "same-refresh", "repeated", "coarse", "reduced"
+                    ) else "updated"]
                 self.reply({})
                 return
             assert self.path == "/oauth/refresh"
             refresh = form["grant_type"] == ["refresh_token"]
             if refresh:
+                assert set(form) == {"grant_type", "client_id", "refresh_token"}
                 assert form["refresh_token"] == ["first"]
                 with open("renewals", "a") as log:
                     log.write("1")
             else:
+                assert set(form) == {"grant_type", "client_id", "code", "redirect_uri", "code_verifier"}
                 assert form["code"] == ["approved"]
-                assert form["redirect_uri"][0].endswith("/oauth/fastmail")
-                assert len(form["code_verifier"][0]) >= 43
+                redirect = urllib.parse.urlsplit(form["redirect_uri"][0])
+                assert redirect.hostname == "127.0.0.1" and redirect.port and redirect.path == "/oauth/fastmail"
+                assert redirect.scheme == "http" and not redirect.query and not redirect.fragment
+                if scenario == "paired":
+                    assert redirect.port == 50000
+                assert 43 <= len(form["code_verifier"][0]) <= 128
             scope = core + " " + mail
             if scenario in ("extra","compose"):
                 scope += " " + submission
-            self.reply(dict(token_type="bearer", access_token="fixture", scope=scope,
-                            expires_in=3600 if refresh else 45, refresh_token="updated" if refresh else "first"))
+            if scenario in ("paired", "repeated", "no-refresh"):
+                scope += " offline_access"
+            body = dict(token_type="bearer", access_token="fixture", scope=scope,
+                        expires_in=3600 if refresh else 45, refresh_token="updated" if refresh else "first")
+            if scenario == "no-refresh":
+                del body["refresh_token"]
+            elif scenario == "no-scope":
+                del body["scope"]
+            elif scenario == "same-refresh":
+                body["refresh_token"] = "first"
+            elif scenario == "repeated":
+                body["scope"] += " offline_access"
+            elif scenario == "coarse":
+                body["scope"] = "urn:ietf:params:oauth:scope:mail offline_access"
+            self.reply(body)
             return
         if scenario.startswith("compose"):
             return compose["handle"](self, raw, scenario, [core, mail], submission)

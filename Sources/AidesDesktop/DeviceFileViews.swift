@@ -400,7 +400,7 @@ struct DeviceFilePanel: View {
                 if intent == .save {
                     Picker(L10n.text("Source"),selection:$artifact) {
                         Text(L10n.text("Verified project report")).tag(UUID?.none)
-                        ForEach(live.messages.filter { $0.role == .assistant }) { message in
+                        ForEach(live.messages.filter { $0.role == .assistant && $0.privateReplyExpiry == nil }) { message in
                             Text(verbatim:String(message.text.prefix(70))).tag(Optional(message.id))
                         }
                     }.desktopSelectionControl()

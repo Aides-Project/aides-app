@@ -22,6 +22,7 @@ import Testing
         let service = CJ.object(["connections":.array([.object(["id":entry,"origin":origin])]),
             "operations":.array([.object(["connection":entry,"execution":.object(["adapter":.string("host")])])])])
         let profile = CJ.object(["id":entry,"declaration":entry,"origin":origin,"drivePurpose":entry,
+            "pickerClientID":.string("123-test.apps.googleusercontent.com"),
             "scopes":.array(GoogleDrivePurpose.view.scopes.sorted().map(CJ.string)),
             "verifiesIdentity":.bool(true),"callbackPath":.string("/oauth/googledrive"),
             "issuer":.string("https://accounts.google.com"),"authorizationURL":.string("https://accounts.google.com/o/oauth2/v2/auth"),

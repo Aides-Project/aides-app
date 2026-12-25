@@ -6,7 +6,7 @@ import Foundation
 /// three read tools. No View, widget, script or background execution.
 enum GoogleDriveAgentService: ServiceAdapter {
     static var routes: [ServiceRoute] {
-        guard let review = GoogleDriveAgentReview.installed, (try? review.validate()) != nil else { return [] }
+        guard GoogleDriveAgentReview.available() else { return [] }
         return [route("find", ["query","cursor"]), route("details", ["id","version"]),
                 route("extract", ["id","version"], read:true)]
     }
@@ -32,8 +32,9 @@ enum GoogleDriveAgentService: ServiceAdapter {
     private static func run(_ session: ServiceSession, review: GoogleDriveAgentReview) async throws -> CJ {
         let request = session.request, account = try session.principal(), binding = request.binding
         let state = await request.store.snapshot(), purpose = GoogleDrivePurpose.agent
-        guard binding.entry == purpose.rawValue, account.entry == binding.entry, purpose.permits(account.scopes),
-              let basis = request.mailBasis, basis.agentVersion == 1, basis.target.provider.isLocal,
+        guard binding.entry == purpose.rawValue, binding.manual, !binding.eligible,
+              account.entry == binding.entry, purpose.permits(account.scopes),
+              let basis = request.mailBasis, basis.agentVersion == 1, [.mlx,.mock].contains(basis.target.provider),
               basis.selectedConnectors?.contains(binding.id) == true, basis.reviewer == nil,
               basis.method == nil, basis.target.connection == nil,
               let task = state.components.receipts[request.id]?["task"]?.uuid,

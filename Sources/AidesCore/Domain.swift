@@ -14,12 +14,38 @@ public enum NotificationKind: String, Codable, Sendable {
 
 public struct Message: Codable, Identifiable, Sendable {
     public let id: UUID
-    public let text: String
+    private let body: String
     public let role: MessageRole
     public let createdAt: Date
 
     public let notificationKind: NotificationKind?
     public let attachments: [ChatAttachmentLabel]?
+
+    // The ordinary wire field always holds the durable placeholder. Older
+    // clients that cannot expire a temporary answer never render it.
+    private enum CodingKeys: String, CodingKey {
+        case id, body = "text", role, createdAt, notificationKind, attachments, privateReply
+    }
+    private struct PrivateReply: Codable, Sendable {
+        let text: String
+        let expires: Date
+    }
+    private var privateReply: PrivateReply?
+
+    public var text: String {
+        guard role == .assistant, let privateReply, privateReply.expires > .now else { return body }
+        return privateReply.text
+    }
+
+    package var privateReplyExpiry: Date? { privateReply?.expires }
+
+    package func displaying(_ text: String, until expiry: Date) -> Self {
+        var projection = self
+        if role == .assistant { projection.privateReply = PrivateReply(text:text,expires:expiry) }
+        return projection
+    }
+
+    package mutating func discardPrivateReply() { privateReply = nil }
 
     public init(
         _ text: String, role: MessageRole, now: Date = .now,
@@ -27,7 +53,7 @@ public struct Message: Codable, Identifiable, Sendable {
         attachments: [ChatAttachmentLabel]? = nil, id: UUID = UUID()
     ) {
         self.id = id
-        self.text = text
+        body = text
         self.role = role
         createdAt = now
         self.notificationKind = notificationKind

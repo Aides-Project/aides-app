@@ -347,3 +347,33 @@ struct WorkspaceSyncTests {
         } catch is CancellationError {}
     }
 }
+
+extension WorkspaceSyncTests {
+    @Test func privateAnswersExpireOfflineAndOlderClientsReadOnlyThePlaceholder() throws {
+        let now = Date.now
+        let answer = Message("Expired",role:.assistant)
+        let expiry = now.addingTimeInterval(60)
+        let value = answer.displaying("Temporary answer",until:expiry)
+        let bytes = try JSONEncoder().encode(value)
+        struct PriorClient: Decodable { let text: String }
+        #expect(try JSONDecoder().decode(PriorClient.self,from:bytes).text == "Expired")
+        var state = AppState()
+        var row = chat
+        row.messages = [origin,try JSONDecoder().decode(Message.self,from:bytes),later]
+        state.chats = [row]
+        #expect(state.chats[0].messages[1].text == "Temporary answer")
+        #expect(state.expirePrivateReplies(through:now) == expiry)
+        var disconnected = state
+        #expect(disconnected.expirePrivateReplies(through:.distantFuture) == nil)
+        #expect(state.expirePrivateReplies(through:expiry) == nil)
+        for projection in [state,disconnected] {
+            let messages = projection.chats[0].messages
+            #expect(messages.map(\.id) == [origin.id,answer.id,later.id])
+            #expect(messages[1].text == "Expired" && messages[1].privateReplyExpiry == nil)
+            let data = try JSONEncoder().encode(messages)
+            #expect(!String(decoding:data,as:UTF8.self).contains("Temporary answer"))
+        }
+        #expect(answer.displaying("Late",until:now.addingTimeInterval(-1)).text == "Expired")
+        #expect(origin.displaying("Ignored",until:expiry).text == origin.text)
+    }
+}

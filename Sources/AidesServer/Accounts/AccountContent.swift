@@ -162,7 +162,7 @@ private struct AccountContent {
     private func restricted(_ settings: CJ, in state: ServerState) -> Bool {
         guard let id = settings["connection"]?.uuid,
               let declaration = state.components.connections[id]?["declaration"]?.stringValue else { return false }
-        return ["gmailagent","googledrive","googledriveagent"].contains(declaration)
+        return ["gmail","gmailagent","googledrive","googledriveagent"].contains(declaration)
     }
 
     func impact(in state: ServerState, removing: Bool) throws -> CJ {
@@ -234,7 +234,7 @@ private struct AccountContent {
         state.context.fileLocationTickets.revoke(bindings)
         state.revokeCopyApprovals(bindings)
         for id in choices { state.context.resourceChoices[id] = nil }
-        for (task, turn) in state.context.mail where bindings.contains(turn.binding) { state.context.mail[task] = nil }
+        for (task, turn) in state.context.mail where bindings.contains(turn.binding) { state.discardMail(task) }
         for id in tickets {
             state.context.pageResults[id] = nil
             state.context.appleReviews[id] = nil

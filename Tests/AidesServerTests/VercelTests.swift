@@ -364,6 +364,11 @@ struct VercelFixture {
     }
 
     func install(scopes: Set<String>? = nil) async throws -> VercelPage {
+        let installation = try await installFixture()
+        return try await bind(installation, subject: "team_alpha", secret: "fixture", scopes: scopes)
+    }
+
+    func installFixture(official: Bool? = nil) async throws -> UUID {
         let manifest = #"""
         {"id":"demo","name":"Demo","schemaVersion":1,"minAidesVersion":"0.8.0","version":"1.0.0",
          "connectors":[{"id":"source","name":"Source","entry":"connector/source.json"}],
@@ -402,7 +407,11 @@ struct VercelFixture {
         {"title":"Recent","dataSources":[{"id":"recent","operation":"deployments"}],
          "layout":[{"type":"stat","title":"Status","source":"recent","fields":["status"]}]}
         """#
-        let archive = LocalImport(source: "test", files: ["component.json": Data(manifest.utf8),
+        let metadata = official == nil ? manifest : manifest
+            .replacingOccurrences(of: #""demo""#, with: #""vercel""#)
+            .replacingOccurrences(of: #""source""#, with: #""vercel""#)
+            .replacingOccurrences(of: "connector:source", with: "connector:vercel")
+        let archive = LocalImport(source: "test", files: ["component.json": Data(metadata.utf8),
             "connector/source.json": Data(body.utf8), "views/panel.json": Data(view.utf8),
             "widgets/recent.json": Data(widget.utf8)])
         let registry = ComponentRegistry(workspace:host.directory)
@@ -416,10 +425,17 @@ struct VercelFixture {
             state.app.areas.append(area)
             try registry.install(archive,state:&state)
             let id = try #require(state.installed?.values.first?.installation)
+            if official == true {
+                var package = try #require(state.installed?[id.uuidString])
+                package.github = ComponentOrigin(repository:"Aides-Project/comp-vercel",ownerID:368857922,
+                    repositoryID:1507977433,version:"1.0.0",digest:package.source)
+                package.digest = package.source
+                state.installed?[id.uuidString] = package
+            }
             state.components.areaMembers = [area.id:[id.uuidString]]
             return id
         }
-        return try await bind(installation, subject: "team_alpha", secret: "fixture", scopes: scopes)
+        return installation
     }
 
     func bind(_ installation: UUID, subject: String, secret: String, scopes: Set<String>? = nil,

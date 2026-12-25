@@ -62,7 +62,7 @@ extension OAuthProvider {
             return .init(provider:host, domain:"standard-\(standard.semanticDigest)-\(epoch)")
         }
         if let github {
-            return .init(provider:"GitHub",domain:"github-app-" + github.digest)
+            return .init(provider:"GitHub",domain:"github-app-" + github.identityDomain)
         }
         guard id == declaration else { return nil }
         switch id {
@@ -74,6 +74,10 @@ extension OAuthProvider {
             guard issuer == "https://accounts.google.com",
                   authorizationURL == "https://accounts.google.com/o/oauth2/v2/auth" else { return nil }
             return .init(provider:"Google",domain:"google")
+        case "vercel":
+            guard origin == VercelService.origin, authorizationURL == VercelOAuth.authorize,
+                  let client = registeredClientID else { return nil }
+            return .init(provider:"Vercel",domain:"vercel-" + client)
         case "fastmail":
             guard issuer == JMAPSession.origin, origin == JMAPSession.origin else { return nil }
             return .init(provider:"Fastmail",domain:"fastmail-jmap")

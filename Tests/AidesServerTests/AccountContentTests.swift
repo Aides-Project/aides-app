@@ -147,9 +147,10 @@ extension AccountContentTests {
         surviving.expectRetained(state)
     }
 
-    @Test func rotationAndProviderRevocationForgetRestrictedSelections() throws {
+    @Test(arguments:["googledrive","gmail","gmailagent"])
+    func rotationAndProviderRevocationForgetRestrictedSelections(_ service: String) throws {
         var state = ServerState()
-        let drive = try Fixture(&state,service:"googledrive")
+        let drive = try Fixture(&state,service:service)
         let other = try Fixture(&state,service:"onedrive")
         let settings = CJ.object(["connection":.id(drive.connection),"resources":.array([.string("restricted folder")]),
                                   "configuration":.object(["root":.string("restricted folder")])])
