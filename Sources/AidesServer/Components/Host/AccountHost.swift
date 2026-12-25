@@ -72,7 +72,7 @@ extension HostRequest {
             }
             try state.editContext(state.contextRevision ?? 0,device:device)
             let operations = try state.requireReauthorization(principal.id,retired:true)
-            return (operations,try state.journalRevokedDrive(principal))
+            return (operations,try state.journalRevokedGrant(principal))
         }
         await ServiceApprovals.shared.invalidate(store,operations:operations)
         try await HostAccountVault(host:host).removeRevoked(principal,cleanup:cleanup,store:store)

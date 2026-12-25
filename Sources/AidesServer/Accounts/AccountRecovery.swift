@@ -6,6 +6,7 @@ import Foundation
 /// configuration, resource paths, provider data, or credential envelopes.
 struct AccountRecovery: Codable, Sendable {
     static let googleProfiles: Set<String> = ["gmail","gmailagent",DriveUse.view,DriveUse.agent]
+    static let restrictedProfiles = googleProfiles.union(["fastmail"])
 
     struct Choice: Codable, Sendable, Equatable {
         let id: UUID
@@ -59,10 +60,10 @@ struct AccountRecovery: Codable, Sendable {
         guard let source = state.components.connections[connection],
               source["id"]?.uuid == connection,
               let installation = source["installation"]?.uuid else { throw ComponentAdapterError.denied }
-        if let declaration = source["declaration"]?.stringValue, Self.googleProfiles.contains(declaration),
+        if let declaration = source["declaration"]?.stringValue, Self.restrictedProfiles.contains(declaration),
            var fields = source.objectValue {
-            // The retained workspace identity already has a non-reversible
-            // proof. A disconnected Drive grant must not keep a raw subject.
+            // The workspace identity already has a provider-scoped proof.
+            // Never retain the JMAP account ID or a Google subject here.
             fields["subject"] = .string(Self.detached)
             row = try .encoding(HostAccount.decode(.object(fields)))
         } else {
@@ -78,11 +79,32 @@ struct AccountRecovery: Codable, Sendable {
 
     private static let detached = "[detached]"
 
+    /// Earlier versions retained the raw JMAP ID after disconnect. Redact
+    /// only a recovery row, never the live grant or the user's chosen label.
+    static func redactLegacyFastmail(_ recovery: CJ, connection: UUID, workspace: UUID?) -> CJ? {
+        guard let workspace, var fields = recovery.objectValue, var row = fields["row"]?.objectValue,
+              row["declaration"] == .string("fastmail"), row["origin"] == .string(JMAPSession.origin),
+              row["workspace"]?.uuid == workspace, row["id"]?.uuid == connection,
+              let subject = row["subject"]?.stringValue, JMAPSession.validID(subject) else { return nil }
+        row["subject"] = .string(detached)
+        fields["row"] = .object(row)
+        return .object(fields)
+    }
+
     static func sameSubject(_ prior: HostAccount, _ account: HostAccount, proof: CJ?) -> Bool {
-        guard googleProfiles.contains(prior.declaration), prior.subject == detached else {
+        guard restrictedProfiles.contains(prior.declaration), prior.subject == detached else {
             return account.subject.utf8.elementsEqual(prior.subject.utf8)
         }
-        let namespace = OAuthIdentityNamespace(provider:"Google",domain:"google")
+        guard account.declaration == prior.declaration else { return false }
+        let namespace: OAuthIdentityNamespace
+        if prior.declaration == "fastmail" {
+            guard account.origin == JMAPSession.origin, prior.origin == account.origin,
+                  account.entry == "fastmail", prior.entry == account.entry,
+                  JMAPSession.validID(account.subject) else { return false }
+            namespace = .fastmail
+        } else {
+            namespace = OAuthIdentityNamespace(provider:"Google",domain:"google")
+        }
         guard let proof, namespace.contains(proof), account.workspace == prior.workspace,
               let fresh = try? namespace.proof(subject:account.subject,workspace:account.workspace)
         else { return false }

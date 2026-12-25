@@ -5,7 +5,7 @@ import Testing
 @testable import AidesServer
 
 struct DriveRevocationTests {
-    @Test(arguments:["googledrive","googledriveagent","gmail","gmailagent"])
+    @Test(arguments:["googledrive","googledriveagent","gmail","gmailagent","fastmail"])
     func rejectedGrantCleanupSurvivesAnUnlinkFailure(_ profile: String) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }
@@ -15,8 +15,8 @@ struct DriveRevocationTests {
         let (source,_) = try await f.bind(original,in:f.area)
         let store = f.service.store
         let id = original.id
-        let raw = "syntheticGoogleSubject"
-        let namespace = OAuthIdentityNamespace(provider:"Google",domain:"google")
+        let raw = "syntheticProviderSubject"
+        let namespace = profile == "fastmail" ? OAuthIdentityNamespace.fastmail : OAuthIdentityNamespace(provider:"Google",domain:"google")
         let proof = try #require(try namespace.proof(subject:raw,workspace:original.workspace))
         let account = try await store.update { state in
             // Seed a synthetic principal, deliberately bypassing registration.
@@ -27,7 +27,7 @@ struct DriveRevocationTests {
             row["declaration"] = .string(profile)
             row["method"] = .string("oauth")
             let origins = [DriveUse.view:GoogleDriveOAuth.origin, DriveUse.agent:GoogleDriveAgentOAuth.origin,
-                           "gmail":GmailOAuth.origin, "gmailagent":GmailAgentOAuth.origin]
+                           "gmail":GmailOAuth.origin, "gmailagent":GmailAgentOAuth.origin,"fastmail":JMAPSession.origin]
             row["origin"] = .string(try #require(origins[profile]))
             state.components.connections[id] = .object(row)
             let identity = try #require(state.accounts.links[id]?.account)
@@ -46,7 +46,7 @@ struct DriveRevocationTests {
         try FileManager.default.setAttributes([.posixPermissions:0o755],ofItemAtPath:path.path)
         let key = try await store.update { state in
             _ = try state.requireReauthorization(id,retired:true)
-            return try #require(try state.journalRevokedDrive(account))
+            return try #require(try state.journalRevokedGrant(account))
         }
         try await f.vault.removeRevoked(account,cleanup:key,store:store)
         let blocked = await store.snapshot()

@@ -68,7 +68,7 @@ extension OAuthCoordinator {
                       try vault.read(account).version == version else { throw ComponentAdapterError.conflict }
                 try state.editContext(state.contextRevision ?? 0,device:account.owner)
                 let operations = try state.requireReauthorization(account.id,retired:retired)
-                return (operations,retired ? try state.journalRevokedDrive(account) : nil)
+                return (operations,retired ? try state.journalRevokedGrant(account) : nil)
             }
             await ServiceApprovals.shared.invalidate(store,operations:operations)
             if retired { try await vault.removeRevoked(account,cleanup:cleanup,store:store) }

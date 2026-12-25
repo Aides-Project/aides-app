@@ -162,7 +162,7 @@ private struct AccountContent {
     private func restricted(_ settings: CJ, in state: ServerState) -> Bool {
         guard let id = settings["connection"]?.uuid,
               let declaration = state.components.connections[id]?["declaration"]?.stringValue else { return false }
-        return ["gmail","gmailagent","googledrive","googledriveagent"].contains(declaration)
+        return AccountRecovery.restrictedProfiles.contains(declaration)
     }
 
     func impact(in state: ServerState, removing: Bool) throws -> CJ {
