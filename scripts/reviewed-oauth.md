@@ -63,7 +63,11 @@ capabilities depend on signing and system authorization.
 - GitHub App records carry their numeric app ID, owner, slug, name and minimal
   repository permissions. The dedicated device flow requests only
   `offline_access`. Installation and repository access are checked separately.
-- Cloudflare OAuth is limited to the reviewed read mappings. Vercel product
+- Cloudflare OAuth maps the local permission `account.read` to the remote
+  `account-settings.read` scope. `zone.read` remains mandatory and `dns.read`
+  is optional. Only these exact read mappings and `offline_access` are eligible.
+  The separate API token route retains its existing local permissions.
+- Vercel product
   permissions are checked separately from its identity and refresh scopes.
   Do not infer product access from a successful browser login.
 - An approved ceiling never adds permissions to an account. The host checks
