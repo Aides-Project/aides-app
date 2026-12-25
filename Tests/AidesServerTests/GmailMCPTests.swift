@@ -114,7 +114,7 @@ struct GmailMCPTests {
                     try await WorkspaceMCPClient.fixture(session,configuration:expired)
                 }
             }
-            for url in ["https://gmail.googleapis.com/mcp/v1","https://gmailmcp.googleapis.com/mcp/v1self",
+            for url in ["https://gmailmcp.googleapis.com/mcp/v1","https://gmail.googleapis.com/mcp/v1","https://gmailmcp.googleapis.com/mcp/v1self",
                         "https://gmailmcp.googleapis.com/mcp/v1?next=abc","https://other.test/mcp/v1"] {
                 let target = try ServiceEndpoint(official: String(url.split(separator:"?")[0]))
                 let headers = ["Mcp-Method":"tools/call","Mcp-Name":"get_message","MCP-Protocol-Version":"2026-07-28"]
@@ -130,7 +130,7 @@ struct GmailMCPTests {
         try await loopback { peer in
             for mode in ["id","old","multiple","peerRPC","repeatKey","cursor","duplicate","drift"] {
                 try peer.scenario(mode)
-                await #expect(throws:(any Error).self) { try await peer.call(peer.session("find"),.labels) }
+                await #expect(throws:(any Error).self) { try await peer.call(peer.session("find"),.search(query:"subject:Hello",limit:5)) }
             }
             try peer.scenario("normal")
             let client = try await WorkspaceMCPClient.fixture(peer.session("find"), configuration:peer.config(for:.labels))
@@ -141,7 +141,7 @@ struct GmailMCPTests {
             for mode in ["textOnly","url","badEnum","other","injection","credential","redirect"] {
                 try peer.scenario(mode)
                 await #expect(throws:(any Error).self) {
-                    try await peer.call(peer.session("find"),.labels) { _ in
+                    try await peer.call(peer.session("find"),.search(query:"subject:Hello",limit:5)) { _ in
                         Issue.record("Unsafe request reached approval")
                         return nil
                     }
@@ -172,11 +172,12 @@ struct GmailMCPTests {
         try await loopback { peer in
             let cmd = GmailMCPCommand.trash(id:"m")
             for reply in [nil, "DENY_ONCE", "fake"] as [String?] {
+                try peer.scenario(reply == nil ? "dismiss" : "normal")
                 let session = peer.session("trash")
                 await #expect(throws:ComponentAdapterError.denied) { try await peer.call(session,cmd) { _ in reply } }
                 #expect(!session.possibleMutation)
             }
-            #expect(peer.calls == 3)
+            #expect(peer.calls == 5 && peer.hits.filter { $0 == "tools/call resume" }.count == 2)
             let session = peer.session("trash")
             await #expect(throws:ComponentAdapterError.conflict) {
                 try await peer.call(session,cmd) { _ in
@@ -184,12 +185,12 @@ struct GmailMCPTests {
                     return "ALLOW_ONCE"
                 }
             }
-            #expect(!session.possibleMutation && peer.calls == 4)
+            #expect(!session.possibleMutation && peer.calls == 6)
             try peer.scenario("normal")
             await #expect(throws:ComponentAdapterError.denied) {
                 try await peer.call(peer.session("change"),.change(id:"m",change:.star))
             }
-            #expect(peer.calls == 4)
+            #expect(peer.calls == 6)
             let revoked = peer.session("trash")
             await #expect(throws:ComponentAdapterError.denied) {
                 try await peer.call(revoked,cmd) { _ in
@@ -197,7 +198,7 @@ struct GmailMCPTests {
                     return "ALLOW_ONCE"
                 }
             }
-            #expect(!revoked.possibleMutation && peer.calls == 5)
+            #expect(!revoked.possibleMutation && peer.calls == 7)
         }
     }
 
@@ -247,6 +248,24 @@ struct GmailMCPTests {
         }
     }
 
+    @Test func toolSetMustRemainReviewed() async throws {
+        try await loopback { peer in
+            let pins = try GmailAgentOAuthTests.review().pins
+            for mode in ["missingTool","changedTool"] {
+                try peer.scenario(mode)
+                let config = GmailMCPConfiguration(pins:pins,reviewedAt:.now,ask:{ _ in
+                    Issue.record("Unreviewed tool reached approval")
+                    return nil
+                })
+                let client = try await WorkspaceMCPClient.fixture(peer.session("find"),configuration:config)
+                await #expect(throws:ComponentAdapterError.conflict) {
+                    try await client.call(.search(query:"subject:Hello",limit:5))
+                }
+            }
+            #expect(peer.calls == 0)
+        }
+    }
+
     @Test func wireMatrixDoesNotInstallAgentRoutes() async throws {
         try await loopback { peer in
             try peer.scenario("saved")
@@ -254,9 +273,9 @@ struct GmailMCPTests {
             let mail = GmailMCPMail(to:to,cc:[],bcc:[],subject:"Hello",body:"example")
             let inherited = GmailMCPMail(to:to,cc:[],bcc:[],subject:"",body:"example")
             let entries: [(String,String,GmailMCPCommand)] = [
-                ("find","read",.labels), ("change","update",.change(id:"m",change:.restore)),
-                ("draft","read",.draft(id:"d")),
-                ("draft","create",.save(id:nil,mail:mail)), ("draft","update",.save(id:"d",mail:mail)),
+                ("find","read",.search(query:"subject:Hello",limit:5)), ("change","update",.change(id:"m",change:.restore)),
+                ("draft","create",.draft(id:"d")),
+                ("draft","create",.save(id:nil,mail:mail)),
                 ("send","send",.send(mail:mail)), ("reply","send",.reply(id:"m",mail:inherited)),
                 ("forward","send",.forward(id:"m",mail:inherited))]
             for (operation,action,command) in entries {
