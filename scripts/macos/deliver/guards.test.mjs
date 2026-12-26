@@ -35,7 +35,7 @@ test('only stalled test images retry, with a new output path and a strict limit'
   process.env.PATH=join(dir,'bin')+':'+prior
   t.after(()=>{process.env.PATH=prior})
   const attempts=join(dir,'attempts')
-  const run=()=>fixtureDMG(dir,dir,'0.8.2',1800)
+  const run=()=>fixtureDMG(dir,dir,'0.8.3',1800)
   stub('hdiutil',`shift 9
     if [[ ! -f "${attempts}" ]]; then echo "$1" > "${attempts}"; exec sleep 15; fi
     echo "$1" >> "${attempts}"
@@ -161,20 +161,20 @@ test('release verification stops before recording any mismatched mounted inputs'
   const resources = contents+'/Resources/'
   for (const file of ['Aides.txt','AidesOffice/OpenXML-LICENSE.txt','AidesOffice/LICENSE.TXT',
     'quickjs/LICENSE','mlx-swift-lm/LICENSE','Sparkle/LICENSE']) write(resources+'Licenses/'+file)
-  const dmg = 'Aides-0.8.2-arm64.dmg'
+  const dmg = 'Aides-0.8.3-arm64.dmg'
   write(dmg)
   const plist = {
     AidesCanvasRunnerSHA256:sha(canvas),AidesCanvasRunnerCDHash:'1'.repeat(40),
     CFBundleIdentifier:'org.typogalaxy.aides',CFBundleExecutable:'AidesDesktop',
-    CFBundleShortVersionString:'0.8.2',CFBundleVersion:'20',LSMinimumSystemVersion:'15.0',
+    CFBundleShortVersionString:'0.8.3',CFBundleVersion:'21',LSMinimumSystemVersion:'15.0',
     CFBundleURLTypes:[{CFBundleURLSchemes:['aides']}],SUFeedURL:'https://download.aides.dev/macos/appcast.xml',
     SUPublicEDKey:'coNeb5xea8czBpJQH8QKpH24RrR60wJlcLfPEjySKss=',SUVerifyUpdateBeforeExtraction:true,
     SURequireSignedFeed:true,SUEnableAutomaticChecks:true,SUAllowsAutomaticUpdates:false
   }
   function verify(patch={},env={},file=dmg) {
     write(contents+'/Info.plist',JSON.stringify({...plist,...patch}))
-    return run('verify-release.sh',[file,'v0.8.2','20','--record'],{
-      TEAM:'0123456789',ARCH:'arm64',VERSION:'0.8.2',...env
+    return run('verify-release.sh',[file,'v0.8.3','21','--record'],{
+      TEAM:'0123456789',ARCH:'arm64',VERSION:'0.8.3',...env
     })
   }
   const valid = verify()
@@ -203,7 +203,7 @@ test('release verification stops before recording any mismatched mounted inputs'
 
 test('appcast refuses a missing verification tool before invoking the signer',mac,t=>{
   const {dir,write,run} = fixture(t)
-  const dmg = 'Aides-0.8.2-arm64.dmg'
+  const dmg = 'Aides-0.8.3-arm64.dmg'
   const bin = 'artifacts/sparkle/Sparkle/bin/'
   const archive = join(dir,dmg)
   write(dmg)
@@ -211,9 +211,9 @@ test('appcast refuses a missing verification tool before invoking the signer',ma
 echo generated
 for stage do :; done
 cat >/dev/null
-echo '<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle"><channel><item><enclosure url="https://download.aides.dev/macos/0.8.2/${dmg}" sparkle:edSignature="fixture"/></item></channel></rss>' > "$stage/appcast.xml"
+echo '<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle"><channel><item><enclosure url="https://download.aides.dev/macos/0.8.3/${dmg}" sparkle:edSignature="fixture"/></item></channel></rss>' > "$stage/appcast.xml"
 `,0o755)
-  const generate = () => run('appcast.sh',[archive,'Aides-Project/aides-app','0.8.2'],{
+  const generate = () => run('appcast.sh',[archive,'Aides-Project/aides-app','0.8.3'],{
     AIDES_PACKAGE_SWIFTPM_DIR:dir,AIDES_SPARKLE_PRIVATE_KEY:'fixture'
   })
   const missing = generate()
@@ -238,7 +238,7 @@ test('CI restore requests a rebuild instead of reusing mismatched or stale produ
     *) exit 75 ;;
   esac`)
   const destination = join(dir,'products')
-  const dmg = 'Aides-0.8.2-arm64-development.dmg'
+  const dmg = 'Aides-0.8.3-arm64-development.dmg'
   function archive(filename) {
     write(filename)
     rmSync(join(dir,'image.zip'),{force:true})
@@ -247,10 +247,10 @@ test('CI restore requests a rebuild instead of reusing mismatched or stale produ
     write('artifact.json',JSON.stringify({artifacts:[{name:'macOS-development',id:55,digest,
       expired:false,workflow_run:{id:42,head_sha:commit}}]}))
   }
-  function restore(version='0.8.2',server='0.8.2') {
+  function restore(version='0.8.3',server='0.8.3') {
     write(contents+'/Info.plist',JSON.stringify({CFBundleShortVersionString:version,AidesCanvasRunnerSHA256:sha(canvas),AidesCanvasRunnerCDHash:'1'.repeat(40)}))
     return run('restore-ci-products.sh',[destination],{RUNNER_TEMP:dir,DEFAULT_BRANCH:'main',
-      GITHUB_SHA:commit,GITHUB_REPOSITORY_ID:String(repository.id),GITHUB_REF_NAME:'v0.8.2',
+      GITHUB_SHA:commit,GITHUB_REPOSITORY_ID:String(repository.id),GITHUB_REF_NAME:'v0.8.3',
       GITHUB_REPOSITORY:'Aides-Project/aides-app',VERSION:server,ARCH:'arm64',TEAM:'0123456789'})
   }
   function reject(...versions) {
@@ -262,7 +262,7 @@ test('CI restore requests a rebuild instead of reusing mismatched or stale produ
   reject()
   archive(dmg)
   reject('0.8.0')
-  reject('0.8.2','0.8.0')
+  reject('0.8.3','0.8.0')
   write(contents+'/Resources/mlx.metallib','')
   reject()
   write(contents+'/Resources/mlx.metallib')

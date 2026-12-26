@@ -5,7 +5,7 @@ public struct MacRelease: Decodable, Sendable {
     public enum Channel: Sendable {
         case github, production
 
-        public static var current: Self { AidesVersion.current == "0.8.2" ? .github : .production }
+        public static var current: Self { AidesVersion.current == "0.8.3" ? .github : .production }
 
         public var latestURL: URL {
             switch self {

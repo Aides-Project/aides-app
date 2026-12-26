@@ -2,10 +2,10 @@
 
 Run `node --test scripts/macos/deliver/*.test.mjs` at the repository root on Node.js 24. The transport fixtures are in memory, use ephemeral Ed25519 keys and never issue network requests. They exercise the two distinct update entry points, a second simulated build, interruptions and stale writes. The synthetic bytes cannot pass the production trust check.
 
-## GitHub Releases for 0.8.2
+## GitHub Releases for 0.8.3
 
-The workflow selects `github` for 0.8.2 only. It requires the signed
-0.8.1 (19) predecessor and uses the larger of 20 and the release run number. The app and its nested products
+The workflow selects `github` for 0.8.3 only. It requires the signed
+0.8.2 (20) predecessor and uses the larger of 21 and the release run number. The app and its nested products
 use ad hoc signatures. The workflow verifies the Sparkle feed and DMG against
 the public key from 0.5.0, checks the three GitHub draft assets, and reads
 them back again through the public latest URLs after promotion. Keep the
@@ -56,7 +56,7 @@ configured channel (`github` or `production`) to review new copy.
 
 ```sh
 node scripts/macos/deliver/notes.mjs
-node scripts/macos/deliver/notes.mjs 0.8.2 github
+node scripts/macos/deliver/notes.mjs 0.8.3 github
 node --test scripts/macos/deliver/notes.test.mjs scripts/macos/deliver/publish.test.mjs
 ```
 
@@ -90,11 +90,11 @@ Keep old tags and signed assets intact.
 
 ### Preparing the first transition
 
-0.8.2 stays on GitHub. For a later transition, update both planning and
+0.8.3 stays on GitHub. For a later transition, update both planning and
 delivery checks for the actual signed GitHub predecessor and next build. Verify
 the production signing and notarization configuration, the existing Sparkle
 key pair, and the download domain and bucket before tagging. Missing
-credentials or unavailable infrastructure stop the release. Keep 0.8.2
+credentials or unavailable infrastructure stop the release. Keep 0.8.3
 available while those checks are pending.
 
 1. Prepare the [single production preview](#write-the-release-notes-once).

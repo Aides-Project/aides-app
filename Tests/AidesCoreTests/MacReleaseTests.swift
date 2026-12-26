@@ -6,7 +6,7 @@ struct MacReleaseTests {
     @Test func manualGitHubChecksOnlyOfferCompleteStableUpgrades() throws {
         let channel = MacRelease.Channel.github
         #expect(channel.latestURL.absoluteString == "https://api.github.com/repos/Aides-Project/aides-app/releases/latest")
-        if AidesVersion.current == "0.8.2" { #expect(MacRelease.Channel.current == channel) }
+        if AidesVersion.current == "0.8.3" { #expect(MacRelease.Channel.current == channel) }
         func check(_ tag: String, installed: String = "0.5.0", arch: String = "arm64",
                    draft: Bool = false, preview: Bool = false, state: String = "uploaded") throws -> MacRelease.Available? {
             let names = ["Aides-0.8.0-arm64.dmg", "appcast.xml", "SHA256SUMS.txt"]

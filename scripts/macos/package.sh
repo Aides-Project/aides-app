@@ -6,7 +6,7 @@ repo="$(cd "$script_dir/../.." && pwd -P)"
 cd "$repo"
 
 version="${1:-}"
-build_number="${2:-20}"
+build_number="${2:-21}"
 output_dir="${AIDES_DIST_DIR:-$repo/dist}"
 swiftpm_dir="${AIDES_PACKAGE_SWIFTPM_DIR:-$repo/.build}"
 identity="${AIDES_CODESIGN_IDENTITY:--}"
@@ -19,8 +19,8 @@ if [[ -n "$version" && ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || ! "$build_num
     exit 64
 fi
 check_build() {
-    if [[ "$1" == 0.8.2 && "$build_number" -le 19 ]]; then
-        printf 'Aides 0.8.2 requires a build newer than 0.8.1 (19).\n' >&2
+    if [[ "$1" == 0.8.3 && "$build_number" -le 20 ]]; then
+        printf 'Aides 0.8.3 requires a build newer than 0.8.2 (20).\n' >&2
         exit 64
     fi
 }
@@ -44,7 +44,7 @@ if [[ "$(uname -m)" != arm64 || "${AIDES_ENABLE_MLX:-1}" == 0 ]]; then
 fi
 if [[ -n "$feed_url" || -n "$update_key" ]]; then
     if [[ "${AIDES_RELEASE_CHANNEL:-production}" == github ]]; then
-        if [[ "$version" != 0.8.2 || "$build_number" -le 19 || "$identity" != - || "$notarize" != 0 ||
+        if [[ "$version" != 0.8.3 || "$build_number" -le 20 || "$identity" != - || "$notarize" != 0 ||
               "$feed_url" != https://github.com/Aides-Project/aides-app/releases/latest/download/appcast.xml ||
               "$update_key" != coNeb5xea8czBpJQH8QKpH24RrR60wJlcLfPEjySKss= ]]; then
             echo 'Invalid GitHub update configuration.' >&2
