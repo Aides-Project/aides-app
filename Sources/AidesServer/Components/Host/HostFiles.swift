@@ -36,6 +36,9 @@ enum HostFiles {
 
     static func check(_ request: HostRequest, file: HostFile) async throws {
         try await request.check()
+        if let download = file.nextcloudDownload {
+            try download.check(request, in: await request.store.snapshot())
+        }
         if case .managed(_, let document) = file.source {
             let state = await request.store.snapshot()
             guard try state.grantedDocuments(request.binding, slot: request.selector, permission: "read").contains(where: {

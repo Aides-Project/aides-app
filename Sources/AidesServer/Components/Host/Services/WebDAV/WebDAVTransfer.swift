@@ -81,7 +81,8 @@ extension WebDAVClient {
         let data: Data
         if nextcloud != nil, !expected.isEmpty { data = try await pinnedBytes(item, maximum: Self.limit) }
         else { data = try await read(item) }
-        let file = try HostFile.stage(data, name:path.name)
+        var file = try HostFile.stage(data, name:path.name)
+        if nextcloud != nil { file.nextcloudDownload = try NextcloudDownload(session.request) }
         guard case .staged(_,let digest) = file.source else { throw ComponentAdapterError.failed }
         let scope = try await HostFiles.scope(request)
         let token = try await HostFileVault.shared.issue(file,scope:scope)
