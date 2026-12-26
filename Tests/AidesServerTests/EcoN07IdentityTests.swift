@@ -9,7 +9,7 @@ struct EcoN07IdentityTests {
     private let team = "00000000-0000-4000-8000-000000000003"
 
     @Test func userActorAndTenant() throws {
-        func data(app: Bool) -> CJ {
+        func data(_ app: Bool) -> CJ {
             .object(["viewer": .object(["organization": .object(["id": .string(org)]),
                 "id": .string(user), "active": .bool(true), "app": .bool(app)])])
         }
