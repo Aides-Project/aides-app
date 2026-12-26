@@ -193,6 +193,9 @@ struct TurnSession: Sendable {
     }
 
     var needsLookup: Bool {
+        // The user scoped a dashboard to one selected summary. Even a
+        // local model must not auto-discover additional data for it.
+        if selection?.canvasSummary != nil { return false }
         if items.contains(where: { mailSources.contains($0.source.id) && !permitsMailFollowup($0) }) {
             return false
         }

@@ -59,12 +59,29 @@ public struct MemoryEdit: Codable, Sendable {
     }
 }
 
+/// A purpose-limited choice for the next user message. This carries no
+/// permission to fetch the source or send it to a model.
+public struct CanvasSummarySelection: Codable, Sendable, Equatable {
+    public let documentID: UUID
+    public let version: Int
+    public let bindingID: UUID
+    public var allowExport: Bool
+
+    public init(documentID: UUID, version: Int, bindingID: UUID, allowExport: Bool = false) {
+        self.documentID = documentID
+        self.version = version
+        self.bindingID = bindingID
+        self.allowExport = allowExport
+    }
+}
+
 public struct TurnSelection: Codable, Sendable {
     public var revision: Int
     public var skill: UUID?
     public var reference: UUID?
     public var record: UUID?
     public var approveRecord: Bool?
+    public var canvasSummary: CanvasSummarySelection?
     public var documents: [UUID] = []
     public var approved: [UUID] = []
     public var lookup = false
@@ -76,6 +93,15 @@ public struct TurnSelection: Codable, Sendable {
     public init(revision: Int) { self.revision = revision }
 }
 
+extension TurnSelection {
+    public var scopedCanvasSummary: CanvasSummarySelection? {
+        guard let choice = canvasSummary, choice.version >= 0,
+              documents == [choice.documentID], approved == [choice.documentID],
+              !lookup, reference == nil, skill == nil, record == nil, approveRecord != true else { return nil }
+        return choice
+    }
+}
+
 public struct TurnOption: Codable, Sendable, Identifiable {
     public let id: UUID
     public let kind: ContextKind
@@ -85,7 +111,10 @@ public struct TurnOption: Codable, Sendable, Identifiable {
     /// A page can offer a specific document revision for a single turn. A
     /// missing value on older hosts never confirms a versioned page request.
     public let version: Int?
-    public init(_ id: UUID, _ kind: ContextKind, _ label: String, _ preview: String, eligible: Bool, version: Int? = nil) {
+    public let canvasBindingID: UUID?
+    public init(_ id: UUID, _ kind: ContextKind, _ label: String, _ preview: String, eligible: Bool,
+                version: Int? = nil, canvasBindingID: UUID? = nil) {
+        self.canvasBindingID = canvasBindingID
         self.id = id
         self.kind = kind
         self.label = label

@@ -30,12 +30,13 @@ struct ReplyAttachment: Sendable {
     fileprivate static func resolve(_ block: PresentationProposal.Block, plan: ContextPlan,
                                     projection: TrustedReplyProjection) -> Self? {
         if block.source != nil {
-            guard block.kind == "file" || block.kind == "chart" else { return nil }
+            guard ["file", "chart", "canvas"].contains(block.kind) else { return nil }
             return projection.attachment(block)
         }
         // A restricted turn cannot launder sensitive source data into an
         // unrestricted generated file by omitting the proposed source.
-        guard !plan.trace.restricted, let payload = block.payload else { return nil }
+        guard !plan.trace.restricted, plan.canvasInput == nil, plan.presentationOffer?.sources.isEmpty != false,
+              let payload = block.payload else { return nil }
         switch block.kind {
         case "chart": return .exampleChart(payload)
         case "canvas": return .exampleCanvas(payload)
@@ -85,7 +86,7 @@ extension ServerState {
         let presentation = proposal.materialize { block in
             guard !Task.isCancelled else { return nil }
             switch block.kind {
-            case "table": return MessageBlock.proposedTable(block)
+            case "table": return plan.trace.restricted ? nil : MessageBlock.proposedTable(block)
             case "chart", "file", "canvas":
                 guard objects.count < 8,
                       let attachment = ReplyAttachment.resolve(block, plan: plan, projection: projection),

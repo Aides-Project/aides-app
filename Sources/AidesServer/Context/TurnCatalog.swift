@@ -157,7 +157,9 @@ struct TurnCatalog: Sendable {
         }
         for resource in resources {
             options.append(TurnOption(resource.document.id, .reference, resource.document.name, "",
-                                      eligible: resource.binding.eligible, version: resource.document.version))
+                                      eligible: resource.binding.eligible, version: resource.document.version,
+                                      canvasBindingID: resource.document.name.lowercased().hasSuffix(".csv")
+                                          ? resource.binding.id : nil))
         }
         let cloudCandidates = Set(operations.compactMap { item in
             item.descriptor["execution"]?["adapter"] == .string("cli") ? nil : item.binding.id
@@ -215,6 +217,7 @@ extension ServerState {
     func validateSelection(_ selection: TurnSelection, chat: Chat, model: ModelProfile) throws {
         let connection = app.cloudConnection(for: model)
         guard selection.revision == contextRevision, selection.documents.count <= 8,
+              selection.canvasSummary == nil || hasCanvasSelection(selection, chat: chat, model: model),
               selection.approved.count <= 64, selection.modelID == model.id,
               selection.connectionID == connection?.id, selection.credentialRevision == connection?.credentialRevision
         else { throw Abort(.conflict, reason: "Context changed. Review this selection again.") }

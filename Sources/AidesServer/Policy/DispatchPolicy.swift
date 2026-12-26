@@ -83,6 +83,10 @@ struct DispatchPolicy: Sendable {
                   pin == nil || (plan.dependencies.taskID == claim.run.id &&
                       plan.dependencies.attemptID == claim.owner.attemptID &&
                       plan.dependencies.local == model.kind.isLocal) else { throw invalid }
+            if let pin, pin.selection?.canvasSummary != nil {
+                guard plan.purpose == .reply, state.hasCanvasInput(pin),
+                      CanvasInputGrant.isSchemaOnly(plan) else { throw invalid }
+            }
             if let pin, let turn = pin.deviceTurn, pin.basis?.deviceDigest != nil {
                 let blocks = input.blocks.filter { $0.citation == DeviceTurn.citation }
                 let available = model.kind.isLocal && turn.hasFileAccess(in: state, scope: pin.scope)
