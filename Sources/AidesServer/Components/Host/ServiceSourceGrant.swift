@@ -183,7 +183,8 @@ extension HostAccount {
               operations.contains(where: { HostCapability.isEcosystemProfile($0["execution"]?["profile"]?["id"]?.stringValue) })
         else { return row }
         fields["serviceOperations"] = .array([])
-        guard (try? state.requireActiveConnection(id)) != nil, (try? validateOwner(in:state)) != nil,
+        guard let live = state.components.connections[id], live["generation"]?.uuid == generation,
+              (try? state.requireActiveConnection(id)) != nil, (try? validateOwner(in:state)) != nil,
               (try? validateAuthorization(in:state)) != nil, !expired else { return .object(fields) }
         let manual = ComponentServiceSource.source(entry).flatMap {
             try? ServiceSourceGrant(source:$0,component:package.manifest.id,definition:body)

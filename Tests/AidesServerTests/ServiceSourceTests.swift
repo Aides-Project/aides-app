@@ -246,6 +246,7 @@ struct ServiceAccountLifecycleTests {
         let live = try HostAccount.decode(#require(narrowed.components.connections[first]))
         #expect(try narrowed.connectionLease(first) != lease)
         #expect(throws:ComponentAdapterError.self) { try fixture.vault.read(original) }
+        #expect(original.catalogProjection(in:narrowed)["serviceOperations"] == .array([]))
         #expect(live.catalogProjection(in:narrowed)["serviceOperations"]?.strings == ["books"])
         #expect(live.catalogProjection(in:narrowed)["subject"] == nil)
         let directory = try await fixture.manage("accounts",["workspaceID":.id(workspace)],as:fixture.remote.id)
@@ -254,6 +255,7 @@ struct ServiceAccountLifecycleTests {
         #expect(encoded.range(of:Data(live.subject.utf8)) == nil)
         _ = try await fixture.manage("disconnect",["connection":.id(first)],as:fixture.remote.id)
         let revoked = await service.store.snapshot()
+        #expect(live.catalogProjection(in:revoked)["serviceOperations"] == .array([]))
         #expect(throws:ComponentAdapterError.self) { try revoked.connectionLease(first) }
         #expect(throws:ComponentAdapterError.self) { try fixture.vault.read(live) }
         let other = try HostAccount.decode(#require(revoked.components.connections[second]))
