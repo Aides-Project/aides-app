@@ -53,3 +53,32 @@ struct GroupHealthPrivacyTests {
         #expect(!allows(route, report: false, profile: "other"))
     }
 }
+
+extension GroupHealthPrivacyTests {
+    @Test func sameMetricOnTwoAccountsCannotExpandOrRestoreTheFirstReport() throws {
+        let all = Set(DataPurpose.allCases)
+        let end = Date.now.addingTimeInterval(120)
+        func grant(_ route: ServiceRoute, _ generation: UUID, _ expiry: Date) -> DataPurposeGrant {
+            DataPurposeGrant(source: route.profile + generation.uuidString + ".sleep", expiresAt: expiry,
+                platform: route.uses, user: all, resource: all, selection: all,
+                sensitivity: DataPurposePolicy.sensitivity(for: route.profile))
+        }
+        let polar = try #require(GroupS10a.routes.first { $0.operation == "sleep" })
+        let google = try #require(GroupS10b.routes.first { $0.operation == "googlesleep" })
+        let primary = grant(polar, UUID(), end)
+        let secondary = grant(google, UUID(), end.addingTimeInterval(60))
+        let report = DataPurposeGrant.combining([primary, secondary])
+        #expect(report.sources.count == 2)
+        #expect(report.permits(.display, current: report.sources))
+        #expect(!ManualServiceCopy.permitted(report))
+        for channel in all.subtracting([.display]) {
+            #expect(!report.permits(channel, current: report.sources))
+        }
+        let replacement = grant(polar, UUID(), end.addingTimeInterval(180))
+        let live = replacement.sources.union(secondary.sources)
+        #expect(!report.permits(.display, current: live))
+        #expect(!report.permits(.display, current: report.sources, now: end))
+        #expect(secondary.permits(.display, current: live, now: end))
+        #expect(DataPurposeGrant.combining([replacement, secondary]).permits(.display, current: live, now: end))
+    }
+}
