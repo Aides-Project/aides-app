@@ -136,3 +136,49 @@ struct ArtifactAccessTests {
         #expect(state.artifacts.isEmpty)
     }
 }
+
+extension ArtifactAccessTests {
+    @Test func artifactMonitorCollectsRemovedOwnershipWithoutDeletingAnIndependentCopy() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let service = f.service
+        let workspace = try #require(await service.store.snapshot().workspaceID)
+        let files = ArtifactFiles(directory: service.host.directory)
+        let data = Data("same bytes".utf8)
+        let localCopy = f.root.appending(path: "user.txt")
+        try data.write(to: localCopy)
+        func publish() async throws -> ArtifactRecord {
+            let id = UUID()
+            let object = try files.prepare(data: data, format: .text, workspaceID: workspace, chatID: f.chat.id,
+                                           messageID: id, areaID: f.chat.areaID, projectID: f.project.id, source: .generated)
+            let reply = Message("file", role: .assistant, id: id, presentation: .init(blocks: [
+                .init(id: "file", kind: "file", fallback: "file", artifact: object.record.ref)
+            ]))
+            try await service.store.update { state in
+                state.app.chats[0].messages.append(reply)
+                try object.insert(into: &state.artifacts)
+                state.revise()
+            }
+            return object.record
+        }
+        let first = try await publish()
+        let second = try await publish()
+        let monitor = Task { await service.monitorArtifactRemovals() }
+        defer { monitor.cancel() }
+        try await service.store.update { state in
+            state.app.chats[0].messages.removeAll { $0.id == first.messageID }
+            state.revise()
+        }
+        let file = service.host.directory.appending(path: ArtifactFiles.folderName)
+            .appending(path: workspace.uuidString).appending(path: first.blobID.uuidString + ".blob")
+        for _ in 0..<100 {
+            if !FileManager.default.fileExists(atPath: file.path) { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(throws: ArtifactFileError.unavailable) { try files.read(first) }
+        #expect(try files.read(second) == data)
+        #expect(try Data(contentsOf: localCopy) == data)
+        monitor.cancel()
+        await monitor.value
+    }
+}
