@@ -20,7 +20,7 @@ extension ComponentChatCard {
     }
 
     func canComplete(_ index: Int) -> Bool {
-        action?.isEmpty == false && page != nil && !partial && expires == nil &&
+        action?.isEmpty == false && page != nil && !partial && serviceStatus == nil && expires == nil &&
             rows.indices.contains(index) && rows[index]["items.status"] == .string("open")
     }
 

@@ -1,0 +1,44 @@
+import AidesCore
+import Foundation
+
+extension ComponentChatCard {
+    var resultNotice: ExternalServiceState? {
+        if let serviceStatus { return ExternalServiceState.resolve(serviceStatus) ?? .unavailable }
+        return partial ? .partial : nil
+    }
+
+    var showsEmptyState: Bool { rows.isEmpty && resultNotice == nil }
+}
+
+/// Layout is inferred only within array paths confirmed by the host's output
+/// schema. Top-level figures stay in the summary, and two arrays can never
+/// supply each other's labels, even if their leaves have identical names.
+struct ChatCardSeries: Identifiable {
+    let label: PageColumn
+    let amount: PageColumn
+    let indices: [Int]
+    var id: String { amount.key }
+
+    static func resolve(card: ComponentChatCard, metadata: ComponentJSON,
+                        columns: [PageColumn], order: [Int]) -> [Self] {
+        guard card.layout == "chart", let groups = metadata["arrays"]?.objectValue else { return [] }
+        func group(_ field: PageColumn) -> String? {
+            guard let path = groups[field.key]?.stringValue, !path.isEmpty,
+                  field.key.hasPrefix(path + ".") else { return nil }
+            return path
+        }
+        return columns.compactMap { amount in
+            guard let path = group(amount) else { return nil }
+            let indices = order.filter { index in
+                guard card.rows.indices.contains(index), let value = card.rows[index][amount.key] else { return false }
+                if case .number(let number) = value { return number.isFinite }
+                return amount.numeric && Double(value.printable)?.isFinite == true
+            }
+            guard !indices.isEmpty, let label = columns.first(where: { field in
+                field.key != amount.key && !field.numeric && group(field) == path &&
+                    indices.allSatisfy { card.rows[$0][field.key]?.stringValue?.isEmpty == false }
+            }) else { return nil }
+            return Self(label:label, amount:amount, indices:indices)
+        }
+    }
+}

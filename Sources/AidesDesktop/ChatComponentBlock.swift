@@ -247,15 +247,15 @@ private struct ChatCardSummary: View {
             Text(verbatim:card.component + " · " + card.source + " · " +
                  card.createdAt.formatted(.dateTime.year().month().day().hour().minute().locale(L10n.locale)))
                 .desktopUIFont(.caption).foregroundStyle(.secondary)
-            if card.partial { Text(L10n.text("Some results are incomplete.")).foregroundStyle(DesktopWarning()) }
+            if let notice = card.resultNotice { Text(notice.message).foregroundStyle(DesktopWarning()) }
             if let expires = card.expires {
                 Text(L10n.text("Visible on this device until \(expires.formatted(.dateTime.hour().minute().second().locale(L10n.locale)))"))
                     .desktopUIFont(.caption).foregroundStyle(.secondary)
             }
-            if card.rows.isEmpty {
+            if card.showsEmptyState {
                 Text(verbatim:labels["empty"]?.stringValue.map { labels.componentCopy.resolve($0) } ?? L10n.text("No results"))
                     .foregroundStyle(.secondary)
-            } else {
+            } else if !card.rows.isEmpty {
                 rows
             }
             let credits = labels.strings("credits")
@@ -292,8 +292,9 @@ private struct ChatCardSummary: View {
                 .accessibilityValue(sort == nil ? L10n.text("Original order") :
                     (descending ? L10n.text("Sorted descending") : L10n.text("Sorted ascending")))
         }
-        if card.layout == "chart" {
-            bars(fields, indices:indices)
+        ForEach(ChatCardSeries.resolve(card:card, metadata:labels, columns:fields, order:indices)) { series in
+            PresentationBars(title:series.amount.label, rows:series.indices.map { .object(card.rows[$0]) },
+                             columns:[series.label,series.amount])
         }
         ForEach(indices.prefix(limit),id:\.self) { index in
             Divider()
@@ -302,23 +303,6 @@ private struct ChatCardSummary: View {
         if indices.count > 4 && !expanded {
             Button(showAll ? L10n.text("Show fewer results") : L10n.text("Show all results")) { showAll.toggle() }
                 .buttonStyle(.borderless)
-        }
-    }
-
-    @ViewBuilder private func bars(_ fields: [PageColumn], indices: [Int]) -> some View {
-        // Only pair columns present in the same real row. Independent arrays
-        // must never be zipped by offset or shown on a fabricated shared axis.
-        ForEach(fields,id:\.key) { amount in
-            let records = indices.filter { index in
-                guard let value = card.rows[index][amount.key] else { return false }
-                if case .number(let number) = value { return number.isFinite }
-                return amount.numeric && Double(value.printable)?.isFinite == true
-            }
-            if !records.isEmpty, let label = fields.first(where: { field in
-                field.key != amount.key && records.allSatisfy { card.rows[$0][field.key]?.stringValue != nil }
-            }) {
-                PresentationBars(title:amount.label,rows:records.map { .object(card.rows[$0]) },columns:[label,amount])
-            }
         }
     }
 

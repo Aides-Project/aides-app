@@ -1,0 +1,63 @@
+import AidesCore
+@testable import AidesDesktop
+import Foundation
+import Testing
+
+struct ChatCardPresentationTests {
+    private let fields = ["from","through","timeZone","count","income","expenses","net",
+                          "days.through","days.net","items.category","items.amount"]
+    private func card(_ rows: [[String:ComponentJSON]], partial: Bool = false, status: String? = nil) -> ComponentChatCard {
+        .init(id:UUID(), task:UUID(), installation:UUID(), binding:UUID(), page:UUID(),
+              component:"Demo", operation:"weekly", source:"Test", layout:"chart", fields:fields,
+              rows:rows, partial:partial, createdAt:.now, expires:nil, action:nil, serviceStatus:status)
+    }
+
+    @Test func onlyArraysSupplyBarsAndEachUsesItsOwnLabels() {
+        let decimal: ComponentJSON = .object(["format":.string("decimal"),"scale":.number(2),"signed":.bool(true)])
+        let metadata: ComponentJSON = .object([
+            "arrays":.object(["days.through":.string("days"),"days.net":.string("days"),
+                               "items.category":.string("items"),"items.amount":.string("items")]),
+            "columns":.object(["income":decimal,"expenses":decimal,"net":decimal,"days.net":decimal,"items.amount":decimal])
+        ])
+        let summary: [String:ComponentJSON] = [
+            "from":.string("2026-05-01"),"through":.string("2026-05-07"),"timeZone":.string("UTC"),
+            "count":.number(2),"income":.string("11.10"),"expenses":.string("-5.20"),"net":.string("5.90")
+        ]
+        let days = (1...7).map { day in
+            ["days.through":ComponentJSON.string("2026-05-0" + String(day)), "days.net":.string(day == 1 ? "5.90" : "0.00")]
+        }
+        let categories: [[String:ComponentJSON]] = [
+            ["items.category":.string("food"),"items.amount":.string("-5.20")],
+            ["items.category":.string("income"),"items.amount":.string("11.10")]
+        ]
+        let weekly = card([summary] + days + categories)
+        let columns = fields.map { PageColumn(path:$0,labels:metadata) }
+        let order = Array(weekly.rows.indices)
+        let series = ChatCardSeries.resolve(card:weekly,metadata:metadata,columns:columns,order:order)
+        #expect(series.map(\.id) == ["days.net","items.amount"])
+        #expect(series.map(\.label.key) == ["days.through","items.category"])
+        #expect(series.map(\.indices) == [Array(1...7),[8,9]])
+        #expect(ChatCardSeries.resolve(card:card([summary]),metadata:metadata,columns:columns,order:[0]).isEmpty)
+        #expect(ChatCardSeries.resolve(card:weekly,metadata:.null,columns:columns,order:order).isEmpty)
+        let missing = card([["days.through":.string("2026-05-01"), "items.amount":.string("5.00")]])
+        #expect(ChatCardSeries.resolve(card:missing,metadata:metadata,columns:columns,order:[0]).isEmpty)
+    }
+
+    @Test func serviceFailuresNeverMasqueradeAsEmptySearchOrLeakProviderText() {
+        #expect(card([]).showsEmptyState)
+        #expect(!card([],partial:true).showsEmptyState)
+        #expect(card([],partial:true).resultNotice == .partial)
+        for (status, notice) in [
+            ("restricted",ExternalServiceState.insufficientPermissions),("rateLimited",.rateLimited),
+            ("offline",.offline),("paused",.paused),("signInRequired",.signInRequired),
+            ("noResources",.noResources),("unsupported",.unavailable),("arbitrary response",.unavailable)
+        ] {
+            let empty = card([],status:status)
+            #expect(empty.resultNotice == notice)
+            #expect(!empty.showsEmptyState)
+            let partial = card([["count":.number(2)]],partial:true,status:status)
+            #expect(partial.resultNotice == notice)
+            #expect(!partial.showsEmptyState)
+        }
+    }
+}
