@@ -88,4 +88,32 @@ struct GroupMetRightsTests {
         let injection = object(["title": .string(small), "creditLine": .string("credit " + original)])
         #expect(!MetRights.evaluate(injection, objectID: id).citation.contains("images.metmuseum.org"))
     }
+
+    @Test func previewsRequireFreshRightsVersionAndMatchingAttribution() throws {
+        let preview = try #require(MetRights.preview(object(), objectID: id))
+        #expect(preview.url.absoluteString == small)
+        #expect(preview.objectID == id)
+        #expect(preview.revision == "2026-02-28T04:58:01.027Z")
+        #expect(preview.citation == MetRights.evaluate(object(), objectID: id).citation)
+        #expect(preview.revalidated(with: object()))
+        for update in [
+            CJ.null, object(["isPublicDomain": .bool(false)]),
+            object(["rightsAndReproduction": .string("Restricted")]),
+            object(["metadataDate": .string("2026-03-01T00:00:00Z")]),
+            object(["objectID": .int(45735), "objectURL": .string(page + "1")]),
+            object(["primaryImageSmall": .string(small.replacingOccurrences(of: "DP251139", with: "DP251140"))]),
+            object(["creditLine": .string("Updated credit")]), object(omitting: ["primaryImageSmall"])
+        ] {
+            #expect(!preview.revalidated(with: update))
+        }
+        let updated = object(["metadataDate": .string("2026-03-01T00:00:00Z")], omitting: ["primaryImageSmall"])
+        #expect(MetRights.preview(updated, objectID: id)?.url.absoluteString == original)
+    }
+
+    @Test func unversionedRecordsProvideOnlyMetadata() {
+        for record in [object(omitting: ["metadataDate"]), object(["metadataDate": .string("unknown")])] {
+            #expect(MetRights.preview(record, objectID: id) == nil)
+            #expect(!MetRights.evaluate(record, objectID: id).openImage)
+        }
+    }
 }
