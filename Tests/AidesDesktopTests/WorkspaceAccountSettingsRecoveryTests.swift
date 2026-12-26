@@ -9,10 +9,10 @@ import Testing
 
     private func row(_ status: AccountConnectionStatus = .active, install: UUID? = nil,
                      paused: Bool = false, verified: Bool = true, pending: Bool = false,
-                     method: String = "oauth") -> AccountConnectionSummary {
+                     method: String = "oauth", bindings: [AccountBindingSummary] = []) -> AccountConnectionSummary {
         .init(id: UUID(), installation: install ?? installation, component: "Mail", entry: "inbox",
               declaration: "inbox", method: method, name: "School", scopes: ["read"], owner: UUID(),
-              paused: paused, status: status, bindings: [], canReauthorize: verified, pendingRecovery: pending)
+              paused: paused, status: status, bindings: bindings, canReauthorize: verified, pendingRecovery: pending)
     }
 
     private func identity(_ rows: [AccountConnectionSummary], id: UUID? = nil, paused: Bool = false) -> WorkspaceAccountSummary {
@@ -114,7 +114,12 @@ private struct RecoveryNavigationProbe: View {
 extension WorkspaceAccountSettingsRecoveryTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_ACCOUNTS_EVIDENCE"] != nil), arguments: [false, true])
     func nativeOverviewChecksOneConnectionAndEscapeReturnsToDetails(pending: Bool) async throws {
-        let active = row(), expired = row(.reauthorizationRequired), paused = row(.paused), review = row(pending: true)
+        let chosen = AccountBindingSummary(id: UUID(), area: UUID(), areaName: "First", enabled: false,
+            rules: [], name: "Inbox", operations: ["read"], ruleNames: [])
+        let sibling = AccountBindingSummary(id: UUID(), area: UUID(), areaName: "Second", enabled: false,
+            rules: [], name: "Inbox", operations: ["read"], ruleNames: [])
+        let active = row(), expired = row(.reauthorizationRequired), paused = row(.paused)
+        let review = row(pending: true, bindings: [chosen, sibling])
         let selected = pending ? review : expired
         let data = try directory([identity([selected, paused, active, pending ? expired : review])])
         var requests = [ComponentClient.Payload]()
@@ -126,7 +131,18 @@ extension WorkspaceAccountSettingsRecoveryTests {
             case .string("accounts"): return data
             case .string("accountReceipts"): return .object(["receipts": .array([])])
             case .string("reauthorizationImpact"): throw ServerError.invalidResponse
-            case .string("recoveryPreview"): return .object(["verified": .bool(true), "choices": .array([])])
+            case .string("recoveryPreview"):
+                let rows: [ComponentJSON] = [chosen, sibling].map { binding in
+                    .object(["id": .string(binding.id.uuidString), "area": .string(binding.area.uuidString),
+                             "reason": .string("available")])
+                }
+                return .object(["verified": .bool(true), "choices": .array(rows)])
+            case .string("restoreBindings"):
+                #expect(fields["workspaceID"] == .string(self.target.workspace.uuidString))
+                #expect(fields["connection"] == .string(review.id.uuidString))
+                #expect(fields["revision"] == .number(1))
+                #expect(fields["bindings"] == .array([.string(chosen.id.uuidString)]))
+                return .object(["restored": .number(1)])
             default: Issue.record("No browser or credential transaction expected"); throw ServerError.invalidResponse
             }
         }
@@ -176,7 +192,8 @@ extension WorkspaceAccountSettingsRecoveryTests {
                 var seen = Set<ObjectIdentifier>()
                 while let item = pending.popLast(), seen.count < 500 {
                     guard seen.insert(ObjectIdentifier(item)).inserted else { continue }
-                    if item.accessibilityIdentifier?() == identifier, item.accessibilityRole?() == .button {
+                    if item.accessibilityIdentifier?() == identifier,
+                       item.accessibilityRole?() == .button || item.accessibilityRole?() == .checkBox {
                         try #require(item.accessibilityPerformPress?() == true)
                         return
                     }
@@ -209,11 +226,20 @@ extension WorkspaceAccountSettingsRecoveryTests {
                 try escape(try #require(window.attachedSheet))
                 try await waitFor { window.attachedSheet == nil && requests.last?["action"] == .string("accounts") }
                 #expect(visits.count == 1)
+                #expect(!requests.contains { $0["action"] == .string("restoreBindings") })
+                try press(window, "account-review-" + selected.id.uuidString)
+                try await waitFor { requests.last?["action"] == .string("recoveryPreview") }
+                let sheet = try #require(window.attachedSheet)
+                try press(sheet, "account-restore-" + chosen.id.uuidString)
+                try await Task.sleep(for: .milliseconds(100))
+                try press(sheet, "account-restore-selected")
+                try await waitFor { window.attachedSheet == nil && requests.last?["action"] == .string("accounts") }
+                #expect(requests.filter { $0["action"] == .string("restoreBindings") }.count == 1)
             }
             try escape(window)
             try await waitFor { window.attachedSheet == nil && requests.last?["action"] == .string("accountReceipts") }
             #expect(visits.count == 2 && visits.last == target.id)
-            #expect(requests.filter { $0["connection"] != nil }.count == 1)
+            #expect(requests.filter { $0["connection"] != nil }.count == (pending ? 3 : 1))
         }
     }
 }
