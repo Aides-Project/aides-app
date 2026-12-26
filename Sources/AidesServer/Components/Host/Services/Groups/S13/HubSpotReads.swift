@@ -24,7 +24,8 @@ extension HubSpotCRM {
 
     private func deals(_ access: Access, pipeline: String, stages: [CJ]) async throws -> CJ {
         let follow = scope.operation == .followup
-        let full = activityChecks && access.full("tasks") && Self.activities.allSatisfy(access.full)
+        let full = activityChecks && access.full("deals") && access.full("tasks") &&
+            Self.activities.allSatisfy(access.full)
         var fields = ["dealname", "pipeline", "dealstage", "hubspot_owner_id", "closedate", "hs_lastmodifieddate"]
         var filters = [Self.filter("pipeline", "EQ", pipeline)]
         if let stage = scope.stage { filters.append(Self.filter("dealstage", "EQ", stage)) }
@@ -65,9 +66,10 @@ extension HubSpotCRM {
                 else { throw ComponentAdapterError.denied }
                 // An omitted property, filtered activity history, or incomplete
                 // response cannot prove a next action is missing.
-                var unknown = !full || page.partial || data["notes_next_activity_date"] == nil
+                let next = data["notes_next_activity_date"]
+                var unknown = !full || page.partial || next == nil || next == .string("")
                 if !unknown {
-                    if try Self.date(data["notes_next_activity_date"]) != nil { continue }
+                    if try Self.date(next) != nil { continue }
                     let tasks = try await pending(deal: id, probe: true)
                     if !tasks.rows.isEmpty { continue }
                     unknown = tasks.partial || tasks.more
