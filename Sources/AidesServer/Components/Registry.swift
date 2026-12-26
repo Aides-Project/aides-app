@@ -128,8 +128,8 @@ struct ComponentRegistry: Sendable {
         if state.installed == nil { state.installed = [:] }
         state.installed?[id] = record
         if preservesGrants { return record }
-        if previous != nil {
-            state.revokeFileLocations(Set((state.bindings ?? []).filter { $0.component == id }.map(\.id)))
+        if let previous {
+            try state.prepareActivationUpgrade(from: previous, to: record)
         }
         for i in (state.bindings ?? []).indices where state.bindings?[i].component == id {
             if let binding = state.bindings?[i] { state.retireSyncs(binding: binding.id) }

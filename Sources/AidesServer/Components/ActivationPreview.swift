@@ -140,9 +140,20 @@ struct ActivationPlanner {
                 let request = operations?.strings
                 if let request, !Set(request).isSubset(of: declared) { throw Abort(.badRequest) }
                 let previous = existing.flatMap { state.components.settings[$0.id]?["operations"]?.strings }
-                let selected = request.map { Set($0) } ?? choice?.selected ?? previous.map { Set($0) } ?? declared
+                var selected = request.map { Set($0) } ?? choice?.selected ?? previous.map { Set($0) } ?? declared
+                var reasons = [String:String]()
+                if request == nil, let choice {
+                    // Project the same definition changes even when a pause,
+                    // migration or missing dependency stops planning early.
+                    let current = try ActivationChoice.signatures(definition, package: package)
+                    selected.formIntersection(declared)
+                    for id in declared where choice.reviewed[id] != current[id] {
+                        selected.remove(id)
+                        reasons[id] = "definitionChanged"
+                    }
+                }
                 row["selected"] = .array(selected.sorted().map(CJ.string))
-                row["options"] = options(definition, selected: selected, effective: [], pending: [:])
+                row["options"] = options(definition, selected: selected, effective: [], pending: reasons)
             }
             if let config = intent["configurations"]?[key] {
                 guard existing == nil, let schema = definition?["configuration"] else { throw Abort(.badRequest) }
@@ -151,6 +162,10 @@ struct ActivationPlanner {
             let prior = existing.map { state.componentRepair($0) }
             if let issue = prior?.issue {
                 rows[key] = status(row, issue == "disabled" ? "disabled" : "review", issue)
+                continue
+            }
+            if choice?.requiresReview == true, explicit == nil, operations == nil {
+                rows[key] = status(row, "disabled", "definitionChanged")
                 continue
             }
             if explicit == false || operations == .array([]) || (choice?.enabled == false && explicit != true && operations == nil) {

@@ -16,6 +16,7 @@ struct ActivationChoice: Codable, Sendable {
     let selected: Set<String>
     let enabled: Bool
     let removed: Bool
+    var requiresReview: Bool?
 
     func matches(_ workspace: UUID, _ installation: UUID, _ area: UUID, _ kind: EntryKind, _ entry: String) -> Bool {
         self.workspace == workspace && self.installation == installation && self.area == area &&
@@ -31,6 +32,7 @@ struct ActivationChoice: Codable, Sendable {
             scope["connections"] = definition?["connections"]
             scope["resources"] = definition?["resources"]
             scope["configuration"] = definition?["configuration"]
+            scope["datasets"] = definition?["datasets"]
             if let path = op["execution"]?["script"]?.stringValue {
                 scope["program"] = package.hashes[path].map(CJ.string)
             }
