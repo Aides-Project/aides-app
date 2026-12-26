@@ -47,9 +47,9 @@ enum EcoE01a: ServiceAdapter {
               account.method == "oauth", account.installation.uuidString == request.binding.component,
               !account.expired, account.endpoint == nil, !account.privateNetwork,
               request.profile == route.profile, request.binding.entry == route.profile,
-              let grant = request.purposeGrant, grant.expiresAt > .now, grant.allowed.isSuperset(of:route.uses),
               request.operation["connection"] == .string(route.profile)
         else { throw ComponentAdapterError.denied }
+        try route.requirePurposes(request.purposeGrant)
         if let selector = request.selector {
             guard request.settings["resources"]?.strings.contains(selector) == true else {
                 throw ComponentAdapterError.denied
